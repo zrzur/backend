@@ -425,6 +425,25 @@ pub async fn held_badges(db: &Database, user_id: &str) -> Result<HashSet<String>
         .collect())
 }
 
+/// Ranks that run the project and upload as much as they need: no limit on
+/// how many designs, none per day (owner's decision, 2026-11-26), and the
+/// staff file limits instead of a creator's (owner's decision, 2026-11-28).
+/// Ids from [`BADGE_CATALOGUE`].
+pub const UNLIMITED_DESIGN_RANKS: [&str; 4] = ["founder", "staff", "developer", "platform_moderator"];
+
+/// Whether this person holds one of [`UNLIMITED_DESIGN_RANKS`] now, or is
+/// privileged staff. Bots never.
+pub async fn has_unlimited_designs(db: &Database, user: &User) -> Result<bool> {
+    if user.bot.is_some() {
+        return Ok(false);
+    }
+    if user.privileged {
+        return Ok(true);
+    }
+    let held = held_badges(db, &user.id).await?;
+    Ok(UNLIMITED_DESIGN_RANKS.iter().any(|rank| held.contains(*rank)))
+}
+
 /// Designs a creator has published and whether that earns Creator: an
 /// active creator record (set by staff) and at least one published design
 pub async fn creator_eligibility(db: &Database, user_id: &str) -> Result<(bool, usize)> {
