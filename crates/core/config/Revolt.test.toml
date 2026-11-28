@@ -20,6 +20,15 @@ proxy_key = "test-proxy-key"
 webhooks_enabled = true
 plugins_enabled = true
 
+# AutoMod presets: the tests write tiny made-up lists here themselves
+[features.automod]
+presets_dir = "/tmp/zrzur-test-automod-presets"
+
+# Zrzur Shield links: nothing is downloaded in tests (crond is not run);
+# the built-in list and what a test puts in Redis
+[features.link_safety]
+sources = []
+
 [features.community]
 effects_enabled = true
 frames_enabled = true

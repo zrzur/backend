@@ -99,6 +99,22 @@ pub async fn send_inner(
     // bot's sessions follow the conversation when the message arrives
     revolt_database::util::bot_dms::note_started(db, &channel, &user).await?;
 
+    // Zrzur Shield: no links to known scam and phishing sites, anywhere
+    {
+        let mut texts: Vec<&str> = data.content.as_deref().into_iter().collect();
+        texts.extend(revolt_database::util::link_safety::embed_texts(
+            data.embeds.as_deref().unwrap_or_default(),
+        ));
+        if let Some(poll) = &data.poll {
+            texts.push(poll.question.as_str());
+            texts.extend(poll.answers.iter().map(|answer| answer.text.as_str()));
+        }
+        if let Some(note) = forwarded.as_ref().and_then(|origin| origin.note.as_deref()) {
+            texts.push(note);
+        }
+        revolt_database::util::link_safety::check_links(texts).await?;
+    }
+
     // The server's verification level (members without a role), then AutoMod
     if let Some(server_id) = channel.server() {
         let server = db.fetch_server(server_id).await?;

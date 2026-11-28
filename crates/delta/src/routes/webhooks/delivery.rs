@@ -171,6 +171,14 @@ pub async fn check_automod(
     embeds: &[v0::SendableEmbed],
     check: automod::Check,
 ) -> Result<()> {
+    // Zrzur Shield first: no links to known scam and phishing sites
+    revolt_database::util::link_safety::check_links(
+        content
+            .into_iter()
+            .chain(revolt_database::util::link_safety::embed_texts(embeds)),
+    )
+    .await?;
+
     if let Some(server_id) = channel.server() {
         let server = db.fetch_server(server_id).await?;
         automod::check_webhook_message(

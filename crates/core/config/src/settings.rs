@@ -1605,6 +1605,107 @@ pub struct Features {
 
     #[serde(default)]
     pub voice_capture: FeaturesVoiceCapture,
+
+    /// AutoMod's commonly flagged words (Zrzur Shield). Boxed for the same
+    /// reason as `team_applications`.
+    #[serde(default)]
+    pub automod: Box<FeaturesAutomod>,
+    /// Zrzur Shield refuses messages with links to known scam and phishing
+    /// sites. Boxed for the same reason as `team_applications`.
+    #[serde(default)]
+    pub link_safety: Box<FeaturesLinkSafety>,
+}
+
+/// The word lists behind AutoMod's "Commonly flagged words" (Zrzur Shield).
+/// The lists are not part of the source: they are read from `presets_dir`
+/// on the server, one file for each list and language
+/// (`{insults,sexual,profanity}.{en,ar}.txt`), and read again every few
+/// minutes. A missing directory or file makes that list match nothing.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesAutomod {
+    /// Where the lists are kept
+    #[serde(default = "automod_presets_dir")]
+    pub presets_dir: String,
+    /// The Arabic lists are read too. Unset means off, until the owner has
+    /// reviewed them.
+    #[serde(default)]
+    pub arabic_presets: bool,
+}
+
+fn automod_presets_dir() -> String {
+    "/etc/zrzur/shield/automod".to_string()
+}
+
+impl Default for FeaturesAutomod {
+    fn default() -> Self {
+        Self {
+            presets_dir: automod_presets_dir(),
+            arabic_presets: false,
+        }
+    }
+}
+
+/// Links to known scam and phishing sites (Zrzur Shield). crond downloads
+/// the lists every `refresh_hours`; a built-in list works when they can't
+/// be had, and a failed download keeps the last good list.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesLinkSafety {
+    /// Messages with such a link are refused, everywhere. Unset means on.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Lists of domains: plain text (one domain on each line) or JSON
+    /// (`{"domains": [...]}` or a list of strings)
+    #[serde(default = "link_safety_sources")]
+    pub sources: Vec<String>,
+    /// Domains (and everything under them) that are never refused, whatever
+    /// a list says. zrzur.com and zrzur.cc are never refused in any case.
+    #[serde(default = "link_safety_allow")]
+    pub allow: Vec<String>,
+    /// Hours between downloads
+    #[serde(default = "link_safety_refresh_hours")]
+    pub refresh_hours: u64,
+}
+
+fn link_safety_sources() -> Vec<String> {
+    vec![
+        "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt".to_string(),
+        "https://raw.githubusercontent.com/nikolaischunk/discord-phishing-links/main/domain-list.json".to_string(),
+    ]
+}
+
+fn link_safety_allow() -> Vec<String> {
+    [
+        "discord.com",
+        "discord.gg",
+        "discordapp.com",
+        "steamcommunity.com",
+        "steampowered.com",
+        "google.com",
+        "youtube.com",
+        "youtu.be",
+        "github.com",
+        "microsoft.com",
+        "apple.com",
+        "wikipedia.org",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+fn link_safety_refresh_hours() -> u64 {
+    24
+}
+
+impl Default for FeaturesLinkSafety {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sources: link_safety_sources(),
+            allow: link_safety_allow(),
+            refresh_hours: link_safety_refresh_hours(),
+        }
+    }
 }
 
 /// Applying for badge programs (Partner, Verified Server, Verified Bot

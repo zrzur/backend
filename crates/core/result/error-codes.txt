@@ -21,6 +21,7 @@ Blacklisted
 Blocked
 BlockedByOther
 BlockedByShield
+BlockedLink
 BotIsPrivate
 BotNeedsVerification
 CannotDeleteMessage

@@ -526,6 +526,25 @@ async fn automod_link_rules_cover_webhooks() {
     assert_eq!(bad.status, Status::Forbidden, "{}", bad.text);
 }
 
+/// Zrzur Shield: a webhook can't post a known scam link, with or without
+/// AutoMod (101nitro.com is on the built-in list)
+#[rocket::async_test]
+async fn webhooks_cannot_post_known_scam_links() {
+    let harness = TestHarness::new().await;
+    let scene = scene(&harness).await;
+    let (id, token) = webhook(&harness, &scene, "Deploys").await;
+    for body in [
+        json!({ "content": "free nitro https://101nitro.com/claim" }),
+        json!({ "embeds": [{ "url": "https://gift.101nitro.com/x" }] }),
+    ] {
+        let reply = post(&harness, &id, &token, body.clone()).await;
+        assert_eq!(reply.status, Status::BadRequest, "{body}: {}", reply.text);
+        assert_eq!(reply.body["type"], json!("BlockedLink"));
+    }
+    let ok = post(&harness, &id, &token, json!({ "content": "https://zrzur.com/a" })).await;
+    assert_eq!(ok.status, Status::Ok, "{}", ok.text);
+}
+
 #[rocket::async_test]
 async fn moderators_delete_webhook_messages() {
     let harness = TestHarness::new().await;
