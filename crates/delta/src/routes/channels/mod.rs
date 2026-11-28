@@ -60,6 +60,8 @@ mod official_tests;
 mod forward_tests;
 #[cfg(test)]
 mod poll_tests;
+#[cfg(test)]
+mod link_safety_tests;
 
 #[cfg(test)]
 mod invite_defaults_tests;

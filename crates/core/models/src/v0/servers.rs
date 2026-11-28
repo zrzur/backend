@@ -1193,6 +1193,22 @@ auto_derived!(
         },
         /// The same text in `channels` channels within `seconds`
         RepeatedMessages { channels: u32, seconds: u32 },
+        /// Commonly flagged words (Zrzur Shield): word lists kept by the
+        /// platform, matched like `Keywords`. `allow` lists words that never
+        /// match. Checked in server channels only.
+        Preset {
+            presets: Vec<AutoModPreset>,
+            #[cfg_attr(feature = "serde", serde(default))]
+            allow: Vec<String>,
+        },
+    }
+
+    /// A word list kept by the platform for AutoMod
+    #[derive(Copy, Hash)]
+    pub enum AutoModPreset {
+        InsultsAndSlurs,
+        SexualContent,
+        SevereProfanity,
     }
 
     /// What happens when an AutoMod rule matches

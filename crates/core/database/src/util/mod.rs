@@ -17,6 +17,7 @@ pub mod mail_limit;
 pub mod signup_limit;
 pub mod mfa_limit;
 pub mod ip;
+pub mod link_safety;
 pub mod linked_crypto;
 pub mod login_limit;
 pub mod masquerade;
