@@ -188,6 +188,13 @@ mod test {
         let (_, recipient_session, recipient) = harness.new_user().await;
         open_to_everyone(&harness, &recipient_session.token).await;
         let channel = open_dm(&harness, &sender_session.token, &recipient.id).await;
+        // they wrote first, so the recipient may answer (their own privacy
+        // settings would not let them write to a stranger first)
+        assert_eq!(send(&harness, &sender_session.token, channel.id()).await, Status::Ok);
+        assert_eq!(
+            stored_request_for(&harness, channel.id()).await,
+            Some(recipient.id.clone())
+        );
 
         assert_eq!(send(&harness, &recipient_session.token, channel.id()).await, Status::Ok);
         assert_eq!(stored_request_for(&harness, channel.id()).await, None);
