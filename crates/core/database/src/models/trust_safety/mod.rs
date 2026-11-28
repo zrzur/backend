@@ -8,7 +8,9 @@ mod ops;
 
 pub use ops::*;
 
-use revolt_models::v0::{SafetyAction, SafetyAppeal, SafetyCase, SafetyEvidence, SafetyLogEntry};
+use revolt_models::v0::{
+    SafetyAccountLink, SafetyAction, SafetyAppeal, SafetyCase, SafetyEvidence, SafetyLogEntry,
+};
 
 /// How long evidence is kept after a report, unless a hold is placed
 pub const SAFETY_EVIDENCE_RETENTION_MS: i64 = 180 * 24 * 60 * 60 * 1000;
@@ -120,6 +122,29 @@ pub async fn expire_safety_suspensions(db: &crate::Database) -> revolt_result::R
     Ok(count)
 }
 
+/// Most accounts [`linked_accounts`] gathers for one person
+pub const LINKED_ACCOUNTS_MAX: usize = 25;
+
+/// The account and every account staff linked to it, directly or through
+/// other links (breadth first, at most [`LINKED_ACCOUNTS_MAX`]). The
+/// account itself comes first.
+pub async fn linked_accounts(db: &crate::Database, user_id: &str) -> revolt_result::Result<Vec<String>> {
+    let mut found = vec![user_id.to_string()];
+    let mut next = 0;
+    while next < found.len() && found.len() < LINKED_ACCOUNTS_MAX {
+        let id = found[next].clone();
+        next += 1;
+        for link in db.fetch_safety_account_links(&id).await? {
+            for other in link.user_ids {
+                if found.len() < LINKED_ACCOUNTS_MAX && !found.contains(&other) {
+                    found.push(other);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// In-memory store used by the reference driver
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustSafetyStore {
@@ -128,6 +153,8 @@ pub struct TrustSafetyStore {
     pub log: Vec<SafetyLogEntry>,
     pub actions: Vec<SafetyAction>,
     pub appeals: Vec<SafetyAppeal>,
+    #[serde(default)]
+    pub account_links: Vec<SafetyAccountLink>,
 }
 
 #[cfg(test)]
@@ -288,6 +315,38 @@ mod tests {
             }
             // safe to run twice
             assert_eq!(db.clear_public_reporters(5_000).await.unwrap(), 0);
+        });
+    }
+
+    /// Links are followed through other accounts, each account once, the
+    /// account asked about first
+    #[tokio::test]
+    async fn linked_accounts_follow_every_link_once() {
+        use revolt_models::v0::SafetyAccountLink;
+        database_test!(|db| async move {
+            let suffix = ulid::Ulid::new().to_string();
+            let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| format!("{n}-{suffix}"));
+            let link = |x: &str, y: &str| SafetyAccountLink {
+                id: ulid::Ulid::new().to_string(),
+                user_ids: vec![x.to_string(), y.to_string()],
+                actor_id: "staff".into(),
+                created_at: 0,
+                note: None,
+            };
+            db.insert_safety_account_link(&link(&a, &b)).await.unwrap();
+            db.insert_safety_account_link(&link(&c, &b)).await.unwrap();
+            // a loop back to the start adds nobody twice
+            db.insert_safety_account_link(&link(&c, &a)).await.unwrap();
+            let mut from_a = super::linked_accounts(&db, &a).await.unwrap();
+            assert_eq!(from_a.remove(0), a);
+            from_a.sort();
+            assert_eq!(from_a, vec![b.clone(), c.clone()]);
+            let mut from_c = super::linked_accounts(&db, &c).await.unwrap();
+            assert_eq!(from_c.remove(0), c);
+            from_c.sort();
+            assert_eq!(from_c, vec![a.clone(), b.clone()]);
+            assert_eq!(super::linked_accounts(&db, &d).await.unwrap(), vec![d.clone()]);
+            assert_eq!(db.fetch_safety_account_links(&b).await.unwrap().len(), 2);
         });
     }
 }

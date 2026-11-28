@@ -17,7 +17,7 @@ use super::{actions::revoke_action, clean_text, log, require, safety_permissions
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// How long an action counts against standing
-fn weight(kind: SafetyActionKind) -> (u32, Option<i64>) {
+pub(crate) fn weight(kind: SafetyActionKind) -> (u32, Option<i64>) {
     match kind {
         SafetyActionKind::Warning
         | SafetyActionKind::RemoveMessage
@@ -34,7 +34,7 @@ fn weight(kind: SafetyActionKind) -> (u32, Option<i64>) {
 }
 
 /// Lifted because the time ran out, not because it was a mistake
-fn expired_by_system(action: &SafetyAction) -> bool {
+pub(crate) fn expired_by_system(action: &SafetyAction) -> bool {
     action
         .revoked
         .as_ref()

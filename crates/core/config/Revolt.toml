@@ -213,6 +213,12 @@ creator_figures_fresh_days = 30
 # the code in the channel description or pinned post is accepted this long
 creator_code_days = 90
 
+[api.safety]
+# Three strikes: after two warnings or other penalties on any of a person's
+# linked accounts (staff link them), a third bans every one of those
+# accounts for good and tells the team. Bans can be appealed as usual.
+three_strikes = true
+
 [api.users]
 # Minimum allowed length of usernames
 min_username_length = 2

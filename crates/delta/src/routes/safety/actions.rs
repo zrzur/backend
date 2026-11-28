@@ -1,6 +1,8 @@
 //! Moderation actions. Only reviewers with `safety.action` take them, one
-//! case at a time, never automatically. Nothing here deletes an account,
-//! server, bot or purchase; a removed message stays in the case evidence.
+//! case at a time. The one automatic decision is the three strikes ban
+//! ([`three_strikes`]), which follows a reviewer's action. Nothing here
+//! deletes an account, server, bot or purchase; a removed message stays in
+//! the case evidence.
 
 use revolt_database::{
     community_transition, events::client::EventV1, safety_now, staff_now, CommunityItem,
@@ -80,23 +82,30 @@ async fn restrict_account(
         on_heap(|| log_out_bots_of(db, &user.id)).await;
         Ok((Some(owner), Some(now + days as i64 * 24 * 60 * 60 * 1000)))
     } else {
-        let mut account = db.fetch_account(&user.id).await?;
-        on_heap(|| account.disable(db)).await?;
-        let flags = Some(user.flags.unwrap_or_default() | BANNED);
-        on_heap(|| {
-            user.update(
-                db,
-                PartialUser {
-                    flags,
-                    ..Default::default()
-                },
-                vec![],
-            )
-        })
-        .await?;
-        on_heap(|| log_out_bots_of(db, &user.id)).await;
+        on_heap(|| ban(db, &mut user)).await?;
         Ok((Some(owner), None))
     }
+}
+
+/// Ban an account: it is disabled (every session ends), marked banned, and
+/// its bots stop at once
+async fn ban(db: &Database, user: &mut User) -> Result<()> {
+    let mut account = db.fetch_account(&user.id).await?;
+    on_heap(|| account.disable(db)).await?;
+    let flags = Some(user.flags.unwrap_or_default() | BANNED);
+    on_heap(|| {
+        user.update(
+            db,
+            PartialUser {
+                flags,
+                ..Default::default()
+            },
+            vec![],
+        )
+    })
+    .await?;
+    on_heap(|| log_out_bots_of(db, &user.id)).await;
+    Ok(())
 }
 
 /// Carry out an action. Returns the account whose standing it affects.
@@ -840,6 +849,11 @@ pub(crate) async fn take_with_statement(
     if let Some(subject) = &action.subject_user_id {
         on_heap(|| crate::util::official::action_taken(db, subject, &action)).await;
     }
+    // a third violation of one person bans all of their accounts; the
+    // action itself is done whatever happens there
+    if let Err(error) = on_heap(|| three_strikes(db, &action)).await {
+        log::warn!("three strikes after action {}: {error:?}", action.id);
+    }
     // tell the person who reported, whatever the reviewer wrote (Art. 16(5))
     let note = data.reporter_note.as_deref().map(clean_text).filter(|n| !n.is_empty());
     if before.public_reporter.is_some()
@@ -850,6 +864,156 @@ pub(crate) async fn take_with_statement(
         on_heap(|| crate::util::official::report_outcome(db, &before, outcome, note)).await;
     }
     Ok(action)
+}
+
+/// Earlier violations after which the next one bans every account of the
+/// person (two warnings, then the third strike)
+pub(crate) const STRIKES_BEFORE_BAN: usize = 2;
+
+/// What a person banned by [`three_strikes`] reads
+pub(crate) const THREE_STRIKES_REASON: &str =
+    "Third violation after two warnings: every account of this person is banned.";
+
+/// Whether an action counts as a violation of the person it concerns: a
+/// penalty (it weighs on the account's standing, a ban aside) that was not
+/// reversed (a suspension whose time ran out still counts) and that the
+/// person did not take on their own account or content
+fn is_strike(action: &SafetyAction) -> bool {
+    action.kind != SafetyActionKind::BanAccount
+        && super::appeals::weight(action.kind).0 > 0
+        && (action.revoked.is_none() || super::appeals::expired_by_system(action))
+        && action.subject_user_id.as_deref() != Some(action.actor_id.as_str())
+}
+
+/// Three strikes (`[api.safety] three_strikes`, on by default): when
+/// `action` is a violation and the person already had two others, on this
+/// account or any account staff linked to it, every one of their accounts
+/// is banned for good, each with its own appealable ban action, and the
+/// team is told. Bots, accounts banned already, staff and privileged
+/// accounts are left alone. Returns the accounts banned.
+pub(crate) async fn three_strikes(db: &Database, action: &SafetyAction) -> Result<Vec<String>> {
+    if !is_strike(action) || !on_heap(three_strikes_on).await {
+        return Ok(vec![]);
+    }
+    let Some(subject) = action.subject_user_id.as_deref() else {
+        return Ok(vec![]);
+    };
+    let accounts = revolt_database::linked_accounts(db, subject).await?;
+    let mut earlier = 0;
+    for id in &accounts {
+        earlier += db
+            .fetch_safety_actions_for_user(id)
+            .await?
+            .iter()
+            .filter(|other| other.id != action.id && is_strike(other))
+            .count();
+    }
+    if earlier < STRIKES_BEFORE_BAN {
+        return Ok(vec![]);
+    }
+
+    let mut banned = vec![];
+    for id in &accounts {
+        match on_heap(|| ban_for_strikes(db, action, id)).await {
+            Ok(true) => banned.push(id.clone()),
+            Ok(false) => {}
+            Err(error) => log::warn!("three strikes: could not ban {id}: {error:?}"),
+        }
+    }
+    if !banned.is_empty() {
+        let tag = action
+            .case_id
+            .as_deref()
+            .map(|case| revolt_database::util::staff_inbox::tag("case", case))
+            .unwrap_or_default();
+        revolt_database::util::staff_inbox::announce(
+            db,
+            "reports",
+            format!(
+                "⛔ Automatic ban (third violation): {} — after action {}{tag}",
+                banned.join(", "),
+                action.id
+            ),
+        )
+        .await;
+    }
+    Ok(banned)
+}
+
+/// Whether the three strikes rule is on (`[api.safety] three_strikes`)
+async fn three_strikes_on() -> bool {
+    revolt_config::config().await.api.safety.three_strikes
+}
+
+/// Ban one account of a person with three strikes, unless it is left
+/// alone (part of [`three_strikes`]). Whether it was banned.
+async fn ban_for_strikes(db: &Database, trigger: &SafetyAction, id: &str) -> Result<bool> {
+    let mut user = match db.fetch_user(id).await {
+        Ok(user) => user,
+        // a linked account that was deleted since
+        Err(error) if matches!(error.error_type, ErrorType::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if user.bot.is_some()
+        || user.flags.unwrap_or_default() & BANNED != 0
+        || user.id == trigger.actor_id
+    {
+        return Ok(false);
+    }
+    let staff = db
+        .fetch_staff_grant(&user.id)
+        .await?
+        .is_some_and(|grant| grant.is_active(staff_now()));
+    if user.privileged || staff {
+        log::warn!("three strikes: {} is staff or privileged and is not banned", user.id);
+        return Ok(false);
+    }
+    on_heap(|| ban(db, &mut user)).await?;
+
+    let now = safety_now();
+    let record = SafetyAction {
+        id: Ulid::new().to_string(),
+        case_id: trigger.case_id.clone(),
+        actor_id: super::SYSTEM_ACTOR.to_string(),
+        kind: SafetyActionKind::BanAccount,
+        target: SafetyTarget {
+            kind: SafetyTargetKind::User,
+            id: user.id.clone(),
+            facet: None,
+            message_id: None,
+        },
+        subject_user_id: Some(user.id.clone()),
+        category: trigger.category,
+        public_reason: THREE_STRIKES_REASON.to_string(),
+        internal_note: Some(format!("Three strikes, after action {}", trigger.id)),
+        created_at: now,
+        expires_at: None,
+        revoked: None,
+        appealable: true,
+        automated_detection: false,
+        automated_decision: true,
+        ground: SafetyGround::Terms {
+            rule: format!("{}{:?}", crate::util::official::RULE_PREFIX, trigger.category),
+        },
+        facts: "This person had two warnings or other penalties on their accounts, then a third violation. Our rules ban every account of a person after a third violation.".to_string(),
+        territorial_scope: default_territorial_scope(),
+        basis: SafetyActionBasis::OwnInitiative,
+    };
+    db.insert_safety_action(&record).await?;
+    if let Some(case_id) = &trigger.case_id {
+        log(
+            db,
+            case_id,
+            super::SYSTEM_ACTOR,
+            "Action",
+            Some(record.id.clone()),
+            Some(format!("{:?}", record.kind)),
+            record.internal_note.clone(),
+        )
+        .await?;
+    }
+    on_heap(|| crate::util::official::action_taken(db, &user.id, &record)).await;
+    Ok(true)
 }
 
 /// # Revoke action
@@ -1157,5 +1321,7 @@ pub(crate) fn action_future_sizes() -> Vec<(&'static str, usize)> {
         ("actions::take_with_statement", future_size!(take_with_statement; A, B, C, D, E, F)),
         ("actions::enforce", future_size!(enforce; A, B, C, D, E, F, G)),
         ("actions::restrict_account", future_size!(restrict_account; A, B, C, D, E, F)),
+        ("actions::three_strikes", future_size!(three_strikes; A, B)),
+        ("actions::ban_for_strikes", future_size!(ban_for_strikes; A, B, C)),
     ]
 }
