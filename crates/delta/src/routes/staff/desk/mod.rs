@@ -13,6 +13,7 @@
 //!
 //! [`StaffContext`]: super::StaffContext
 
+mod actions;
 mod actor;
 mod admin;
 #[cfg(test)]
@@ -68,7 +69,8 @@ pub fn routes() -> Vec<Route> {
         overview::overview,
         run::commands,
         run::run,
-        run::confirm
+        run::confirm,
+        run::act
     ]
 }
 

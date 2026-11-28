@@ -57,6 +57,9 @@ pub enum Expect<'a> {
     /// Any `/desk` command, or a button whose custom id starts with this
     /// (`/staff/desk/run`: a command or one of its page buttons)
     CommandOrButton(&'a str),
+    /// A button or a submitted form whose custom id starts with this
+    /// (`/staff/desk/act`: the review room's `zd:act:`)
+    PressPrefix(&'a str),
 }
 
 impl Expect<'_> {
@@ -88,6 +91,15 @@ impl Expect<'_> {
             Expect::CommandOrButton(prefix) => {
                 Expect::AnyCommand.matches(interaction)
                     || Expect::ButtonPrefix(prefix).matches(interaction)
+            }
+            Expect::PressPrefix(prefix) => {
+                matches!(
+                    interaction.kind,
+                    InteractionType::Component | InteractionType::ModalSubmit
+                ) && interaction
+                    .custom_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with(prefix) && id.len() > prefix.len())
             }
             Expect::Button(id) => {
                 interaction.kind == InteractionType::Component
@@ -132,6 +144,24 @@ pub(crate) fn field<'a>(interaction: &'a Interaction, id: &str) -> &'a str {
         .find(|field| field.custom_id == id)
         .and_then(|field| field.value.as_deref())
         .map(str::trim)
+        .unwrap_or_default()
+}
+
+/// A field of a submitted form: the text typed, or the first choice of a
+/// select (empty if absent)
+pub(crate) fn form_value(interaction: &Interaction, id: &str) -> String {
+    interaction
+        .modal_fields
+        .iter()
+        .find(|field| field.custom_id == id)
+        .and_then(|field| {
+            field
+                .value
+                .clone()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| field.values.as_ref().and_then(|v| v.first().cloned()))
+        })
+        .map(|v| v.trim().to_string())
         .unwrap_or_default()
 }
 

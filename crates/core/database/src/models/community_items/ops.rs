@@ -63,6 +63,14 @@ pub trait AbstractCommunityItems: Sync + Send {
         statuses: &[CommunityItemStatus],
     ) -> Result<usize>;
 
+    /// Count a creator's items made at or after `since_id` (a ULID, so ids
+    /// sort by creation time), in any status
+    async fn count_community_items_created_since(
+        &self,
+        creator_id: &str,
+        since_id: &str,
+    ) -> Result<usize>;
+
     /// Record a report (once per user); returns the number of reports
     async fn report_community_item(&self, id: &str, user_id: &str) -> Result<usize>;
 
@@ -90,8 +98,9 @@ pub trait AbstractCommunityItems: Sync + Send {
 
     async fn set_community_item_file_on_users(&self, id: &str, file_id: &str) -> Result<()>;
 
-    /// Count a user applying an item (once per user ever)
-    async fn record_community_item_use(&self, id: &str, user_id: &str) -> Result<()>;
+    /// Count a user applying an item (once per user ever). The item's new
+    /// popularity when this use counted, `None` when it was counted before.
+    async fn record_community_item_use(&self, id: &str, user_id: &str) -> Result<Option<i64>>;
 
     /// Append to the review log
     async fn insert_community_review(&self, review: &CommunityReview) -> Result<()>;
