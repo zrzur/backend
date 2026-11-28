@@ -501,6 +501,11 @@ auto_derived!(
         /// (only while `share_activity` is on). Off unless chosen.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
         pub share_steam_activity: bool,
+        /// Message requests turned off: a first direct message from someone
+        /// who is not a friend goes straight to the list of conversations.
+        /// Always off (requests on) under 18, whatever is saved.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub message_requests_off: bool,
     }
 
     /// Change privacy settings; fields left out stay the same
@@ -521,6 +526,9 @@ auto_derived!(
         /// The activity intro card was answered
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub activity_intro_seen: Option<bool>,
+        /// Turn message requests off (ignored under 18)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub message_requests_off: Option<bool>,
     }
 
     /// User flag reponse
