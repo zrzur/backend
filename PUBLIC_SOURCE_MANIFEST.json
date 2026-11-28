@@ -5254,8 +5254,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/message_request_accept.rs",
-      "sha256": "969b85ca94679a32c3cd2746a3bcb7300280ab1f1c31e3cef1745c28f93b0302",
-      "bytes": 9011,
+      "sha256": "110d6cc9cf4e4d05973de278b0925c54d94707e83072ac1325ebe1467e7ecf9a",
+      "bytes": 9376,
       "category": "product-source-or-build-manifest"
     },
     {
