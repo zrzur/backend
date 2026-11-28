@@ -2280,7 +2280,7 @@ pub struct FeaturesCommunity {
     pub max_items_per_creator: usize,
     /// New designs one creator may make in 24 hours (0: no daily limit).
     /// Holders of the project's top ranks have neither limit
-    /// (`UNLIMITED_RANKS` in delta's community routes)
+    /// (`UNLIMITED_DESIGN_RANKS` in the database crate)
     #[serde(default = "community_max_items_per_day")]
     pub max_items_per_day: usize,
     /// Largest width or height of an image in pixels
