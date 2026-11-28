@@ -50,6 +50,10 @@ pub(crate) fn standing_of(
     let mut points = 0;
     let entries = actions
         .iter()
+        // an action someone took on their own account or content (a creator
+        // taking their own design down with the staff tools) is not a
+        // penalty: it neither counts nor shows
+        .filter(|action| action.subject_user_id.as_deref() != Some(action.actor_id.as_str()))
         .map(|action| {
             let revoked = action.revoked.is_some() && !expired_by_system(action);
             let (weight, counts_for) = weight(action.kind);
@@ -370,6 +374,22 @@ mod tests {
         assert_eq!(standing.level, SafetyStandingLevel::Good);
         assert!(standing.entries[0].revoked);
         assert!(!standing.entries[0].appealable);
+    }
+
+    #[test]
+    fn taking_down_your_own_design_is_not_a_penalty() {
+        let now = 1_000 * DAY;
+        // the owner took two of his own designs down with the staff tools
+        let mut own = action(SafetyActionKind::SuspendCommunityItem, now - DAY, None);
+        own.actor_id = "u".into();
+        let standing = standing_of(&[own.clone(), own.clone()], &[], now);
+        assert_eq!(standing.level, SafetyStandingLevel::Good);
+        assert!(standing.entries.is_empty());
+        // a reviewer taking someone's design down still counts
+        let by_staff = action(SafetyActionKind::SuspendCommunityItem, now - DAY, None);
+        let standing = standing_of(&[own, by_staff], &[], now);
+        assert_eq!(standing.level, SafetyStandingLevel::VeryLimited);
+        assert_eq!(standing.entries.len(), 1);
     }
 
     #[test]

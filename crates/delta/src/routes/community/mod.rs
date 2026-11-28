@@ -314,7 +314,12 @@ const WEARERS_TOLD: usize = 2000;
 /// statement of reasons and appeal as any Safety action, and its wearers are
 /// told; never who reported it (D-23). This also takes it off the wearers.
 async fn took_down(db: &Database, actor: &str, item: &CommunityItem, reason: &str, automated: bool) -> Result<()> {
-    crate::routes::safety::actions::record_takedown(db, actor, item, reason, automated).await?;
+    // a creator who takes their own design down with the staff tools (the
+    // owner did, 2026-11-27) is deleting it, not being punished: no action
+    // against them, no statement, nothing on their account standing
+    if actor != item.creator_id {
+        crate::routes::safety::actions::record_takedown(db, actor, item, reason, automated).await?;
+    }
     crate::routes::safety::actions::take_off_wearers(db, item, WEARERS_TOLD).await
 }
 
