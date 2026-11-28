@@ -240,12 +240,14 @@ impl From<crate::Channel> for Channel {
                 active,
                 recipients,
                 last_message_id,
+                request_for,
                 ..
             } => Channel::DirectMessage {
                 id,
                 active,
                 recipients,
                 last_message_id,
+                request_for,
             },
             crate::Channel::Group {
                 id,
@@ -321,6 +323,7 @@ impl From<Channel> for crate::Channel {
                 active,
                 recipients,
                 last_message_id,
+                request_for,
             } => crate::Channel::DirectMessage {
                 id,
                 active,
@@ -328,6 +331,7 @@ impl From<Channel> for crate::Channel {
                 last_message_id,
                 started_by: vec![],
                 stopped_by: vec![],
+                request_for,
             },
             Channel::Group {
                 id,
@@ -451,6 +455,7 @@ impl From<FieldsChannel> for crate::FieldsChannel {
             FieldsChannel::DefaultPermissions => crate::FieldsChannel::DefaultPermissions,
             FieldsChannel::Voice => crate::FieldsChannel::Voice,
             FieldsChannel::Slowmode => crate::FieldsChannel::Slowmode,
+            FieldsChannel::RequestFor => crate::FieldsChannel::RequestFor,
         }
     }
 }
@@ -463,6 +468,7 @@ impl From<crate::FieldsChannel> for FieldsChannel {
             crate::FieldsChannel::DefaultPermissions => FieldsChannel::DefaultPermissions,
             crate::FieldsChannel::Voice => FieldsChannel::Voice,
             crate::FieldsChannel::Slowmode => FieldsChannel::Slowmode,
+            crate::FieldsChannel::RequestFor => FieldsChannel::RequestFor,
         }
     }
 }

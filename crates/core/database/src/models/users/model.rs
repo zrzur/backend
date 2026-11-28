@@ -450,7 +450,7 @@ impl User {
     /// theirs to choose. Sharing what you do is off until chosen, for
     /// everyone (legal RP-01); only friends see it for people under 18,
     /// with no stated age, or whose age cannot be read (RP-02, fails
-    /// closed).
+    /// closed). Message requests can't be turned off under 18.
     pub async fn effective_privacy(&self, db: &Database) -> v0::UserPrivacy {
         let mut privacy = self.privacy();
         let band = if self.bot.is_some() {
@@ -464,6 +464,9 @@ impl User {
         );
         if young {
             privacy.direct_messages = v0::DirectMessagePrivacy::Friends;
+            // first messages from people who aren't friends always wait
+            // in message requests under 18
+            privacy.message_requests_off = false;
         }
         privacy.share_activity = Some(self.bot.is_none() && privacy.share_activity.unwrap_or(false));
         privacy.activity_friends_only = match band {

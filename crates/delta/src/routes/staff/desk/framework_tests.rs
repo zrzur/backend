@@ -1367,6 +1367,7 @@ async fn desk_people_are_found_by_id_or_name_also_in_a_dm() {
         last_message_id: None,
         started_by: vec![],
         stopped_by: vec![],
+        request_for: None,
     };
     s.harness.db.insert_channel(&dm).await.unwrap();
     // in no server of the presser's
