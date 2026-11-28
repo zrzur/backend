@@ -444,6 +444,18 @@ pub async fn has_unlimited_designs(db: &Database, user: &User) -> Result<bool> {
     Ok(UNLIMITED_DESIGN_RANKS.iter().any(|rank| held.contains(*rank)))
 }
 
+/// The upload tier of a design's maker: the ranks that run the project,
+/// else a held Super Creator badge, else every creator
+pub async fn design_tier(db: &Database, user: &User) -> Result<revolt_config::DesignTier> {
+    if has_unlimited_designs(db, user).await? {
+        return Ok(revolt_config::DesignTier::Staff);
+    }
+    if held_badges(db, &user.id).await?.contains("super_creator") {
+        return Ok(revolt_config::DesignTier::SuperCreator);
+    }
+    Ok(revolt_config::DesignTier::Creator)
+}
+
 /// Designs a creator has published and whether that earns Creator: an
 /// active creator record (set by staff) and at least one published design
 pub async fn creator_eligibility(db: &Database, user_id: &str) -> Result<(bool, usize)> {
