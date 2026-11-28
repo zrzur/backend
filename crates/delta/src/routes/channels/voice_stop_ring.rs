@@ -117,6 +117,7 @@ mod test {
             last_message_id: None,
             started_by: vec![],
             stopped_by: vec![],
+            request_for: None,
         };
         harness.db.insert_channel(&channel).await.unwrap();
         Dm {

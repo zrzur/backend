@@ -99,6 +99,7 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     RoomAction { form: &["category", "reason", "note"], ..act("user-warn", MOD, Some("user"), "warn", Some("user")) },
     RoomAction { form: &["category", "days", "reason", "note"], ..act("user-suspend", MOD, Some("user"), "suspend", Some("user")) },
     RoomAction { form: &["category", "reason", "note"], ..act("user-ban", MOD, Some("user"), "ban", Some("user")) },
+    RoomAction { form: &["other", "note"], need: &["other"], ..act("user-link", MOD, Some("user"), "link", Some("user")) },
     RoomAction { form: &["reason"], ..act("user-sessions", MOD, Some("user"), "sessions-end", Some("user")) },
     RoomAction { form: &["badge", "reason", "days"], ..act("badge-give", REVIEW, Some("badge"), "give", Some("user")) },
     RoomAction { form: &["badge", "reason"], ..act("badge-remove", REVIEW, Some("badge"), "remove", Some("user")) },

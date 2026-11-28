@@ -18,6 +18,9 @@ use rocket::{serde::json::Json, State};
 ///
 /// Fails with `DirectMessagesRestricted` when the other user's privacy
 /// settings don't let you start a conversation with them.
+///
+/// A new conversation with someone who is not your friend is a message
+/// request for them (`request_for`) until they accept it or reply.
 #[openapi(tag = "Direct Messaging")]
 #[get("/<target>/dm")]
 pub async fn open_dm(
@@ -77,7 +80,10 @@ pub async fn open_dm(
         return Err(create_error!(DirectMessagesPaused));
     }
 
-    Channel::create_dm(db, &user, &target)
+    // a new conversation with someone who isn't a friend is a message
+    // request for them (an existing one is returned as it is)
+    let request_for = revolt_database::util::message_requests::request_for(db, &user, &target).await;
+    Channel::create_dm_with_request(db, &user, &target, request_for)
         .await
         .map(Into::into)
         .map(Json)

@@ -21,6 +21,7 @@ pub mod link_safety;
 pub mod linked_crypto;
 pub mod login_limit;
 pub mod masquerade;
+pub mod message_requests;
 pub mod password;
 pub mod proxy_ticket;
 pub mod permissions;

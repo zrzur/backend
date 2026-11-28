@@ -357,6 +357,9 @@ pub async fn send_inner(
         .as_ref()
         .map(|member| member.clone().into_owned().into());
 
+    // replying to a message request accepts it
+    revolt_database::util::message_requests::accept_on_reply(db, &channel, &user).await;
+
     let message = Message::create_full(
         db,
         Some(amqp),

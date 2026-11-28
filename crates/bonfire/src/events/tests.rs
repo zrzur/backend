@@ -521,6 +521,7 @@ async fn bot_state(intents: u64) -> State {
             last_message_id: None,
             started_by: vec![],
             stopped_by: vec![],
+            request_for: None,
         },
     );
     state

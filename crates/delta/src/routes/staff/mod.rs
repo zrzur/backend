@@ -84,6 +84,7 @@ pub fn routes() -> Vec<Route> {
         safety::decide,
         safety::user_history,
         safety::user_action,
+        safety::link_accounts,
         discover::requests,
         discover::decide,
         badges::badge_catalogue,

@@ -1,7 +1,7 @@
 use futures::TryStreamExt;
 use mongodb::options::FindOptions;
 use revolt_models::v0::{
-    SafetyAction, SafetyActionKind, SafetyAppeal, SafetyAppealStatus, SafetyCase, SafetyEvidence,
+    SafetyAccountLink, SafetyAction, SafetyActionKind, SafetyAppeal, SafetyAppealStatus, SafetyCase, SafetyEvidence,
     SafetyLogEntry, SafetyStatus, SafetyTargetKind,
 };
 use revolt_result::Result;
@@ -15,6 +15,7 @@ static EVIDENCE: &str = "safety_evidence";
 static LOG: &str = "safety_case_log";
 static ACTIONS: &str = "safety_actions";
 static APPEALS: &str = "safety_appeals";
+static ACCOUNT_LINKS: &str = "safety_account_links";
 static FILES: &str = "attachments";
 
 fn to_bson<T: serde::Serialize>(value: &T) -> bson::Bson {
@@ -484,6 +485,16 @@ impl AbstractTrustSafety for MongoDb {
 
     async fn fetch_safety_appeals_for_case(&self, case_id: &str) -> Result<Vec<SafetyAppeal>> {
         self.ts_find(APPEALS, doc! { "case_id": case_id }, doc! { "_id": 1 }, Some(100))
+            .await
+    }
+
+    async fn insert_safety_account_link(&self, link: &SafetyAccountLink) -> Result<()> {
+        self.ts_insert(ACCOUNT_LINKS, link).await
+    }
+
+    async fn fetch_safety_account_links(&self, user_id: &str) -> Result<Vec<SafetyAccountLink>> {
+        // `user_ids` is an array: this matches the links that contain the id
+        self.ts_find(ACCOUNT_LINKS, doc! { "user_ids": user_id }, doc! { "_id": 1 }, Some(100))
             .await
     }
 }

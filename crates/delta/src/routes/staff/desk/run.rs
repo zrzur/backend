@@ -221,16 +221,32 @@ pub async fn run(
         .map(|view| Json(view.finish()))
 }
 
-/// A reviewer fixes a bot's public description and links (one per line)
-/// before deciding: the same checks as anyone's own profile (clean links,
-/// the platform's word list), for staff who may decide reviews. Recorded in
-/// the platform audit log first, with what it was before.
+/// What the room's form may change besides the description and links: a
+/// field the form did not have is `None` and stays as it is
+#[derive(Default)]
+struct BotEditExtras<'a> {
+    /// The name people see (2 to 32 characters; empty keeps it)
+    name: Option<&'a str>,
+    /// https link to the bot's privacy policy (empty keeps it, `-` removes it)
+    privacy: Option<&'a str>,
+    /// https link to the bot's terms of service (empty keeps it, `-` removes it)
+    terms: Option<&'a str>,
+}
+
+/// A reviewer fixes a bot's public description and links (one per line),
+/// and, when the form has them, its shown name and its privacy and terms
+/// links, before deciding or when someone misused them (an empty field keeps
+/// what is there, `-` removes a link): the same checks as anyone's own
+/// profile (clean links, the platform's word list, https),
+/// for staff who may decide reviews. Recorded in the platform audit log
+/// first, with what it was before.
 async fn edit_bot_profile(
     db: &Database,
     staff: &StaffContext,
     bot_id: &str,
     description: &str,
     links: &str,
+    extras: BotEditExtras<'_>,
 ) -> Result<DeskView> {
     staff
         .require_protective(db, revolt_database::StaffPermission::ReviewsDecide)
@@ -238,7 +254,7 @@ async fn edit_bot_profile(
     if bot_id.is_empty() || bot_id.len() > 64 || !bot_id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(create_error!(InvalidOperation));
     }
-    let bot = db.fetch_bot(bot_id).await?;
+    let mut bot = db.fetch_bot(bot_id).await?;
     if bot.owner == staff.user.id {
         return Err(create_error!(NotPrivileged));
     }
@@ -254,7 +270,28 @@ async fn edit_bot_profile(
         .map(str::to_string)
         .collect();
     let links = crate::routes::users::profile_fields::clean_links(&raw)?;
-    for text in std::iter::once(description.to_string()).chain(links.iter().cloned()) {
+    let name = extras.name.map(str::trim).filter(|n| !n.is_empty());
+    if let Some(name) = name {
+        let length = name.chars().count();
+        if !(2..=32).contains(&length) || !revolt_models::v0::RE_DISPLAY_NAME.is_match(name) {
+            return Err(create_error!(FailedValidation {
+                error: "the name is 2 to 32 characters, on one line".to_string()
+            }));
+        }
+    }
+    let link_or_none = |value: Option<&str>, field: &str| -> Result<Option<String>> {
+        match value.map(str::trim) {
+            None | Some("") => Ok(None),
+            Some("-") => Ok(Some(String::new())),
+            Some(link) => crate::routes::bots::verification::required_link(link, field).map(Some),
+        }
+    };
+    let privacy = link_or_none(extras.privacy, "privacy_policy_url")?;
+    let terms = link_or_none(extras.terms, "terms_of_service_url")?;
+    for text in std::iter::once(description.to_string())
+        .chain(links.iter().cloned())
+        .chain(name.map(str::to_string))
+    {
         if let Some(category) = revolt_database::check_platform_words(db, &text).await? {
             return Err(create_error!(ProfileTextFiltered {
                 category: format!("{category:?}")
@@ -266,6 +303,16 @@ async fn edit_bot_profile(
     let before = (profile.content.clone().unwrap_or_default(), profile.links.join(" "));
     profile.content = (!description.is_empty()).then(|| description.to_string());
     profile.links = links;
+    let mut changed = Vec::new();
+    if name.is_some_and(|n| user.display_name.as_deref() != Some(n)) {
+        changed.push(format!("name (was {})", user.display_name.as_deref().unwrap_or(&user.username)));
+    }
+    if privacy.as_ref().is_some_and(|p| p != &bot.privacy_policy_url) {
+        changed.push(format!("privacy link (was {})", if bot.privacy_policy_url.is_empty() { "none" } else { &bot.privacy_policy_url }));
+    }
+    if terms.as_ref().is_some_and(|t| t != &bot.terms_of_service_url) {
+        changed.push(format!("terms link (was {})", if bot.terms_of_service_url.is_empty() { "none" } else { &bot.terms_of_service_url }));
+    }
     let mut record = staff.record(
         "staff.bot.profile.edit",
         Some(revolt_database::StaffPermission::ReviewsDecide),
@@ -273,22 +320,40 @@ async fn edit_bot_profile(
     record.target_kind = Some("bot".to_string());
     record.target_id = Some(bot.id.clone());
     record.summary = Some(format!(
-        "desk: profile edited (before: {} chars, links {})",
+        "desk: profile edited (before: {} chars, links {}){}",
         before.0.chars().count(),
-        if before.1.is_empty() { "none" } else { before.1.as_str() }
+        if before.1.is_empty() { "none" } else { before.1.as_str() },
+        if changed.is_empty() { String::new() } else { format!("; also {}", changed.join(", ")) }
     ));
     record_platform_audit(db, record, AuditOutcome::Success).await?;
     user.update(
         db,
         revolt_database::PartialUser {
             profile: Some(profile),
+            display_name: name.map(str::to_string),
             ..Default::default()
         },
         vec![],
     )
     .await?;
+    if privacy.is_some() || terms.is_some() {
+        bot.update(
+            db,
+            revolt_database::PartialBot {
+                privacy_policy_url: privacy,
+                terms_of_service_url: terms,
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await?;
+    }
     Ok(DeskView::new("Bot profile updated")
-        .line(format!("The description and links of <@{}> are saved.", bot.id))
+        .line(format!(
+            "The profile of <@{}> is saved{}.",
+            bot.id,
+            if changed.is_empty() { String::new() } else { format!(": {}", changed.join(", ")) }
+        ))
         .finish())
 }
 
@@ -317,12 +382,19 @@ pub async fn act(
         if pressed.kind != InteractionType::ModalSubmit {
             return Err(create_error!(InvalidOperation));
         }
+        let present = |id: &str| pressed.modal_fields.iter().any(|f| f.custom_id == id);
+        let extra = |id: &str| present(id).then(|| super::actor::field(&pressed, id));
         return edit_bot_profile(
             db,
             &staff,
             bot_id,
             super::actor::field(&pressed, "description"),
             super::actor::field(&pressed, "links"),
+            BotEditExtras {
+                name: extra("name"),
+                privacy: extra("privacy"),
+                terms: extra("terms"),
+            },
         )
         .await
         .map(Json);
