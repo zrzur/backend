@@ -1322,3 +1322,77 @@ pub(super) async fn register_served(
     }
     out
 }
+
+/// The room's form fixes a bot from its card: the name people see and its
+/// privacy and terms links too (owner, 2026-11-28); a field the form does
+/// not carry stays as it is, and links must be https
+#[rocket::async_test]
+async fn the_bot_edit_form_changes_name_privacy_and_terms() {
+    let s = stage().await;
+    let reviewer = s.person(vec![StaffRole::Reviewer]).await;
+    s.sign_in(&reviewer, 0).await;
+    let (_, _, owner) = s.harness.new_user().await;
+    let (bot, _) = s.harness.new_bot(&owner).await;
+
+    let submit = |fields: Vec<(&'static str, &'static str)>| {
+        let s = &s;
+        let reviewer = &reviewer;
+        let bot_id = bot.id.clone();
+        async move {
+            let (mut interaction, token) = Interaction::new(
+                InteractionType::ModalSubmit,
+                s.bot.id.clone(),
+                reviewer.user.id.clone(),
+                Some(s.server_id.clone()),
+                s.place.id().to_string(),
+                ulid::Ulid::new().to_string(),
+            );
+            interaction.custom_id = Some(format!("zd:act:bot-edit:{bot_id}"));
+            interaction.session_id = Some(reviewer.session.id.clone());
+            interaction.modal_fields = fields
+                .into_iter()
+                .map(|(id, value)| ModalFieldValue {
+                    custom_id: id.to_string(),
+                    value: Some(value.to_string()),
+                    values: None,
+                    checked: None,
+                })
+                .collect();
+            s.harness.db.insert_interaction(&interaction).await.unwrap();
+            s.hand("act", &(interaction.id, token)).await
+        }
+    };
+
+    let (status, body) = submit(vec![
+        ("description", "A helper bot"),
+        ("links", ""),
+        ("name", "Helper Bot"),
+        ("privacy", "https://example.org/privacy"),
+        ("terms", "https://example.org/terms"),
+    ])
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let saved = s.harness.db.fetch_bot(&bot.id).await.unwrap();
+    assert_eq!(saved.privacy_policy_url, "https://example.org/privacy");
+    assert_eq!(saved.terms_of_service_url, "https://example.org/terms");
+    let user = s.harness.db.fetch_user(&bot.id).await.unwrap();
+    assert_eq!(user.display_name.as_deref(), Some("Helper Bot"));
+
+    // an older form without the new fields leaves them alone
+    let (status, body) = submit(vec![("description", "Still a helper"), ("links", "")]).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let saved = s.harness.db.fetch_bot(&bot.id).await.unwrap();
+    assert_eq!(saved.privacy_policy_url, "https://example.org/privacy");
+    assert_eq!(saved.terms_of_service_url, "https://example.org/terms");
+
+    // only https links
+    let (status, body) = submit(vec![
+        ("description", "x"),
+        ("links", ""),
+        ("privacy", "http://example.org/privacy"),
+    ])
+    .await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    let saved = s.harness.db.fetch_bot(&bot.id).await.unwrap();
+    assert_eq!(saved.privacy_policy_url, "https://example.org/privacy");
+}
