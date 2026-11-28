@@ -203,6 +203,18 @@ mod w {
         "يلغي الإجراء {kind} ({id}) على {subject}؛ ويُعكس أثره.",
         "Hebt die Maßnahme {kind} ({id}) gegen {subject} auf; ihre Wirkung wird zurückgenommen.",
     );
+    pub const T_UNBAN: Text = t("Lift a ban", "رفع الحظر", "Sperre aufheben");
+    pub const T_UNSUSPEND: Text = t("Lift a suspension", "رفع الإيقاف", "Aussetzung aufheben");
+    pub const LIFT: Text = t(
+        "Lifts {kind} ({action}) from {user} ({id}): they can sign in again.",
+        "يرفع {kind} ({action}) عن {user} ({id}): يستطيع الدخول من جديد.",
+        "Hebt {kind} ({action}) von {user} ({id}) auf: die Person kann sich wieder anmelden.",
+    );
+    pub const LIFT_FLAG: Text = t(
+        "Lifts the restriction on {user} ({id}), set on the account without an action on file: they can sign in again.",
+        "يرفع القيد عن {user} ({id})، وهو مسجّل على الحساب دون إجراء محفوظ: يستطيع الدخول من جديد.",
+        "Hebt die Einschränkung von {user} ({id}) auf, die ohne gespeicherte Maßnahme am Konto steht: die Person kann sich wieder anmelden.",
+    );
     pub const OVERTURN: Text = t(
         "Overturns appeal {id} by {user}: the action is reversed.",
         "يقبل طعن {user} رقم {id}: يُلغى الإجراء.",
@@ -502,6 +514,136 @@ async fn link_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Res
 }
 boxed!(user_link_card, link_card, Prepared);
 boxed!(user_link, link_run, DeskView);
+
+/// The person's ban or suspension in force now, the newest one
+async fn in_force(
+    db: &Database,
+    user_id: &str,
+    kind: SafetyActionKind,
+    now: i64,
+) -> Result<Option<revolt_models::v0::SafetyAction>> {
+    Ok(db
+        .fetch_safety_actions_for_user(user_id)
+        .await?
+        .into_iter()
+        .filter(|a| a.kind == kind && a.revoked.is_none() && a.expires_at.is_none_or(|at| at > now))
+        .max_by_key(|a| a.created_at))
+}
+
+/// A restriction set on the account itself, with no action on file (set
+/// before actions were recorded, or by hand)
+fn flagged(user: &User, kind: SafetyActionKind) -> bool {
+    let flags = user.flags.unwrap_or_default();
+    match kind {
+        SafetyActionKind::BanAccount => flags & revolt_models::v0::UserFlags::Banned as i32 != 0,
+        _ => {
+            flags & revolt_models::v0::UserFlags::SuspendedUntil as i32 != 0
+                || user.suspended_until.is_some()
+        }
+    }
+}
+
+/// The card of "lift a ban" or "lift a suspension": the action in force is
+/// found by the person, no action id to look up (owner, 2026-11-28)
+async fn lift_card(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+    kind: SafetyActionKind,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let id = required_user(input, "user")?;
+    let user = db.fetch_user(&id).await?;
+    let reason = required(input, "reason")?;
+    let title = if kind == SafetyActionKind::BanAccount { w::T_UNBAN } else { w::T_UNSUSPEND };
+    let first = match in_force(db, &user.id, kind, staff.now).await? {
+        Some(action) => {
+            let kind_word = json(&action.kind).as_str().unwrap_or_default().to_string();
+            w::LIFT.fill(
+                lang,
+                &[
+                    ("kind", &named(&KIND, &kind_word, lang)),
+                    ("action", &action.id),
+                    ("user", &handle(&user)),
+                    ("id", &user.id),
+                ],
+            )
+        }
+        None if flagged(&user, kind) => {
+            w::LIFT_FLAG.fill(lang, &[("user", &handle(&user)), ("id", &user.id)])
+        }
+        None => return Err(create_error!(NoEffect)),
+    };
+    let mut prepared = prepared(
+        "user",
+        &user.id,
+        title,
+        lang,
+        vec![first, w::REASON.fill(lang, &[("reason", &reason)])],
+    );
+    // giving an account back: the console asks for a step-up, as for revoke
+    prepared.irreversible = true;
+    Ok(prepared)
+}
+
+async fn lift_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+    kind: SafetyActionKind,
+) -> Result<DeskView> {
+    let id = required_user(input, "user")?;
+    let reason = required(input, "reason")?;
+    if let Some(action) = in_force(db, &id, kind, staff.now).await? {
+        let data = DataSafetyRevoke { reason };
+        let action_id = action.id.clone();
+        let action = on_heap(|| revoke_core(db, staff, &action_id, data)).await?;
+        return Ok(done(json(&action), ACTION_DONE, input.lang));
+    }
+    let mut user = db.fetch_user(&id).await?;
+    if !flagged(&user, kind) {
+        return Err(create_error!(NoEffect));
+    }
+    staff
+        .require_step_up(db, StaffPermission::UsersSuspend)
+        .await?;
+    let mut record = staff.record("staff.user.lift", Some(StaffPermission::UsersSuspend));
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(user.id.clone());
+    record.reason = Some(reason.chars().take(500).collect());
+    record.summary = Some(format!("desk: {kind:?} lifted (set on the account, no action on file)"));
+    revolt_database::record_platform_audit(db, record, revolt_database::AuditOutcome::Success).await?;
+    if kind == SafetyActionKind::BanAccount {
+        user.update(
+            db,
+            revolt_database::PartialUser {
+                flags: Some(user.flags.unwrap_or_default() & !(revolt_models::v0::UserFlags::Banned as i32)),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await?;
+    }
+    user.unsuspend(db).await?;
+    Ok(DeskView::new(w::DONE.get(input.lang)).field(w::ID.get(input.lang), user.id.clone()))
+}
+
+async fn unban_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    lift_card(db, staff, input, SafetyActionKind::BanAccount).await
+}
+async fn unban_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    lift_run(db, staff, input, SafetyActionKind::BanAccount).await
+}
+async fn unsuspend_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    lift_card(db, staff, input, SafetyActionKind::SuspendAccount).await
+}
+async fn unsuspend_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    lift_run(db, staff, input, SafetyActionKind::SuspendAccount).await
+}
+boxed!(user_unban_card, unban_card, Prepared);
+boxed!(user_unban, unban_run, DeskView);
+boxed!(user_unsuspend_card, unsuspend_card, Prepared);
+boxed!(user_unsuspend, unsuspend_run, DeskView);
 
 async fn sessions_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
     let lang = input.lang;
@@ -1357,6 +1499,26 @@ pub static ENTRIES: &[DeskCommand] = &[
         true,
         user_ban_card,
         user_ban,
+    ),
+    change(
+        "user",
+        "unban",
+        t("Lift a ban", "رفع الحظر", "Sperre aufheben"),
+        &[USER, STAFF_REASON],
+        P::UsersSuspend,
+        true,
+        user_unban_card,
+        user_unban,
+    ),
+    change(
+        "user",
+        "unsuspend",
+        t("Lift a suspension", "رفع الإيقاف", "Aussetzung aufheben"),
+        &[USER, STAFF_REASON],
+        P::UsersSuspend,
+        true,
+        user_unsuspend_card,
+        user_unsuspend,
     ),
     change(
         "user",
