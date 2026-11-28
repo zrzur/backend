@@ -460,7 +460,9 @@ mass_mentions_enabled = true
 [features.limits]
 
 [features.limits.global]
-group_size = 100
+# people in a group (Discord: 10); bigger groups that exist keep their
+# people, but take no one new until they are under it
+group_size = 10
 message_embeds = 10
 message_replies = 5
 message_reactions = 20
@@ -494,8 +496,30 @@ raid_alert_minutes = 1
 # Longest member timeout in days
 max_timeout_days = 28
 
-# New bots a user may make per 7 days
-bot_creations_per_week = 7
+# Creation paces and caps. Discord publishes none for creating servers or
+# bots, so these are Zrzur's own; the caps on friends, invites and
+# categories are Discord's. The Zrzur team (founder, staff, developers,
+# platform moderators) is not paced and owns any number of servers.
+
+# New bots a user may make per 7 days, and per 24 hours
+bot_creations_per_week = 5
+bot_creations_per_day = 2
+
+# New servers (created or imported) a user may make per 24 hours and per
+# 7 days; a new account (new_user_hours) makes one per 24 hours
+server_creations_per_day = 2
+server_creations_per_week = 5
+new_user_server_creations_per_day = 1
+
+# Most servers one person owns at once
+owned_servers = 10
+
+# Most friends (requests can still wait); most invite links in one server;
+# most categories in one server and channels in one category
+friends = 1000
+server_invites = 999
+server_categories = 50
+category_channels = 50
 
 [features.limits.new_user]
 # Limits imposed on new users
@@ -503,8 +527,8 @@ bot_creations_per_week = 7
 # Number of outgoing friend requests permitted at any time
 outgoing_friend_requests = 5
 
-# Bots per user: no real cap (making them is paced per week)
-bots = 1000
+# Bots per user (making them is paced too)
+bots = 1
 
 # Message content length
 message_length = 2000
@@ -546,8 +570,8 @@ effects = 2_000_000
 # Number of outgoing friend requests permitted at any time
 outgoing_friend_requests = 10
 
-# Bots per user: no real cap (making them is paced per week)
-bots = 1000
+# Bots per user (making them is paced too)
+bots = 10
 
 # Message content length
 message_length = 2000
@@ -587,10 +611,10 @@ effects = 2_000_000
 # Limits for members with Zrzur Feather (only applied while billing is available)
 
 outgoing_friend_requests = 10
-bots = 1000
+bots = 10
 message_length = 4000
 message_attachments = 5
-servers = 100
+servers = 200
 voice_quality = 16000
 video = true
 video_resolution = [1920, 1080]

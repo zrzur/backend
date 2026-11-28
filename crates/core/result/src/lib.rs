@@ -427,12 +427,47 @@ pub enum ErrorType {
     TooManySupercharges {
         max: usize,
     },
-    /// Made too many bots this week
+    /// Made too many bots this week (or, with `days` 1, today)
     TooManyBotCreations {
         max: usize,
         /// When the account can make a bot again, in milliseconds since 1970
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         resets_at: Option<i64>,
+        /// The window `max` counts over, in days (absent: 7)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        days: Option<u32>,
+    },
+    /// Made `max` servers in the last `days` days
+    TooManyServerCreations {
+        max: usize,
+        days: u32,
+        /// When the account can make a server again, in milliseconds since 1970
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        resets_at: Option<i64>,
+    },
+    /// Owns as many servers as one person may
+    TooManyOwnedServers {
+        max: usize,
+    },
+    /// Has as many friends as one person may
+    TooManyFriends {
+        max: usize,
+    },
+    /// The other person has as many friends as one person may
+    FriendHasTooManyFriends {
+        max: usize,
+    },
+    /// The server holds as many invite links as it may
+    TooManyInvites {
+        max: usize,
+    },
+    /// The server has as many categories as it may
+    TooManyCategories {
+        max: usize,
+    },
+    /// A category holds as many channels as it may
+    TooManyCategoryChannels {
+        max: usize,
     },
     /// The top row of Discover is full
     PromotionSlotsFull,

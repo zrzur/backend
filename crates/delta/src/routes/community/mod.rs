@@ -314,7 +314,12 @@ const WEARERS_TOLD: usize = 2000;
 /// statement of reasons and appeal as any Safety action, and its wearers are
 /// told; never who reported it (D-23). This also takes it off the wearers.
 async fn took_down(db: &Database, actor: &str, item: &CommunityItem, reason: &str, automated: bool) -> Result<()> {
-    crate::routes::safety::actions::record_takedown(db, actor, item, reason, automated).await?;
+    // a creator who takes their own design down with the staff tools (the
+    // owner did, 2026-11-27) is deleting it, not being punished: no action
+    // against them, no statement, nothing on their account standing
+    if actor != item.creator_id {
+        crate::routes::safety::actions::record_takedown(db, actor, item, reason, automated).await?;
+    }
     crate::routes::safety::actions::take_off_wearers(db, item, WEARERS_TOLD).await
 }
 
@@ -463,6 +468,26 @@ pub async fn permissions(db: &State<Database>, user: User) -> Result<Json<v0::Co
     } else {
         None
     };
+    // the file limits of this person's designs, from the same function the
+    // media server checks uploads with
+    let design_limits = if creating {
+        let tier = revolt_database::design_tier(db, &user).await?;
+        let sizes = user.limits().await.file_upload_size_limit;
+        let configured = |tag: &str, fallback: usize| sizes.get(tag).copied().unwrap_or(fallback);
+        let (max_bytes, design) = limits.for_tier(configured("decorations", 2_500_000), tier);
+        let (effect_max_bytes, _) = limits.for_tier(configured("effects", 2_000_000), tier);
+        Some(v0::DesignFileLimits {
+            tier: tier.name().to_string(),
+            max_bytes,
+            effect_max_bytes,
+            max_dimension: design.max_dimension,
+            max_frames: design.max_frames,
+            max_duration_ms: design.max_duration_ms,
+            effect_max_duration_ms: design.effect_max_duration_ms,
+        })
+    } else {
+        None
+    };
     Ok(Json(v0::CommunityPermissions {
         permissions: perms.names(),
         show_public_name: role.as_ref().map(|r| r.show_public_name).unwrap_or(false),
@@ -472,25 +497,13 @@ pub async fn permissions(db: &State<Database>, user: User) -> Result<Json<v0::Co
         max_designs: (!unlimited).then_some(limits.max_items_per_creator),
         max_designs_per_day: made_today.map(|_| limits.max_items_per_day),
         designs_today: made_today,
+        design_limits,
     }))
 }
 
-/// Ranks that run the project and upload as much as they need: no design
-/// limit and no daily limit (owner's decision, 2026-11-26). Ids from the
-/// badge catalogue (`badges/logic.rs`).
-const UNLIMITED_RANKS: [&str; 4] = ["founder", "staff", "developer", "platform_moderator"];
-
-/// Whether this person holds one of [`UNLIMITED_RANKS`] now, or is
-/// privileged staff. Bots never.
+/// The ranks without design limits: [`revolt_database::UNLIMITED_DESIGN_RANKS`]
 async fn has_unlimited_designs(db: &Database, user: &User) -> Result<bool> {
-    if user.bot.is_some() {
-        return Ok(false);
-    }
-    if user.privileged {
-        return Ok(true);
-    }
-    let held = revolt_database::held_badges(db, &user.id).await?;
-    Ok(UNLIMITED_RANKS.iter().any(|rank| held.contains(*rank)))
+    revolt_database::has_unlimited_designs(db, user).await
 }
 
 /// The start of the last 24 hours as the smallest ULID of that moment: ids
@@ -510,7 +523,7 @@ fn day_start_id() -> String {
 
 /// Designs a creator may still keep and make: the total of designs that are
 /// not archived and, for a new one (`new`), the new designs of the last 24
-/// hours. Holders of [`UNLIMITED_RANKS`] have neither limit.
+/// hours. Holders of [`revolt_database::UNLIMITED_DESIGN_RANKS`] have neither limit.
 async fn check_design_limits(db: &Database, user: &User, new: bool) -> Result<()> {
     if has_unlimited_designs(db, user).await? {
         return Ok(());

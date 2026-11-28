@@ -13,7 +13,7 @@ use axum::{
 };
 use axum_typed_multipart::{FieldData, TryFromMultipart, TypedMultipart};
 use lazy_static::lazy_static;
-use revolt_config::{config, report_internal_error, CorsOrigins, FilesLimit};
+use revolt_config::{config, report_internal_error, CorsOrigins, DesignTier, FilesLimit};
 use revolt_database::{
     CommunityFileAccess, CommunityImageError, CommunityImageLimits, Database, FileHash, Metadata,
     PlatformPermission, User, check_effect_image, community_file_access,
@@ -334,7 +334,15 @@ async fn upload_file(
         }
     }
 
-    store_upload(&db, tag, file, &user.id, size_limit).await
+    // a design: the limits of its maker's tier (creator, Super Creator, the
+    // ranks that run the project)
+    let tier = if matches!(tag, Tag::decorations | Tag::effects) {
+        Some(revolt_database::design_tier(&db, &user).await?)
+    } else {
+        None
+    };
+
+    store_upload(&db, tag, file, &user.id, size_limit, tier).await
 }
 
 /// Files a webhook sends with a message. The API forwards them here, with the
@@ -379,7 +387,7 @@ async fn upload_webhook_file(
         .file_upload_size_limit
         .get("attachments")
         .expect("size limit");
-    store_upload(&db, Tag::attachments, file, &webhook.id, size_limit).await
+    store_upload(&db, Tag::attachments, file, &webhook.id, size_limit, None).await
 }
 
 /// Size limit of a tag. A limits table written before soundboard sounds
@@ -424,9 +432,15 @@ async fn store_upload(
     mut file: FieldData<NamedTempFile>,
     uploader: &str,
     size_limit: usize,
+    tier: Option<DesignTier>,
 ) -> Result<Json<UploadResponse>> {
     // Fetch configuration
     let config = config().await;
+    // a design: the limits of its maker's tier
+    let (size_limit, community) = match tier {
+        Some(tier) => config.features.community.for_tier(size_limit, tier),
+        None => (size_limit, config.features.community.clone()),
+    };
 
     // Keep track of processing time
     let now = Instant::now();
@@ -438,7 +452,7 @@ async fn store_upload(
     // WebM has a limit of its own, checked again below)
     let design_upload = matches!(tag, Tag::decorations | Tag::effects);
     let largest = if design_upload {
-        size_limit.max(config.features.community.webm_max_bytes)
+        size_limit.max(community.webm_max_bytes)
     } else {
         size_limit
     };
@@ -462,7 +476,7 @@ async fn store_upload(
     // A WebM for a community design: only the image made from it goes on. It
     // has a limit of its own going in; what comes out has the tag's limit, and
     // every check below sees an ordinary image.
-    let community = &config.features.community;
+    let community = &community;
     let design = matches!(tag, Tag::decorations | Tag::effects);
     if design && is_webm(&buf) {
         if original_file_size > community.webm_max_bytes {
@@ -614,7 +628,7 @@ async fn store_upload(
 
     // ...and check the real bytes: signature, size, frames and length
     if matches!(tag, Tag::decorations | Tag::effects) {
-        let community = &config.features.community;
+        let community = &community;
         let limits = if matches!(tag, Tag::effects) {
             CommunityImageLimits {
                 max_bytes: size_limit,

@@ -240,6 +240,10 @@ pub async fn edit(
         }
     }
 
+    if let Some(categories) = &partial.categories {
+        check_category_caps(categories, server.categories.as_deref().unwrap_or_default()).await?;
+    }
+
     if let Some(categories) = &mut partial.categories {
         let mut channel_ids = HashSet::new();
         for category in categories {
@@ -532,8 +536,71 @@ fn check_lobby(lobby: &mut v0::ServerLobby, server: &revolt_database::Server) ->
     Ok(())
 }
 
+/// At most `server_categories` categories and `category_channels` channels
+/// in each (Discord's caps). A server or category already over a cap may
+/// keep what it has and be rearranged; it only may not grow.
+async fn check_category_caps(
+    next: &[revolt_database::Category],
+    stored: &[revolt_database::Category],
+) -> Result<()> {
+    let config = revolt_config::config().await;
+    let global = &config.features.limits.global;
+    category_caps(next, stored, global.server_categories, global.category_channels)
+}
+
+fn category_caps(
+    next: &[revolt_database::Category],
+    stored: &[revolt_database::Category],
+    max_categories: usize,
+    max_channels: usize,
+) -> Result<()> {
+    if max_categories > 0 && next.len() > max_categories && next.len() > stored.len() {
+        return Err(create_error!(TooManyCategories { max: max_categories }));
+    }
+    if max_channels > 0 {
+        for category in next {
+            let before = stored
+                .iter()
+                .find(|c| c.id == category.id)
+                .map_or(0, |c| c.channels.len());
+            if category.channels.len() > max_channels && category.channels.len() > before {
+                return Err(create_error!(TooManyCategoryChannels { max: max_channels }));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod test {
+    /// Discord's caps on categories, kept for what a server already has
+    #[test]
+    fn categories_and_their_channels_are_capped_but_never_shrunk() {
+        use revolt_result::ErrorType;
+        let category = |id: &str, channels: usize| revolt_database::Category {
+            id: id.to_string(),
+            title: id.to_string(),
+            channels: (0..channels).map(|i| format!("{id}-{i}")).collect(),
+            description: None,
+            default_permissions: None,
+            role_permissions: Default::default(),
+        };
+        let two = vec![category("a", 1), category("b", 1)];
+        assert!(super::category_caps(&two, &[], 2, 3).is_ok());
+        let three = vec![category("a", 1), category("b", 1), category("c", 1)];
+        let error = super::category_caps(&three, &two, 2, 3).unwrap_err();
+        assert!(matches!(error.error_type, ErrorType::TooManyCategories { max: 2 }));
+        // already over: rearranging is fine, adding is not
+        assert!(super::category_caps(&three, &three, 2, 3).is_ok());
+
+        let full = vec![category("a", 4)];
+        let error = super::category_caps(&full, &[category("a", 3)], 5, 3).unwrap_err();
+        assert!(matches!(error.error_type, ErrorType::TooManyCategoryChannels { max: 3 }));
+        assert!(super::category_caps(&full, &full, 5, 3).is_ok());
+        // 0 is no cap
+        assert!(super::category_caps(&full, &[], 0, 0).is_ok());
+    }
+
     use revolt_database::Member;
     use revolt_models::v0;
     use rocket::http::{ContentType, Header, Status};
