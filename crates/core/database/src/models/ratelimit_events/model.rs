@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use revolt_result::Result;
 use ulid::Ulid;
@@ -24,6 +24,8 @@ auto_derived!(
         BotCreation,
         /// A user's avatar or names were sent to every server they are in
         AppearanceFanOut,
+        /// A user made a server (created or imported; making them is paced)
+        ServerCreation,
     }
 );
 
@@ -48,4 +50,35 @@ impl RatelimitEvent {
         })
         .await
     }
+
+    /// Whether `target_id` already did `max` of `event_type` in the last
+    /// `window`: `Some(resets_at)` (milliseconds since 1970, when the oldest
+    /// one leaves the window and frees a place) if so, `None` if another is
+    /// allowed. `max` 0 is no pace.
+    pub async fn pace(
+        db: &Database,
+        target_id: &str,
+        event_type: RatelimitEventType,
+        window: Duration,
+        max: usize,
+    ) -> Result<Option<Option<i64>>> {
+        if max == 0
+            || !db
+                .has_ratelimited(target_id, event_type.clone(), window, max)
+                .await?
+        {
+            return Ok(None);
+        }
+        let resets_at = db
+            .oldest_ratelimit_event(target_id, event_type, window)
+            .await?
+            .and_then(|id| Ulid::from_string(&id).ok())
+            .map(|id| id.timestamp_ms() as i64 + window.as_millis() as i64);
+        Ok(Some(resets_at))
+    }
 }
+
+/// One day, for paces
+pub const PACE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// One week, for paces
+pub const PACE_WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);

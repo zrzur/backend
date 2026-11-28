@@ -144,34 +144,32 @@ impl Bot {
             return Err(create_error!(IsBot));
         }
 
-        if db.get_number_of_bots_by_user(&owner.id).await? >= owner.limits().await.bots {
+        // the Zrzur team has no cap and no pace
+        let team = crate::has_unlimited_designs(db, owner).await?;
+        if !team && db.get_number_of_bots_by_user(&owner.id).await? >= owner.limits().await.bots {
             return Err(create_error!(ReachedMaximumBots));
         }
 
-        // Everyone can have as many bots as they like, but only make a few
-        // a week (deleting one doesn't give a creation back)
-        let per_week = revolt_config::config()
-            .await
-            .features
-            .limits
-            .global
-            .bot_creations_per_week;
-        const WEEK: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
-        if per_week > 0
-            && db
-                .has_ratelimited(&owner.id, RatelimitEventType::BotCreation, WEEK, per_week)
-                .await?
-        {
-            // a creation counts for a week, so the oldest one frees a place first
-            let resets_at = db
-                .oldest_ratelimit_event(&owner.id, RatelimitEventType::BotCreation, WEEK)
-                .await?
-                .and_then(|id| Ulid::from_string(&id).ok())
-                .map(|id| id.timestamp_ms() as i64 + WEEK.as_millis() as i64);
-            return Err(create_error!(TooManyBotCreations {
-                max: per_week,
-                resets_at
-            }));
+        // making bots is paced, per day and per week (deleting one doesn't
+        // give a creation back)
+        let config = revolt_config::config().await;
+        let global = &config.features.limits.global;
+        if !team {
+            for (max, days, window) in [
+                (global.bot_creations_per_day, 1u32, crate::PACE_DAY),
+                (global.bot_creations_per_week, 7, crate::PACE_WEEK),
+            ] {
+                if let Some(resets_at) =
+                    RatelimitEvent::pace(db, &owner.id, RatelimitEventType::BotCreation, window, max)
+                        .await?
+                {
+                    return Err(create_error!(TooManyBotCreations {
+                        max,
+                        resets_at,
+                        days: (days != 7).then_some(days)
+                    }));
+                }
+            }
         }
         RatelimitEvent::create(db, owner.id.clone(), RatelimitEventType::BotCreation).await?;
 

@@ -38,6 +38,8 @@ mod rules_accept;
 mod safety_pause;
 mod server_ack;
 mod server_create;
+#[cfg(test)]
+mod creation_limits_tests;
 mod server_import;
 pub(crate) mod server_delete;
 mod server_edit;

@@ -142,6 +142,7 @@ pub async fn create_server(
     }
 
     user.can_acquire_server(db).await?;
+    user.can_create_server(db).await?;
 
     let (server, channels) = Server::create(db, data, &user, true).await?;
     let channels = match Member::create(db, &server, &user, Some(channels.clone())).await {
@@ -152,6 +153,10 @@ pub async fn create_server(
         }
     };
 
+    // counts towards the pace of making servers
+    if let Err(error) = user.record_server_creation(db).await {
+        log::warn!("server creation not counted for {}: {:?}", user.id, error.error_type);
+    }
     Ok(Json(v0::CreateServerLegacyResponse {
         server: server.into_for(db, &user).await,
         channels: channels.into_iter().map(|channel| channel.into()).collect(),

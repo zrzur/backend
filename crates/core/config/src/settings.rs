@@ -688,10 +688,78 @@ pub struct GlobalLimits {
     /// Bots a user may make per 7 days (0 = no pacing)
     #[serde(default = "default_bot_creations_per_week")]
     pub bot_creations_per_week: usize,
+    /// Bots a user may make per 24 hours (0 = no pacing)
+    #[serde(default = "default_bot_creations_per_day")]
+    pub bot_creations_per_day: usize,
+
+    /// Servers a user may make (create or import) per 24 hours; 0 = no pacing
+    #[serde(default = "default_server_creations_per_day")]
+    pub server_creations_per_day: usize,
+    /// Servers a user may make per 7 days; 0 = no pacing
+    #[serde(default = "default_server_creations_per_week")]
+    pub server_creations_per_week: usize,
+    /// Servers a new account (see `new_user_hours`) may make per 24 hours
+    #[serde(default = "default_new_user_server_creations_per_day")]
+    pub new_user_server_creations_per_day: usize,
+    /// Most servers one person may own at once; 0 = no cap
+    #[serde(default = "default_owned_servers")]
+    pub owned_servers: usize,
+
+    /// Most friends a person may have (requests can still wait); 0 = no cap
+    #[serde(default = "default_friends")]
+    pub friends: usize,
+    /// Most invite links one server may hold at once; 0 = no cap
+    #[serde(default = "default_server_invites")]
+    pub server_invites: usize,
+    /// Most categories one server may have; 0 = no cap
+    #[serde(default = "default_server_categories")]
+    pub server_categories: usize,
+    /// Most channels one category may hold; 0 = no cap
+    #[serde(default = "default_category_channels")]
+    pub category_channels: usize,
 }
 
+/// Defaults follow Discord's published caps where it has one (friends,
+/// invites, categories); the creation paces are Zrzur's own, since Discord
+/// publishes none
 fn default_bot_creations_per_week() -> usize {
-    7
+    5
+}
+
+fn default_bot_creations_per_day() -> usize {
+    2
+}
+
+fn default_server_creations_per_day() -> usize {
+    2
+}
+
+fn default_server_creations_per_week() -> usize {
+    5
+}
+
+fn default_new_user_server_creations_per_day() -> usize {
+    1
+}
+
+fn default_owned_servers() -> usize {
+    10
+}
+
+fn default_friends() -> usize {
+    1000
+}
+
+fn default_server_invites() -> usize {
+    999
+}
+
+fn default_server_categories() -> usize {
+    50
+}
+
+fn default_category_channels() -> usize {
+    50
 }
 
 fn default_raid_alert_joins() -> usize {
