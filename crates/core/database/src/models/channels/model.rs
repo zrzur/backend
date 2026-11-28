@@ -426,6 +426,16 @@ impl Channel {
             if !exists {
                 return Err(create_error!(NotFound));
             }
+            // a category holds at most `category_channels`
+            let max = config.features.limits.global.category_channels;
+            let held = server
+                .categories
+                .as_ref()
+                .and_then(|categories| categories.iter().find(|c| &c.id == category))
+                .map_or(0, |c| c.channels.len());
+            if max > 0 && held >= max {
+                return Err(create_error!(TooManyCategoryChannels { max }));
+            }
         }
         if server.channels.len() > config.features.limits.global.server_channels {
             return Err(create_error!(TooManyChannels {

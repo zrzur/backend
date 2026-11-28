@@ -53,6 +53,7 @@ FileTypeNotAllowed
 ForumThreadRequired
 ForumsDisabled
 ForwardMatureContent
+FriendHasTooManyFriends
 GroupInvitesRestricted
 GroupTooLarge
 HeaderTooLarge
@@ -131,6 +132,8 @@ SoundLibraryUnavailable
 ThreadsDisabled
 TooManyAttachments
 TooManyBotCreations
+TooManyCategories
+TooManyCategoryChannels
 TooManyChannelWebhooks
 TooManyChannels
 TooManyCommands
@@ -138,12 +141,16 @@ TooManyCommunityItems
 TooManyEmbeds
 TooManyEmoji
 TooManyFollowups
+TooManyFriends
+TooManyInvites
+TooManyOwnedServers
 TooManyPendingFriendRequests
 TooManyReminders
 TooManyReplies
 TooManyReports
 TooManyRoles
 TooManySavedMessages
+TooManyServerCreations
 TooManyServerEventDrafts
 TooManyServerEvents
 TooManyServerWebhooks

@@ -127,3 +127,23 @@ creator_works = 5
 creator_window_days = 90
 creator_figures_fresh_days = 30
 creator_code_days = 90
+
+# The suite makes many servers, bots and groups for one person: the paces
+# and caps of production stay off here (their own tests pass the numbers)
+[features.limits.global]
+group_size = 100
+bot_creations_per_week = 7
+bot_creations_per_day = 0
+server_creations_per_day = 0
+server_creations_per_week = 0
+new_user_server_creations_per_day = 0
+owned_servers = 0
+
+[features.limits.new_user]
+bots = 1000
+
+[features.limits.default]
+bots = 1000
+
+[features.limits.plus]
+bots = 1000

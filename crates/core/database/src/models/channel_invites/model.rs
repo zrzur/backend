@@ -95,6 +95,11 @@ impl Invite {
                 expires,
             }),
             Channel::TextChannel { id, server, .. } => {
+                // a server holds at most `server_invites` links at once
+                let max = revolt_config::config().await.features.limits.global.server_invites;
+                if max > 0 && db.fetch_invites_for_server(server).await?.len() >= max {
+                    return Err(create_error!(TooManyInvites { max }));
+                }
                 Ok(Invite::Server {
                     code,
                     creator: creator.id.clone(),

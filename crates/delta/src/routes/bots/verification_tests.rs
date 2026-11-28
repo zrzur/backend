@@ -117,7 +117,7 @@ async fn the_weekly_bot_limit_says_when_it_resets() {
     let error = Bot::create(&harness.db, TestHarness::rand_string(), &owner, None)
         .await
         .expect_err("over the limit");
-    let revolt_result::ErrorType::TooManyBotCreations { max, resets_at } = error.error_type else {
+    let revolt_result::ErrorType::TooManyBotCreations { max, resets_at, .. } = error.error_type else {
         panic!("wrong error: {:?}", error.error_type);
     };
     assert_eq!(max, 7);

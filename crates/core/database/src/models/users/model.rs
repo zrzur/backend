@@ -342,6 +342,15 @@ impl User {
             .is_some_and(|plus| plus.active() && billing.counts(!plus.live))
     }
 
+    /// Whether the account is younger than `new_user_hours`
+    pub async fn is_new_account(&self) -> bool {
+        let hours = config().await.features.limits.global.new_user_hours as u64;
+        ulid::Ulid::from_str(&self.id)
+            .ok()
+            .and_then(|id| id.datetime().elapsed().ok())
+            .is_some_and(|age| age <= Duration::from_secs(3600 * hours))
+    }
+
     /// Get limits for this user
     pub async fn limits(&self) -> FeaturesLimits {
         let config = config().await;
@@ -351,13 +360,7 @@ impl User {
             }
         }
 
-        if ulid::Ulid::from_str(&self.id)
-            .expect("`ulid`")
-            .datetime()
-            .elapsed()
-            .expect("time went backwards")
-            <= Duration::from_secs(3600u64 * config.features.limits.global.new_user_hours as u64)
-        {
+        if self.is_new_account().await {
             config.features.limits.new_user
         } else {
             config.features.limits.default
@@ -377,6 +380,16 @@ impl User {
         }
 
         RelationshipStatus::None
+    }
+
+    /// How many friends this person has
+    pub fn friend_count(&self) -> usize {
+        self.relations.as_ref().map_or(0, |relations| {
+            relations
+                .iter()
+                .filter(|r| matches!(r.status, RelationshipStatus::Friend))
+                .count()
+        })
     }
 
     pub fn is_friends_with(&self, user_b: &str) -> bool {
@@ -504,13 +517,78 @@ impl User {
 
     /// Check if this user can acquire another server
     pub async fn can_acquire_server(&self, db: &Database) -> Result<()> {
-        if db.fetch_server_count(&self.id).await? <= self.limits().await.servers {
+        // checked before joining or making one: at the cap, no more
+        if db.fetch_server_count(&self.id).await? < self.limits().await.servers {
             Ok(())
         } else {
             Err(create_error!(TooManyServers {
                 max: self.limits().await.servers
             }))
         }
+    }
+
+    /// Whether this person may make (create or import) another server now:
+    /// they own fewer than `owned_servers`, and made fewer than the day's
+    /// and the week's pace (a new account: `new_user_server_creations_per_day`
+    /// a day). The Zrzur team is neither capped nor paced. Call
+    /// [`User::record_server_creation`] once the server is made.
+    pub async fn can_create_server(&self, db: &Database) -> Result<()> {
+        if crate::has_unlimited_designs(db, self).await? {
+            return Ok(());
+        }
+        let config = config().await;
+        let global = &config.features.limits.global;
+        let per_day = if self.is_new_account().await {
+            global.new_user_server_creations_per_day
+        } else {
+            global.server_creations_per_day
+        };
+        self.can_create_server_within(
+            db,
+            global.owned_servers,
+            per_day,
+            global.server_creations_per_week,
+        )
+        .await
+    }
+
+    /// [`User::can_create_server`] with the numbers given (0: none)
+    pub async fn can_create_server_within(
+        &self,
+        db: &Database,
+        owned_servers: usize,
+        per_day: usize,
+        per_week: usize,
+    ) -> Result<()> {
+        if owned_servers > 0 && db.fetch_owned_servers(&self.id).await?.len() >= owned_servers {
+            return Err(create_error!(TooManyOwnedServers { max: owned_servers }));
+        }
+        for (max, days, window) in [
+            (per_day, 1u32, crate::PACE_DAY),
+            (per_week, 7, crate::PACE_WEEK),
+        ] {
+            if let Some(resets_at) = RatelimitEvent::pace(
+                db,
+                &self.id,
+                crate::RatelimitEventType::ServerCreation,
+                window,
+                max,
+            )
+            .await?
+            {
+                return Err(create_error!(TooManyServerCreations {
+                    max,
+                    days,
+                    resets_at
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Count a server this person made towards their pace
+    pub async fn record_server_creation(&self, db: &Database) -> Result<()> {
+        RatelimitEvent::create(db, self.id.clone(), crate::RatelimitEventType::ServerCreation).await
     }
 
     /// Validate a username
@@ -944,6 +1022,18 @@ impl User {
             RelationshipStatus::Blocked => Err(create_error!(Blocked)),
             RelationshipStatus::BlockedOther => Err(create_error!(BlockedByOther)),
             RelationshipStatus::Incoming => {
+                // both must have room for one more friend (a request can
+                // still wait, as on Discord)
+                let max = config().await.features.limits.global.friends;
+                if max > 0 {
+                    if self.friend_count() >= max {
+                        return Err(create_error!(TooManyFriends { max }));
+                    }
+                    if target.friend_count() >= max {
+                        return Err(create_error!(FriendHasTooManyFriends { max }));
+                    }
+                }
+
                 // Accept incoming friend request
                 _ = amqp.friend_request_accepted(self, target).await;
 
