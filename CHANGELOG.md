@@ -1,5 +1,9 @@
 # Changelog
 
+## 26.3.2 (2026-11-28)
+
+Staff desk and review rooms: every queue (reports, tickets, designs, bot verification, appeals, Discover listings) and every platform action answered from the desk bot's cards with buttons; a staff inbox line for every new submission; a Reviewer staff rank; staff are told of every design a creator publishes.
+
 ## Unreleased
 
 ## 26.3.1 (2026-11-26)
