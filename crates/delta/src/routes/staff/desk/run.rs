@@ -227,16 +227,17 @@ pub async fn run(
 struct BotEditExtras<'a> {
     /// The name people see (2 to 32 characters; empty keeps it)
     name: Option<&'a str>,
-    /// https link to the bot's privacy policy (empty removes it)
+    /// https link to the bot's privacy policy (empty keeps it, `-` removes it)
     privacy: Option<&'a str>,
-    /// https link to the bot's terms of service (empty removes it)
+    /// https link to the bot's terms of service (empty keeps it, `-` removes it)
     terms: Option<&'a str>,
 }
 
 /// A reviewer fixes a bot's public description and links (one per line),
 /// and, when the form has them, its shown name and its privacy and terms
-/// links, before deciding or when someone misused them: the same checks as
-/// anyone's own profile (clean links, the platform's word list, https),
+/// links, before deciding or when someone misused them (an empty field keeps
+/// what is there, `-` removes a link): the same checks as anyone's own
+/// profile (clean links, the platform's word list, https),
 /// for staff who may decide reviews. Recorded in the platform audit log
 /// first, with what it was before.
 async fn edit_bot_profile(
@@ -280,8 +281,8 @@ async fn edit_bot_profile(
     }
     let link_or_none = |value: Option<&str>, field: &str| -> Result<Option<String>> {
         match value.map(str::trim) {
-            None => Ok(None),
-            Some("") => Ok(Some(String::new())),
+            None | Some("") => Ok(None),
+            Some("-") => Ok(Some(String::new())),
             Some(link) => crate::routes::bots::verification::required_link(link, field).map(Some),
         }
     };

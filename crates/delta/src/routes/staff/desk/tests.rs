@@ -1378,12 +1378,21 @@ async fn the_bot_edit_form_changes_name_privacy_and_terms() {
     let user = s.harness.db.fetch_user(&bot.id).await.unwrap();
     assert_eq!(user.display_name.as_deref(), Some("Helper Bot"));
 
-    // an older form without the new fields leaves them alone
+    // an older form without the new fields, or empty ones, leaves them alone
     let (status, body) = submit(vec![("description", "Still a helper"), ("links", "")]).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = submit(vec![("description", "Still"), ("links", ""), ("privacy", ""), ("name", "")]).await;
     assert_eq!(status, Status::Ok, "{body}");
     let saved = s.harness.db.fetch_bot(&bot.id).await.unwrap();
     assert_eq!(saved.privacy_policy_url, "https://example.org/privacy");
     assert_eq!(saved.terms_of_service_url, "https://example.org/terms");
+    let user = s.harness.db.fetch_user(&bot.id).await.unwrap();
+    assert_eq!(user.display_name.as_deref(), Some("Helper Bot"));
+
+    // "-" removes a link
+    let (status, body) = submit(vec![("description", "Still"), ("links", ""), ("terms", "-")]).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(s.harness.db.fetch_bot(&bot.id).await.unwrap().terms_of_service_url, "");
 
     // only https links
     let (status, body) = submit(vec![
