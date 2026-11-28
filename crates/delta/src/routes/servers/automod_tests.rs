@@ -435,7 +435,19 @@ async fn a_preset_never_reads_direct_messages() {
         .await;
     assert!(setup.blocked(&setup.general, "fooslur").await);
 
-    let owner_user = setup.harness.db.fetch_user(&setup.server.owner).await.unwrap();
+    // friends, so they may write to each other
+    let mut owner_user = setup.harness.db.fetch_user(&setup.server.owner).await.unwrap();
+    let mut member_user = setup.member_user.clone();
+    #[allow(clippy::disallowed_methods)]
+    member_user
+        .apply_relationship(
+            &setup.harness.db,
+            &mut owner_user,
+            revolt_database::RelationshipStatus::Friend,
+            revolt_database::RelationshipStatus::Friend,
+        )
+        .await
+        .unwrap();
     let dm = revolt_database::Channel::DirectMessage {
         id: ulid::Ulid::new().to_string(),
         active: true,

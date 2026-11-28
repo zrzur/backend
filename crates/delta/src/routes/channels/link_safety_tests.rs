@@ -4,7 +4,9 @@
 
 use crate::{rocket, util::test::TestHarness};
 use redis_kiss::{get_connection, redis};
-use revolt_database::{util::link_safety::DOMAINS_KEY, Channel, Member, Session};
+use revolt_database::{
+    util::link_safety::DOMAINS_KEY, Channel, Member, RelationshipStatus, Session,
+};
 use rocket::http::{ContentType, Header, Status};
 use serde_json::{json, Value};
 
@@ -34,10 +36,10 @@ fn refused(reply: &(Status, Value)) -> bool {
 #[rocket::async_test]
 async fn a_known_scam_link_is_refused_in_servers_and_direct_messages() {
     let harness = TestHarness::new().await;
-    let (_, owner, owner_user) = harness.new_user().await;
+    let (_, owner, mut owner_user) = harness.new_user().await;
     let (server, channels) = harness.new_server(&owner_user).await;
     let general = channels[0].id().to_string();
-    let (_, member, member_user) = harness.new_user().await;
+    let (_, member, mut member_user) = harness.new_user().await;
     Member::create(&harness.db, &server, &member_user, None).await.unwrap();
 
     for content in [
@@ -68,7 +70,17 @@ async fn a_known_scam_link_is_refused_in_servers_and_direct_messages() {
         assert!(!refused(&reply), "{content}");
     }
 
-    // a direct message
+    // a direct message between friends
+    #[allow(clippy::disallowed_methods)]
+    member_user
+        .apply_relationship(
+            &harness.db,
+            &mut owner_user,
+            RelationshipStatus::Friend,
+            RelationshipStatus::Friend,
+        )
+        .await
+        .unwrap();
     let dm = Channel::DirectMessage {
         id: ulid::Ulid::new().to_string(),
         active: true,
