@@ -51,6 +51,10 @@ auto_derived!(
             /// conversation from before bots in DMs), their messages do.
             #[serde(default, skip_serializing_if = "Vec::is_empty")]
             stopped_by: Vec<String>,
+            /// A message request: the recipient who has not accepted this
+            /// conversation yet (see `util::message_requests`)
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            request_for: Option<String>,
         },
         /// Group channel between 1 or more participants
         Group {
@@ -294,6 +298,7 @@ auto_derived!(
         DefaultPermissions,
         Voice,
         Slowmode,
+        RequestFor,
     }
 );
 
@@ -540,6 +545,17 @@ impl Channel {
 
     /// Create a DM (or return the existing one / saved messages)
     pub async fn create_dm(db: &Database, user_a: &User, user_b: &User) -> Result<Channel> {
+        Channel::create_dm_with_request(db, user_a, user_b, None).await
+    }
+
+    /// [`Channel::create_dm`]; a new conversation is a message request for
+    /// `request_for` (an existing one is returned as it is)
+    pub async fn create_dm_with_request(
+        db: &Database,
+        user_a: &User,
+        user_b: &User,
+        request_for: Option<String>,
+    ) -> Result<Channel> {
         // Try to find existing channel
         if let Ok(channel) = db.find_direct_message_channel(&user_a.id, &user_b.id).await {
             Ok(channel)
@@ -559,6 +575,7 @@ impl Channel {
                     last_message_id: None,
                     started_by: vec![],
                     stopped_by: vec![],
+                    request_for,
                 }
             };
 
@@ -1025,6 +1042,11 @@ impl Channel {
                 }
                 _ => {}
             },
+            FieldsChannel::RequestFor => {
+                if let Self::DirectMessage { request_for, .. } = self {
+                    request_for.take();
+                }
+            }
         }
     }
 
@@ -1439,6 +1461,7 @@ impl IntoDocumentPath for FieldsChannel {
             FieldsChannel::DefaultPermissions => "default_permissions",
             FieldsChannel::Voice => "voice",
             FieldsChannel::Slowmode => "slowmode",
+            FieldsChannel::RequestFor => "request_for",
         })
     }
 }

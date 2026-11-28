@@ -533,6 +533,7 @@ async fn conversations_the_person_is_not_in_are_out_of_reach() {
         last_message_id: None,
         started_by: vec![],
         stopped_by: vec![],
+        request_for: None,
     };
     s.harness.db.insert_channel(&dm).await.unwrap();
     let in_dm = stored(&s, dm.id(), &s.owner.id, "between us").await;

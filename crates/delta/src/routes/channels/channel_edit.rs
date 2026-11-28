@@ -370,6 +370,8 @@ pub async fn edit(
             FieldsChannel::Voice => partial.voice.is_none(),
             FieldsChannel::Slowmode => partial.slowmode.is_none(),
             FieldsChannel::DefaultPermissions => true,
+            // only accepting a message request clears it
+            FieldsChannel::RequestFor => false,
         })
         .collect::<Vec<FieldsChannel>>();
 

@@ -35,6 +35,14 @@ auto_derived!(
             /// Id of the last message sent in this channel
             #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
             last_message_id: Option<String>,
+            /// A message request: the recipient (user id) who has not accepted
+            /// this conversation yet. Set when someone who is not their friend
+            /// starts it; cleared when they accept or reply.
+            #[cfg_attr(
+                feature = "serde",
+                serde(skip_serializing_if = "Option::is_none", default)
+            )]
+            request_for: Option<String>,
         },
         /// Group channel between 1 or more participants
         Group {
@@ -486,6 +494,8 @@ auto_derived!(
         DefaultPermissions,
         Voice,
         Slowmode,
+        /// A direct message's request was accepted
+        RequestFor,
     }
 
     /// New webhook information
