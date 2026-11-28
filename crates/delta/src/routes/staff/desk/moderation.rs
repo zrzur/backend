@@ -632,13 +632,15 @@ async fn unban_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> R
     lift_card(db, staff, input, SafetyActionKind::BanAccount).await
 }
 async fn unban_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
-    lift_run(db, staff, input, SafetyActionKind::BanAccount).await
+    // built on the heap: the lift's own chain is larger than a desk handler may be
+    on_heap(|| lift_run(db, staff, input, SafetyActionKind::BanAccount)).await
 }
 async fn unsuspend_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
     lift_card(db, staff, input, SafetyActionKind::SuspendAccount).await
 }
 async fn unsuspend_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
-    lift_run(db, staff, input, SafetyActionKind::SuspendAccount).await
+    // built on the heap: the lift's own chain is larger than a desk handler may be
+    on_heap(|| lift_run(db, staff, input, SafetyActionKind::SuspendAccount)).await
 }
 boxed!(user_unban_card, unban_card, Prepared);
 boxed!(user_unban, unban_run, DeskView);
