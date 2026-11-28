@@ -101,15 +101,17 @@ pub async fn send_inner(
 
     // Zrzur Shield: no links to known scam and phishing sites, anywhere
     {
-        let mut texts: Vec<&str> = data.content.as_deref().into_iter().collect();
-        texts.extend(revolt_database::util::link_safety::embed_texts(
+        let mut texts = revolt_database::util::link_safety::message_texts(
+            data.content.as_deref(),
             data.embeds.as_deref().unwrap_or_default(),
-        ));
+        );
         if let Some(poll) = &data.poll {
-            texts.push(poll.question.as_str());
-            texts.extend(poll.answers.iter().map(|answer| answer.text.as_str()));
+            texts.push(poll.question.clone());
+            for answer in &poll.answers {
+                texts.push(answer.text.clone());
+            }
         }
-        if let Some(note) = forwarded.as_ref().and_then(|origin| origin.note.as_deref()) {
+        if let Some(note) = forwarded.as_ref().and_then(|origin| origin.note.clone()) {
             texts.push(note);
         }
         revolt_database::util::link_safety::check_links(texts).await?;
