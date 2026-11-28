@@ -463,6 +463,26 @@ pub async fn permissions(db: &State<Database>, user: User) -> Result<Json<v0::Co
     } else {
         None
     };
+    // the file limits of this person's designs, from the same function the
+    // media server checks uploads with
+    let design_limits = if creating {
+        let tier = revolt_database::design_tier(db, &user).await?;
+        let sizes = user.limits().await.file_upload_size_limit;
+        let configured = |tag: &str, fallback: usize| sizes.get(tag).copied().unwrap_or(fallback);
+        let (max_bytes, design) = limits.for_tier(configured("decorations", 2_500_000), tier);
+        let (effect_max_bytes, _) = limits.for_tier(configured("effects", 2_000_000), tier);
+        Some(v0::DesignFileLimits {
+            tier: tier.name().to_string(),
+            max_bytes,
+            effect_max_bytes,
+            max_dimension: design.max_dimension,
+            max_frames: design.max_frames,
+            max_duration_ms: design.max_duration_ms,
+            effect_max_duration_ms: design.effect_max_duration_ms,
+        })
+    } else {
+        None
+    };
     Ok(Json(v0::CommunityPermissions {
         permissions: perms.names(),
         show_public_name: role.as_ref().map(|r| r.show_public_name).unwrap_or(false),
@@ -472,6 +492,7 @@ pub async fn permissions(db: &State<Database>, user: User) -> Result<Json<v0::Co
         max_designs: (!unlimited).then_some(limits.max_items_per_creator),
         max_designs_per_day: made_today.map(|_| limits.max_items_per_day),
         designs_today: made_today,
+        design_limits,
     }))
 }
 

@@ -2324,6 +2324,123 @@ pub struct FeaturesCommunity {
     pub webm_timeout_ms: u64,
 }
 
+/// Who uploads a design, for its file limits (owner, 2026-11-28): every
+/// creator gets more than the configured base, a Super Creator more, and the
+/// ranks that run the project the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignTier {
+    Creator,
+    SuperCreator,
+    Staff,
+}
+
+/// The file limits of one tier. Not endless on purpose: the media server
+/// decodes a design in memory, four at a time, and ffmpeg runs on the same
+/// machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesignTierLimits {
+    pub max_bytes: usize,
+    pub webm_max_bytes: usize,
+    pub max_dimension: u32,
+    pub max_frames: u32,
+    pub max_duration_ms: u32,
+    pub effect_max_duration_ms: u32,
+    pub effect_min_frame_ms: u32,
+    pub webm_timeout_ms: u64,
+}
+
+impl DesignTier {
+    pub fn name(self) -> &'static str {
+        match self {
+            DesignTier::Creator => "creator",
+            DesignTier::SuperCreator => "super_creator",
+            DesignTier::Staff => "staff",
+        }
+    }
+
+    /// The tier's own limits; the configured ones still apply where larger
+    pub fn limits(self) -> DesignTierLimits {
+        match self {
+            DesignTier::Creator => DesignTierLimits {
+                max_bytes: 8_000_000,
+                webm_max_bytes: 16_000_000,
+                max_dimension: 1024,
+                max_frames: 360,
+                max_duration_ms: 20_000,
+                effect_max_duration_ms: 8_000,
+                effect_min_frame_ms: 33,
+                webm_timeout_ms: 30_000,
+            },
+            DesignTier::SuperCreator => DesignTierLimits {
+                max_bytes: 15_000_000,
+                webm_max_bytes: 30_000_000,
+                max_dimension: 1536,
+                max_frames: 600,
+                max_duration_ms: 30_000,
+                effect_max_duration_ms: 15_000,
+                effect_min_frame_ms: 20,
+                webm_timeout_ms: 45_000,
+            },
+            DesignTier::Staff => DesignTierLimits {
+                max_bytes: 25_000_000,
+                webm_max_bytes: 50_000_000,
+                max_dimension: 2048,
+                max_frames: 1000,
+                max_duration_ms: 60_000,
+                effect_max_duration_ms: 60_000,
+                effect_min_frame_ms: 16,
+                webm_timeout_ms: 60_000,
+            },
+        }
+    }
+}
+
+impl FeaturesCommunity {
+    /// The size limit and design limits an upload by `tier` is checked
+    /// against: the larger of the configured ones and the tier's (the
+    /// shortest frame: the smaller)
+    pub fn for_tier(&self, size_limit: usize, tier: DesignTier) -> (usize, FeaturesCommunity) {
+        let t = tier.limits();
+        let mut limits = self.clone();
+        limits.webm_max_bytes = limits.webm_max_bytes.max(t.webm_max_bytes);
+        limits.webm_timeout_ms = limits.webm_timeout_ms.max(t.webm_timeout_ms);
+        limits.max_dimension = limits.max_dimension.max(t.max_dimension);
+        limits.effect_max_dimension = limits.effect_max_dimension.max(t.max_dimension);
+        limits.max_frames = limits.max_frames.max(t.max_frames);
+        limits.effect_max_frames = limits.effect_max_frames.max(t.max_frames);
+        limits.max_duration_ms = limits.max_duration_ms.max(t.max_duration_ms);
+        limits.effect_max_duration_ms = limits.effect_max_duration_ms.max(t.effect_max_duration_ms);
+        limits.effect_min_frame_ms = limits.effect_min_frame_ms.min(t.effect_min_frame_ms);
+        (size_limit.max(t.max_bytes), limits)
+    }
+}
+
+#[cfg(test)]
+mod design_tier_tests {
+    use super::*;
+
+    #[test]
+    fn each_tier_gets_more_and_never_less_than_configured() {
+        let base = FeaturesCommunity::default();
+        let (creator, c) = base.for_tier(2_500_000, DesignTier::Creator);
+        let (superc, s) = base.for_tier(2_500_000, DesignTier::SuperCreator);
+        let (staff, st) = base.for_tier(2_000_000, DesignTier::Staff);
+        assert!(2_500_000 < creator && creator < superc && superc < staff);
+        assert_eq!(staff, 25_000_000);
+        // the effect length: 4 s configured, more for every tier
+        assert_eq!(base.effect_max_duration_ms, 4_000);
+        assert!(c.effect_max_duration_ms > 4_000);
+        assert!(s.effect_max_duration_ms > c.effect_max_duration_ms);
+        assert_eq!(st.effect_max_duration_ms, 60_000);
+        assert!(st.max_dimension > s.max_dimension && s.max_dimension >= c.max_dimension);
+        // a larger configured value wins
+        let mut generous = FeaturesCommunity::default();
+        generous.max_dimension = 4096;
+        let (big, g) = generous.for_tier(99_000_000, DesignTier::Creator);
+        assert_eq!((big, g.max_dimension), (99_000_000, 4096));
+    }
+}
+
 fn community_max_items() -> usize {
     50
 }

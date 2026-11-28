@@ -13,7 +13,7 @@ use axum::{
 };
 use axum_typed_multipart::{FieldData, TryFromMultipart, TypedMultipart};
 use lazy_static::lazy_static;
-use revolt_config::{config, report_internal_error, CorsOrigins, FeaturesCommunity, FilesLimit};
+use revolt_config::{config, report_internal_error, CorsOrigins, DesignTier, FilesLimit};
 use revolt_database::{
     CommunityFileAccess, CommunityImageError, CommunityImageLimits, Database, FileHash, Metadata,
     PlatformPermission, User, check_effect_image, community_file_access,
@@ -334,11 +334,15 @@ async fn upload_file(
         }
     }
 
-    // the ranks that run the project upload designs with the staff limits
-    let staff = matches!(tag, Tag::decorations | Tag::effects)
-        && revolt_database::has_unlimited_designs(&db, &user).await?;
+    // a design: the limits of its maker's tier (creator, Super Creator, the
+    // ranks that run the project)
+    let tier = if matches!(tag, Tag::decorations | Tag::effects) {
+        Some(revolt_database::design_tier(&db, &user).await?)
+    } else {
+        None
+    };
 
-    store_upload(&db, tag, file, &user.id, size_limit, staff).await
+    store_upload(&db, tag, file, &user.id, size_limit, tier).await
 }
 
 /// Files a webhook sends with a message. The API forwards them here, with the
@@ -383,7 +387,7 @@ async fn upload_webhook_file(
         .file_upload_size_limit
         .get("attachments")
         .expect("size limit");
-    store_upload(&db, Tag::attachments, file, &webhook.id, size_limit, false).await
+    store_upload(&db, Tag::attachments, file, &webhook.id, size_limit, None).await
 }
 
 /// Size limit of a tag. A limits table written before soundboard sounds
@@ -421,41 +425,6 @@ fn pixels_allowed(width: usize, height: usize, limit: &FilesLimit) -> bool {
 const MAX_UPLOAD_DECODES: usize = 4;
 static UPLOAD_DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_UPLOAD_DECODES);
 
-/// The staff limits for a design (owner, 2026-11-28: the ranks that run the
-/// project upload what they need). Not endless: the media server decodes a
-/// design in memory, four at a time, and ffmpeg runs on the same machine.
-pub(crate) const STAFF_DESIGN_MAX_BYTES: usize = 25_000_000;
-pub(crate) const STAFF_DESIGN_WEBM_MAX_BYTES: usize = 50_000_000;
-pub(crate) const STAFF_DESIGN_MAX_DIMENSION: u32 = 2048;
-pub(crate) const STAFF_DESIGN_MAX_FRAMES: u32 = 1000;
-pub(crate) const STAFF_DESIGN_MAX_DURATION_MS: u32 = 60_000;
-pub(crate) const STAFF_DESIGN_WEBM_TIMEOUT_MS: u64 = 60_000;
-/// Up to 60 frames a second (a creator's effect: 30)
-pub(crate) const STAFF_EFFECT_MIN_FRAME_MS: u32 = 16;
-
-/// The size limit and the design limits an upload is checked against: a
-/// creator's, or, for `staff`, the larger of theirs and the staff limits
-pub(crate) fn design_limits(
-    community: &FeaturesCommunity,
-    size_limit: usize,
-    staff: bool,
-) -> (usize, FeaturesCommunity) {
-    let mut limits = community.clone();
-    if !staff {
-        return (size_limit, limits);
-    }
-    limits.webm_max_bytes = limits.webm_max_bytes.max(STAFF_DESIGN_WEBM_MAX_BYTES);
-    limits.webm_timeout_ms = limits.webm_timeout_ms.max(STAFF_DESIGN_WEBM_TIMEOUT_MS);
-    limits.max_dimension = limits.max_dimension.max(STAFF_DESIGN_MAX_DIMENSION);
-    limits.effect_max_dimension = limits.effect_max_dimension.max(STAFF_DESIGN_MAX_DIMENSION);
-    limits.max_frames = limits.max_frames.max(STAFF_DESIGN_MAX_FRAMES);
-    limits.effect_max_frames = limits.effect_max_frames.max(STAFF_DESIGN_MAX_FRAMES);
-    limits.max_duration_ms = limits.max_duration_ms.max(STAFF_DESIGN_MAX_DURATION_MS);
-    limits.effect_max_duration_ms = limits.effect_max_duration_ms.max(STAFF_DESIGN_MAX_DURATION_MS);
-    limits.effect_min_frame_ms = limits.effect_min_frame_ms.min(STAFF_EFFECT_MIN_FRAME_MS);
-    (size_limit.max(STAFF_DESIGN_MAX_BYTES), limits)
-}
-
 /// Check, clean and store one upload
 async fn store_upload(
     db: &Database,
@@ -463,12 +432,15 @@ async fn store_upload(
     mut file: FieldData<NamedTempFile>,
     uploader: &str,
     size_limit: usize,
-    staff: bool,
+    tier: Option<DesignTier>,
 ) -> Result<Json<UploadResponse>> {
     // Fetch configuration
     let config = config().await;
-    // a design by the ranks that run the project: the staff limits
-    let (size_limit, community) = design_limits(&config.features.community, size_limit, staff);
+    // a design: the limits of its maker's tier
+    let (size_limit, community) = match tier {
+        Some(tier) => config.features.community.for_tier(size_limit, tier),
+        None => (size_limit, config.features.community.clone()),
+    };
 
     // Keep track of processing time
     let now = Instant::now();
@@ -1450,47 +1422,5 @@ mod sound_tests {
     fn the_shipped_config_limits_sounds_everywhere() {
         let toml = include_str!("../../../core/config/Revolt.toml");
         assert_eq!(toml.matches("sounds = 512_000").count(), 3);
-    }
-}
-
-#[cfg(test)]
-mod design_limit_tests {
-    use super::*;
-
-    #[test]
-    fn a_creator_keeps_the_configured_limits() {
-        let community = FeaturesCommunity::default();
-        let (size, limits) = design_limits(&community, 2_500_000, false);
-        assert_eq!(size, 2_500_000);
-        assert_eq!(limits.effect_max_duration_ms, community.effect_max_duration_ms);
-        assert_eq!(limits.max_dimension, community.max_dimension);
-        assert_eq!(limits.webm_max_bytes, community.webm_max_bytes);
-    }
-
-    #[test]
-    fn the_ranks_that_run_the_project_get_the_staff_limits() {
-        let community = FeaturesCommunity::default();
-        let (size, limits) = design_limits(&community, 2_000_000, true);
-        assert_eq!(size, STAFF_DESIGN_MAX_BYTES);
-        assert_eq!(limits.webm_max_bytes, STAFF_DESIGN_WEBM_MAX_BYTES);
-        assert_eq!(limits.max_dimension, STAFF_DESIGN_MAX_DIMENSION);
-        assert_eq!(limits.effect_max_dimension, STAFF_DESIGN_MAX_DIMENSION);
-        assert_eq!(limits.max_frames, STAFF_DESIGN_MAX_FRAMES);
-        assert_eq!(limits.effect_max_frames, STAFF_DESIGN_MAX_FRAMES);
-        // the 4 s effect limit is gone for them
-        assert_eq!(limits.effect_max_duration_ms, STAFF_DESIGN_MAX_DURATION_MS);
-        assert_eq!(limits.max_duration_ms, STAFF_DESIGN_MAX_DURATION_MS);
-        assert_eq!(limits.effect_min_frame_ms, STAFF_EFFECT_MIN_FRAME_MS);
-        assert_eq!(limits.webm_timeout_ms, STAFF_DESIGN_WEBM_TIMEOUT_MS);
-        // never below what the server is configured with
-        let mut generous = FeaturesCommunity::default();
-        generous.max_dimension = 4096;
-        let (big, limits) = design_limits(&generous, 99_000_000, true);
-        assert_eq!(big, 99_000_000);
-        assert_eq!(limits.max_dimension, 4096);
-        // the whole request still fits under the server's body limit
-        let toml = include_str!("../../../core/config/Revolt.toml");
-        assert!(toml.contains("body_limit_size = 96_000_000"));
-        assert!(STAFF_DESIGN_WEBM_MAX_BYTES < 96_000_000);
     }
 }

@@ -299,6 +299,29 @@ auto_derived!(
         /// New designs made in the last 24 hours, with `max_designs_per_day`
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub designs_today: Option<usize>,
+        /// The file limits of this person's designs (their tier); absent for
+        /// someone who can't upload designs
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub design_limits: Option<DesignFileLimits>,
+    }
+
+    /// The file limits a design upload is checked against, by the maker's
+    /// tier (owner, 2026-11-28)
+    pub struct DesignFileLimits {
+        /// `creator`, `super_creator` or `staff`
+        pub tier: String,
+        /// Largest avatar decoration, nameplate or frame, in bytes
+        pub max_bytes: usize,
+        /// Largest profile effect, in bytes
+        pub effect_max_bytes: usize,
+        /// Largest width or height, in pixels
+        pub max_dimension: u32,
+        /// Most frames in an animation
+        pub max_frames: u32,
+        /// Longest loop of a design, in milliseconds
+        pub max_duration_ms: u32,
+        /// Longest play of a profile effect, in milliseconds
+        pub effect_max_duration_ms: u32,
     }
 
     /// Creator's own choice about the public Designs site
