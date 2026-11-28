@@ -5824,8 +5824,8 @@
     },
     {
       "path": "crates/delta/src/routes/safety/actions.rs",
-      "sha256": "c44280d2dfb4dcdba26cab35c1e6accda607c0d0e21be342f5cdaa9ad6e81221",
-      "bytes": 52562,
+      "sha256": "6afb71e885ed00ce9ba008ad6b7efee42ac9615bf839cc7d48e5954b0e41f9cd",
+      "bytes": 53018,
       "category": "product-source-or-build-manifest"
     },
     {

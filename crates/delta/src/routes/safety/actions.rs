@@ -892,6 +892,12 @@ fn is_strike(action: &SafetyAction) -> bool {
 /// team is told. Bots, accounts banned already, staff and privileged
 /// accounts are left alone. Returns the accounts banned.
 pub(crate) async fn three_strikes(db: &Database, action: &SafetyAction) -> Result<Vec<String>> {
+    // the work waits on the heap, so this future stays small on the
+    // confirmation path of every action (`desk_action_futures_stay_small`)
+    on_heap(|| three_strikes_inner(db, action)).await
+}
+
+async fn three_strikes_inner(db: &Database, action: &SafetyAction) -> Result<Vec<String>> {
     if !is_strike(action) || !on_heap(three_strikes_on).await {
         return Ok(vec![]);
     }
@@ -948,6 +954,10 @@ async fn three_strikes_on() -> bool {
 /// Ban one account of a person with three strikes, unless it is left
 /// alone (part of [`three_strikes`]). Whether it was banned.
 async fn ban_for_strikes(db: &Database, trigger: &SafetyAction, id: &str) -> Result<bool> {
+    on_heap(|| ban_for_strikes_inner(db, trigger, id)).await
+}
+
+async fn ban_for_strikes_inner(db: &Database, trigger: &SafetyAction, id: &str) -> Result<bool> {
     let mut user = match db.fetch_user(id).await {
         Ok(user) => user,
         // a linked account that was deleted since
