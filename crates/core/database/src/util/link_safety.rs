@@ -136,64 +136,84 @@ fn hosts_to_check(content: &str, allow: &[String]) -> Vec<String> {
     hosts
 }
 
-/// The first host in `content` that a downloaded list (in Redis) holds;
-/// `None` too when Redis can't be asked
-async fn listed_in_redis(hosts: &[String]) -> Option<String> {
-    let names: Vec<(&String, &str)> = hosts
-        .iter()
-        .flat_map(|host| candidates(host).into_iter().map(move |name| (host, name)))
-        .collect();
+/// The first of `hosts` that a downloaded list (in Redis) holds; `None`
+/// too when Redis can't be asked. Everything it keeps across an `.await`
+/// is owned, so the futures of the routes that call it stay `Send`.
+async fn listed_in_redis(hosts: Vec<String>) -> Option<String> {
+    let mut names: Vec<(String, String)> = vec![];
+    for host in &hosts {
+        for name in candidates(host) {
+            names.push((host.clone(), name.to_string()));
+        }
+    }
     if names.is_empty() {
         return None;
     }
-    let mut conn = get_connection().await.ok()?.into_inner();
     let mut pipe = redis::pipe();
     for (_, name) in &names {
-        pipe.cmd("SISMEMBER").arg(DOMAINS_KEY).arg(*name);
+        pipe.cmd("SISMEMBER").arg(DOMAINS_KEY).arg(name);
     }
+    let mut conn = get_connection().await.ok()?.into_inner();
     let found: Vec<bool> = pipe.query_async(&mut conn).await.ok()?;
-    names
-        .iter()
-        .zip(found)
-        .find(|(_, found)| *found)
-        .map(|((host, _), _)| (*host).clone())
-}
-
-/// The first link host of `content` that Zrzur Shield refuses
-pub async fn blocked_host(content: &str) -> Option<String> {
-    let settings = revolt_config::config().await.features.link_safety;
-    if !settings.enabled || !content.contains('.') {
-        return None;
-    }
-    let hosts = hosts_to_check(content, &settings.allow);
-    if let Some(host) = hosts
-        .iter()
-        .find(|host| host_blocked(host, &settings.allow, |name| SEED.contains(name)))
-    {
-        return Some(host.clone());
-    }
-    listed_in_redis(&hosts).await
-}
-
-/// Refuse a text with a link to a known scam or phishing site
-/// (`BlockedLink`); every text of one message goes through here
-pub async fn check_links<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    for text in texts {
-        if let Some(domain) = blocked_host(text).await {
-            return Err(create_error!(BlockedLink { domain }));
+    for ((host, _), found) in names.into_iter().zip(found) {
+        if found {
+            return Some(host);
         }
     }
-    Ok(())
+    None
 }
 
-/// The texts of embeds a sender wrote (link, title, description), to go
-/// through [`check_links`] with the message
-pub fn embed_texts(embeds: &[revolt_models::v0::SendableEmbed]) -> impl Iterator<Item = &str> {
-    embeds.iter().flat_map(|embed| {
-        [&embed.url, &embed.title, &embed.description]
-            .into_iter()
-            .filter_map(|text| text.as_deref())
-    })
+/// The first link host of `texts` that the built-in list holds
+fn seed_blocked(hosts: &[String], allow: &[String]) -> Option<String> {
+    hosts
+        .iter()
+        .find(|host| host_blocked(host, allow, |name| SEED.contains(name)))
+        .cloned()
+}
+
+/// The first link host of `texts` that Zrzur Shield refuses
+pub async fn blocked_host(texts: Vec<String>) -> Option<String> {
+    let settings = revolt_config::config().await.features.link_safety;
+    if !settings.enabled {
+        return None;
+    }
+    let mut hosts: Vec<String> = vec![];
+    for text in &texts {
+        if text.contains('.') {
+            hosts.extend(hosts_to_check(text, &settings.allow));
+        }
+    }
+    if hosts.is_empty() {
+        return None;
+    }
+    if let Some(host) = seed_blocked(&hosts, &settings.allow) {
+        return Some(host);
+    }
+    listed_in_redis(hosts).await
+}
+
+/// Refuse a message with a link to a known scam or phishing site
+/// (`BlockedLink`): its text, embeds, poll and note, all owned
+pub async fn check_links(texts: Vec<String>) -> Result<()> {
+    match blocked_host(texts).await {
+        Some(domain) => Err(create_error!(BlockedLink { domain })),
+        None => Ok(()),
+    }
+}
+
+/// The texts of a message a sender wrote: its content and its embeds'
+/// link, title and description, owned, to go through [`check_links`]
+pub fn message_texts(
+    content: Option<&str>,
+    embeds: &[revolt_models::v0::SendableEmbed],
+) -> Vec<String> {
+    let mut texts: Vec<String> = content.into_iter().map(str::to_string).collect();
+    for embed in embeds {
+        for text in [&embed.url, &embed.title, &embed.description].into_iter().flatten() {
+            texts.push(text.clone());
+        }
+    }
+    texts
 }
 
 fn source_key(url: &str) -> String {
@@ -309,7 +329,7 @@ pub async fn refresh(sources: &[String]) -> Result<(usize, usize)> {
 mod tests {
     use super::{candidates, clean_domain, host_blocked, hosts_to_check, parse_domains, SEED};
 
-    fn on_list(list: &[&str]) -> impl Fn(&str) -> bool + '_ {
+    fn on_list<'a>(list: &'a [&'a str]) -> impl Fn(&str) -> bool + 'a {
         move |name| list.iter().any(|item| *item == name)
     }
 
