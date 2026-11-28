@@ -1,5 +1,5 @@
 use revolt_models::v0::{
-    SafetyAction, SafetyActionKind, SafetyAppeal, SafetyAppealStatus, SafetyCase, SafetyCategory,
+    SafetyAccountLink, SafetyAction, SafetyActionKind, SafetyAppeal, SafetyAppealStatus, SafetyCase, SafetyCategory,
     SafetyEvidence, SafetyLogEntry, SafetyPriority, SafetyRoute, SafetyStatus, SafetyTargetKind,
 };
 use revolt_result::Result;
@@ -104,4 +104,9 @@ pub trait AbstractTrustSafety: Sync + Send {
     ) -> Result<Vec<SafetyAppeal>>;
     async fn fetch_safety_appeals_for_user(&self, user_id: &str) -> Result<Vec<SafetyAppeal>>;
     async fn fetch_safety_appeals_for_case(&self, case_id: &str) -> Result<Vec<SafetyAppeal>>;
+
+    /// Record that two accounts belong to one person
+    async fn insert_safety_account_link(&self, link: &SafetyAccountLink) -> Result<()>;
+    /// The links that name this account
+    async fn fetch_safety_account_links(&self, user_id: &str) -> Result<Vec<SafetyAccountLink>>;
 }

@@ -593,7 +593,7 @@ async fn desk_moderation_refused_without_permission() {
     let entries: Vec<_> = super::registry::entries()
         .filter(|e| e.area == Some("moderation"))
         .collect();
-    assert_eq!(entries.len(), 13);
+    assert_eq!(entries.len(), 14);
     for entry in entries {
         let before = s.records(&analyst).await.len();
         let pressed = press(
@@ -1188,4 +1188,45 @@ fn desk_irreversible_confirms_fit_a_worker_stack() {
             "the warning was recorded"
         );
     });
+}
+
+/// `user link`: the card names both accounts and what linking means, the
+/// confirmation links them with the console's own record; the same account
+/// twice, a bot or a link made already gives no card
+#[rocket::async_test]
+async fn desk_user_link_links_two_accounts_of_one_person() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_offered(&s).await;
+    let (_, _, a) = s.harness.new_user().await;
+    let (_, _, b) = s.harness.new_user().await;
+    let options = |user: &str, other: &str| {
+        json!([
+            user_opt(user),
+            { "type": "User", "name": "other", "value": other },
+            text("note", "Same person, second account")
+        ])
+    };
+
+    let c = card(&s, &owner, &command, "user", "link", options(&a.id, &b.id)).await;
+    assert!(!c.danger(), "a link changes no account by itself");
+    let content = c.view["content"].as_str().unwrap();
+    assert!(content.contains(&a.id) && content.contains(&b.id), "{content}");
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &owner, "staff.user.link").await;
+    let links = s.harness.db.fetch_safety_account_links(&b.id).await.unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].user_ids, vec![a.id.clone(), b.id.clone()]);
+    assert_eq!(links[0].actor_id, owner.user.id);
+
+    let (_, body) = run_card(&s, &owner, &command, "user", "link", options(&b.id, &a.id)).await;
+    assert_eq!(error_type(&body), "NoEffect", "{body}");
+    let (_, body) = run_card(&s, &owner, &command, "user", "link", options(&a.id, &a.id)).await;
+    assert_eq!(error_type(&body), "InvalidOperation", "{body}");
+    let (_, body) = run_card(&s, &owner, &command, "user", "link", options(&a.id, &s.bot.id)).await;
+    assert_eq!(error_type(&body), "IsBot", "{body}");
+    assert_eq!(s.harness.db.fetch_safety_account_links(&a.id).await.unwrap().len(), 1);
 }

@@ -289,6 +289,25 @@ pub struct Api {
     /// let someone apply, and how long application data is kept
     #[serde(default)]
     pub badge_programs: ApiBadgePrograms,
+    /// Trust & Safety rules that act on their own
+    #[serde(default)]
+    pub safety: ApiSafety,
+}
+
+/// Trust & Safety rules that act on their own
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct ApiSafety {
+    /// Three strikes: after two warnings or other penalties on any of a
+    /// person's linked accounts, a third bans every one of those accounts
+    /// for good (an appeal can still lift each ban). On unless set to false.
+    pub three_strikes: bool,
+}
+
+impl Default for ApiSafety {
+    fn default() -> Self {
+        Self { three_strikes: true }
+    }
 }
 
 /// The badge programs people apply for (Partner, Verified Server, Verified

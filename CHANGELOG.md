@@ -6,6 +6,13 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Three strikes and linked accounts (owner, 2026-11-28)
+
+- Staff link accounts of one person: `POST /staff/users/{id}/links` with `{ "other_id", "note"? }` (`platform.reports.resolve`, as taking an action). Refused: the same account twice (`InvalidOperation`), a bot on either side (`IsBot`), a link made already in either order (`NoEffect`), unknown accounts (`NotFound`). The platform audit log records `staff.user.link`. Zrzur Desk: `/desk-mod user link user:<id> other:<id> [note]`, and the room action `user-link`. Links are stored in `safety_account_links` (`_id`, `user_ids`, `actor_id`, `created_at`, `note`).
+- Three strikes (`[api.safety] three_strikes`, on by default): after an action is taken on a case, if the person already had two earlier violations on that account or any linked account (any penalty but a ban, not revoked, not taken on their own content; an expired suspension still counts), every linked account that is not a bot, staff, privileged or already banned is banned for good. Each ban is its own `BanAccount` action by `system` (`automated_decision`, appealable, under the triggering case), the person is told as for any ban, and the staff inbox (`reports`) gets one line.
+- `GET /staff/safety/users/{id}` and `GET /safety/admin/users/{id}` have a new `linked_accounts` list.
+- New migration `PENDING_ACCOUNT_LINK_INDEXES` (101, `LATEST_REVISION` 102): an index on `safety_account_links.user_ids`. Index only.
+
 ## 26.3.1 (2026-11-26)
 
 The designs that were built into the app leave it (owner, 2026-11-26): only designs uploaded through Designs remain. The owner uploads the former built-in designs himself.
