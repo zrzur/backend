@@ -266,6 +266,9 @@ fn generic_push_payload(alert: &GenericPayload) -> Result<String> {
     payload.insert("title".into(), alert.title.clone().into());
     payload.insert("body".into(), shorten(&alert.body, BODY_CHARS).into());
     payload.insert("tag".into(), "zrzur".into());
+    // shown even over the open page it was asked from (the service worker
+    // leaves other pushes to a visible page)
+    payload.insert("always".into(), true.into());
     payload.insert(
         "url".into(),
         alert.url.clone().unwrap_or_else(|| "/".to_string()).into(),
