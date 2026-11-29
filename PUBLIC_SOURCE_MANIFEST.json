@@ -5404,8 +5404,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/voice_join.rs",
-      "sha256": "3540e380572ecf6f72ac4f3d650ab48feb0f0021c25950fdb4bf8b7857af3ae8",
-      "bytes": 17354,
+      "sha256": "d187fdcca4cb1fe6827c7a9166ccea9f1b7c6904f1bb240f8a9c906e93782d15",
+      "bytes": 21957,
       "category": "product-source-or-build-manifest"
     },
     {
