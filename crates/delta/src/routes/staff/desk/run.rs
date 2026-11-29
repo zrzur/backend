@@ -95,11 +95,20 @@ async fn page_origin(
         .fetch_interaction(origin_id)
         .await
         .map_err(|_| refuse("not a command of the presser"))?;
-    if origin.kind != InteractionType::Command
-        || !origin
+    // a typed desk command, or a room button that opened a list
+    let command = origin.kind == InteractionType::Command
+        && origin
             .command_name
             .as_deref()
-            .is_some_and(registry::is_desk_command)
+            .is_some_and(registry::is_desk_command);
+    let room = matches!(
+        origin.kind,
+        InteractionType::Component | InteractionType::ModalSubmit
+    ) && origin
+        .custom_id
+        .as_deref()
+        .is_some_and(|custom| custom.starts_with(ACT_PREFIX));
+    if !(command || room)
         || origin.application_id != settings.bot
         || origin.user_id != pressed.user_id
     {
@@ -170,6 +179,14 @@ pub async fn run(
     } else {
         (pressed, 1)
     };
+    // the next page of a list a room button opened
+    if paging && interaction.kind != InteractionType::Command {
+        let db: &Database = db;
+        // on the heap: a lookup is deep, and `/run` stays small (see on_heap)
+        return on_heap(|| room_page(db, &staff, &settings, &interaction, page))
+            .await
+            .map(Json);
+    }
     if !registry::registered_as_offered(db, &settings, &interaction).await {
         let mut record = staff.record("staff.desk.command", None);
         record.summary = Some("desk: command not as offered".to_string());
@@ -219,6 +236,47 @@ pub async fn run(
     registry::dispatch(db, &staff, entry, &input)
         .await
         .map(|view| Json(view.finish()))
+}
+
+/// A page of a list a room button opened: the button stands for its
+/// command exactly as on the first page (the same action, id and form),
+/// with every check of the first page again
+async fn room_page(
+    db: &Database,
+    staff: &StaffContext,
+    settings: &FeaturesStaffDesk,
+    origin: &Interaction,
+    page: u32,
+) -> Result<DeskView> {
+    let form = |name: &str| super::actor::form_value(origin, name);
+    let found = origin
+        .custom_id
+        .as_deref()
+        .and_then(|custom| super::actions::room_command(custom, &form));
+    let Some((entry, options)) = found.filter(|(entry, _)| !entry.changes) else {
+        let mut record = staff.record("staff.desk.page", None);
+        record.summary = Some("desk: not a list of a room button".to_string());
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(InvalidOperation));
+    };
+    if !entry.offered(settings) {
+        return Err(create_error!(NotFound));
+    }
+    if let Some(permission) = entry.permission {
+        staff.require_protective(db, permission).await?;
+    }
+    let options = registry::resolve_people(db, entry, options).await?;
+    let input = DeskInput {
+        options,
+        areas: settings.areas.clone(),
+        lang: Lang::from_locale(origin.locale.as_deref()),
+        pending: None,
+        page,
+        origin: origin.id.clone(),
+    };
+    registry::dispatch(db, staff, entry, &input)
+        .await
+        .map(|view| view.finish())
 }
 
 /// What the room's form may change besides the description and links: a
