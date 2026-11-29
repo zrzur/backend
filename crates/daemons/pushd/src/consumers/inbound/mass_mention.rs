@@ -4,7 +4,10 @@ use std::{
     sync::Arc,
 };
 
-use crate::utils::{render_notification_content, Consumer};
+use crate::utils::{
+    preferences::{self, MentionKind, PushContext},
+    render_notification_content, Consumer,
+};
 use anyhow::Result;
 use async_trait::async_trait;
 use lapin::{message::Delivery, Channel, Connection};
@@ -24,12 +27,24 @@ pub struct MassMessageConsumer {
 }
 
 impl MassMessageConsumer {
+    /// Push to these members, those who want it (their mutes, suppress
+    /// switches, levels and status: utils/preferences.rs)
     async fn fire_notification_for_users(
         &self,
         push: &PushNotification,
+        server_id: &str,
+        kind: MentionKind,
         users: &[String],
     ) -> Result<()> {
-        if let Ok(sessions) = revolt_database::Session::fetch_for_push(&self.db, users).await {
+        let channel_id = push.channel.id();
+        let users = preferences::wanted(&self.db, users, |_| PushContext {
+            channel_id,
+            server_id: Some(server_id),
+            mentions_me: true,
+            kind,
+        })
+        .await;
+        if let Ok(sessions) = revolt_database::Session::fetch_for_push(&self.db, &users).await {
             let config = revolt_config::config().await;
             for session in sessions {
                 if let Some(sub) = session.subscription {
@@ -184,7 +199,12 @@ impl Consumer for MassMessageConsumer {
                             target_users, online_users
                         );
 
-                        self.fire_notification_for_users(&push, &target_users)
+                        self.fire_notification_for_users(
+                            &push,
+                            &payload.server_id,
+                            MentionKind::Everyone,
+                            &target_users,
+                        )
                             .await?;
 
                         if exhausted {
@@ -243,7 +263,13 @@ impl Consumer for MassMessageConsumer {
 
                         debug!("targets: {:?}", targets);
 
-                        self.fire_notification_for_users(&push, &targets).await?;
+                        self.fire_notification_for_users(
+                            &push,
+                            &payload.server_id,
+                            MentionKind::Role,
+                            &targets,
+                        )
+                        .await?;
                     }
                 }
             }
