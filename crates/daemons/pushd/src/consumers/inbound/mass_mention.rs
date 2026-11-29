@@ -145,11 +145,18 @@ impl Consumer for MassMessageConsumer {
                             }
                         }
 
-                        // the author's own @everyone is no mention of themselves
-                        let userids: Vec<String> = chunk
+                        // only the members who can see the channel: everyone
+                        // else got the message's text in a push, and a mention
+                        // in a channel they cannot open (owner, 2026-11-29).
+                        // The author's own @everyone is no mention of themselves.
+                        let mut q = query.clone().members(&chunk);
+                        let userids: Vec<String> = q
+                            .members_can_see_channel()
+                            .await
                             .iter()
-                            .map(|member| member.id.user.clone())
-                            .filter(|id| *id != push.message.author)
+                            .filter_map(|(uid, viewable)| {
+                                (*viewable && *uid != push.message.author).then(|| uid.clone())
+                            })
                             .collect();
 
                         debug!("Userids in chunk: {:?}", userids);
