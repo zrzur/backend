@@ -1,6 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
-use crate::utils::{render_notification_content, Consumer};
+use crate::utils::{
+    preferences::{self, MentionKind, PushContext},
+    render_notification_content, Consumer,
+};
 use anyhow::Result;
 use async_trait::async_trait;
 use lapin::{message::Delivery, Channel, Connection};
@@ -44,7 +47,35 @@ impl Consumer for MessageConsumer {
 
         debug!("Received message event on origin");
 
-        if let Ok(sessions) = revolt_database::Session::fetch_for_push(&self.db, &payload.users).await
+        // only the people who want it: their mutes, levels and status
+        // (utils/preferences.rs)
+        let channel = &payload.notification.channel;
+        let channel_id = channel.id();
+        let server_id = match channel {
+            revolt_models::v0::Channel::TextChannel { server, .. } => Some(server.as_str()),
+            _ => None,
+        };
+        let mentioned = payload
+            .notification
+            .message
+            .mentions
+            .clone()
+            .unwrap_or_default();
+        let users = preferences::wanted(&self.db, &payload.users, |user| PushContext {
+            channel_id,
+            server_id,
+            // in a server channel the push goes only to the people the
+            // message mentions; in a conversation to everyone in it
+            mentions_me: server_id.is_some() || mentioned.iter().any(|id| id == user),
+            kind: MentionKind::Direct,
+            unaccepted_request: matches!(
+                channel,
+                revolt_models::v0::Channel::DirectMessage { request_for: Some(id), .. } if id == user
+            ),
+        })
+        .await;
+
+        if let Ok(sessions) = revolt_database::Session::fetch_for_push(&self.db, &users).await
         {
             let config = revolt_config::config().await;
             for session in sessions {

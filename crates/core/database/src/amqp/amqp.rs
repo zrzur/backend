@@ -13,7 +13,6 @@ use lapin::{
 };
 use revolt_config::config;
 use revolt_models::v0::PushNotification;
-use revolt_presence::filter_online;
 use revolt_result::Result;
 
 use serde_json::to_string;
@@ -204,12 +203,16 @@ impl AMQP {
         Ok(())
     }
 
+    /// A notification from Zrzur itself to a user: every session, or only
+    /// `session_id`; a click opens `url` (relative), else the app
     pub async fn generic_message(
         &self,
         user: &User,
         title: String,
         body: String,
         icon: Option<String>,
+        session_id: Option<String>,
+        url: Option<String>,
     ) -> Result<(), AMQPError> {
         let config = revolt_config::config().await;
         let payload = GenericPayload {
@@ -217,6 +220,8 @@ impl AMQP {
             body,
             icon,
             user: user.to_owned(),
+            session_id,
+            url,
         };
         let payload = to_string(&payload).unwrap();
 
@@ -252,8 +257,15 @@ impl AMQP {
 
         let config = revolt_config::config().await;
 
-        let online_ids = filter_online(&recipients).await;
-        let recipients = (&recipients.into_iter().collect::<HashSet<String>>() - &online_ids)
+        // Everyone is sent the push, online or not. Being online is any open
+        // connection anywhere: a tab forgotten on a computer kept a locked
+        // phone silent (owner, 2026-11-29). An open, visible page shows its
+        // own notification and the service worker then shows none
+        // (serviceWorker.ts, pageHandlesPush); one tag per channel keeps a
+        // second one from piling up.
+        let recipients = recipients
+            .into_iter()
+            .collect::<HashSet<String>>()
             .into_iter()
             .collect::<Vec<String>>();
 

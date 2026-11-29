@@ -42,6 +42,13 @@ pub struct GenericPayload {
     pub body: String,
     pub icon: Option<String>,
     pub user: User,
+    /// Only this session of the user (a test notification goes to the device
+    /// it was asked from); none: every session
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Page a click opens (relative); none: the app
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

@@ -31,11 +31,13 @@ struct MessagePayload<'a> {
 
     message: &'a Message,
     url: &'a str,
-    #[serde(rename = "camelCase")]
+    // each field its own key: `rename = "camelCase"` named all three
+    // "camelCase", and they overwrote each other
+    #[serde(rename = "authorAvatar")]
     author_avatar: &'a str,
-    #[serde(rename = "camelCase")]
+    #[serde(rename = "authorDisplayName")]
     author_display_name: &'a str,
-    #[serde(rename = "camelCase")]
+    #[serde(rename = "channelName")]
     channel_name: &'a str,
 }
 
@@ -57,11 +59,11 @@ struct CallStartStopPayload<'a> {
     device_token: &'a str,
 
     initiator_id: &'a str,
-    #[serde(rename = "camelCase")]
+    #[serde(rename = "channelId")]
     channel_id: &'a str,
-    #[serde(rename = "camelCase")]
+    #[serde(rename = "startedAt")]
     started_at: &'a str,
-    #[serde(rename = "camelCase")]
+    #[serde(rename = "ended")]
     ended: bool,
 }
 
@@ -177,7 +179,9 @@ impl Consumer for ApnsOutboundConsumer {
             apns_push_type: Some(PushType::Alert),
             apns_expiration: None,
             apns_priority: Some(Priority::High),
-            apns_topic: Some("chat.revolt.app"),
+            // Zrzur's iPhone app (apps/mobile, app.json); Revolt's was
+            // left here, and Apple refuses a push for another app's topic
+            apns_topic: Some("cc.zrzur.app"),
             apns_collapse_id: None,
         };
 

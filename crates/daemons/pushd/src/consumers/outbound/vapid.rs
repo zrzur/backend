@@ -125,8 +125,8 @@ impl Consumer for VapidOutboundConsumer {
                     Some(icon),
                 )?
             }
-            PayloadKind::Generic(alert) => serde_json::to_string(&alert)?,
-            PayloadKind::MessageNotification(alert) => serde_json::to_string(&alert)?,
+            PayloadKind::Generic(alert) => generic_push_payload(&alert)?,
+            PayloadKind::MessageNotification(alert) => message_push_payload(&alert)?,
             PayloadKind::DmCallStartEnd(alert) => {
                 let channel = self.db.fetch_channel(&alert.channel_id).await?;
                 let initiator_name =
@@ -150,21 +150,35 @@ impl Consumer for VapidOutboundConsumer {
             }
         };
 
-        let signature = VapidSignatureBuilder::from_pem(
+        // Apple's push service (Safari, iPhone home-screen apps) refuses a
+        // signature without a contact ("sub"), and the refusal used to drop
+        // the subscription as if it had expired (owner, 2026-11-29)
+        let mut signature = VapidSignatureBuilder::from_pem(
             std::io::Cursor::new(self.pkey.as_ref()),
             &subscription,
-        )?
-        .build()?;
+        )?;
+        signature.add_claim("sub", vapid_contact(&revolt_config::config().await.hosts.app));
+        let signature = signature.build()?;
 
         let mut builder = WebPushMessageBuilder::new(&subscription);
         builder.set_vapid_signature(signature);
 
-        builder.set_payload(ContentEncoding::AesGcm, payload_body.as_bytes());
+        // aes128gcm (RFC 8291): every push service reads it; Apple's reads
+        // nothing else (the old draft encoding, aesgcm, was used)
+        builder.set_payload(ContentEncoding::Aes128Gcm, payload_body.as_bytes());
+        // a phone that is off for a while still gets it within a day
+        builder.set_ttl(PUSH_TTL_SECS);
 
         let msg = builder.build()?;
 
         match self.client.send(msg).await {
-            Err(WebPushError::Unauthorized) => {
+            // the browser dropped the subscription (gone, or never valid):
+            // it was kept and tried again for every message
+            Err(
+                WebPushError::Unauthorized
+                | WebPushError::EndpointNotValid
+                | WebPushError::EndpointNotFound,
+            ) => {
                 if let Err(err) = self
                     .db
                     .remove_push_subscription_by_session_id(&payload.session_id)
@@ -180,6 +194,89 @@ impl Consumer for VapidOutboundConsumer {
 
         Ok(())
     }
+}
+
+/// How long a push service keeps a push for a device that is off (seconds)
+const PUSH_TTL_SECS: u32 = 24 * 60 * 60;
+
+/// The longest message text a push carries (characters)
+const BODY_CHARS: usize = 280;
+
+/// Who runs this push sender, in its signature: the app's address, or an
+/// address to write to when the app has no https address (development)
+fn vapid_contact(app_host: &str) -> String {
+    if app_host.starts_with("https://") {
+        app_host.trim_end_matches('/').to_string()
+    } else {
+        "mailto:support@zrzur.com".to_string()
+    }
+}
+
+/// A text cut to `max` characters (never inside a character), with "…"
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut short: String = text.chars().take(max).collect();
+    short.push('…');
+    short
+}
+
+/// The page of a full app link (`https://app…/channel/…`): the service
+/// worker opens it on its own origin, so a host written another way
+/// (www, a trailing slash) no longer makes the click do nothing
+fn app_path(url: &str) -> String {
+    match url.find("/channel/") {
+        Some(start) => url[start..].to_string(),
+        None => url.to_string(),
+    }
+}
+
+/// The web push for a message: only what the notification shows. It
+/// carried the whole message and channel objects (the text up to three
+/// times): a long message, or one with a link preview, went over the push
+/// size limit (about 4 KB) and never arrived (owner, 2026-11-29).
+fn message_push_payload(alert: &revolt_models::v0::PushNotification) -> Result<String> {
+    use revolt_models::v0::Channel;
+
+    let author = &alert.author;
+    let title = match &alert.channel {
+        Channel::DirectMessage { .. } | Channel::SavedMessages { .. } => author.clone(),
+        Channel::Group { name, .. } => format!("{author} in {name}"),
+        Channel::TextChannel { name, .. } => format!("{author} in #{name}"),
+    };
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("title".into(), title.into());
+    payload.insert("body".into(), shorten(&alert.body, BODY_CHARS).into());
+    payload.insert("icon".into(), alert.icon.clone().into());
+    payload.insert("tag".into(), alert.tag.clone().into());
+    payload.insert("url".into(), app_path(&alert.url).into());
+    payload.insert("timestamp".into(), (alert.timestamp * 1000).into());
+    if let Some(image) = &alert.image {
+        payload.insert("image".into(), image.clone().into());
+    }
+    Ok(serde_json::to_string(&payload)?)
+}
+
+/// A notification from Zrzur itself (a test from Settings): small, its own
+/// tag, and a click opens the page it names
+fn generic_push_payload(alert: &GenericPayload) -> Result<String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("title".into(), alert.title.clone().into());
+    payload.insert("body".into(), shorten(&alert.body, BODY_CHARS).into());
+    payload.insert("tag".into(), "zrzur".into());
+    // shown even over the open page it was asked from (the service worker
+    // leaves other pushes to a visible page)
+    payload.insert("always".into(), true.into());
+    payload.insert(
+        "url".into(),
+        alert.url.clone().unwrap_or_else(|| "/".to_string()).into(),
+    );
+    if let Some(icon) = &alert.icon {
+        payload.insert("icon".into(), icon.clone().into());
+    }
+    Ok(serde_json::to_string(&payload)?)
 }
 
 /// The link a friend-request notification opens: the Friends page, which
@@ -344,5 +441,40 @@ mod tests {
         let ringing = payload(false, None, Some("Team"));
         assert_eq!(ringing["title"], "Team");
         assert_eq!(ringing["body"], "Lina is calling your group, Team");
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::{app_path, shorten, vapid_contact, BODY_CHARS};
+
+    #[test]
+    fn a_long_message_is_cut_so_the_push_fits() {
+        let long = "س".repeat(5000);
+        let short = shorten(&long, BODY_CHARS);
+        assert_eq!(short.chars().count(), BODY_CHARS + 1);
+        assert!(short.ends_with('…'));
+        // well under the push size limit (about 4 KB), Arabic included
+        assert!(short.len() < 1200);
+        assert_eq!(shorten("hi", BODY_CHARS), "hi");
+    }
+
+    #[test]
+    fn a_click_opens_the_page_on_the_apps_own_origin() {
+        assert_eq!(
+            app_path("https://app.zrzur.com/channel/C1/M1"),
+            "/channel/C1/M1"
+        );
+        assert_eq!(app_path("https://www.zrzur.com//channel/C1"), "/channel/C1");
+        assert_eq!(app_path("/friends"), "/friends");
+    }
+
+    #[test]
+    fn the_signature_names_who_sends() {
+        assert_eq!(vapid_contact("https://app.zrzur.com/"), "https://app.zrzur.com");
+        assert_eq!(
+            vapid_contact("http://localhost:5173"),
+            "mailto:support@zrzur.com"
+        );
     }
 }
