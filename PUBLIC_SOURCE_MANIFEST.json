@@ -4564,8 +4564,8 @@
     },
     {
       "path": "crates/daemons/pushd/src/consumers/outbound/vapid.rs",
-      "sha256": "5e4c3aa6f14cfb9412b2c9a55186136a080cfc3c53c4f906bf1b7af30f355d19",
-      "bytes": 17946,
+      "sha256": "22c2ebec54c61bc2f23b258cb065cc2cb045790a36989ef73ba52656163b89ed",
+      "bytes": 18117,
       "category": "product-source-or-build-manifest"
     },
     {
