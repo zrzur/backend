@@ -1138,12 +1138,15 @@ async fn queue_plugins_view(
 }
 handler!(queue_plugins, queue_plugins_view);
 
+// the API names the request's fields `type` and `id`; its own id comes
+// last, as in every other list: the bot opens a row by it
 pub const DISCOVER_ROW: &[Show] = &[
     show("/name", w::NAME),
-    show("/request/request_type", w::KIND),
+    show("/request/type", w::KIND),
     show("/request/status", w::STATUS),
     show("/owner", w::OWNER),
     show("/count", w::MEMBERS),
+    show("/request/id", w::ID),
 ];
 
 async fn queue_discover_view(
