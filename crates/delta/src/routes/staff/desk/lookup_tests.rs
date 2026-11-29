@@ -1390,3 +1390,39 @@ async fn desk_server_automod_shows_the_rules() {
 
     refused_as_presser(&s, &analyst, &command, "server", "automod", options).await;
 }
+
+/// The Discover queue shows each request's kind and its own id (the API
+/// names them `type` and `id`), so a row can be opened by it
+#[rocket::async_test]
+async fn desk_discover_queue_rows_show_kind_and_id() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_offered(&s).await;
+
+    let (_, _, someone) = s.harness.new_user().await;
+    let (server, _) = s.harness.new_server(&someone).await;
+    s.harness
+        .db
+        .insert_discover_request(revolt_database::DiscoverRequestType::Server, &server.id)
+        .await
+        .unwrap();
+
+    let (status, view) = look(&s, &owner, &command, "queue", "discover", json!([])).await;
+    assert_eq!(status, Status::Ok, "{view}");
+    let lines = view["lines"].to_string();
+    assert!(lines.contains(server.id.as_str()), "the request's id: {view}");
+    assert!(lines.contains("Server"), "the request's kind: {view}");
+    // after the owner's id: the bot takes a row's last id as the row's own
+    let row = view["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap_or_default().to_string())
+        .find(|l| l.contains(server.id.as_str()))
+        .unwrap();
+    let owner_at = row.find(someone.username.as_str());
+    let id_at = row.find(server.id.as_str()).unwrap();
+    assert!(owner_at.is_none_or(|at| at < id_at), "{row}");
+}
