@@ -202,8 +202,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "c9bd69cb7ce0f7d7fbf1d9f6d082ce4bc775501c85d4b50d3ea88b1f52b8fcf7",
-      "bytes": 185186,
+      "sha256": "e8724c8fd1b872d8bd672cb5bda5f0ca1ac331cc69ece154a21f52d0078e6cc7",
+      "bytes": 187338,
       "category": "public-documentation"
     },
     {
@@ -3160,8 +3160,8 @@
     },
     {
       "path": "crates/core/database/src/models/users/model.rs",
-      "sha256": "169ff400680c75aaeb88467061960ad46b0a1fe8e4ed0fce88a674ba4bdd44c0",
-      "bytes": 82975,
+      "sha256": "9e57eda4bf1b1446bba60326502c960a69fa9e8cf2f0ceda2fdb9e47d10f789b",
+      "bytes": 83393,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6358,8 +6358,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/badges.rs",
-      "sha256": "5b273e18c71de35c44c65fb8ead5a7484f9423122c8beade88b4a2afa7f7272c",
-      "bytes": 14313,
+      "sha256": "592f7959d1564d4763c48e23d72d927218171cd3d00f1e69afc8f4a95b6577a4",
+      "bytes": 16060,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6406,8 +6406,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/actions.rs",
-      "sha256": "540eb9db931966b962282a41b56861e03ddf55dd6eff3943696ae57fc1382fdd",
-      "bytes": 27529,
+      "sha256": "9ead333768613351bb7a0521e390408c062af918c5f7a00efbee349197dd3121",
+      "bytes": 31094,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6430,14 +6430,14 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/decisions.rs",
-      "sha256": "fd373cf9da7c32f4b7dcbce8ffa08129b04963d019d95b825929b340a430ebe1",
-      "bytes": 60934,
+      "sha256": "f4547959f6acc4fdd802c373f615ca8948380292fac545b5accc6bcf4ca440e3",
+      "bytes": 70550,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/staff/desk/decisions_tests.rs",
-      "sha256": "aa9fb10c374a80d5826d1beb3039c723e32d076a05560f094c2fe9f7c105a777",
-      "bytes": 27451,
+      "sha256": "9150849f7491af52c7183ede1fdfc849903baea8545bc3c6c9583f3bc445e3b4",
+      "bytes": 35980,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6448,14 +6448,14 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/lookup.rs",
-      "sha256": "a2c64f6be9b7faadf4b238d381ff045a3a424a5d7402995dab844cbf974e757a",
-      "bytes": 55384,
+      "sha256": "bbb4da8784b0037e75e58c3d734cf46d7f440399a25bc6ec967300a81ae20967",
+      "bytes": 67771,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/staff/desk/lookup_tests.rs",
-      "sha256": "9346d6b11e4f44971a29509e9372cbdcc6bb58d3d8ffcaf283f9ab76652daa9b",
-      "bytes": 37476,
+      "sha256": "09a49b790ae52e74c2c01ab866bd53472cf010f2ab27e4bb9b4a594ed3b0e6ce",
+      "bytes": 48207,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6496,14 +6496,14 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/server_admin.rs",
-      "sha256": "e5a84c5917f90bf30f990ad342a2c9a94d37566e3121ff2fb0d3800fe05f2393",
-      "bytes": 42606,
+      "sha256": "65f07116b36a13548408b25c80de08346bb7bf3441b133f1f961b796986048ca",
+      "bytes": 48959,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/staff/desk/server_admin_tests.rs",
-      "sha256": "429c20bb0880cb59c765e9fa7bfffd2a0a5ce9302f0215311f35e8d228d1ceff",
-      "bytes": 24465,
+      "sha256": "953a7f5fab609afd6b1556a41ce15188d55db6e6efa74cb676ecc2b74c861ce8",
+      "bytes": 33004,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6568,8 +6568,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/platform.rs",
-      "sha256": "f04edd03d4b81ffec9397ff72b41b5f26c441b4bd8849d0c9606fbdd1873c604",
-      "bytes": 20483,
+      "sha256": "ef5281609f66d5775ab113cff3fe6bd582049f667731a4518143622bcdf3a477",
+      "bytes": 31142,
       "category": "product-source-or-build-manifest"
     },
     {
