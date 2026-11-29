@@ -61,6 +61,7 @@ pub fn routes() -> Vec<Route> {
         bots::room_verifications,
         room::room_tickets,
         room::room_designs,
+        room::room_actions,
         words::list,
         words::add,
         words::remove,

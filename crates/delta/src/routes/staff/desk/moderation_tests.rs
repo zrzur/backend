@@ -1271,11 +1271,6 @@ async fn desk_lifts_a_ban_and_a_suspension_by_the_person() {
     )
     .await;
     assert!(lift.danger());
-    step_up(&s, &owner, 1).await;
-    let (status, body) = confirm(&s, &owner, &lift).await;
-    assert_eq!(status, Status::Ok, "{body}");
-    let actions = s.harness.db.fetch_safety_actions_for_user(&someone.id).await.unwrap();
-    assert!(actions.iter().all(|a| a.revoked.is_some()), "the suspension is lifted");
 
     // nothing to lift now
     let (status, body) = run_card(
@@ -1301,7 +1296,7 @@ async fn desk_lifts_a_ban_and_a_suspension_by_the_person() {
     )
     .await
     .unwrap();
-    let lift = card(
+    let unban = card(
         &s,
         &owner,
         &command,
@@ -1310,8 +1305,16 @@ async fn desk_lifts_a_ban_and_a_suspension_by_the_person() {
         json!([user_opt(&someone.id), text("reason", "Second chance")]),
     )
     .await;
-    step_up(&s, &owner, 2).await;
+
+    // one step-up after both cards confirms both: a code is taken only once
+    // and only next to the present 30-second step, so a third one in the
+    // same minute is refused
+    step_up(&s, &owner, 1).await;
     let (status, body) = confirm(&s, &owner, &lift).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let actions = s.harness.db.fetch_safety_actions_for_user(&someone.id).await.unwrap();
+    assert!(actions.iter().all(|a| a.revoked.is_some()), "the suspension is lifted");
+    let (status, body) = confirm(&s, &owner, &unban).await;
     assert_eq!(status, Status::Ok, "{body}");
     let user = s.harness.db.fetch_user(&someone.id).await.unwrap();
     assert_eq!(user.flags.unwrap_or_default() & revolt_models::v0::UserFlags::Banned as i32, 0);

@@ -201,4 +201,15 @@ impl AbstractInteractions for ReferenceDb {
         }
         Ok(())
     }
+
+    async fn keep_interaction_options(
+        &self,
+        id: &str,
+        options: &[revolt_models::v0::InteractionDataOption],
+    ) -> Result<()> {
+        if let Some(interaction) = self.interactions.lock().await.get_mut(id) {
+            interaction.command_options = options.to_vec();
+        }
+        Ok(())
+    }
 }
