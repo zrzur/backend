@@ -173,6 +173,11 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     RoomAction { form: &["reason"], ..act("user-sessions", Some("user"), "sessions-end", Some("user")) },
     RoomAction { form: &["badge", "reason", "days"], ..act("badge-give", Some("badge"), "give", Some("user")) },
     RoomAction { form: &["badge", "reason"], ..act("badge-remove", Some("badge"), "remove", Some("user")) },
+    // the owners' own grant of a program badge: one proposes, the other confirms
+    RoomAction { form: &["badge", "reason", "days"], ..act("badge-propose-grant", Some("badge"), "propose_grant", Some("user")) },
+    act("badge-confirm-grant", Some("badge"), "confirm_grant", Some("request")),
+    RoomAction { form: &["reason"], ..act("badge-refuse-grant", Some("badge"), "refuse_grant", Some("request")) },
+    act("badge-grants-pending", Some("badge"), "grants_pending", None),
     RoomAction { form: &["confirm_name", "reason"], ..act("user-delete-owned", Some("user"), "delete-owned", Some("user")) },
     RoomAction { form: &["confirm_name", "category", "reason"], ..act("user-delete-request", Some("user"), "delete-request", Some("user")) },
     RoomAction { form: &["reason"], ..act("user-delete-cancel", Some("user"), "delete-cancel", Some("user")) },
@@ -504,6 +509,57 @@ mod tests {
         assert!(room_command("zd:act:user-rename:01ABCDEF", &no_reason).is_none());
         let long_tag = |n: &str| if n == "discriminator" { "12345".to_string() } else { rename(n) };
         assert!(room_command("zd:act:user-rename:01ABCDEF", &long_tag).is_none());
+    }
+
+    #[test]
+    fn an_owner_grant_is_proposed_confirmed_and_refused_from_a_room() {
+        let form = |name: &str| match name {
+            "badge" => "content_creator".to_string(),
+            "reason" => "Known creator, approved by the owners".to_string(),
+            "days" => "30".to_string(),
+            "user" => "01OTHERPERSON".to_string(),
+            _ => String::new(),
+        };
+        let (entry, options) = room_command("zd:act:badge-propose-grant:01ABCDEF", &form).unwrap();
+        assert_eq!(entry.key(), "badge.propose_grant");
+        assert!(entry.changes && entry.irreversible);
+        // the person comes from the button, never from the form
+        assert_eq!(text(&options, "user").as_deref(), Some("01ABCDEF"));
+        assert_eq!(text(&options, "badge").as_deref(), Some("content_creator"));
+        assert!(options.iter().any(|o| o.name == "days" && matches!(o.value, Some(InteractionOptionValue::Integer(30)))));
+        // the reason is needed; days are optional and bounded
+        let no_reason = |n: &str| if n == "reason" { String::new() } else { form(n) };
+        assert!(room_command("zd:act:badge-propose-grant:01ABCDEF", &no_reason).is_none());
+        let no_days = |n: &str| if n == "days" { String::new() } else { form(n) };
+        assert!(room_command("zd:act:badge-propose-grant:01ABCDEF", &no_days).is_some());
+        let long = |n: &str| if n == "days" { "3651".to_string() } else { form(n) };
+        assert!(room_command("zd:act:badge-propose-grant:01ABCDEF", &long).is_none());
+
+        let (entry, options) = room_command("zd:act:badge-confirm-grant:01REQUEST", &none).unwrap();
+        assert_eq!(entry.key(), "badge.confirm_grant");
+        assert!(entry.changes && entry.irreversible);
+        assert_eq!(text(&options, "request").as_deref(), Some("01REQUEST"));
+        assert!(room_command("zd:act:badge-confirm-grant:-", &none).is_none());
+
+        let refuse = |n: &str| if n == "reason" { "Not this way".to_string() } else { String::new() };
+        let (entry, options) = room_command("zd:act:badge-refuse-grant:01REQUEST", &refuse).unwrap();
+        assert_eq!(entry.key(), "badge.refuse_grant");
+        assert!(entry.changes && entry.irreversible);
+        assert_eq!(text(&options, "request").as_deref(), Some("01REQUEST"));
+        assert_eq!(text(&options, "reason").as_deref(), Some("Not this way"));
+        assert!(room_command("zd:act:badge-refuse-grant:01REQUEST", &none).is_none(), "a refusal needs its reason");
+
+        let (entry, options) = room_command("zd:act:badge-grants-pending:-", &none).unwrap();
+        assert_eq!(entry.key(), "badge.grants_pending");
+        assert!(!entry.changes);
+        assert!(options.is_empty());
+        assert!(room_command("zd:act:badge-grants-pending:01REQUEST", &none).is_none());
+
+        // every form fits the platform's modal
+        for name in ["badge-propose-grant", "badge-confirm-grant", "badge-refuse-grant", "badge-grants-pending"] {
+            let action = ROOM_ACTIONS.iter().find(|a| a.action == name).unwrap();
+            assert!(action.form.len() + action.same.len() <= FORM_FIELDS, "{name}");
+        }
     }
 
     #[test]

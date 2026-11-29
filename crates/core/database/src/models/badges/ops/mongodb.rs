@@ -4,7 +4,7 @@ use revolt_result::Result;
 use crate::{
     BadgeChangeRequest, BadgeGrant, BadgeLogEntry, BadgeRequestStatus, BetaFeature, BetaMember,
     BetaStatus, BugKind, BugReport, CommunityBadgeCheck, CommunityCheckStatus, MongoDb,
-    StaffAppointment,
+    OwnerGrantRequest, OwnerGrantStatus, StaffAppointment,
 };
 
 use super::{AbstractBadges, BugReportQuery};
@@ -17,6 +17,7 @@ static BUGS: &str = "bug_reports";
 static APPOINTMENTS: &str = "staff_appointments";
 static REQUESTS: &str = "badge_change_requests";
 static COMMUNITY: &str = "community_badge_checks";
+static OWNER_GRANTS: &str = "owner_grant_requests";
 
 fn to_bson<T: serde::Serialize>(value: &T) -> bson::Bson {
     bson::to_bson(value).expect("failed to serialize")
@@ -316,6 +317,45 @@ impl AbstractBadges for MongoDb {
             .await
             .map(|result| result.matched_count == 1)
             .map_err(|_| create_database_error!("replace_one", REQUESTS))
+    }
+
+    async fn insert_owner_grant_request(&self, request: &OwnerGrantRequest) -> Result<()> {
+        self.col::<OwnerGrantRequest>(OWNER_GRANTS)
+            .insert_one(request)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("insert_one", OWNER_GRANTS))
+    }
+
+    async fn fetch_owner_grant_request(&self, id: &str) -> Result<OwnerGrantRequest> {
+        self.col::<OwnerGrantRequest>(OWNER_GRANTS)
+            .find_one(doc! { "_id": id })
+            .await
+            .map_err(|_| create_database_error!("find_one", OWNER_GRANTS))?
+            .ok_or_else(|| create_error!(NotFound))
+    }
+
+    async fn fetch_pending_owner_grant_requests(&self) -> Result<Vec<OwnerGrantRequest>> {
+        self.find_with_options(
+            OWNER_GRANTS,
+            doc! { "status": to_bson(&OwnerGrantStatus::Pending) },
+            FindOptions::builder().sort(doc! { "_id": -1 }).build(),
+        )
+        .await
+        .map_err(|_| create_database_error!("find", OWNER_GRANTS))
+    }
+
+    async fn decide_owner_grant_request(
+        &self,
+        request: &OwnerGrantRequest,
+        expected: OwnerGrantStatus,
+    ) -> Result<bool> {
+        // confirmed twice at the same moment: only the first counts
+        self.col::<OwnerGrantRequest>(OWNER_GRANTS)
+            .replace_one(doc! { "_id": &request.id, "status": to_bson(&expected) }, request)
+            .await
+            .map(|result| result.matched_count == 1)
+            .map_err(|_| create_database_error!("replace_one", OWNER_GRANTS))
     }
 
     async fn fetch_community_check(&self, server_id: &str) -> Result<Option<CommunityBadgeCheck>> {

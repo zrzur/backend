@@ -37,6 +37,8 @@ mod moderation_tests;
 mod notify;
 #[cfg(test)]
 mod notify_tests;
+#[cfg(test)]
+mod owner_grant_tests;
 mod overview;
 pub(crate) mod registry;
 mod run;

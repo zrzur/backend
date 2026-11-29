@@ -4,8 +4,8 @@ use revolt_result::Result;
 
 use crate::{
     BadgeChangeRequest, BadgeGrant, BadgeLogEntry, BadgeRequestStatus, BetaFeature, BetaMember,
-    BetaStatus, BugKind, BugReport, CommunityBadgeCheck, CommunityCheckStatus, ReferenceDb,
-    StaffAppointment,
+    BetaStatus, BugKind, BugReport, CommunityBadgeCheck, CommunityCheckStatus, OwnerGrantRequest,
+    OwnerGrantStatus, ReferenceDb, StaffAppointment,
 };
 
 use super::{AbstractBadges, BugReportQuery};
@@ -21,6 +21,7 @@ pub struct BadgeStore {
     pub appointments: HashMap<String, StaffAppointment>,
     pub requests: HashMap<String, BadgeChangeRequest>,
     pub community: HashMap<String, CommunityBadgeCheck>,
+    pub owner_grants: HashMap<String, OwnerGrantRequest>,
 }
 
 #[async_trait]
@@ -338,6 +339,54 @@ impl AbstractBadges for ReferenceDb {
         match store.requests.get(&request.id) {
             Some(current) if current.status == expected => {
                 store.requests.insert(request.id.clone(), request.clone());
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn insert_owner_grant_request(&self, request: &OwnerGrantRequest) -> Result<()> {
+        self.badge_store
+            .lock()
+            .await
+            .owner_grants
+            .insert(request.id.clone(), request.clone());
+        Ok(())
+    }
+
+    async fn fetch_owner_grant_request(&self, id: &str) -> Result<OwnerGrantRequest> {
+        self.badge_store
+            .lock()
+            .await
+            .owner_grants
+            .get(id)
+            .cloned()
+            .ok_or_else(|| create_error!(NotFound))
+    }
+
+    async fn fetch_pending_owner_grant_requests(&self) -> Result<Vec<OwnerGrantRequest>> {
+        let mut list: Vec<_> = self
+            .badge_store
+            .lock()
+            .await
+            .owner_grants
+            .values()
+            .filter(|r| r.status == OwnerGrantStatus::Pending)
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.id.cmp(&a.id));
+        Ok(list)
+    }
+
+    async fn decide_owner_grant_request(
+        &self,
+        request: &OwnerGrantRequest,
+        expected: OwnerGrantStatus,
+    ) -> Result<bool> {
+        let mut store = self.badge_store.lock().await;
+        match store.owner_grants.get(&request.id) {
+            Some(current) if current.status == expected => {
+                store.owner_grants.insert(request.id.clone(), request.clone());
                 Ok(true)
             }
             _ => Ok(false),
