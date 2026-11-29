@@ -3574,8 +3574,8 @@
     },
     {
       "path": "crates/core/database/src/voice/mod.rs",
-      "sha256": "006557c4b3d87956378ac452db61d71213921bbf20c933e314a4a23a698314c1",
-      "bytes": 32309,
+      "sha256": "3c0872c94dc1945dd701341ae2d8cde9636603e8c9c2035c3680ede08bf5b065",
+      "bytes": 32643,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4612,8 +4612,8 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/api.rs",
-      "sha256": "944b03c64abaaac453201960c3699c15d93494ae9a7400593d163c22fd7e4c4b",
-      "bytes": 25054,
+      "sha256": "bf159dc0f6bdf2f846ef065241083cd76072ac5339ddc0c950b0f41448faa1a0",
+      "bytes": 26456,
       "category": "product-source-or-build-manifest"
     },
     {
