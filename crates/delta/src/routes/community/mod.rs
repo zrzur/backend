@@ -282,29 +282,18 @@ const ACTIVE_STATUSES: [CommunityItemStatus; 5] = [
 ];
 
 /// Publish straight away. Creators are trusted Zrzur team members, so
-/// their designs go live without review; reviewers can still suspend them.
-/// An effect goes to the review queue instead: a reviewer publishes it.
+/// their designs go live without review, effects too (owner, 2026-11-29:
+/// an effect waited for a reviewer, unlike its siblings); reviewers can
+/// still suspend them, and the media server has already checked the file
+/// (flashing, how much it covers, its length).
 fn publish(after: &mut CommunityItem, from: &CommunityItemStatus) -> Result<()> {
     let published = community_transition(from, &CommunityReviewAction::Publish)
         .ok_or_else(|| create_error!(InvalidOperation))?;
     after.review_note = None;
     require_rights(after)?;
-    if after.kind == CommunityItemKind::Effect {
-        after.status = CommunityItemStatus::PendingReview;
-        return Ok(());
-    }
     after.status = published;
     after.published_at.get_or_insert_with(now_ms);
     Ok(())
-}
-
-/// What a creator's "publish" is called in the log
-fn sent_action(item: &CommunityItem) -> CommunityReviewAction {
-    if item.kind == CommunityItemKind::Effect {
-        CommunityReviewAction::Submit
-    } else {
-        CommunityReviewAction::Publish
-    }
 }
 
 /// Wearers told about a takedown, at most: the item leaves everyone anyway
@@ -742,16 +731,13 @@ pub async fn create(
 
     let id = Ulid::new().to_string();
     let file = claim_file(db, &data.file, &kind, &id, &user).await?;
-    let review_first = submit && kind == CommunityItemKind::Effect;
     let item = CommunityItem {
         id,
         kind,
         name,
         creator_id: user.id.clone(),
         file,
-        status: if review_first {
-            CommunityItemStatus::PendingReview
-        } else if submit {
+        status: if submit {
             CommunityItemStatus::Published
         } else {
             CommunityItemStatus::Draft
@@ -759,7 +745,7 @@ pub async fn create(
         description,
         tags,
         revision: 1,
-        published_at: (submit && !review_first).then(now_ms),
+        published_at: submit.then(now_ms),
         reviewed_by: None,
         review_note: None,
         pending: None,
@@ -771,7 +757,7 @@ pub async fn create(
     db.insert_community_item(&item).await?;
     revolt_database::announce_community_change(db, None, Some(&item)).await;
     if submit {
-        log(db, &item, &user.id, sent_action(&item), None).await?;
+        log(db, &item, &user.id, CommunityReviewAction::Publish, None).await?;
         sync_creator_badge(db, &item.creator_id).await;
         revolt_database::util::staff_inbox::announce(
             db,
@@ -1210,7 +1196,6 @@ pub async fn edit(
     if rights.is_some() {
         after.rights = rights;
     }
-    let review_first = before.kind == CommunityItemKind::Effect;
     let mut new_file = None;
     match before.status {
         CommunityItemStatus::Draft
@@ -1261,13 +1246,7 @@ pub async fn edit(
                 },
                 ..base
             };
-            if submit && review_first {
-                require_rights(&after)?;
-                after.pending = Some(CommunityRevision {
-                    status: CommunityItemStatus::PendingReview,
-                    ..revision
-                });
-            } else if submit {
+            if submit {
                 require_rights(&after)?;
                 after.pending = None;
                 after.review_note = None;
@@ -1286,7 +1265,7 @@ pub async fn edit(
         db.set_community_item_file_on_users(id, &file).await?;
     }
     if submit {
-        log(db, &after, &user.id, sent_action(&after), None).await?;
+        log(db, &after, &user.id, CommunityReviewAction::Publish, None).await?;
     }
     Ok(Json(after.into_v0(true, false)))
 }
@@ -1294,8 +1273,7 @@ pub async fn edit(
 /// # Publish
 ///
 /// Publish your draft, a design that was sent back, or the new version of
-/// a published design. It goes live straight away; an effect goes to the
-/// reviewers instead and goes live when one approves it.
+/// a published design. It goes live straight away, an effect too.
 #[openapi(tag = "Community")]
 #[post("/items/<id>/submit")]
 pub async fn submit(db: &State<Database>, user: User, id: &str) -> Result<Json<v0::CommunityItem>> {
@@ -1309,15 +1287,6 @@ pub async fn submit(db: &State<Database>, user: User, id: &str) -> Result<Json<v
     let mut after = before.clone();
     let mut new_file = None;
     match (&before.status, after.pending.take()) {
-        (CommunityItemStatus::Published, Some(revision))
-            if before.kind == CommunityItemKind::Effect =>
-        {
-            require_rights(&after)?;
-            after.pending = Some(CommunityRevision {
-                status: CommunityItemStatus::PendingReview,
-                ..revision
-            });
-        }
         (CommunityItemStatus::Published, Some(revision)) => {
             require_rights(&after)?;
             after.review_note = None;
@@ -1332,7 +1301,7 @@ pub async fn submit(db: &State<Database>, user: User, id: &str) -> Result<Json<v
     if let Some(file) = new_file {
         db.set_community_item_file_on_users(id, &file).await?;
     }
-    log(db, &after, &user.id, sent_action(&after), None).await?;
+    log(db, &after, &user.id, CommunityReviewAction::Publish, None).await?;
     revolt_database::util::staff_inbox::announce(
         db,
         "designs",

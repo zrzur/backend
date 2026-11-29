@@ -5446,14 +5446,14 @@
     },
     {
       "path": "crates/delta/src/routes/community/mod.rs",
-      "sha256": "d1f216a50170d7094972489f1ca141507faa08715abea3a728b8c9736e9685d7",
-      "bytes": 67120,
+      "sha256": "ce1bf0b4f31ba6faef56f4352d1bfa4a8b29a2caa3ba1a16403ca1c9ed7264bb",
+      "bytes": 65988,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/community/test.rs",
-      "sha256": "791992d57e5bdf91c51f572dd80cc14b193d5298ea386c01c9fbf879024279d1",
-      "bytes": 109040,
+      "sha256": "ca46d077e06511c745040074e9a63ee1cbb121002464bdbbbeea497a538fb19d",
+      "bytes": 109074,
       "category": "product-source-or-build-manifest"
     },
     {
