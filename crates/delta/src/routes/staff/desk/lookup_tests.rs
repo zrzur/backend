@@ -1082,12 +1082,27 @@ async fn room_button_lists_page() {
         .unwrap()
         .to_string();
     assert_eq!(next, format!("{PAGE_PREFIX}{}:2", first.0));
+    // the form's own values are gone once read; the options the server
+    // checked are kept with the interaction, as for a typed command
+    let stored = s.harness.db.fetch_interaction(&first.0).await.unwrap();
+    assert!(stored.modal_fields.is_empty());
+    assert!(
+        stored.command_options.iter().any(|o| o.name == "query"),
+        "{:?}",
+        stored.command_options
+    );
 
     let pressed = page_press(&s, &owner, &next, &first.0).await;
     let (status, page2) = s.hand("run", &pressed).await;
     assert_eq!(status, Status::Ok, "{page2}");
     assert_eq!(page2["page"], json!(2));
     assert_ne!(page2["lines"], page1["lines"]);
+    // the same search: every row is still one of the people looked for
+    let rows = page2["lines"].as_array().unwrap();
+    assert!(
+        rows[..rows.len() - 1].iter().all(|l| l.as_str().unwrap().contains("roompager")),
+        "{page2}"
+    );
 
     let forged = page_press(&s, &other, &next, &first.0).await;
     let (_, body) = s.hand("run", &forged).await;
