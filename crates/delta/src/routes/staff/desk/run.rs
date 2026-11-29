@@ -239,8 +239,9 @@ pub async fn run(
 }
 
 /// A page of a list a room button opened: the button stands for its
-/// command exactly as on the first page (the same action, id and form),
-/// with every check of the first page again
+/// command exactly as on the first page (the same action and id, and for a
+/// form the options the server checked and kept then), with every check of
+/// the first page again
 async fn room_page(
     db: &Database,
     staff: &StaffContext,
@@ -248,11 +249,14 @@ async fn room_page(
     origin: &Interaction,
     page: u32,
 ) -> Result<DeskView> {
-    let form = |name: &str| super::actor::form_value(origin, name);
-    let found = origin
-        .custom_id
-        .as_deref()
-        .and_then(|custom| super::actions::room_command(custom, &form));
+    let custom = origin.custom_id.as_deref().unwrap_or_default();
+    // a form's values are gone: the options the server checked on the
+    // first page were kept with it; a button had no form at all
+    let found = if origin.kind == InteractionType::ModalSubmit {
+        super::actions::room_entry(custom).map(|entry| (entry, origin.command_options.clone()))
+    } else {
+        super::actions::room_command(custom, &|_: &str| String::new())
+    };
     let Some((entry, options)) = found.filter(|(entry, _)| !entry.changes) else {
         let mut record = staff.record("staff.desk.page", None);
         record.summary = Some("desk: not a list of a room button".to_string());
@@ -473,6 +477,11 @@ pub async fn act(
     }
     if let Some(permission) = entry.permission {
         staff.require_protective(db, permission).await?;
+    }
+    // a list from a form: its next pages need what the form said, and the
+    // form's own values are gone once read (see actor::press)
+    if !entry.changes && pressed.kind == InteractionType::ModalSubmit {
+        db.keep_interaction_options(&pressed.id, &options).await?;
     }
     let options = registry::resolve_people(db, entry, options).await?;
     let input = DeskInput {

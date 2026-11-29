@@ -267,6 +267,13 @@ fn value_for(entry: &DeskCommand, name: &str, given: &str) -> Option<Interaction
     })
 }
 
+/// The desk command a press stands for, without reading anything else
+pub fn room_entry(custom_id: &str) -> Option<&'static DeskCommand> {
+    let rest = custom_id.strip_prefix(super::run::ACT_PREFIX)?;
+    let (name, _) = rest.split_once(':')?;
+    ROOM_ACTIONS.iter().find(|a| a.action == name)?.entry()
+}
+
 /// What a press stands for: the desk command and its options. `form`
 /// gives a field of the form (empty when absent).
 pub fn room_command(
