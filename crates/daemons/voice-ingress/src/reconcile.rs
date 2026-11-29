@@ -9,12 +9,14 @@ use std::collections::{HashMap, HashSet};
 
 use redis_kiss::{get_connection, redis::cmd};
 use revolt_database::{
-    events::client::EventV1,
+    events::client::{EventV1, RingEndReason},
     iso8601_timestamp::{Duration, Timestamp},
     voice::{
-        delete_voice_state, get_channel_node, get_user_voice_channels, get_voice_channel_members,
-        get_voice_state, UserVoiceChannel, VoiceClient,
+        announce_ring_end, delete_voice_state, get_channel_node, get_user_voice_channels,
+        get_voice_channel_members, get_voice_state, is_current_ring, take_due_rings,
+        take_ringing, UserVoiceChannel, VoiceClient,
     },
+    Database, AMQP,
 };
 use revolt_result::{create_error, Result, ToRevoltError};
 
@@ -58,8 +60,9 @@ async fn channels_with_seats() -> Result<Vec<String>> {
     Ok(ids)
 }
 
-/// One pass: remove every seat whose user is not in the LiveKit room.
-pub async fn reconcile(voice_client: &VoiceClient) -> Result<()> {
+/// One pass: remove every seat whose user is not in the LiveKit room, and
+/// end the call of a room that is left empty (call_end.rs)
+pub async fn reconcile(voice_client: &VoiceClient, db: &Database, amqp: &AMQP) -> Result<()> {
     // Rooms that exist on each reachable node. A node that does not answer
     // is skipped, so a short outage never empties its channels.
     let mut live_rooms: HashMap<&str, HashSet<String>> = HashMap::new();
@@ -101,6 +104,7 @@ pub async fn reconcile(voice_client: &VoiceClient) -> Result<()> {
         .await?
         .unwrap_or_default();
 
+        let mut last_removed: Option<String> = None;
         for user_id in seats {
             if present.contains(&user_id) {
                 continue;
@@ -129,12 +133,52 @@ pub async fn reconcile(voice_client: &VoiceClient) -> Result<()> {
 
             EventV1::VoiceChannelLeave {
                 id: channel_id.clone(),
-                user: user_id,
+                user: user_id.clone(),
             }
             .p(channel_id.clone())
             .await;
+            last_removed = Some(user_id);
+        }
+
+        // the last seat went: the call is over, as when the last one leaves
+        if let Some(user_id) = last_removed {
+            let left = get_voice_channel_members(&UserVoiceChannel {
+                id: channel_id.clone(),
+                server_id: None,
+            })
+            .await?
+            .unwrap_or_default();
+            if left.is_empty() {
+                if let Err(error) =
+                    crate::call_end::end_call(db, Some(amqp), &channel_id, &user_id).await
+                {
+                    log::warn!("voice reconcile: could not end the call in {channel_id}: {error:?}");
+                }
+            }
         }
     }
 
+    Ok(())
+}
+
+/// End the rings past their deadline that are still ringing: the timer in
+/// memory (api.rs) is lost when voice-ingress restarts during a ring
+pub async fn sweep_rings(amqp: &AMQP) -> Result<()> {
+    for (channel_id, ring_id, initiator) in take_due_rings(crate::api::now_millis()).await? {
+        // a newer call in the channel has its own ring
+        if !is_current_ring(&channel_id, &ring_id).await? {
+            continue;
+        }
+        // nothing to say when the timer (or an answer) already ended it
+        let users = take_ringing(&channel_id).await?;
+        announce_ring_end(
+            Some(amqp),
+            &channel_id,
+            Some(&initiator),
+            users,
+            RingEndReason::Missed,
+        )
+        .await;
+    }
     Ok(())
 }
