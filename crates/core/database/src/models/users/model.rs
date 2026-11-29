@@ -653,6 +653,15 @@ impl User {
         Ok(username)
     }
 
+    /// A username cleaned up and checked exactly as [`User::update_username`]
+    /// does (lookalike characters cured, blocked names and patterns refused),
+    /// for a staff rename that sets the tag itself
+    pub async fn checked_username(username: &str) -> Result<String> {
+        let username = User::sanitise_username(username).await?;
+        User::validate_username(&username)?;
+        Ok(username)
+    }
+
     /// What a failed token lookup means to the caller: a token nothing
     /// matches is an invalid session; anything else (the database is down)
     /// stays the error it is, so a good session is never reported as refused

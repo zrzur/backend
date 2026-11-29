@@ -1275,6 +1275,296 @@ async fn billing_summary_view(
 }
 handler!(billing_summary, billing_summary_view);
 
+// ---- what a person owns, badge holders, AutoMod ----
+
+/// Words of the lists below
+mod o {
+    use super::{Text, t};
+    pub const T_OWNED: Text = t("What they own", "ما يملكه", "Was die Person besitzt");
+    pub const T_HOLDERS: Text = t("Badge holders", "حاملو الشارة", "Abzeichen-Inhaber");
+    pub const T_AUTOMOD: Text = t("AutoMod rules", "قواعد الإشراف التلقائي", "AutoMod-Regeln");
+    pub const SERVER: Text = t("Server", "سيرفر", "Server");
+    pub const BOT: Text = t("Bot", "بوت", "Bot");
+    pub const MEMBERS: Text = t("members: {n}", "الأعضاء: {n}", "Mitglieder: {n}");
+    pub const IN_SERVERS: Text = t("servers: {n}", "السيرفرات: {n}", "Server: {n}");
+    pub const LINK: Text = t("link: {link}", "الرابط: {link}", "Link: {link}");
+    pub const DISCOVER: Text = t("on Discover: {on}", "في الاستكشاف: {on}", "In Discover: {on}");
+    pub const VERIFIED: Text = t("verified: {on}", "موثّق: {on}", "Verifiziert: {on}");
+    pub const PUBLIC: Text = t("public: {on}", "عام: {on}", "Öffentlich: {on}");
+    pub const OWNED_SERVERS: Text = t("Servers owned", "السيرفرات المملوكة", "Eigene Server");
+    pub const OWNED_BOTS: Text = t("Bots owned", "البوتات المملوكة", "Eigene Bots");
+    pub const BADGE: Text = t("Badge", "الشارة", "Abzeichen");
+    pub const HOLDERS: Text = t("Holders", "الحاملون", "Inhaber");
+    pub const SINCE: Text = t("since {time}", "منذ {time}", "seit {time}");
+    pub const UNTIL: Text = t("until {time}", "حتى {time}", "bis {time}");
+    pub const RULES: Text = t("Rules", "القواعد", "Regeln");
+    pub const ON: Text = t("on", "مفعّلة", "an");
+    pub const OFF: Text = t("off", "معطّلة", "aus");
+    pub const KEYWORDS: Text = t("words: {words}", "الكلمات: {words}", "Wörter: {words}");
+    pub const ALLOWED: Text = t(
+        "never matched: {n}",
+        "كلمات مستثناة: {n}",
+        "nie erkannt: {n}",
+    );
+    pub const MENTIONS: Text = t(
+        "more than {max} mentions",
+        "أكثر من {max} إشارات",
+        "mehr als {max} Erwähnungen",
+    );
+    pub const LINKS_NEW: Text = t(
+        "links from members newer than {m} min",
+        "روابط من أعضاء أحدث من {m} دقيقة",
+        "Links von Mitgliedern, jünger als {m} Min.",
+    );
+    pub const LINKS_DOMAINS: Text = t(
+        "links outside: {domains}",
+        "روابط خارج: {domains}",
+        "Links außerhalb von: {domains}",
+    );
+    pub const REPEATED: Text = t(
+        "the same text in {channels} channels within {seconds} s",
+        "النص نفسه في {channels} قنوات خلال {seconds} ثانية",
+        "derselbe Text in {channels} Kanälen in {seconds} s",
+    );
+    pub const PRESETS: Text = t("word lists: {lists}", "قوائم الكلمات: {lists}", "Wortlisten: {lists}");
+    pub const BLOCK: Text = t("block", "حجب الرسالة", "blockieren");
+    pub const ALERT: Text = t("alert in {channel}", "تنبيه في {channel}", "Hinweis in {channel}");
+    pub const TIMEOUT: Text = t("timeout {m} min", "إسكات {m} دقيقة", "Timeout {m} Min.");
+    pub const NO_ACTION: Text = t("no action", "دون إجراء", "keine Maßnahme");
+    pub const EXEMPT: Text = t(
+        "exempt: {roles} roles, {channels} channels",
+        "مستثنى: أدوار ({roles})، قنوات ({channels})",
+        "ausgenommen: {roles} Rollen, {channels} Kanäle",
+    );
+}
+
+/// Rows already written as text, for [`paged`]
+fn text_rows(lines: Vec<String>) -> Vec<Value> {
+    lines
+        .into_iter()
+        .map(|line| serde_json::json!({ "line": line }))
+        .collect()
+}
+
+const TEXT_ROW: &[Show] = &[show("/line", w::NAME)];
+
+fn yes_no(on: bool, lang: Lang) -> &'static str {
+    let word = if on { w::YES } else { w::NO };
+    word.get(lang)
+}
+
+/// At most `keep` items, each at most 24 characters, then `(+n)` for the rest
+fn shortened(items: &[String], keep: usize) -> String {
+    let mut shown: Vec<String> = items
+        .iter()
+        .take(keep)
+        .map(|item| {
+            if item.chars().count() > 24 {
+                format!("{}…", item.chars().take(23).collect::<String>())
+            } else {
+                item.clone()
+            }
+        })
+        .collect();
+    if items.len() > keep {
+        shown.push(format!("(+{})", items.len() - keep));
+    }
+    shown.join(", ")
+}
+
+async fn user_owned_view(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let lang = input.lang;
+    let id = required(input, "user", CommandOptionType::User)?;
+    let mut owned = on_heap(|| platform::user_owned_core(db, staff, &id)).await?;
+    owned.servers.sort_by(|a, b| a.id.cmp(&b.id));
+    owned.bots.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut rows = Vec::new();
+    for server in &owned.servers {
+        let mut parts = vec![
+            o::SERVER.get(lang).to_string(),
+            server.name.clone(),
+            server.id.clone(),
+            o::MEMBERS.fill(lang, &[("n", &server.members.to_string())]),
+        ];
+        if let Some(link) = &server.link {
+            parts.push(o::LINK.fill(lang, &[("link", link)]));
+        }
+        parts.push(o::DISCOVER.fill(lang, &[("on", yes_no(server.discoverable, lang))]));
+        rows.push(parts.join(" · "));
+    }
+    for bot in &owned.bots {
+        rows.push(
+            [
+                o::BOT.get(lang).to_string(),
+                bot.username.clone().unwrap_or_else(|| "-".to_string()),
+                bot.id.clone(),
+                o::IN_SERVERS.fill(lang, &[("n", &bot.servers.to_string())]),
+                o::VERIFIED.fill(lang, &[("on", yes_no(bot.verified, lang))]),
+                o::PUBLIC.fill(lang, &[("on", yes_no(bot.public, lang))]),
+            ]
+            .join(" · "),
+        );
+    }
+    let user = json(&owned.user);
+    let view = fields(
+        DeskView::new(o::T_OWNED.get(lang)),
+        &user,
+        &[show("@handle", w::USER), show("@id", w::ID)],
+        lang,
+    )
+    .field(o::OWNED_SERVERS.get(lang), owned.servers.len().to_string())
+    .field(o::OWNED_BOTS.get(lang), owned.bots.len().to_string());
+    Ok(paged(view, &text_rows(rows), TEXT_ROW, input, None))
+}
+handler!(user_owned, user_owned_view);
+
+async fn badge_holders_view(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let lang = input.lang;
+    let badge = required(input, "badge", CommandOptionType::String)?;
+    let holders = on_heap(|| badges::holders_core(db, staff, &badge)).await?;
+    let rows: Vec<String> = holders
+        .iter()
+        .map(|holder| {
+            let mut parts = vec![
+                match (&holder.username, &holder.discriminator) {
+                    (Some(name), Some(tag)) => revolt_models::v0::user_handle(name, tag),
+                    _ => "-".to_string(),
+                },
+                holder.user_id.clone(),
+                o::SINCE.fill(lang, &[("time", &when(holder.granted_at))]),
+            ];
+            if let Some(until) = holder.expires_at {
+                parts.push(o::UNTIL.fill(lang, &[("time", &when(until))]));
+            }
+            parts.join(" · ")
+        })
+        .collect();
+    let view = DeskView::new(o::T_HOLDERS.get(lang))
+        .field(o::BADGE.get(lang), badge.clone())
+        .field(o::HOLDERS.get(lang), holders.len().to_string());
+    Ok(paged(
+        view,
+        &text_rows(rows),
+        TEXT_ROW,
+        input,
+        Some(badges::HOLDERS_MAX),
+    ))
+}
+handler!(badge_holders, badge_holders_view);
+
+/// One AutoMod rule on one line: name, id, on or off, what it looks for,
+/// what it does, who is exempt
+fn automod_line(rule: &revolt_models::v0::AutoModRule, lang: Lang) -> String {
+    use revolt_models::v0::AutoModTrigger;
+    let trigger = match &rule.trigger {
+        AutoModTrigger::Keywords { words, allow } => {
+            let mut text = o::KEYWORDS.fill(lang, &[("words", &shortened(words, 6))]);
+            if !allow.is_empty() {
+                text = format!(
+                    "{text}, {}",
+                    o::ALLOWED.fill(lang, &[("n", &allow.len().to_string())])
+                );
+            }
+            text
+        }
+        AutoModTrigger::MentionSpam { max } => {
+            o::MENTIONS.fill(lang, &[("max", &max.to_string())])
+        }
+        AutoModTrigger::LinkSpam {
+            new_member_minutes,
+            allowed_domains,
+        } => {
+            let mut parts = Vec::new();
+            if let Some(minutes) = new_member_minutes {
+                parts.push(o::LINKS_NEW.fill(lang, &[("m", &minutes.to_string())]));
+            }
+            if !allowed_domains.is_empty() {
+                parts.push(o::LINKS_DOMAINS.fill(
+                    lang,
+                    &[("domains", &shortened(allowed_domains, 4))],
+                ));
+            }
+            parts.join(", ")
+        }
+        AutoModTrigger::RepeatedMessages { channels, seconds } => o::REPEATED.fill(
+            lang,
+            &[
+                ("channels", &channels.to_string()),
+                ("seconds", &seconds.to_string()),
+            ],
+        ),
+        AutoModTrigger::Preset { presets, allow } => {
+            let lists: Vec<String> = presets.iter().map(|p| format!("{p:?}")).collect();
+            let mut text = o::PRESETS.fill(lang, &[("lists", &lists.join(", "))]);
+            if !allow.is_empty() {
+                text = format!(
+                    "{text}, {}",
+                    o::ALLOWED.fill(lang, &[("n", &allow.len().to_string())])
+                );
+            }
+            text
+        }
+    };
+    let mut actions = Vec::new();
+    if rule.actions.block {
+        actions.push(o::BLOCK.get(lang).to_string());
+    }
+    if let Some(channel) = &rule.actions.alert_channel {
+        actions.push(o::ALERT.fill(lang, &[("channel", channel)]));
+    }
+    if let Some(minutes) = rule.actions.timeout_minutes {
+        actions.push(o::TIMEOUT.fill(lang, &[("m", &minutes.to_string())]));
+    }
+    if actions.is_empty() {
+        actions.push(o::NO_ACTION.get(lang).to_string());
+    }
+    let state = if rule.enabled { o::ON } else { o::OFF };
+    [
+        rule.name.clone(),
+        rule.id.clone(),
+        state.get(lang).to_string(),
+        trigger,
+        actions.join(", "),
+        o::EXEMPT.fill(
+            lang,
+            &[
+                ("roles", &rule.exempt_roles.len().to_string()),
+                ("channels", &rule.exempt_channels.len().to_string()),
+            ],
+        ),
+    ]
+    .join(" · ")
+}
+
+async fn server_automod_view(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let lang = input.lang;
+    let id = required(input, "server", CommandOptionType::String)?;
+    let automod = on_heap(|| platform::server_automod_core(db, staff, &id)).await?;
+    let rows: Vec<String> = automod
+        .rules
+        .iter()
+        .map(|rule| automod_line(rule, lang))
+        .collect();
+    let view = DeskView::new(o::T_AUTOMOD.get(lang))
+        .field(w::NAME.get(lang), automod.name.clone())
+        .field(w::ID.get(lang), automod.id.clone())
+        .field(o::RULES.get(lang), automod.rules.len().to_string());
+    Ok(paged(view, &text_rows(rows), TEXT_ROW, input, None))
+}
+handler!(server_automod, server_automod_view);
+
 // ---- the registry entries ----
 
 const fn opt(
@@ -1523,6 +1813,32 @@ pub static ENTRIES: &[DeskCommand] = &[
     ),
     read(
         "lookup",
+        "user",
+        "owned",
+        t(
+            "Servers and bots a user owns",
+            "السيرفرات والبوتات التي يملكها مستخدم",
+            "Server und Bots einer Person",
+        ),
+        &[USER_OPT],
+        Some(P::UsersRead),
+        user_owned,
+    ),
+    read(
+        "lookup",
+        "badge",
+        "holders",
+        t(
+            "Who holds a badge",
+            "من يحمل شارة",
+            "Wer ein Abzeichen hat",
+        ),
+        &[id_opt("badge")],
+        Some(P::UsersRead),
+        badge_holders,
+    ),
+    read(
+        "lookup",
         "server",
         "find",
         t("Find servers", "البحث عن سيرفرات", "Server suchen"),
@@ -1538,6 +1854,19 @@ pub static ENTRIES: &[DeskCommand] = &[
         &[id_opt("server")],
         Some(P::ServersRead),
         server_view,
+    ),
+    read(
+        "lookup",
+        "server",
+        "automod",
+        t(
+            "A server's AutoMod rules",
+            "قواعد الإشراف التلقائي لسيرفر",
+            "AutoMod-Regeln eines Servers",
+        ),
+        &[id_opt("server")],
+        Some(P::ServersRead),
+        server_automod,
     ),
     read(
         "lookup",

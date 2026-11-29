@@ -40,6 +40,7 @@ use super::super::{DataReason, StaffContext};
 use super::lookup::{Show, fields};
 use super::registry::{
     DeskChoice, DeskCommand, DeskGroup, DeskInput, DeskOption, Lang, Prepare, Prepared, Text,
+    counted,
 };
 use super::view::DeskView;
 use crate::util::on_heap::on_heap;
@@ -180,6 +181,38 @@ mod w {
     pub const NAMEPLATE: Text = t("nameplate", "لوحة الاسم", "Namensschild");
     pub const EFFECT: Text = t("profile effect", "تأثير الملف الشخصي", "Profileffekt");
     pub const FRAME: Text = t("profile frame", "إطار الملف الشخصي", "Profilrahmen");
+    pub const T_APPROVE_WAITING: Text = t(
+        "Approve every waiting Discover request",
+        "قبول كل طلبات الاستكشاف المنتظرة",
+        "Alle wartenden Discover-Anfragen annehmen",
+    );
+    pub const APPROVE_WAITING: Text = t(
+        "Approves {requests} waiting for Discover ({servers}, {bots}), one by one as a single approval does: each is listed and its owner is told.",
+        "يقبل طلبات الاستكشاف المنتظرة واحدًا تلو الآخر كما في القبول المفرد (الطلبات: {requests}، السيرفرات: {servers}، البوتات: {bots}): يُدرج كل منها ويُبلَّغ مالكه.",
+        "Nimmt {requests} an, die auf Discover warten ({servers}, {bots}), eine nach der anderen wie bei einer einzelnen Annahme: jede wird gelistet und die Besitzer werden informiert.",
+    );
+    pub const APPROVE_CAP: Text = t(
+        "At most {max} requests per press.",
+        "بحد أقصى {max} طلبًا في كل ضغطة.",
+        "Höchstens {max} Anfragen pro Bestätigung.",
+    );
+    pub const APPROVE_MORE: Text = t(
+        "{n} more stay waiting for the next press.",
+        "ويبقى {n} من الطلبات الأخرى بانتظار الضغطة التالية.",
+        "{n} weitere warten auf die nächste Bestätigung.",
+    );
+    pub const APPROVE_OWN: Text = t(
+        "Your own listings are left out: {n}.",
+        "تُستثنى إدراجاتك أنت: {n}.",
+        "Deine eigenen Einträge bleiben außen vor: {n}.",
+    );
+    pub const APPROVED: Text = t("Approved", "مقبولة", "Angenommen");
+    pub const SKIPPED: Text = t(
+        "Skipped (no longer waiting)",
+        "متجاوزة (لم تعد منتظرة)",
+        "Übersprungen (wartet nicht mehr)",
+    );
+    pub const NOTHING_WAITING: &str = "no Discover request is waiting";
     /// Zrzur Desk's own rule, stricter than the console
     pub const ABOUT_YOURSELF: &str = "a decision about yourself";
     pub const REASON: Text = t("Reason: {reason}", "السبب: {reason}", "Grund: {reason}");
@@ -474,6 +507,205 @@ boxed!(discover_decide_card, discover_card, Prepared);
 boxed!(discover_decide_verify, discover_self, Option<&'static str>);
 boxed!(about_yourself_verify, user_self, Option<&'static str>);
 boxed!(discover_decide, discover_run, DeskView);
+
+// ---- every waiting Discover request ----
+
+/// Most requests one confirmation approves
+pub(super) const APPROVE_MAX: usize = 50;
+/// The requests the card counted, `server:<id>` or `bot:<id>`, comma
+/// separated: the confirmation approves only those, if still waiting
+const ITEMS: &str = "_items";
+
+fn listing_kind(kind: &DiscoverRequestType) -> &'static str {
+    match kind {
+        DiscoverRequestType::Server => "server",
+        DiscoverRequestType::Bot => "bot",
+    }
+}
+
+/// Pending or under review: what a single approval decides
+fn still_waiting(status: &revolt_database::DiscoverRequestStatus) -> bool {
+    matches!(
+        status,
+        revolt_database::DiscoverRequestStatus::Pending
+            | revolt_database::DiscoverRequestStatus::UnderReview
+    )
+}
+
+/// The waiting requests of a kind (`server`, `bot`, `both`)
+struct WaitingRequests {
+    /// (kind, id), oldest filing first, at most [`APPROVE_MAX`]
+    items: Vec<(&'static str, String)>,
+    /// The presser's own listings, left out
+    own: usize,
+    /// Waiting beyond the cap
+    more: usize,
+}
+
+async fn waiting_requests(
+    db: &Database,
+    staff: &StaffContext,
+    kind: &str,
+) -> Result<WaitingRequests> {
+    let mut open = db.fetch_open_discover_requests().await?;
+    open.sort_by(|a, b| {
+        (a.submitted_at.unwrap_or(0), &a.request_id)
+            .cmp(&(b.submitted_at.unwrap_or(0), &b.request_id))
+    });
+    let mut found = WaitingRequests {
+        items: Vec::new(),
+        own: 0,
+        more: 0,
+    };
+    for request in open {
+        let word = listing_kind(&request.request_type);
+        if kind != "both" && kind != word {
+            continue;
+        }
+        if found.items.len() >= APPROVE_MAX {
+            found.more += 1;
+            continue;
+        }
+        // items deleted since they were filed are skipped, as in the queue
+        let owner = match word {
+            "server" => db.fetch_server(&request.request_id).await.map(|s| s.owner),
+            _ => db.fetch_bot(&request.request_id).await.map(|b| b.owner),
+        };
+        match owner {
+            Ok(owner) if owner == staff.user.id => found.own += 1,
+            Ok(_) => found.items.push((word, request.request_id)),
+            Err(_) => {}
+        }
+    }
+    Ok(found)
+}
+
+fn waiting_kind(input: &DeskInput) -> Result<String> {
+    let kind = optional(input, "kind").unwrap_or_else(|| "both".to_string());
+    if matches!(kind.as_str(), "server" | "bot" | "both") {
+        Ok(kind)
+    } else {
+        Err(create_error!(InvalidOperation))
+    }
+}
+
+async fn approve_waiting_card_inner(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let kind = waiting_kind(input)?;
+    let found = waiting_requests(db, staff, &kind).await?;
+    if found.items.is_empty() {
+        return Err(create_error!(FailedValidation {
+            error: w::NOTHING_WAITING.to_string()
+        }));
+    }
+    let servers = found.items.iter().filter(|(k, _)| *k == "server").count();
+    let bots = found.items.len() - servers;
+    let mut lines = vec![
+        w::APPROVE_WAITING.fill(
+            lang,
+            &[
+                (
+                    "requests",
+                    &counted(
+                        lang,
+                        &found.items.len().to_string(),
+                        ("request", "Anfrage"),
+                        ("requests", "Anfragen"),
+                    ),
+                ),
+                (
+                    "servers",
+                    &counted(
+                        lang,
+                        &servers.to_string(),
+                        ("server", "Server"),
+                        ("servers", "Server"),
+                    ),
+                ),
+                (
+                    "bots",
+                    &counted(lang, &bots.to_string(), ("bot", "Bot"), ("bots", "Bots")),
+                ),
+            ],
+        ),
+        w::APPROVE_CAP.fill(lang, &[("max", &APPROVE_MAX.to_string())]),
+    ];
+    if found.more > 0 {
+        lines.push(w::APPROVE_MORE.fill(lang, &[("n", &found.more.to_string())]));
+    }
+    if found.own > 0 {
+        lines.push(w::APPROVE_OWN.fill(lang, &[("n", &found.own.to_string())]));
+    }
+    if let Some(note) = optional(input, "note") {
+        lines.push(w::OWNER_READS.fill(lang, &[("reason", &note)]));
+    }
+    let items = found
+        .items
+        .iter()
+        .map(|(kind, id)| format!("{kind}:{id}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut card = prepared("discover", &kind, w::T_APPROVE_WAITING, lang, lines);
+    card.stored = vec![InteractionDataOption {
+        name: ITEMS.to_string(),
+        kind: CommandOptionType::String,
+        value: Some(InteractionOptionValue::String(items)),
+        options: None,
+    }];
+    Ok(card)
+}
+
+/// Each request on the card that still waits, approved by the console's
+/// own single approval (its checks, its record, the owner's message);
+/// one's own listing never
+async fn approve_waiting_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let lang = input.lang;
+    let note = optional(input, "note");
+    let stored = input.text(ITEMS).unwrap_or_default();
+    let (mut approved, mut skipped) = (0usize, 0usize);
+    for item in stored
+        .split(',')
+        .filter(|item| !item.is_empty())
+        .take(APPROVE_MAX)
+    {
+        let Some((kind, id)) = item.split_once(':') else {
+            continue;
+        };
+        let request_type = match kind {
+            "server" => DiscoverRequestType::Server,
+            "bot" => DiscoverRequestType::Bot,
+            _ => continue,
+        };
+        let waiting = db
+            .fetch_discover_request_by_item_id(request_type, id)
+            .await
+            .is_ok_and(|request| still_waiting(&request.status));
+        if !waiting || own_listing(db, staff, kind, id).await {
+            skipped += 1;
+            continue;
+        }
+        let data = DataDiscoverDecision {
+            decision: Some(revolt_models::v0::DiscoverDecision::Approve),
+            reason: note.clone(),
+            featured: None,
+        };
+        on_heap(|| decide_core(db, staff, kind, id, data)).await?;
+        approved += 1;
+    }
+    Ok(DeskView::new(w::DONE.get(lang))
+        .field(w::APPROVED.get(lang), approved.to_string())
+        .field(w::SKIPPED.get(lang), skipped.to_string()))
+}
+boxed!(approve_waiting_card, approve_waiting_card_inner, Prepared);
+boxed!(approve_waiting, approve_waiting_run, DeskView);
 
 // ---- bot verification ----
 
@@ -1277,6 +1509,19 @@ const KIND: DeskOption = DeskOption {
         t("What is listed", "ما المُدرج", "Was gelistet ist"),
     )
 };
+const WAITING_KIND: DeskOption = DeskOption {
+    choices: &[
+        choice("server", "Servers", "السيرفرات", "Server"),
+        choice("bot", "Bots", "البوتات", "Bots"),
+        choice("both", "Both", "كلاهما", "Beides"),
+    ],
+    ..opt(
+        "kind",
+        CommandOptionType::String,
+        false,
+        t("Which requests", "أي الطلبات", "Welche Anfragen"),
+    )
+};
 const DECISION: DeskOption = DeskOption {
     choices: &[
         choice("Approve", "Approve", "قبول", "Annehmen"),
@@ -1528,6 +1773,33 @@ pub static ENTRIES: &[DeskCommand] = &[
         discover_decide,
     )
     .checked(discover_decide_verify),
+    // each one as the single approval above, at most 50 per confirmation
+    entry(
+        "discover",
+        "approve_waiting",
+        t(
+            "Approve every waiting request",
+            "قبول كل الطلبات المنتظرة",
+            "Alle wartenden annehmen",
+        ),
+        &[
+            WAITING_KIND,
+            text(
+                "note",
+                false,
+                300,
+                t(
+                    "Note for the owners",
+                    "ملاحظة للمالكين",
+                    "Notiz an die Besitzer",
+                ),
+            ),
+        ],
+        P::ReviewsDecide,
+        false,
+        Some(approve_waiting_card),
+        approve_waiting,
+    ),
     entry(
         "verification",
         "decide",
