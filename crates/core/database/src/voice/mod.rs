@@ -844,6 +844,16 @@ pub async fn set_channel_call_started_system_message(
         .to_internal_error()
 }
 
+/// Whether a call is going on in this channel: its "call started" message
+/// is still open (the call's end takes it)
+pub async fn is_call_in_progress(channel_id: &str) -> Result<bool> {
+    get_connection()
+        .await?
+        .exists(format!("call_started_message:{channel_id}"))
+        .await
+        .to_internal_error()
+}
+
 pub async fn take_channel_call_started_system_message(channel_id: &str) -> Result<Option<String>> {
     get_connection()
         .await?

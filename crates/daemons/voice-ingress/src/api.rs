@@ -8,14 +8,15 @@ use revolt_database::{
         capture_after_leave, create_voice_state, delete_channel_voice_state, delete_voice_state,
         get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
         get_user_voice_channels, get_voice_channel_members, get_voice_state,
-        is_stale_voice_session, is_voice_reentry_revoked, leave_other_voice_channels,
-        hand_over_temporary_room, remove_temporary_room_if_empty,
+        is_call_in_progress, is_stale_voice_session, is_voice_reentry_revoked,
+        leave_other_voice_channels,
+        hand_over_temporary_room,
         set_channel_call_started_system_message, set_voice_session, sync_user_voice_permissions,
-        take_channel_call_started_system_message, update_voice_state_tracks, RoomMetadata,
+        update_voice_state_tracks, RoomMetadata,
         UserVoiceChannel, VoiceClient, announce_ring_end, is_current_ring, mark_call_answered,
-        start_ringing, stop_ringing, take_call_answered, take_ringing, RING_TIMEOUT_SECS,
+        note_ring_deadline, start_ringing, stop_ringing, take_ringing, RING_TIMEOUT_SECS,
     },
-    Channel, Database, PartialMessage, SystemMessage, AMQP,
+    Channel, Database, SystemMessage, AMQP,
 };
 use revolt_models::v0;
 use revolt_result::{Result, ToRevoltError};
@@ -123,6 +124,15 @@ pub async fn ingress(
                 set_voice_session(channel_id, user_id, &participant.sid).await?;
             }
 
+            // the same person already had a seat here: another device of
+            // theirs, or a rejoin after a drop. The call goes on; it is not
+            // started again (it posted a second "call started" and rang the
+            // others again; owner, 2026-11-29)
+            // (a seat left over from an old call that ended without word
+            // does not count: no call is going on then, and it rings)
+            let already_seated = get_voice_state(&voice_channel, user_id).await?.is_some()
+                && is_call_in_progress(channel_id).await.unwrap_or(false);
+
             let voice_state = create_voice_state(&voice_channel, user_id, joined_at).await?;
 
             // Tell everyone at once: the voice state is stored, so people who reload already
@@ -223,7 +233,7 @@ pub async fn ingress(
                 }
             }
 
-            if others == 0 {
+            if others == 0 && !already_seated {
                 let user = Reference::from_unchecked(user_id).as_user(db).await?;
                 let message_id = Ulid::from_datetime(
                     Timestamp::UNIX_EPOCH
@@ -287,6 +297,19 @@ pub async fn ingress(
                         let ring_id = call_started_message.id.clone();
                         match start_ringing(channel_id, &ring_id, &user.id, &call_recipients).await {
                             Ok(()) => {
+                                // the timer below lives in memory: the
+                                // deadline in Redis outlives a restart
+                                // (reconcile.rs ends rings past it)
+                                if let Err(error) = note_ring_deadline(
+                                    channel_id,
+                                    &ring_id,
+                                    &user.id,
+                                    now_millis() + RING_TIMEOUT_SECS as i64 * 1000,
+                                )
+                                .await
+                                {
+                                    log::warn!("could not note the ring deadline in {channel_id}: {error:?}");
+                                }
                                 let amqp = amqp.inner().clone();
                                 let channel_id = channel_id.clone();
                                 let initiator = user.id.clone();
@@ -358,6 +381,21 @@ pub async fn ingress(
                 return Ok(EmptyResponse);
             }
 
+            // The same person is still in the room from another device:
+            // LiveKit replaced the older session, and its leave came before
+            // the newer join. A device swap, not a leave: the call went on
+            // being "ended" and "missed", then started and rang again (owner,
+            // 2026-11-29). When the voice server can't be asked, the leave
+            // stands.
+            if let Ok(participants) = voice_client.get_room_participants(node, channel_id).await {
+                if participants
+                    .iter()
+                    .any(|participant| participant.identity == *user_id && participant.sid != session_id)
+                {
+                    return Ok(EmptyResponse);
+                }
+            }
+
             delete_voice_state(&voice_channel, user_id).await?;
 
             // clips and recording: their choice goes with them, a recording
@@ -395,86 +433,7 @@ pub async fn ingress(
             }
 
             if members.is_none_or(|m| m.is_empty()) {
-                let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
-
-                // The call is over: nobody is rung any more. A call nobody
-                // answered is a missed call (its message says so, and the
-                // people still being rung get "missed call" instead of a
-                // second "is calling you").
-                let mut missed = false;
-                if matches!(
-                    channel,
-                    Channel::DirectMessage { .. } | Channel::Group { .. }
-                ) {
-                    EventV1::VoiceCallUpdate {
-                        initiator_id: user_id.clone(),
-                        channel_id: channel_id.clone(),
-                        started_at: None,
-                        ended: true,
-                    }
-                    .p(channel_id.clone())
-                    .await;
-
-                    let answered = take_call_answered(channel_id).await.unwrap_or(true);
-                    missed = !answered;
-                    let still_ringing = take_ringing(channel_id).await.unwrap_or_default();
-                    announce_ring_end(
-                        Some(amqp.inner()),
-                        channel_id,
-                        None,
-                        still_ringing,
-                        if answered {
-                            RingEndReason::Ended
-                        } else {
-                            RingEndReason::Missed
-                        },
-                    )
-                    .await;
-                }
-
-                if let Some(system_message_id) =
-                    take_channel_call_started_system_message(channel_id).await?
-                {
-                    // Could have been deleted
-                    if let Ok(mut message) = Reference::from_unchecked(&system_message_id)
-                        .as_message(db)
-                        .await
-                    {
-                        if let Some(SystemMessage::CallStarted {
-                            finished_at,
-                            missed: message_missed,
-                            ..
-                        }) = &mut message.system
-                        {
-                            *finished_at = Some(Timestamp::now_utc());
-                            *message_missed = missed;
-
-                            message
-                                .update(
-                                    db,
-                                    PartialMessage {
-                                        system: message.system.clone(),
-                                        ..Default::default()
-                                    },
-                                    Vec::new(),
-                                )
-                                .await?;
-                        } else {
-                            log::error!("Broken State: Call started message ID ({}) does not contain a CallStarted system message.", &message.id)
-                        }
-                    };
-                };
-
-                // a member's temporary room goes when the last person leaves
-                // it. Best effort: a failure here must not hold back the
-                // room's other webhooks; the next room request clears it.
-                match remove_temporary_room_if_empty(db, &channel).await {
-                    Ok(true) => log::debug!("removed temporary room {channel_id}"),
-                    Ok(false) => {}
-                    Err(error) => {
-                        log::warn!("could not remove temporary room {channel_id}: {error:?}")
-                    }
-                }
+                crate::call_end::end_call(db, Some(amqp.inner()), channel_id, user_id).await?;
             }
         }
         // Audio/video track was started/stopped/unmuted/muted
@@ -591,7 +550,29 @@ pub async fn ingress(
                 server_id: server_id.clone(),
             };
 
-            delete_channel_voice_state(&channel, &[]).await?;
+            // seats LiveKit never said were left (a lost participant_left):
+            // their own keys went with the room's before, so a rejoin found
+            // "already connected", nobody heard they left, and the call
+            // never ended (owner, 2026-11-29)
+            let members = get_voice_channel_members(&channel)
+                .await?
+                .unwrap_or_default();
+            delete_channel_voice_state(&channel, &members).await?;
+            for member in &members {
+                EventV1::VoiceChannelLeave {
+                    id: channel_id.clone(),
+                    user: member.clone(),
+                }
+                .p(channel_id.clone())
+                .await;
+            }
+            if let Some(last) = members.last() {
+                if let Err(error) =
+                    crate::call_end::end_call(db, Some(amqp.inner()), channel_id, last).await
+                {
+                    log::warn!("could not end the call in {channel_id}: {error:?}");
+                }
+            }
         }
         _ => {}
     };
@@ -614,4 +595,12 @@ async fn resolve_server_id(
 
     let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
     Ok(channel.server().map(ToString::to_string))
+}
+
+/// Milliseconds since the epoch, as the ring deadlines count them
+pub fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default()
 }

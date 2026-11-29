@@ -97,7 +97,28 @@ auto_derived!(
         },
         Disabled {
             user_id: String,
+            /// Why the account is closed, for its owner only (they gave the
+            /// password): shown in the app instead of a bare refusal
+            #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+            restriction: Option<AccountRestriction>,
         },
+    }
+
+    /// The restriction on an account, as its owner sees it at sign-in
+    pub struct AccountRestriction {
+        /// `Banned` or `Suspended` (a closed account without either: `Disabled`)
+        pub kind: String,
+        /// When a suspension ends (ISO 8601)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub until: Option<String>,
+        /// The reason the person was given
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub reason: Option<String>,
+        /// The reference to quote to support (ZR-…)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub reference: Option<String>,
+        /// The decision can still be appealed
+        pub appealable: bool,
     }
 
 );

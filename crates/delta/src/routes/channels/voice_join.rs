@@ -1,6 +1,6 @@
 use revolt_config::config;
 use revolt_database::{
-    util::{permissions::perms, reference::Reference},
+    util::{message_requests, permissions::perms, reference::Reference},
     voice::{
         clear_voice_reentry, get_channel_node, get_voice_channel_members,
         is_voice_reentry_revoked, is_voice_seat_taken_over, leave_other_voice_channels,
@@ -58,6 +58,19 @@ pub async fn call(
 
     // The server's verification level (members without a role)
     revolt_database::util::verification::assert_can_talk(db, &user, &channel).await?;
+
+    // A message request the other person has not accepted: no call. It
+    // rang them and pushed a call notification past the request, which is
+    // there to shield them from strangers (owner, 2026-11-29). The person
+    // the request is for may call: that accepts it, as a reply does.
+    if message_requests::is_request_for(&channel, &user.id) {
+        message_requests::accept_on_reply(db, &channel, &user).await;
+    } else if matches!(
+        &channel,
+        revolt_database::Channel::DirectMessage { request_for: Some(_), .. }
+    ) {
+        return Err(create_error!(NotFriends));
+    }
 
     // A device rejoining after a network drop must not push out the tab or
     // device the user joined from meanwhile. LiveKit would otherwise accept
@@ -389,5 +402,72 @@ mod test {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    // owner, 2026-11-29: a stranger's message request rang the person it
+    // was for, with a call notification, past the request
+    #[rocket::async_test]
+    async fn a_message_request_cannot_ring_the_person_it_is_for() {
+        let harness = TestHarness::new().await;
+        let (_, sender_session, sender) = harness.new_user().await;
+        let (_, _, recipient) = harness.new_user().await;
+        let dm = Channel::create_dm_with_request(
+            &harness.db,
+            &sender,
+            &recipient,
+            Some(recipient.id.clone()),
+        )
+        .await
+        .unwrap();
+
+        let (status, body) = rejoin(&harness, &sender_session, &dm, None).await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        assert!(body.contains("NotFriends"), "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn the_person_a_request_is_for_may_call_and_that_accepts_it() {
+        let harness = TestHarness::new().await;
+        let (_, _, sender) = harness.new_user().await;
+        let (_, recipient_session, recipient) = harness.new_user().await;
+        let dm = Channel::create_dm_with_request(
+            &harness.db,
+            &sender,
+            &recipient,
+            Some(recipient.id.clone()),
+        )
+        .await
+        .unwrap();
+
+        let (status, body) = rejoin(&harness, &recipient_session, &dm, None).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let dm = harness.db.fetch_channel(dm.id()).await.unwrap();
+        assert!(
+            matches!(dm, Channel::DirectMessage { request_for: None, .. }),
+            "{dm:?}"
+        );
+    }
+
+    // owner, 2026-11-29: a person blocked during a call kept talking
+    #[rocket::async_test]
+    async fn blocking_someone_takes_both_out_of_your_call() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, _, other) = harness.new_user().await;
+        let dm = Channel::create_dm(&harness.db, &user, &other).await.unwrap();
+        let seat = sit_in(&dm, &user.id).await;
+        sit_in(&dm, &other.id).await;
+
+        let response = harness
+            .client
+            .put(format!("/users/{}/block", other.id))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+
+        assert!(get_voice_state(&seat, &other.id).await.unwrap().is_none());
+        assert!(get_voice_state(&seat, &user.id).await.unwrap().is_none());
+        assert!(is_voice_reentry_revoked(dm.id(), &other.id).await.unwrap());
     }
 }
