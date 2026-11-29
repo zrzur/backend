@@ -15,17 +15,29 @@ async fn main() -> Result<(), rocket::Error> {
     let database = DatabaseInfo::Auto.connect().await.unwrap();
     let voice_client = VoiceClient::from_revolt_config().await;
 
-    // Clear seats that LiveKit lost (restarts, missed webhooks)
+    // Clear seats that LiveKit lost (restarts, missed webhooks), and end
+    // rings whose timer a restart of this daemon lost
     let reconcile_client = VoiceClient::from_revolt_config().await;
     if reconcile_client.is_enabled() {
+        let reconcile_db = database.clone();
+        let reconcile_amqp = amqp.clone();
         rocket::tokio::spawn(async move {
             let mut interval = rocket::tokio::time::interval(revolt_voice_ingress::reconcile::INTERVAL);
             loop {
                 interval.tick().await;
-                if let Err(error) =
-                    revolt_voice_ingress::reconcile::reconcile(&reconcile_client).await
+                if let Err(error) = revolt_voice_ingress::reconcile::reconcile(
+                    &reconcile_client,
+                    &reconcile_db,
+                    &reconcile_amqp,
+                )
+                .await
                 {
                     log::warn!("voice reconcile failed: {error:?}");
+                }
+                if let Err(error) =
+                    revolt_voice_ingress::reconcile::sweep_rings(&reconcile_amqp).await
+                {
+                    log::warn!("ring sweep failed: {error:?}");
                 }
             }
         });

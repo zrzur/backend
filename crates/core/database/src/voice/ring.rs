@@ -69,6 +69,63 @@ pub async fn start_ringing(
         .to_internal_error()
 }
 
+/// Rings' deadlines, in Redis: the timeout was only a timer in
+/// voice-ingress's memory, and a restart of it during a ring lost it (no
+/// "missed call", the people rung kept ringing until the caller left).
+/// The reconcile pass ends the rings past their deadline (owner,
+/// 2026-11-29).
+const RING_DEADLINES_KEY: &str = "ring_deadlines";
+
+/// Remember when this ring times out (milliseconds since the epoch)
+pub async fn note_ring_deadline(
+    channel_id: &str,
+    ring_id: &str,
+    initiator: &str,
+    deadline_ms: i64,
+) -> Result<()> {
+    redis_kiss::redis::cmd("ZADD")
+        .arg(RING_DEADLINES_KEY)
+        .arg(deadline_ms)
+        .arg(format!("{channel_id} {ring_id} {initiator}"))
+        .query_async::<_, ()>(&mut get_connection().await?.into_inner())
+        .await
+        .to_internal_error()
+}
+
+/// A ring past its deadline: (channel, ring, initiator)
+pub type DueRing = (String, String, String);
+
+/// The rings past their deadline, each taken once (another sweep running at
+/// the same time does not get it too)
+pub async fn take_due_rings(now_ms: i64) -> Result<Vec<DueRing>> {
+    let due: Vec<String> = redis_kiss::redis::cmd("ZRANGEBYSCORE")
+        .arg(RING_DEADLINES_KEY)
+        .arg("-inf")
+        .arg(now_ms)
+        .query_async(&mut get_connection().await?.into_inner())
+        .await
+        .to_internal_error()?;
+
+    let mut taken = Vec::new();
+    for entry in due {
+        let removed: usize = get_connection()
+            .await?
+            .zrem(RING_DEADLINES_KEY, &entry)
+            .await
+            .to_internal_error()?;
+        if removed == 0 {
+            continue;
+        }
+        let mut parts = entry.splitn(3, ' ');
+        if let (Some(channel), Some(ring), Some(initiator)) =
+            (parts.next(), parts.next(), parts.next())
+        {
+            taken.push((channel.to_string(), ring.to_string(), initiator.to_string()));
+        }
+    }
+    Ok(taken)
+}
+
 /// Stop ringing one user; true when they were still being rung
 pub async fn stop_ringing(channel_id: &str, user_id: &str) -> Result<bool> {
     get_connection()
