@@ -11,6 +11,11 @@
 //! as the presser. A stolen bot token gains nothing: without a person's
 //! press, their grant and their desk session, every route refuses.
 //!
+//! `/staff/desk/notify` tells a person about a decision on an official
+//! server from Zrzur's official accounts: after a staff member's checked
+//! press (no desk session: the server action is already done), or, for
+//! automatic moderation, with no press and no free text ([`notify`]).
+//!
 //! [`StaffContext`]: super::StaffContext
 
 pub(crate) mod actions;
@@ -29,6 +34,9 @@ mod lookup_tests;
 mod moderation;
 #[cfg(test)]
 mod moderation_tests;
+mod notify;
+#[cfg(test)]
+mod notify_tests;
 mod overview;
 pub(crate) mod registry;
 mod run;
@@ -70,7 +78,8 @@ pub fn routes() -> Vec<Route> {
         run::commands,
         run::run,
         run::confirm,
-        run::act
+        run::act,
+        notify::notify
     ]
 }
 

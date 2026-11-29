@@ -4,87 +4,87 @@
     "body": "For {days} days."
   },
   "action.warning": {
-    "title": "A warning on your account",
-    "body": "{statement}"
+    "title": "⚠️ A warning on your account",
+    "body": "We've reviewed activity on your account and are issuing a formal warning. Your account keeps working as normal.\n\n{statement}"
   },
   "action.remove_message": {
-    "title": "We removed one of your messages",
-    "body": "{statement}"
+    "title": "🗑️ We removed one of your messages",
+    "body": "We've removed one of your messages from Zrzur.\n\n{statement}"
   },
   "action.suspend": {
-    "title": "Your account is suspended",
-    "body": "{statement}"
+    "title": "⏸️ Your account is suspended",
+    "body": "We've suspended your Zrzur account for **{duration}**, until **{until}**. You can't sign in until then.\n\n{statement}"
   },
   "action.ban": {
-    "title": "Your account is banned",
-    "body": "{statement}"
+    "title": "⛔ Your account is banned",
+    "body": "We've permanently banned your Zrzur account. You can no longer sign in or use Zrzur.\n\n{statement}"
   },
   "action.disable_bot": {
-    "title": "We disabled one of your bots",
-    "body": "{statement}"
+    "title": "🤖 We disabled one of your bots",
+    "body": "We've disabled one of your bots, so it can't sign in for now.\n\n{statement}"
   },
   "action.remove_discover": {
-    "title": "We removed your Discover listing",
-    "body": "{statement}"
+    "title": "🧭 We removed your Discover listing",
+    "body": "We've removed your listing from Discover. Nothing else has changed.\n\n{statement}"
   },
   "action.suspend_design": {
-    "title": "We took one of your designs down",
-    "body": "{statement}"
+    "title": "🎨 We took one of your designs down",
+    "body": "We've taken one of your designs down from the community gallery.\n\n{statement}"
   },
   "action.activity": {
-    "title": "We took down what your profile showed you doing",
-    "body": "{statement}"
+    "title": "🎮 We took down what your profile showed you doing",
+    "body": "Your profile no longer shows this activity.\n\n{statement}"
   },
   "action.revoked": {
-    "title": "We reversed a decision on your account",
-    "body": "We looked again and reversed it.\n{note}"
+    "title": "✅ Decision reversed",
+    "body": "We've reversed a decision on your account (reference **{reference}**). Your account works normally again.\n\n**Note from the team**\n{note}"
   },
   "report.answer": {
-    "title": "About your report {reference}",
-    "body": "Thanks for reporting. The Trust & Safety team's answer: {note}"
+    "title": "📋 About your report {reference}",
+    "body": "Thank you for reporting. Here is the Trust & Safety team's answer.\n\n**Note from the team**\n{note}"
   },
   "appeal.overturned": {
-    "title": "Your appeal was accepted",
-    "body": "We reversed the decision.\n{note}"
+    "title": "✅ Your appeal was accepted",
+    "body": "We've reviewed your appeal and reversed the decision.\n\n**Note from the team**\n{note}"
   },
   "appeal.upheld": {
-    "title": "Your appeal was reviewed",
-    "body": "We kept the decision.\n{note}"
+    "title": "📋 Your appeal was reviewed",
+    "body": "We've reviewed your appeal and kept the decision.\n\n**Note from the team**\n{note}"
   },
   "ticket.answer": {
-    "title": "Support answered your ticket “{subject}”",
+    "title": "🎫 Support answered your ticket “{subject}”",
     "body": "{answer}\n\nTo reply, open Settings → Contact support."
   },
   "ticket.answer_closed": {
-    "title": "Support answered and closed your ticket “{subject}”",
+    "title": "🎫 Support answered and closed your ticket “{subject}”",
     "body": "{answer}\n\nYou can reopen it within a week in Settings → Contact support."
   },
   "bot.verified": {
-    "title": "Your bot is verified",
+    "title": "✅ Your bot is verified",
     "body": "“{name}” now shows the verified mark."
   },
   "bot.denied": {
-    "title": "Bot verification",
+    "title": "ℹ️ Bot verification",
     "body": "We didn't verify “{name}” this time.\n{note}"
   },
   "bot.unverified": {
-    "title": "Verified mark removed",
+    "title": "⚠️ Verified mark removed",
     "body": "“{name}” no longer shows the verified mark.\n{note}"
   },
   "bot.disabled": {
-    "title": "We disabled one of your bots",
+    "title": "🤖 We disabled one of your bots",
     "body": "“{name}” can't sign in for now.\n{note}"
   },
   "bot.deleted": {
-    "title": "We deleted one of your bots",
+    "title": "🗑️ We deleted one of your bots",
     "body": "“{name}” was deleted at the platform team's decision. It has left every server and can't sign in again.\n{note}"
   },
   "discover.approved": {
-    "title": "You're on Discover",
+    "title": "✅ You're on Discover",
     "body": "“{name}” is now listed on Discover."
   },
   "discover.denied": {
-    "title": "Your Discover request was not approved",
+    "title": "ℹ️ Your Discover request was not approved",
     "body": "Thank you for applying. We reviewed “{name}” and did not list it on Discover this time.\n\nReason: {note}\n\nYou can make the changes needed and apply again from its settings at any time."
   },
   "discover.no_reason": {
@@ -92,172 +92,172 @@
     "body": "No reason was written."
   },
   "discover.removed": {
-    "title": "Your listing was removed from Discover",
+    "title": "🧭 Your listing was removed from Discover",
     "body": "“{name}” is no longer listed on Discover. Nothing else about it changed; only the listing was removed.\n\nReason: {note}\n\nIf you think this was a mistake, write to us at {contact}."
   },
   "plugin.approved": {
-    "title": "Your plugin version is live",
+    "title": "✅ Your plugin version is live",
     "body": "Version {version} of “{name}” was approved and can be installed."
   },
   "plugin.rejected": {
-    "title": "Your plugin version was not approved",
+    "title": "ℹ️ Your plugin version was not approved",
     "body": "Version {version} of “{name}” was rejected.\n{note}"
   },
   "plugin.revoked": {
-    "title": "A plugin version was withdrawn",
+    "title": "⚠️ A plugin version was withdrawn",
     "body": "Version {version} of “{name}” can no longer run.\n{note}"
   },
   "plugin.suspended": {
-    "title": "Your plugin is suspended",
+    "title": "⏸️ Your plugin is suspended",
     "body": "“{name}” is out of the store and doesn't run for now.\n{note}"
   },
   "plugin.reinstated": {
-    "title": "Your plugin is back",
+    "title": "✅ Your plugin is back",
     "body": "“{name}” is available again."
   },
   "plugin.removed": {
-    "title": "Your plugin was removed",
+    "title": "🗑️ Your plugin was removed",
     "body": "“{name}” was removed from the store for good.\n{note}"
   },
   "publisher.verified": {
-    "title": "You're a verified publisher",
+    "title": "✅ You're a verified publisher",
     "body": "Your plugins now show that you are a verified publisher."
   },
   "publisher.suspended": {
-    "title": "Plugin publishing is paused",
+    "title": "⏸️ Plugin publishing is paused",
     "body": "You can't publish new plugins or versions for now.\n{note}"
   },
   "publisher.reinstated": {
-    "title": "You can publish plugins again",
+    "title": "✅ You can publish plugins again",
     "body": "Your publishing rights are back."
   },
   "server.verified": {
-    "title": "Your server is verified",
+    "title": "✅ Your server is verified",
     "body": "“{name}” now shows the verified mark."
   },
   "server.unverified": {
-    "title": "Verified mark removed",
+    "title": "⚠️ Verified mark removed",
     "body": "“{name}” no longer shows the verified mark.\n{note}"
   },
   "server.nsfw": {
-    "title": "Your server is marked 18+",
+    "title": "🔞 Your server is marked 18+",
     "body": "“{name}” is now for adults only.\n{note}"
   },
   "server.partnered": {
-    "title": "Your server is a Zrzur partner",
+    "title": "🤝 Your server is a Zrzur partner",
     "body": "“{name}” is now a Zrzur partner. It may keep a custom invite link without the member and activity rule."
   },
   "server.unpartnered": {
-    "title": "Partner status removed",
+    "title": "ℹ️ Partner status removed",
     "body": "“{name}” is no longer a Zrzur partner.\n{note}"
   },
   "vanity.ending": {
-    "title": "Your custom link zrzur.cc/{code} will end",
+    "title": "⏳ Your custom link zrzur.cc/{code} will end",
     "body": "“{name}” no longer meets the rule for a custom invite link. The link keeps working until {date}, then it is released and anyone can take the name.\n\nTo keep it, the server needs at least {members} members and must be active: at least {messages} messages from {authors} different members in the last {days} days. Official and partner servers always keep their link."
   },
   "server.not_nsfw": {
-    "title": "18+ mark removed",
+    "title": "✅ 18+ mark removed",
     "body": "“{name}” is no longer marked 18+."
   },
   "server.transferred_from": {
-    "title": "Your server has a new owner",
+    "title": "🔁 Your server has a new owner",
     "body": "“{name}” was handed to another member at the support team's decision.\n{note}"
   },
   "server.transferred_to": {
-    "title": "You now own a server",
+    "title": "👑 You now own a server",
     "body": "You are now the owner of “{name}”."
   },
   "server.deleted": {
-    "title": "We deleted one of your servers",
+    "title": "🗑️ We deleted one of your servers",
     "body": "“{name}” was deleted at the platform team's decision, together with its channels, invites and custom link.\n{note}"
   },
   "creator.granted": {
-    "title": "You're a design creator",
+    "title": "🎨 You're a design creator",
     "body": "You can now publish designs in the community gallery."
   },
   "creator.suspended": {
-    "title": "Design publishing is paused",
+    "title": "⏸️ Design publishing is paused",
     "body": "You can't publish designs for now, and your designs are hidden until this is lifted. Your reason and an appeal are in the Creator Studio.\n{note}"
   },
   "creator.revoked": {
-    "title": "Design publishing removed",
+    "title": "⛔ Design publishing removed",
     "body": "You can no longer publish designs.\n{note}"
   },
   "creator.reinstated": {
-    "title": "You can publish designs again",
+    "title": "✅ You can publish designs again",
     "body": "Your creator rights are back."
   },
   "badge.granted": {
-    "title": "A new badge for you",
+    "title": "🏅 A new badge for you",
     "body": "You received the badge “{name}”. It shows on your profile."
   },
   "badge.revoked": {
-    "title": "A badge was removed",
+    "title": "ℹ️ A badge was removed",
     "body": "The badge “{name}” was removed from your profile.\n{note}"
   },
   "badge.command_given": {
-    "title": "A badge was given",
+    "title": "🏅 A badge was given",
     "body": "You gave the badge “{name}” to {user}.\n{note}"
   },
   "badge.command_taken": {
-    "title": "A badge was taken away",
+    "title": "ℹ️ A badge was taken away",
     "body": "You took the badge “{name}” from {user}.\n{note}"
   },
   "bug.triage": {
-    "title": "We're looking at your bug report",
+    "title": "🐞 We're looking at your bug report",
     "body": "“{title}”\n{note}"
   },
   "bug.need_info": {
-    "title": "We need more about your bug report",
+    "title": "🐞 We need more about your bug report",
     "body": "“{title}”\n{note}\nAdd details in Settings → Feedback & reports."
   },
   "bug.confirm": {
-    "title": "Your bug report is confirmed",
+    "title": "🐞 Your bug report is confirmed",
     "body": "“{title}” — thank you! Confirmed reports count towards Bug Hunter.\n{note}"
   },
   "bug.fix": {
-    "title": "The bug you reported is fixed",
+    "title": "✅ The bug you reported is fixed",
     "body": "“{title}” — thank you for reporting it.\n{note}"
   },
   "bug.duplicate": {
-    "title": "Your bug report was already known",
+    "title": "🐞 Your bug report was already known",
     "body": "“{title}” is the same as an earlier report. Thank you!\n{note}"
   },
   "bug.not_a_bug": {
-    "title": "About your bug report",
+    "title": "🐞 About your bug report",
     "body": "“{title}” works as intended.\n{note}"
   },
   "bug.reopen": {
-    "title": "Your bug report is open again",
+    "title": "🐞 Your bug report is open again",
     "body": "“{title}”\n{note}"
   },
   "feather.granted": {
-    "title": "A gift from Zrzur",
+    "title": "🎁 A gift from Zrzur",
     "body": "The Zrzur team gave you Feather for {days} days. Thank you!"
   },
   "billing.refunded": {
-    "title": "Refund sent",
+    "title": "💳 Refund sent",
     "body": "We refunded {amount} for your order. It can take a few days to reach you.\n{note}"
   },
   "beta.invited": {
-    "title": "You're invited to the beta",
+    "title": "🧪 You're invited to the beta",
     "body": "Try new Zrzur features before everyone else. Accept the invitation in Settings → Profile → Badges."
   },
   "beta.approved": {
-    "title": "Welcome to the beta",
+    "title": "🧪 Welcome to the beta",
     "body": "You're now a Zrzur beta tester. Thank you!"
   },
   "beta.removed": {
-    "title": "Beta program",
+    "title": "ℹ️ Beta program",
     "body": "You're no longer in the beta program."
   },
   "change_request": {
-    "title": "A change to your profile",
+    "title": "✏️ A change to your profile",
     "body": "The Zrzur team asks you to agree to a change to your profile. Nothing changes unless you agree; review it in Settings → My account."
   },
   "sessions.ended": {
-    "title": "You were signed out",
-    "body": "For your safety, the Zrzur team signed you out on all devices. Sign in again; if you didn't expect this, change your password.\n{note}"
+    "title": "🔒 Signed out on all devices",
+    "body": "For your security, our team has signed your account out of every device. Sign in again with your password.\n\nIf you didn't expect this, change your password and turn on two-step verification in **Settings → Account**.\n\n**Note from the team**\n{note}"
   },
   "badge_name.one_year": {
     "title": "One Year on Zrzur",
@@ -373,23 +373,23 @@
   },
   "signature": {
     "title": "",
-    "body": "The Zrzur team"
+    "body": "-# — The Zrzur team"
   },
   "statement.facts": {
     "title": "",
-    "body": "What happened: {facts}"
+    "body": "- What happened: {facts}"
   },
   "statement.reason": {
     "title": "",
-    "body": "Reason: {reason}"
+    "body": "**Reason**\n{reason}"
   },
   "statement.ground_law": {
     "title": "",
-    "body": "Legal ground: the content is illegal under {law}, {provision}."
+    "body": "- Legal ground: {law}, {provision}"
   },
   "statement.ground_terms": {
     "title": "",
-    "body": "Ground: this breaks our rules ({rule}). This is not a finding that it is illegal."
+    "body": "- Rule: {rule}"
   },
   "statement.automation": {
     "title": "",
@@ -405,7 +405,7 @@
   },
   "statement.scope": {
     "title": "",
-    "body": "Where it applies: {scope}."
+    "body": "- Applies: {scope}"
   },
   "statement.worldwide": {
     "title": "",
@@ -413,19 +413,15 @@
   },
   "statement.duration": {
     "title": "",
-    "body": "How long: {duration}"
-  },
-  "statement.days": {
-    "title": "",
-    "body": "{days} days."
+    "body": "- Duration: {duration}"
   },
   "statement.open_ended": {
     "title": "",
-    "body": "no end date, until we reverse it or an appeal succeeds."
+    "body": "no end date, until we reverse it or an appeal succeeds"
   },
   "statement.appeal": {
     "title": "",
-    "body": "How to appeal: in Zrzur, open Settings → Feedback & reports and choose Appeal next to this decision. You can appeal for at least 6 months after the decision. If you cannot sign in, write to {contact} and give the reference {reference}. A person reviews your appeal, never only a machine. {link}"
+    "body": "**Think this is wrong?**\nOpen **Settings → Feedback & reports** and choose **Appeal** next to this decision. A person reviews every appeal. You can appeal for at least 6 months."
   },
   "statement.out_of_court": {
     "title": "",
@@ -433,7 +429,7 @@
   },
   "statement.contact": {
     "title": "",
-    "body": "Questions: {contact}"
+    "body": "-# Can't sign in? Email {contact} with the reference **{reference}**."
   },
   "public_report.receipt": {
     "title": "We received your report",
@@ -441,31 +437,19 @@
   },
   "statement.basis_report": {
     "title": "",
-    "body": "This decision followed a report from another person."
+    "body": "- Based on: a report from another person"
   },
   "statement.basis_notice": {
     "title": "",
-    "body": "This decision followed a notice of illegal content."
+    "body": "- Based on: a notice of illegal content"
   },
   "statement.basis_own": {
     "title": "",
-    "body": "We found this during our own review."
-  },
-  "statement.days_one": {
-    "title": "",
-    "body": "1 day."
-  },
-  "statement.days_two": {
-    "title": "",
-    "body": "2 days."
-  },
-  "statement.days_few": {
-    "title": "",
-    "body": "{days} days."
+    "body": "- Based on: a review by our team"
   },
   "statement.rule_link": {
     "title": "",
-    "body": "Read the rule: {link}"
+    "body": "-# Read the rule: {link}"
   },
   "statement.out_of_court_body": {
     "title": "",
@@ -648,35 +632,35 @@
     "body": "Verified Bot Developer"
   },
   "program.approved": {
-    "title": "Your application was approved",
+    "title": "✅ Your application was approved",
     "body": "Your application for {program} was approved.\n{reasons}\n{note}\n\nThe badge or mark means only what its badge page says. It can be suspended or removed if its conditions end or it was obtained by fraud."
   },
   "program.refused": {
-    "title": "Your application was not approved",
+    "title": "ℹ️ Your application was not approved",
     "body": "Your application for {program} was not approved.\n\nReasons:\n{reasons}\n{note}\n\nYou can appeal once until {appeal_until} (UTC) in Settings → Badges, or apply again from {reapply_after} (UTC). This was decided by a person on the team, not by an automatic check."
   },
   "program.more_info": {
-    "title": "Your application needs more information",
+    "title": "📝 Your application needs more information",
     "body": "The team needs more information for your {program} application.\n{reasons}\n{note}\n\nOpen Settings → Badges, add what is missing and send it again."
   },
   "program.appeal_upheld": {
-    "title": "Your appeal was accepted",
+    "title": "✅ Your appeal was accepted",
     "body": "We looked at your appeal for {program} again. Your application goes back to the review queue.\n{note}\n\nZrzur is run by volunteers: we review as soon as someone is free, without a promised date."
   },
   "program.appeal_rejected": {
-    "title": "Your appeal was not accepted",
+    "title": "ℹ️ Your appeal was not accepted",
     "body": "We looked at your appeal for {program} again, and the decision stands.\n\nReasons:\n{reasons}\n{note}\n\nYou can apply again from {reapply_after} (UTC)."
   },
   "program.recheck_kept": {
-    "title": "Your partnership was reviewed",
+    "title": "✅ Your partnership was reviewed",
     "body": "We checked your {program} partnership again. It continues; the next check is around {next_review} (UTC).\n{note}"
   },
   "program.recheck_warning": {
-    "title": "Your partnership needs attention",
+    "title": "⚠️ Your partnership needs attention",
     "body": "We checked your {program} partnership again and found something to improve.\n\nReasons:\n{reasons}\n{note}\n\nYou have until {improve_until} (UTC) to improve; then we check again."
   },
   "program.ended": {
-    "title": "A badge program ended",
+    "title": "ℹ️ A badge program ended",
     "body": "{program} ended for you: {reason}\n{note}\n\nIf the condition is met again, you can apply again in Settings → Badges."
   },
   "program.reason.criteria_met": {
@@ -830,5 +814,249 @@
   "program.end.badge_removed": {
     "title": "",
     "body": "the team took the badge away."
+  },
+  "action.suspend_open": {
+    "title": "⏸️ Your account is suspended",
+    "body": "We've suspended your Zrzur account with no end date, until we reverse it or an appeal succeeds. You can't sign in until then.\n\n{statement}"
+  },
+  "signature.safety": {
+    "title": "",
+    "body": "-# — The Zrzur Safety team"
+  },
+  "statement.details": {
+    "title": "",
+    "body": "**Decision details**"
+  },
+  "statement.auto_none": {
+    "title": "",
+    "body": "- Automated tools: not used"
+  },
+  "statement.auto_found": {
+    "title": "",
+    "body": "- Automated tools: used to find it"
+  },
+  "statement.auto_decided": {
+    "title": "",
+    "body": "- Automated tools: used to decide it"
+  },
+  "statement.auto_both": {
+    "title": "",
+    "body": "- Automated tools: used to find and decide it"
+  },
+  "statement.out_of_court_short": {
+    "title": "",
+    "body": "-# You may also turn to a certified out-of-court dispute settlement body. This does not affect your right to go to court."
+  },
+  "statement.out_of_court_partner": {
+    "title": "",
+    "body": "-# Zrzur also works with: {body}."
+  },
+  "servers.all": {
+    "title": "",
+    "body": "all four official Zrzur servers"
+  },
+  "server.warn": {
+    "title": "⚠️ Warning in {server}",
+    "body": "The moderation team of **{server}** has issued you a warning.\n\n**Reason**\n{reason}\n\n**What this means**\nWarnings stay on your record for 90 days. A third warning in that time brings a 1-day timeout; a fifth brings a 7-day timeout.\n\n-# Think this was a mistake? Open a support ticket in the app and a team member will review it."
+  },
+  "server.warn_removed": {
+    "title": "✅ Warning removed",
+    "body": "A warning you received in **{server}** has been removed. It no longer counts on your record.\n\n**Note from the team**\n{reason}"
+  },
+  "server.timeout": {
+    "title": "⏱️ Timeout in {server}",
+    "body": "You have been timed out in **{server}** for **{duration}**. You can still read the server, but you can't send messages or join voice until **{until}**.\n\n**Reason**\n{reason}\n\n-# Think this was a mistake? Open a support ticket in the app and a team member will review it."
+  },
+  "server.timeout_ended": {
+    "title": "✅ Timeout ended",
+    "body": "Your timeout in **{server}** has been lifted early. You can send messages again."
+  },
+  "server.kick": {
+    "title": "👢 Removed from {server}",
+    "body": "The moderation team has removed you from **{server}**.\n\n**Reason**\n{reason}\n\nYou can rejoin with a new invite, as long as you follow the server rules."
+  },
+  "server.ban": {
+    "title": "⛔ Banned from {server}",
+    "body": "You have been banned from **{server}** for **{duration}**, until **{until}**.\n\n**Reason**\n{reason}\n\n-# To ask for a review, open a support ticket in the app."
+  },
+  "server.ban_permanent": {
+    "title": "⛔ Banned from {server}",
+    "body": "You have been permanently banned from **{server}**.\n\n**Reason**\n{reason}\n\n-# To ask for a review, open a support ticket in the app."
+  },
+  "server.unban": {
+    "title": "✅ Ban lifted",
+    "body": "Your ban from **{server}** has been lifted. Welcome back: you can join again whenever you like."
+  },
+  "server.invite": {
+    "title": "📨 You're welcome back in {server}",
+    "body": "The team invites you back to **{server}**. Use this link to rejoin: {invite}\n\n-# Please read the server rules before you post again."
+  },
+  "auto.removed": {
+    "title": "🛡️ Message removed in {server}",
+    "body": "Your message in **#{room}** was removed automatically because {why}.\n\n**Your message**\n{text}\n\n-# Think this was a mistake? Open a support ticket in the app and a team member will review it."
+  },
+  "auto.removed_timeout": {
+    "title": "🛡️ Message removed and timeout",
+    "body": "Your message in **#{room}** on **{server}** was removed because {why}. After several such messages today, you have also been timed out for **{duration}**.\n\n-# Think this was a mistake? Open a support ticket in the app and a team member will review it."
+  },
+  "auto.wrong_room": {
+    "title": "💬 Wrong room",
+    "body": "Your message in **#{room}** on **{server}** was moved out of the way: it belongs in **#{better_room}**. Your text is below, so you can post it there.\n\n{text}"
+  },
+  "auto.why.invite": {
+    "title": "",
+    "body": "it contained an invite to another server"
+  },
+  "auto.why.scam": {
+    "title": "",
+    "body": "it contained a link known for scams"
+  },
+  "auto.why.phishing": {
+    "title": "",
+    "body": "it contained a link that tries to steal accounts"
+  },
+  "auto.why.iplogger": {
+    "title": "",
+    "body": "it contained a link that records visitors' addresses"
+  },
+  "auto.why.program": {
+    "title": "",
+    "body": "it contained a program file"
+  },
+  "auto.why.mentions": {
+    "title": "",
+    "body": "it mentioned too many people at once"
+  },
+  "auto.why.flood": {
+    "title": "",
+    "body": "too many messages were sent in a short time"
+  },
+  "auto.why.duplicate": {
+    "title": "",
+    "body": "the same message was posted in several rooms"
+  },
+  "auto.why.word": {
+    "title": "",
+    "body": "it contained a word that isn't allowed on this server"
+  },
+  "auto.why.new_link": {
+    "title": "",
+    "body": "new accounts can't post links yet"
+  },
+  "team.message": {
+    "title": "{title}",
+    "body": "{text}\n\n-# A message from the Zrzur team. Replies here aren't read; for help, open a support ticket in the app."
+  },
+  "time.date": {
+    "title": "",
+    "body": "{day} {month} {year}, {time} UTC"
+  },
+  "time.minutes_one": {
+    "title": "",
+    "body": "1 minute"
+  },
+  "time.minutes_two": {
+    "title": "",
+    "body": "2 minutes"
+  },
+  "time.minutes_few": {
+    "title": "",
+    "body": "{count} minutes"
+  },
+  "time.minutes_many": {
+    "title": "",
+    "body": "{count} minutes"
+  },
+  "time.minutes_hundred": {
+    "title": "",
+    "body": "{count} minutes"
+  },
+  "time.hours_one": {
+    "title": "",
+    "body": "1 hour"
+  },
+  "time.hours_two": {
+    "title": "",
+    "body": "2 hours"
+  },
+  "time.hours_few": {
+    "title": "",
+    "body": "{count} hours"
+  },
+  "time.hours_many": {
+    "title": "",
+    "body": "{count} hours"
+  },
+  "time.hours_hundred": {
+    "title": "",
+    "body": "{count} hours"
+  },
+  "time.days_one": {
+    "title": "",
+    "body": "1 day"
+  },
+  "time.days_two": {
+    "title": "",
+    "body": "2 days"
+  },
+  "time.days_few": {
+    "title": "",
+    "body": "{count} days"
+  },
+  "time.days_many": {
+    "title": "",
+    "body": "{count} days"
+  },
+  "time.days_hundred": {
+    "title": "",
+    "body": "{count} days"
+  },
+  "month.1": {
+    "title": "",
+    "body": "January"
+  },
+  "month.2": {
+    "title": "",
+    "body": "February"
+  },
+  "month.3": {
+    "title": "",
+    "body": "March"
+  },
+  "month.4": {
+    "title": "",
+    "body": "April"
+  },
+  "month.5": {
+    "title": "",
+    "body": "May"
+  },
+  "month.6": {
+    "title": "",
+    "body": "June"
+  },
+  "month.7": {
+    "title": "",
+    "body": "July"
+  },
+  "month.8": {
+    "title": "",
+    "body": "August"
+  },
+  "month.9": {
+    "title": "",
+    "body": "September"
+  },
+  "month.10": {
+    "title": "",
+    "body": "October"
+  },
+  "month.11": {
+    "title": "",
+    "body": "November"
+  },
+  "month.12": {
+    "title": "",
+    "body": "December"
   }
 }
