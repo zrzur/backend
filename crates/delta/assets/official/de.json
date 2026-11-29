@@ -4,87 +4,87 @@
     "body": "Für {days} Tage."
   },
   "action.warning": {
-    "title": "Eine Verwarnung für dein Konto",
-    "body": "{statement}"
+    "title": "⚠️ Eine Verwarnung für Ihr Konto",
+    "body": "Wir haben die Aktivität auf Ihrem Konto geprüft und sprechen eine förmliche Verwarnung aus. Ihr Konto funktioniert weiterhin wie gewohnt.\n\n{statement}"
   },
   "action.remove_message": {
-    "title": "Wir haben eine deiner Nachrichten entfernt",
-    "body": "{statement}"
+    "title": "🗑️ Wir haben eine Ihrer Nachrichten entfernt",
+    "body": "Wir haben eine Ihrer Nachrichten von Zrzur entfernt.\n\n{statement}"
   },
   "action.suspend": {
-    "title": "Dein Konto ist vorübergehend gesperrt",
-    "body": "{statement}"
+    "title": "⏸️ Ihr Konto ist vorübergehend gesperrt",
+    "body": "Wir haben Ihr Zrzur-Konto für **{duration}** gesperrt, bis **{until}**. Bis dahin können Sie sich nicht anmelden.\n\n{statement}"
   },
   "action.ban": {
-    "title": "Dein Konto ist gesperrt",
-    "body": "{statement}"
+    "title": "⛔ Ihr Konto ist gesperrt",
+    "body": "Wir haben Ihr Zrzur-Konto dauerhaft gesperrt. Sie können sich nicht mehr anmelden und Zrzur nicht mehr nutzen.\n\n{statement}"
   },
   "action.disable_bot": {
-    "title": "Wir haben einen deiner Bots deaktiviert",
-    "body": "{statement}"
+    "title": "🤖 Wir haben einen Ihrer Bots deaktiviert",
+    "body": "Wir haben einen Ihrer Bots deaktiviert; er kann sich vorerst nicht anmelden.\n\n{statement}"
   },
   "action.remove_discover": {
-    "title": "Wir haben deinen Discover-Eintrag entfernt",
-    "body": "{statement}"
+    "title": "🧭 Wir haben Ihren Discover-Eintrag entfernt",
+    "body": "Wir haben Ihren Eintrag aus Discover entfernt. Sonst hat sich nichts geändert.\n\n{statement}"
   },
   "action.suspend_design": {
-    "title": "Wir haben eines deiner Designs entfernt",
-    "body": "{statement}"
+    "title": "🎨 Wir haben eines Ihrer Designs entfernt",
+    "body": "Wir haben eines Ihrer Designs aus der Community-Galerie entfernt.\n\n{statement}"
   },
   "action.activity": {
-    "title": "Wir haben entfernt, was dein Profil als deine Aktivität zeigte",
-    "body": "{statement}"
+    "title": "🎮 Wir haben entfernt, was Ihr Profil als Ihre Aktivität zeigte",
+    "body": "Ihr Profil zeigt diese Aktivität nicht mehr an.\n\n{statement}"
   },
   "action.revoked": {
-    "title": "Wir haben eine Entscheidung zurückgenommen",
-    "body": "Wir haben es erneut geprüft und zurückgenommen.\n{note}"
+    "title": "✅ Entscheidung aufgehoben",
+    "body": "Wir haben eine Entscheidung zu Ihrem Konto aufgehoben (Aktenzeichen **{reference}**). Ihr Konto funktioniert wieder normal.\n\n**Hinweis des Teams**\n{note}"
   },
   "report.answer": {
-    "title": "Zu deiner Meldung {reference}",
-    "body": "Danke für die Meldung. Die Antwort von Trust & Safety: {note}"
+    "title": "📋 Zu Ihrer Meldung {reference}",
+    "body": "Vielen Dank für Ihre Meldung. Hier ist die Antwort des Trust-&-Safety-Teams.\n\n**Hinweis des Teams**\n{note}"
   },
   "appeal.overturned": {
-    "title": "Deinem Einspruch wurde stattgegeben",
-    "body": "Wir haben die Entscheidung aufgehoben.\n{note}"
+    "title": "✅ Ihrem Einspruch wurde stattgegeben",
+    "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung aufgehoben.\n\n**Hinweis des Teams**\n{note}"
   },
   "appeal.upheld": {
-    "title": "Dein Einspruch wurde geprüft",
-    "body": "Wir haben die Entscheidung beibehalten.\n{note}"
+    "title": "📋 Ihr Einspruch wurde geprüft",
+    "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung beibehalten.\n\n**Hinweis des Teams**\n{note}"
   },
   "ticket.answer": {
-    "title": "Der Support hat dein Ticket „{subject}“ beantwortet",
+    "title": "🎫 Der Support hat dein Ticket „{subject}“ beantwortet",
     "body": "{answer}\n\nZum Antworten öffne Einstellungen → Support kontaktieren."
   },
   "ticket.answer_closed": {
-    "title": "Der Support hat dein Ticket „{subject}“ beantwortet und geschlossen",
+    "title": "🎫 Der Support hat dein Ticket „{subject}“ beantwortet und geschlossen",
     "body": "{answer}\n\nDu kannst es innerhalb einer Woche unter Einstellungen → Support kontaktieren wieder öffnen."
   },
   "bot.verified": {
-    "title": "Dein Bot ist bestätigt",
+    "title": "✅ Dein Bot ist bestätigt",
     "body": "„{name}“ zeigt jetzt das Bestätigt-Kennzeichen."
   },
   "bot.denied": {
-    "title": "Bot-Bestätigung",
+    "title": "ℹ️ Bot-Bestätigung",
     "body": "Wir haben „{name}“ diesmal nicht bestätigt.\n{note}"
   },
   "bot.unverified": {
-    "title": "Bestätigt-Kennzeichen entfernt",
+    "title": "⚠️ Bestätigt-Kennzeichen entfernt",
     "body": "„{name}“ zeigt das Bestätigt-Kennzeichen nicht mehr.\n{note}"
   },
   "bot.disabled": {
-    "title": "Wir haben einen deiner Bots deaktiviert",
+    "title": "🤖 Wir haben einen deiner Bots deaktiviert",
     "body": "„{name}“ kann sich vorerst nicht anmelden.\n{note}"
   },
   "bot.deleted": {
-    "title": "Wir haben einen deiner Bots gelöscht",
+    "title": "🗑️ Wir haben einen deiner Bots gelöscht",
     "body": "„{name}“ wurde auf Entscheidung des Plattform-Teams gelöscht. Er hat alle Server verlassen und kann sich nicht mehr anmelden.\n{note}"
   },
   "discover.approved": {
-    "title": "Du bist bei Discover",
+    "title": "✅ Du bist bei Discover",
     "body": "„{name}“ ist jetzt bei Discover gelistet."
   },
   "discover.denied": {
-    "title": "Deine Discover-Anfrage wurde nicht angenommen",
+    "title": "ℹ️ Deine Discover-Anfrage wurde nicht angenommen",
     "body": "Danke für deine Anfrage. Wir haben „{name}“ geprüft und diesmal nicht bei Discover gelistet.\n\nGrund: {note}\n\nDu kannst das Nötige ändern und es jederzeit in den Einstellungen erneut einreichen."
   },
   "discover.no_reason": {
@@ -92,172 +92,172 @@
     "body": "Es wurde kein Grund angegeben."
   },
   "discover.removed": {
-    "title": "Dein Eintrag wurde aus Discover entfernt",
+    "title": "🧭 Dein Eintrag wurde aus Discover entfernt",
     "body": "„{name}“ ist nicht mehr bei Discover gelistet. Sonst hat sich nichts geändert; nur der Eintrag wurde entfernt.\n\nGrund: {note}\n\nWenn du das für einen Fehler hältst, schreib uns an {contact}."
   },
   "plugin.approved": {
-    "title": "Deine Plugin-Version ist live",
+    "title": "✅ Deine Plugin-Version ist live",
     "body": "Version {version} von „{name}“ wurde freigegeben und kann installiert werden."
   },
   "plugin.rejected": {
-    "title": "Deine Plugin-Version wurde nicht freigegeben",
+    "title": "ℹ️ Deine Plugin-Version wurde nicht freigegeben",
     "body": "Version {version} von „{name}“ wurde abgelehnt.\n{note}"
   },
   "plugin.revoked": {
-    "title": "Eine Plugin-Version wurde zurückgezogen",
+    "title": "⚠️ Eine Plugin-Version wurde zurückgezogen",
     "body": "Version {version} von „{name}“ läuft nicht mehr.\n{note}"
   },
   "plugin.suspended": {
-    "title": "Dein Plugin ist gesperrt",
+    "title": "⏸️ Dein Plugin ist gesperrt",
     "body": "„{name}“ ist vorerst nicht im Store und läuft nicht.\n{note}"
   },
   "plugin.reinstated": {
-    "title": "Dein Plugin ist zurück",
+    "title": "✅ Dein Plugin ist zurück",
     "body": "„{name}“ ist wieder verfügbar."
   },
   "plugin.removed": {
-    "title": "Dein Plugin wurde entfernt",
+    "title": "🗑️ Dein Plugin wurde entfernt",
     "body": "„{name}“ wurde endgültig aus dem Store entfernt.\n{note}"
   },
   "publisher.verified": {
-    "title": "Du bist bestätigter Herausgeber",
+    "title": "✅ Du bist bestätigter Herausgeber",
     "body": "Deine Plugins zeigen jetzt, dass du ein bestätigter Herausgeber bist."
   },
   "publisher.suspended": {
-    "title": "Plugin-Veröffentlichung pausiert",
+    "title": "⏸️ Plugin-Veröffentlichung pausiert",
     "body": "Du kannst vorerst keine neuen Plugins oder Versionen veröffentlichen.\n{note}"
   },
   "publisher.reinstated": {
-    "title": "Du kannst wieder Plugins veröffentlichen",
+    "title": "✅ Du kannst wieder Plugins veröffentlichen",
     "body": "Deine Veröffentlichungsrechte sind zurück."
   },
   "server.verified": {
-    "title": "Dein Server ist bestätigt",
+    "title": "✅ Dein Server ist bestätigt",
     "body": "„{name}“ zeigt jetzt das Bestätigt-Kennzeichen."
   },
   "server.unverified": {
-    "title": "Bestätigt-Kennzeichen entfernt",
+    "title": "⚠️ Bestätigt-Kennzeichen entfernt",
     "body": "„{name}“ zeigt das Bestätigt-Kennzeichen nicht mehr.\n{note}"
   },
   "server.nsfw": {
-    "title": "Dein Server ist als 18+ markiert",
+    "title": "🔞 Dein Server ist als 18+ markiert",
     "body": "„{name}“ ist jetzt nur für Erwachsene.\n{note}"
   },
   "server.partnered": {
-    "title": "Dein Server ist Zrzur-Partner",
+    "title": "🤝 Dein Server ist Zrzur-Partner",
     "body": "„{name}“ ist jetzt Zrzur-Partner und darf einen eigenen Einladungslink ohne die Regel zu Mitgliedern und Aktivität behalten."
   },
   "server.unpartnered": {
-    "title": "Partnerstatus entfernt",
+    "title": "ℹ️ Partnerstatus entfernt",
     "body": "„{name}“ ist kein Zrzur-Partner mehr.\n{note}"
   },
   "vanity.ending": {
-    "title": "Dein eigener Link zrzur.cc/{code} endet",
+    "title": "⏳ Dein eigener Link zrzur.cc/{code} endet",
     "body": "„{name}“ erfüllt die Regel für einen eigenen Einladungslink nicht mehr. Der Link funktioniert noch bis {date}, danach wird er freigegeben und jeder kann den Namen nehmen.\n\nUm ihn zu behalten, braucht der Server mindestens {members} Mitglieder und muss aktiv sein: mindestens {messages} Nachrichten von {authors} verschiedenen Mitgliedern in den letzten {days} Tagen. Offizielle Server und Partnerserver behalten ihren Link immer."
   },
   "server.not_nsfw": {
-    "title": "18+-Markierung entfernt",
+    "title": "✅ 18+-Markierung entfernt",
     "body": "„{name}“ ist nicht mehr als 18+ markiert."
   },
   "server.transferred_from": {
-    "title": "Dein Server hat eine neue Eigentümer:in",
+    "title": "🔁 Dein Server hat eine neue Eigentümer:in",
     "body": "„{name}“ wurde auf Entscheidung des Support-Teams an ein anderes Mitglied übergeben.\n{note}"
   },
   "server.transferred_to": {
-    "title": "Dir gehört jetzt ein Server",
+    "title": "👑 Dir gehört jetzt ein Server",
     "body": "Du bist jetzt Eigentümer:in von „{name}“."
   },
   "server.deleted": {
-    "title": "Wir haben einen deiner Server gelöscht",
+    "title": "🗑️ Wir haben einen deiner Server gelöscht",
     "body": "„{name}“ wurde auf Entscheidung des Plattform-Teams gelöscht, zusammen mit seinen Kanälen, Einladungen und dem eigenen Link.\n{note}"
   },
   "creator.granted": {
-    "title": "Du bist Design-Ersteller:in",
+    "title": "🎨 Du bist Design-Ersteller:in",
     "body": "Du kannst jetzt Designs in der Community-Galerie veröffentlichen."
   },
   "creator.suspended": {
-    "title": "Design-Veröffentlichung pausiert",
+    "title": "⏸️ Design-Veröffentlichung pausiert",
     "body": "Du kannst vorerst keine Designs veröffentlichen, und deine Designs sind verborgen, bis die Pause endet. Grund und Einspruch findest du im Creator Studio.\n{note}"
   },
   "creator.revoked": {
-    "title": "Design-Veröffentlichung entzogen",
+    "title": "⛔ Design-Veröffentlichung entzogen",
     "body": "Du kannst keine Designs mehr veröffentlichen.\n{note}"
   },
   "creator.reinstated": {
-    "title": "Du kannst wieder Designs veröffentlichen",
+    "title": "✅ Du kannst wieder Designs veröffentlichen",
     "body": "Deine Ersteller-Rechte sind zurück."
   },
   "badge.granted": {
-    "title": "Ein neues Abzeichen für dich",
+    "title": "🏅 Ein neues Abzeichen für dich",
     "body": "Du hast das Abzeichen „{name}“ erhalten. Es erscheint in deinem Profil."
   },
   "badge.revoked": {
-    "title": "Ein Abzeichen wurde entfernt",
+    "title": "ℹ️ Ein Abzeichen wurde entfernt",
     "body": "Das Abzeichen „{name}“ wurde aus deinem Profil entfernt.\n{note}"
   },
   "badge.command_given": {
-    "title": "Ein Abzeichen wurde vergeben",
+    "title": "🏅 Ein Abzeichen wurde vergeben",
     "body": "Du hast {user} das Abzeichen „{name}“ gegeben.\n{note}"
   },
   "badge.command_taken": {
-    "title": "Ein Abzeichen wurde entzogen",
+    "title": "ℹ️ Ein Abzeichen wurde entzogen",
     "body": "Du hast {user} das Abzeichen „{name}“ entzogen.\n{note}"
   },
   "bug.triage": {
-    "title": "Wir sehen uns deinen Fehlerbericht an",
+    "title": "🐞 Wir sehen uns deinen Fehlerbericht an",
     "body": "„{title}“\n{note}"
   },
   "bug.need_info": {
-    "title": "Wir brauchen mehr zu deinem Fehlerbericht",
+    "title": "🐞 Wir brauchen mehr zu deinem Fehlerbericht",
     "body": "„{title}“\n{note}\nErgänze Details unter Einstellungen → Feedback & Meldungen."
   },
   "bug.confirm": {
-    "title": "Dein Fehlerbericht ist bestätigt",
+    "title": "🐞 Dein Fehlerbericht ist bestätigt",
     "body": "„{title}“ – danke! Bestätigte Berichte zählen für Fehlerjäger.\n{note}"
   },
   "bug.fix": {
-    "title": "Der gemeldete Fehler ist behoben",
+    "title": "✅ Der gemeldete Fehler ist behoben",
     "body": "„{title}“ – danke für die Meldung.\n{note}"
   },
   "bug.duplicate": {
-    "title": "Dein Fehlerbericht war schon bekannt",
+    "title": "🐞 Dein Fehlerbericht war schon bekannt",
     "body": "„{title}“ entspricht einem früheren Bericht. Danke!\n{note}"
   },
   "bug.not_a_bug": {
-    "title": "Zu deinem Fehlerbericht",
+    "title": "🐞 Zu deinem Fehlerbericht",
     "body": "„{title}“ funktioniert wie vorgesehen.\n{note}"
   },
   "bug.reopen": {
-    "title": "Dein Fehlerbericht ist wieder offen",
+    "title": "🐞 Dein Fehlerbericht ist wieder offen",
     "body": "„{title}“\n{note}"
   },
   "feather.granted": {
-    "title": "Ein Geschenk von Zrzur",
+    "title": "🎁 Ein Geschenk von Zrzur",
     "body": "Das Zrzur-Team schenkt dir Feder für {days} Tage. Danke!"
   },
   "billing.refunded": {
-    "title": "Erstattung gesendet",
+    "title": "💳 Erstattung gesendet",
     "body": "Wir haben {amount} für deine Bestellung erstattet. Es kann ein paar Tage dauern.\n{note}"
   },
   "beta.invited": {
-    "title": "Einladung zur Beta",
+    "title": "🧪 Einladung zur Beta",
     "body": "Probiere neue Zrzur-Funktionen vor allen anderen. Nimm die Einladung unter Einstellungen → Profil → Abzeichen an."
   },
   "beta.approved": {
-    "title": "Willkommen in der Beta",
+    "title": "🧪 Willkommen in der Beta",
     "body": "Du bist jetzt Zrzur-Beta-Tester:in. Danke!"
   },
   "beta.removed": {
-    "title": "Beta-Programm",
+    "title": "ℹ️ Beta-Programm",
     "body": "Du bist nicht mehr im Beta-Programm."
   },
   "change_request": {
-    "title": "Eine Änderung an deinem Profil",
+    "title": "✏️ Eine Änderung an deinem Profil",
     "body": "Das Zrzur-Team bittet dich, einer Änderung an deinem Profil zuzustimmen. Nichts ändert sich ohne deine Zustimmung; prüfe sie unter Einstellungen → Mein Konto."
   },
   "sessions.ended": {
-    "title": "Du wurdest abgemeldet",
-    "body": "Zu deiner Sicherheit hat das Zrzur-Team dich auf allen Geräten abgemeldet. Melde dich neu an; wenn du das nicht erwartet hast, ändere dein Passwort.\n{note}"
+    "title": "🔒 Auf allen Geräten abgemeldet",
+    "body": "Zu Ihrer Sicherheit hat unser Team Ihr Konto auf allen Geräten abgemeldet. Melden Sie sich mit Ihrem Passwort erneut an.\n\nWenn Sie das nicht erwartet haben, ändern Sie Ihr Passwort und aktivieren Sie die Zwei-Faktor-Authentifizierung unter **Einstellungen → Konto**.\n\n**Hinweis des Teams**\n{note}"
   },
   "badge_name.one_year": {
     "title": "Ein Jahr auf Zrzur",
@@ -373,23 +373,23 @@
   },
   "signature": {
     "title": "",
-    "body": "Das Zrzur-Team"
+    "body": "-# — Das Zrzur-Team"
   },
   "statement.facts": {
     "title": "",
-    "body": "Was passiert ist: {facts}"
+    "body": "- Was passiert ist: {facts}"
   },
   "statement.reason": {
     "title": "",
-    "body": "Grund: {reason}"
+    "body": "**Grund**\n{reason}"
   },
   "statement.ground_law": {
     "title": "",
-    "body": "Rechtsgrundlage: Der Inhalt ist nach {law}, {provision} rechtswidrig."
+    "body": "- Rechtsgrundlage: {law}, {provision}"
   },
   "statement.ground_terms": {
     "title": "",
-    "body": "Grundlage: Das verstößt gegen unsere Regeln ({rule}). Das ist keine Feststellung, dass es rechtswidrig ist."
+    "body": "- Regel: {rule}"
   },
   "statement.automation": {
     "title": "",
@@ -405,7 +405,7 @@
   },
   "statement.scope": {
     "title": "",
-    "body": "Geltungsbereich: {scope}."
+    "body": "- Geltungsbereich: {scope}"
   },
   "statement.worldwide": {
     "title": "",
@@ -413,19 +413,15 @@
   },
   "statement.duration": {
     "title": "",
-    "body": "Dauer: {duration}"
-  },
-  "statement.days": {
-    "title": "",
-    "body": "{days} Tage."
+    "body": "- Dauer: {duration}"
   },
   "statement.open_ended": {
     "title": "",
-    "body": "ohne Enddatum, bis wir sie aufheben oder ein Einspruch Erfolg hat."
+    "body": "ohne Enddatum, bis wir sie aufheben oder ein Einspruch Erfolg hat"
   },
   "statement.appeal": {
     "title": "",
-    "body": "So legst du Einspruch ein: Öffne in Zrzur Einstellungen → Feedback & Meldungen und wähle neben dieser Entscheidung „Einspruch“. Du kannst mindestens 6 Monate nach der Entscheidung Einspruch einlegen. Wenn du dich nicht anmelden kannst, schreib an {contact} und nenne das Aktenzeichen {reference}. Ein Mensch prüft deinen Einspruch, nie nur eine Maschine. {link}"
+    "body": "**Halten Sie das für falsch?**\nÖffnen Sie **Einstellungen → Feedback & Meldungen** und wählen Sie neben dieser Entscheidung **Einspruch**. Jeden Einspruch prüft ein Mensch. Sie können mindestens 6 Monate lang Einspruch einlegen."
   },
   "statement.out_of_court": {
     "title": "",
@@ -433,7 +429,7 @@
   },
   "statement.contact": {
     "title": "",
-    "body": "Fragen: {contact}"
+    "body": "-# Sie können sich nicht anmelden? Schreiben Sie an {contact} und nennen Sie das Aktenzeichen **{reference}**."
   },
   "public_report.receipt": {
     "title": "Wir haben deine Meldung erhalten",
@@ -441,31 +437,19 @@
   },
   "statement.basis_report": {
     "title": "",
-    "body": "Diese Entscheidung folgte auf eine Meldung einer anderen Person."
+    "body": "- Grundlage: eine Meldung einer anderen Person"
   },
   "statement.basis_notice": {
     "title": "",
-    "body": "Diese Entscheidung folgte auf eine Meldung rechtswidriger Inhalte."
+    "body": "- Grundlage: eine Meldung rechtswidriger Inhalte"
   },
   "statement.basis_own": {
     "title": "",
-    "body": "Wir haben das bei unserer eigenen Prüfung festgestellt."
-  },
-  "statement.days_one": {
-    "title": "",
-    "body": "1 Tag."
-  },
-  "statement.days_two": {
-    "title": "",
-    "body": "2 Tage."
-  },
-  "statement.days_few": {
-    "title": "",
-    "body": "{days} Tage."
+    "body": "- Grundlage: eine Prüfung durch unser Team"
   },
   "statement.rule_link": {
     "title": "",
-    "body": "Zur Regel: {link}"
+    "body": "-# Zur Regel: {link}"
   },
   "statement.out_of_court_body": {
     "title": "",
@@ -648,35 +632,35 @@
     "body": "Verifizierte Bot-Entwicklung"
   },
   "program.approved": {
-    "title": "Deine Bewerbung wurde angenommen",
+    "title": "✅ Deine Bewerbung wurde angenommen",
     "body": "Deine Bewerbung für {program} wurde angenommen.\n{reasons}\n{note}\n\nDas Abzeichen oder Kennzeichen bedeutet nur, was auf seiner Seite steht. Es kann ausgesetzt oder entfernt werden, wenn seine Bedingungen enden oder es durch Betrug erlangt wurde."
   },
   "program.refused": {
-    "title": "Deine Bewerbung wurde nicht angenommen",
+    "title": "ℹ️ Deine Bewerbung wurde nicht angenommen",
     "body": "Deine Bewerbung für {program} wurde nicht angenommen.\n\nGründe:\n{reasons}\n{note}\n\nDu kannst bis {appeal_until} (UTC) einmal unter Einstellungen → Abzeichen Einspruch einlegen oder dich ab {reapply_after} (UTC) erneut bewerben. Entschieden hat eine Person aus dem Team, keine automatische Prüfung."
   },
   "program.more_info": {
-    "title": "Deine Bewerbung braucht mehr Angaben",
+    "title": "📝 Deine Bewerbung braucht mehr Angaben",
     "body": "Das Team braucht mehr Angaben zu deiner Bewerbung für {program}.\n{reasons}\n{note}\n\nÖffne Einstellungen → Abzeichen, ergänze das Fehlende und sende sie erneut."
   },
   "program.appeal_upheld": {
-    "title": "Dein Einspruch wurde angenommen",
+    "title": "✅ Dein Einspruch wurde angenommen",
     "body": "Wir haben deinen Einspruch zu {program} erneut geprüft. Deine Bewerbung kommt zurück in die Warteschlange.\n{note}\n\nZrzur wird von Freiwilligen betrieben: Wir prüfen, sobald jemand Zeit hat, ohne versprochenes Datum."
   },
   "program.appeal_rejected": {
-    "title": "Dein Einspruch wurde nicht angenommen",
+    "title": "ℹ️ Dein Einspruch wurde nicht angenommen",
     "body": "Wir haben deinen Einspruch zu {program} erneut geprüft; die Entscheidung bleibt.\n\nGründe:\n{reasons}\n{note}\n\nDu kannst dich ab {reapply_after} (UTC) erneut bewerben."
   },
   "program.recheck_kept": {
-    "title": "Deine Partnerschaft wurde geprüft",
+    "title": "✅ Deine Partnerschaft wurde geprüft",
     "body": "Wir haben deine Partnerschaft bei {program} erneut geprüft. Sie besteht weiter; die nächste Prüfung ist etwa am {next_review} (UTC).\n{note}"
   },
   "program.recheck_warning": {
-    "title": "Deine Partnerschaft braucht Aufmerksamkeit",
+    "title": "⚠️ Deine Partnerschaft braucht Aufmerksamkeit",
     "body": "Wir haben deine Partnerschaft bei {program} erneut geprüft und etwas zu verbessern gefunden.\n\nGründe:\n{reasons}\n{note}\n\nDu hast bis {improve_until} (UTC) Zeit; danach prüfen wir erneut."
   },
   "program.ended": {
-    "title": "Ein Abzeichen-Programm ist beendet",
+    "title": "ℹ️ Ein Abzeichen-Programm ist beendet",
     "body": "{program} ist für dich beendet: {reason}\n{note}\n\nWenn die Bedingung wieder erfüllt ist, kannst du dich unter Einstellungen → Abzeichen erneut bewerben."
   },
   "program.reason.criteria_met": {
@@ -830,5 +814,249 @@
   "program.end.badge_removed": {
     "title": "",
     "body": "das Team hat das Abzeichen entzogen."
+  },
+  "action.suspend_open": {
+    "title": "⏸️ Ihr Konto ist vorübergehend gesperrt",
+    "body": "Wir haben Ihr Zrzur-Konto ohne Enddatum gesperrt, bis wir die Sperre aufheben oder ein Einspruch Erfolg hat. Bis dahin können Sie sich nicht anmelden.\n\n{statement}"
+  },
+  "signature.safety": {
+    "title": "",
+    "body": "-# — Das Team von Zrzur-Sicherheit"
+  },
+  "statement.details": {
+    "title": "",
+    "body": "**Details der Entscheidung**"
+  },
+  "statement.auto_none": {
+    "title": "",
+    "body": "- Automatisierte Werkzeuge: nicht eingesetzt"
+  },
+  "statement.auto_found": {
+    "title": "",
+    "body": "- Automatisierte Werkzeuge: zum Auffinden eingesetzt"
+  },
+  "statement.auto_decided": {
+    "title": "",
+    "body": "- Automatisierte Werkzeuge: für die Entscheidung eingesetzt"
+  },
+  "statement.auto_both": {
+    "title": "",
+    "body": "- Automatisierte Werkzeuge: zum Auffinden und für die Entscheidung eingesetzt"
+  },
+  "statement.out_of_court_short": {
+    "title": "",
+    "body": "-# Sie können sich auch an eine zertifizierte außergerichtliche Streitbeilegungsstelle wenden. Ihr Recht, ein Gericht anzurufen, bleibt unberührt."
+  },
+  "statement.out_of_court_partner": {
+    "title": "",
+    "body": "-# Zrzur arbeitet außerdem mit: {body}."
+  },
+  "servers.all": {
+    "title": "",
+    "body": "allen vier offiziellen Zrzur-Servern"
+  },
+  "server.warn": {
+    "title": "⚠️ Verwarnung in {server}",
+    "body": "Das Moderationsteam von **{server}** hat Ihnen eine Verwarnung erteilt.\n\n**Grund**\n{reason}\n\n**Was das bedeutet**\nVerwarnungen bleiben 90 Tage in Ihrem Verlauf. Eine dritte Verwarnung in dieser Zeit führt zu einem Timeout von 1 Tag, eine fünfte zu einem Timeout von 7 Tagen.\n\n-# Halten Sie das für einen Fehler? Öffnen Sie in der App ein Support-Ticket, dann prüft ein Teammitglied den Fall."
+  },
+  "server.warn_removed": {
+    "title": "✅ Verwarnung entfernt",
+    "body": "Eine Verwarnung, die Sie in **{server}** erhalten haben, wurde entfernt. Sie zählt nicht mehr zu Ihrem Verlauf.\n\n**Hinweis des Teams**\n{reason}"
+  },
+  "server.timeout": {
+    "title": "⏱️ Timeout in {server}",
+    "body": "Sie haben in **{server}** einen Timeout für **{duration}** erhalten. Sie können den Server weiterhin lesen, aber bis **{until}** keine Nachrichten senden und keinen Sprachkanälen beitreten.\n\n**Grund**\n{reason}\n\n-# Halten Sie das für einen Fehler? Öffnen Sie in der App ein Support-Ticket, dann prüft ein Teammitglied den Fall."
+  },
+  "server.timeout_ended": {
+    "title": "✅ Timeout beendet",
+    "body": "Ihr Timeout in **{server}** wurde vorzeitig aufgehoben. Sie können wieder Nachrichten senden."
+  },
+  "server.kick": {
+    "title": "👢 Aus {server} entfernt",
+    "body": "Das Moderationsteam hat Sie aus **{server}** entfernt.\n\n**Grund**\n{reason}\n\nSie können mit einer neuen Einladung wieder beitreten, sofern Sie die Serverregeln einhalten."
+  },
+  "server.ban": {
+    "title": "⛔ Von {server} gesperrt",
+    "body": "Sie wurden von **{server}** für **{duration}** gesperrt, bis **{until}**.\n\n**Grund**\n{reason}\n\n-# Um eine Überprüfung zu beantragen, öffnen Sie in der App ein Support-Ticket."
+  },
+  "server.ban_permanent": {
+    "title": "⛔ Von {server} gesperrt",
+    "body": "Sie wurden dauerhaft von **{server}** gesperrt.\n\n**Grund**\n{reason}\n\n-# Um eine Überprüfung zu beantragen, öffnen Sie in der App ein Support-Ticket."
+  },
+  "server.unban": {
+    "title": "✅ Sperre aufgehoben",
+    "body": "Ihre Sperre für **{server}** wurde aufgehoben. Willkommen zurück: Sie können jederzeit wieder beitreten."
+  },
+  "server.invite": {
+    "title": "📨 Willkommen zurück in {server}",
+    "body": "Das Team lädt Sie ein, zu **{server}** zurückzukehren. Mit diesem Link können Sie wieder beitreten: {invite}\n\n-# Bitte lesen Sie die Serverregeln, bevor Sie wieder etwas posten."
+  },
+  "auto.removed": {
+    "title": "🛡️ Nachricht in {server} entfernt",
+    "body": "Ihre Nachricht in **#{room}** wurde automatisch entfernt, weil {why}.\n\n**Ihre Nachricht**\n{text}\n\n-# Halten Sie das für einen Fehler? Öffnen Sie in der App ein Support-Ticket, dann prüft ein Teammitglied den Fall."
+  },
+  "auto.removed_timeout": {
+    "title": "🛡️ Nachricht entfernt und Timeout",
+    "body": "Ihre Nachricht in **#{room}** auf **{server}** wurde entfernt, weil {why}. Nach mehreren solchen Nachrichten heute haben Sie außerdem einen Timeout für **{duration}** erhalten.\n\n-# Halten Sie das für einen Fehler? Öffnen Sie in der App ein Support-Ticket, dann prüft ein Teammitglied den Fall."
+  },
+  "auto.wrong_room": {
+    "title": "💬 Falscher Raum",
+    "body": "Ihre Nachricht in **#{room}** auf **{server}** wurde verschoben: Sie gehört in **#{better_room}**. Ihren Text finden Sie unten, damit Sie ihn dort posten können.\n\n{text}"
+  },
+  "auto.why.invite": {
+    "title": "",
+    "body": "sie eine Einladung zu einem anderen Server enthielt"
+  },
+  "auto.why.scam": {
+    "title": "",
+    "body": "sie einen Link enthielt, der für Betrug bekannt ist"
+  },
+  "auto.why.phishing": {
+    "title": "",
+    "body": "sie einen Link enthielt, der versucht, Konten zu stehlen"
+  },
+  "auto.why.iplogger": {
+    "title": "",
+    "body": "sie einen Link enthielt, der die Adressen der Besucher aufzeichnet"
+  },
+  "auto.why.program": {
+    "title": "",
+    "body": "sie eine Programmdatei enthielt"
+  },
+  "auto.why.mentions": {
+    "title": "",
+    "body": "sie zu viele Personen auf einmal erwähnte"
+  },
+  "auto.why.flood": {
+    "title": "",
+    "body": "zu viele Nachrichten in kurzer Zeit gesendet wurden"
+  },
+  "auto.why.duplicate": {
+    "title": "",
+    "body": "dieselbe Nachricht in mehreren Räumen gepostet wurde"
+  },
+  "auto.why.word": {
+    "title": "",
+    "body": "sie ein Wort enthielt, das auf diesem Server nicht erlaubt ist"
+  },
+  "auto.why.new_link": {
+    "title": "",
+    "body": "neue Konten noch keine Links posten dürfen"
+  },
+  "team.message": {
+    "title": "{title}",
+    "body": "{text}\n\n-# Eine Nachricht des Zrzur-Teams. Antworten hier werden nicht gelesen; wenn Sie Hilfe brauchen, öffnen Sie in der App ein Support-Ticket."
+  },
+  "time.date": {
+    "title": "",
+    "body": "{day}. {month} {year}, {time} UTC"
+  },
+  "time.minutes_one": {
+    "title": "",
+    "body": "1 Minute"
+  },
+  "time.minutes_two": {
+    "title": "",
+    "body": "2 Minuten"
+  },
+  "time.minutes_few": {
+    "title": "",
+    "body": "{count} Minuten"
+  },
+  "time.minutes_many": {
+    "title": "",
+    "body": "{count} Minuten"
+  },
+  "time.minutes_hundred": {
+    "title": "",
+    "body": "{count} Minuten"
+  },
+  "time.hours_one": {
+    "title": "",
+    "body": "1 Stunde"
+  },
+  "time.hours_two": {
+    "title": "",
+    "body": "2 Stunden"
+  },
+  "time.hours_few": {
+    "title": "",
+    "body": "{count} Stunden"
+  },
+  "time.hours_many": {
+    "title": "",
+    "body": "{count} Stunden"
+  },
+  "time.hours_hundred": {
+    "title": "",
+    "body": "{count} Stunden"
+  },
+  "time.days_one": {
+    "title": "",
+    "body": "1 Tag"
+  },
+  "time.days_two": {
+    "title": "",
+    "body": "2 Tage"
+  },
+  "time.days_few": {
+    "title": "",
+    "body": "{count} Tage"
+  },
+  "time.days_many": {
+    "title": "",
+    "body": "{count} Tage"
+  },
+  "time.days_hundred": {
+    "title": "",
+    "body": "{count} Tage"
+  },
+  "month.1": {
+    "title": "",
+    "body": "Januar"
+  },
+  "month.2": {
+    "title": "",
+    "body": "Februar"
+  },
+  "month.3": {
+    "title": "",
+    "body": "März"
+  },
+  "month.4": {
+    "title": "",
+    "body": "April"
+  },
+  "month.5": {
+    "title": "",
+    "body": "Mai"
+  },
+  "month.6": {
+    "title": "",
+    "body": "Juni"
+  },
+  "month.7": {
+    "title": "",
+    "body": "Juli"
+  },
+  "month.8": {
+    "title": "",
+    "body": "August"
+  },
+  "month.9": {
+    "title": "",
+    "body": "September"
+  },
+  "month.10": {
+    "title": "",
+    "body": "Oktober"
+  },
+  "month.11": {
+    "title": "",
+    "body": "November"
+  },
+  "month.12": {
+    "title": "",
+    "body": "Dezember"
   }
 }
