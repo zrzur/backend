@@ -8,7 +8,8 @@ use revolt_database::{
         capture_after_leave, create_voice_state, delete_channel_voice_state, delete_voice_state,
         get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
         get_user_voice_channels, get_voice_channel_members, get_voice_state,
-        is_stale_voice_session, is_voice_reentry_revoked, leave_other_voice_channels,
+        is_call_in_progress, is_stale_voice_session, is_voice_reentry_revoked,
+        leave_other_voice_channels,
         hand_over_temporary_room,
         set_channel_call_started_system_message, set_voice_session, sync_user_voice_permissions,
         update_voice_state_tracks, RoomMetadata,
@@ -123,6 +124,15 @@ pub async fn ingress(
                 set_voice_session(channel_id, user_id, &participant.sid).await?;
             }
 
+            // the same person already had a seat here: another device of
+            // theirs, or a rejoin after a drop. The call goes on; it is not
+            // started again (it posted a second "call started" and rang the
+            // others again; owner, 2026-11-29)
+            // (a seat left over from an old call that ended without word
+            // does not count: no call is going on then, and it rings)
+            let already_seated = get_voice_state(&voice_channel, user_id).await?.is_some()
+                && is_call_in_progress(channel_id).await.unwrap_or(false);
+
             let voice_state = create_voice_state(&voice_channel, user_id, joined_at).await?;
 
             // Tell everyone at once: the voice state is stored, so people who reload already
@@ -223,7 +233,7 @@ pub async fn ingress(
                 }
             }
 
-            if others == 0 {
+            if others == 0 && !already_seated {
                 let user = Reference::from_unchecked(user_id).as_user(db).await?;
                 let message_id = Ulid::from_datetime(
                     Timestamp::UNIX_EPOCH
@@ -369,6 +379,21 @@ pub async fn ingress(
                 .unwrap_or_default();
             if is_stale_voice_session(channel_id, user_id, session_id).await? {
                 return Ok(EmptyResponse);
+            }
+
+            // The same person is still in the room from another device:
+            // LiveKit replaced the older session, and its leave came before
+            // the newer join. A device swap, not a leave: the call went on
+            // being "ended" and "missed", then started and rang again (owner,
+            // 2026-11-29). When the voice server can't be asked, the leave
+            // stands.
+            if let Ok(participants) = voice_client.get_room_participants(node, channel_id).await {
+                if participants
+                    .iter()
+                    .any(|participant| participant.identity == *user_id && participant.sid != session_id)
+                {
+                    return Ok(EmptyResponse);
+                }
             }
 
             delete_voice_state(&voice_channel, user_id).await?;
