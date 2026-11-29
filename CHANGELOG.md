@@ -1,5 +1,9 @@
 # Changelog
 
+## 26.3.3 (2026-11-29)
+
+Calls in DMs end however the last seat goes, rings stop after a restart, and a message request or a block never rings; another device of the same person continues the call. Move Members, the owner and admins may join a full voice channel. Push notifications reach people with a tab open elsewhere, follow their own choices while the app is closed, can be tested from Settings, and wait for an accepted message request. A banned or suspended person is told why at sign-in.
+
 ## 26.3.2 (2026-11-28)
 
 Staff desk and review rooms: every queue (reports, tickets, designs, bot verification, appeals, Discover listings) and every platform action answered from the desk bot's cards with buttons; a staff inbox line for every new submission; a Reviewer staff rank; staff are told of every design a creator publishes.

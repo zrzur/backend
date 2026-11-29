@@ -33,21 +33,29 @@ impl Consumer for GenericConsumer {
         &self.channel
     }
 
-    /// This consumer handles delegating messages into their respective platform queues.
+    /// A notification from Zrzur itself (a test from Settings) to one
+    /// user, or one of their sessions. It read the payload as a message's
+    /// and sent it as one: nothing was ever delivered (owner, 2026-11-29).
     async fn consume(&self, delivery: Delivery) -> Result<()> {
-        let payload: MessageSentPayload = serde_json::from_slice(&delivery.data)?;
+        let payload: GenericPayload = serde_json::from_slice(&delivery.data)?;
 
-        debug!("Received message event on origin");
+        debug!("Received generic event on origin");
 
-        if let Ok(sessions) = revolt_database::Session::fetch_for_push(&self.db, &payload.users).await
+        if let Ok(sessions) =
+            revolt_database::Session::fetch_for_push(&self.db, &[payload.user.id.clone()]).await
         {
             let config = revolt_config::config().await;
             for session in sessions {
+                if payload
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|only| *only != session.id)
+                {
+                    continue;
+                }
                 if let Some(sub) = session.subscription {
                     let mut sendable = PayloadToService {
-                        notification: PayloadKind::MessageNotification(
-                            payload.notification.clone(),
-                        ),
+                        notification: PayloadKind::Generic(payload.clone()),
                         token: sub.auth,
                         user_id: session.user_id,
                         session_id: session.id,

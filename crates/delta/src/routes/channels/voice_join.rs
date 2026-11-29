@@ -1,6 +1,6 @@
 use revolt_config::config;
 use revolt_database::{
-    util::{permissions::perms, reference::Reference},
+    util::{message_requests, permissions::perms, reference::Reference},
     voice::{
         clear_voice_reentry, get_channel_node, get_voice_channel_members,
         is_voice_reentry_revoked, is_voice_seat_taken_over, leave_other_voice_channels,
@@ -48,6 +48,18 @@ pub async fn call(
         return Err(create_error!(NotAVoiceChannel));
     };
 
+    // A message request the other person has not accepted: no call. It
+    // rang them and pushed a call notification past the request, which is
+    // there to shield them from strangers (owner, 2026-11-29). Said before
+    // the permission check, so the sender learns why and not "no Connect".
+    if matches!(
+        &channel,
+        revolt_database::Channel::DirectMessage { request_for: Some(_), .. }
+    ) && !message_requests::is_request_for(&channel, &user.id)
+    {
+        return Err(create_error!(NotFriends));
+    }
+
     let mut permissions = perms(db, &user).channel(&channel);
 
     let current_permissions = calculate_channel_permissions(&mut permissions).await;
@@ -58,6 +70,12 @@ pub async fn call(
 
     // The server's verification level (members without a role)
     revolt_database::util::verification::assert_can_talk(db, &user, &channel).await?;
+
+    // The person the request is for may call: that accepts it, as a reply
+    // does, once the checks above have let them in
+    if message_requests::is_request_for(&channel, &user.id) {
+        message_requests::accept_on_reply(db, &channel, &user).await;
+    }
 
     // A device rejoining after a network drop must not push out the tab or
     // device the user joined from meanwhile. LiveKit would otherwise accept
@@ -81,7 +99,9 @@ pub async fn call(
 
     // Occupancy is Redis `vc_members` (updated by voice-ingress on LiveKit
     // participant_joined). Exclude this user so a reconnect is not blocked by
-    // their own seat. Users with ManageChannel may exceed the limit.
+    // their own seat. As on Discord, members with Move Members in this channel
+    // may exceed the limit; the server owner and Administrators hold it
+    // through GrantAllSafe.
     if let Some(max_users) = voice_info.max_users {
         let occupancy = get_voice_channel_members(&user_voice_channel)
             .await?
@@ -94,7 +114,7 @@ pub async fn call(
             .unwrap_or(0);
 
         if occupancy >= max_users
-            && !current_permissions.has(ChannelPermission::ManageChannel as u64)
+            && !current_permissions.has(ChannelPermission::MoveMembers as u64)
         {
             return Err(create_error!(CannotJoinCall));
         }
@@ -157,7 +177,7 @@ mod test {
         util::test::{PubSubTestHelper, TestHarness},
     };
     use revolt_database::{
-        Channel, Member, Server, Session,
+        Channel, Member, Message, PartialMember, Server, Session,
         events::client::EventV1,
         iso8601_timestamp::Timestamp,
         voice::{
@@ -167,9 +187,18 @@ mod test {
         },
     };
     use revolt_models::v0;
+    use revolt_permissions::{ChannelPermission, OverrideField};
     use rocket::http::{ContentType, Header, Status};
 
     async fn voice_channel(harness: &TestHarness, server: &mut Server) -> Channel {
+        limited_voice_channel(harness, server, None).await
+    }
+
+    async fn limited_voice_channel(
+        harness: &TestHarness,
+        server: &mut Server,
+        max_users: Option<usize>,
+    ) -> Channel {
         Channel::create_server_channel(
             &harness.db,
             server,
@@ -178,7 +207,7 @@ mod test {
                 name: "Voice".to_string(),
                 description: None,
                 nsfw: Some(false),
-                voice: Some(v0::VoiceInformation { max_users: None, stage: false, ..Default::default() }),
+                voice: Some(v0::VoiceInformation { max_users, stage: false, ..Default::default() }),
                 announcement: None,
                 category: None,
                 private: None,
@@ -389,5 +418,197 @@ mod test {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    // owner, 2026-11-29: a stranger's message request rang the person it
+    // was for, with a call notification, past the request
+    #[rocket::async_test]
+    async fn a_message_request_cannot_ring_the_person_it_is_for() {
+        let harness = TestHarness::new().await;
+        let (_, sender_session, sender) = harness.new_user().await;
+        let (_, _, recipient) = harness.new_user().await;
+        let dm = Channel::create_dm_with_request(
+            &harness.db,
+            &sender,
+            &recipient,
+            Some(recipient.id.clone()),
+        )
+        .await
+        .unwrap();
+
+        let (status, body) = rejoin(&harness, &sender_session, &dm, None).await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        assert!(body.contains("NotFriends"), "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn the_person_a_request_is_for_may_call_and_that_accepts_it() {
+        let harness = TestHarness::new().await;
+        let (_, _, sender) = harness.new_user().await;
+        let (_, recipient_session, recipient) = harness.new_user().await;
+        let dm = Channel::create_dm_with_request(
+            &harness.db,
+            &sender,
+            &recipient,
+            Some(recipient.id.clone()),
+        )
+        .await
+        .unwrap();
+        // a request is made by writing: the sender's message is what lets
+        // the person it is for answer, by message or by call
+        harness
+            .db
+            .insert_message(&Message {
+                id: ulid::Ulid::new().to_string(),
+                channel: dm.id().to_string(),
+                author: sender.id.clone(),
+                content: Some("hello".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let (status, body) = rejoin(&harness, &recipient_session, &dm, None).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let dm = harness.db.fetch_channel(dm.id()).await.unwrap();
+        assert!(
+            matches!(dm, Channel::DirectMessage { request_for: None, .. }),
+            "{dm:?}"
+        );
+    }
+
+    // owner, 2026-11-29: a person blocked during a call kept talking
+    #[rocket::async_test]
+    async fn blocking_someone_takes_both_out_of_your_call() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, _, other) = harness.new_user().await;
+        let dm = Channel::create_dm(&harness.db, &user, &other).await.unwrap();
+        let seat = sit_in(&dm, &user.id).await;
+        sit_in(&dm, &other.id).await;
+
+        let response = harness
+            .client
+            .put(format!("/users/{}/block", other.id))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+
+        assert!(get_voice_state(&seat, &other.id).await.unwrap().is_none());
+        assert!(get_voice_state(&seat, &user.id).await.unwrap().is_none());
+        assert!(is_voice_reentry_revoked(dm.id(), &other.id).await.unwrap());
+    }
+
+    /// A voice channel limited to one person, with someone else already in
+    /// it, and the server's owner (who is also a member).
+    async fn full_voice_channel(harness: &TestHarness) -> (Server, Channel, Session) {
+        let (_, owner_session, owner) = harness.new_user().await;
+        let (mut server, _) = harness.new_server(&owner).await;
+        let channel = limited_voice_channel(harness, &mut server, Some(1)).await;
+        let server = harness.db.fetch_server(&server.id).await.unwrap();
+        Member::create(&harness.db, &server, &owner, None)
+            .await
+            .unwrap();
+
+        let (_, _, sitting) = harness.new_user().await;
+        Member::create(&harness.db, &server, &sitting, None)
+            .await
+            .unwrap();
+        sit_in(&channel, &sitting.id).await;
+
+        (server, channel, owner_session)
+    }
+
+    /// A new member of the server, holding one role that allows `allow`
+    async fn member_with_role(
+        harness: &TestHarness,
+        server: &Server,
+        allow: Option<ChannelPermission>,
+    ) -> Session {
+        let (_, session, user) = harness.new_user().await;
+        let (mut member, _) = Member::create(&harness.db, server, &user, None)
+            .await
+            .unwrap();
+
+        if let Some(allow) = allow {
+            let role = harness
+                .new_role(
+                    server,
+                    1,
+                    Some(OverrideField {
+                        a: allow as i64,
+                        d: 0,
+                    }),
+                )
+                .await;
+            member
+                .update(
+                    &harness.db,
+                    PartialMember {
+                        roles: Some(vec![role.id.clone()]),
+                        ..Default::default()
+                    },
+                    vec![],
+                )
+                .await
+                .unwrap();
+        }
+
+        session
+    }
+
+    #[rocket::async_test]
+    async fn full_channel_refuses_a_normal_member() {
+        let harness = TestHarness::new().await;
+        let (server, channel, _) = full_voice_channel(&harness).await;
+        let session = member_with_role(&harness, &server, None).await;
+
+        let (status, body) = rejoin(&harness, &session, &channel, None).await;
+        assert_ne!(status, Status::Ok);
+        assert!(body.contains("CannotJoinCall"), "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn full_channel_refuses_a_channel_manager_without_move_members() {
+        let harness = TestHarness::new().await;
+        let (server, channel, _) = full_voice_channel(&harness).await;
+        let session =
+            member_with_role(&harness, &server, Some(ChannelPermission::ManageChannel)).await;
+
+        let (status, body) = rejoin(&harness, &session, &channel, None).await;
+        assert_ne!(status, Status::Ok);
+        assert!(body.contains("CannotJoinCall"), "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn full_channel_admits_the_server_owner() {
+        let harness = TestHarness::new().await;
+        let (_, channel, owner_session) = full_voice_channel(&harness).await;
+
+        let (status, body) = rejoin(&harness, &owner_session, &channel, None).await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn full_channel_admits_a_member_with_move_members() {
+        let harness = TestHarness::new().await;
+        let (server, channel, _) = full_voice_channel(&harness).await;
+        let session =
+            member_with_role(&harness, &server, Some(ChannelPermission::MoveMembers)).await;
+
+        let (status, body) = rejoin(&harness, &session, &channel, None).await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn full_channel_admits_an_administrator() {
+        let harness = TestHarness::new().await;
+        let (server, channel, _) = full_voice_channel(&harness).await;
+        let session =
+            member_with_role(&harness, &server, Some(ChannelPermission::Administrator)).await;
+
+        let (status, body) = rejoin(&harness, &session, &channel, None).await;
+        assert_eq!(status, Status::Ok, "{body}");
     }
 }
