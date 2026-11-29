@@ -94,6 +94,7 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     RoomAction { fixed: &[("kind", "server"), ("decision", "Deny")], form: &["reason"], need: &["reason"], ..act("discover-deny-server", Some("discover"), "decide", Some("id")) },
     RoomAction { fixed: &[("kind", "bot"), ("decision", "Approve")], form: &["reason"], ..act("discover-approve-bot", Some("discover"), "decide", Some("id")) },
     RoomAction { fixed: &[("kind", "bot"), ("decision", "Deny")], form: &["reason"], need: &["reason"], ..act("discover-deny-bot", Some("discover"), "decide", Some("id")) },
+    RoomAction { form: &["kind", "note"], ..act("discover-approve-waiting", Some("discover"), "approve_waiting", None) },
     // the review queues, and the other review decisions
     act("queue-verifications", Some("queue"), "verifications", None),
     act("queue-designs", Some("queue"), "designs", None),
@@ -160,6 +161,9 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     act("user-view", Some("user"), "view", Some("user")),
     act("user-badges", Some("user"), "badges", Some("user")),
     act("user-history", Some("user"), "history", Some("user")),
+    act("user-owned", Some("user"), "owned", Some("user")),
+    RoomAction { form: &["badge"], need: &["badge"], ..act("badge-holders", Some("badge"), "holders", None) },
+    RoomAction { form: &["username", "discriminator", "display_name", "reason"], need: &["reason"], ..act("user-rename", Some("user"), "rename", Some("user")) },
     RoomAction { form: &["category", "reason", "note"], ..act("user-warn", Some("user"), "warn", Some("user")) },
     RoomAction { form: &["category", "days", "reason", "note"], ..act("user-suspend", Some("user"), "suspend", Some("user")) },
     RoomAction { form: &["category", "reason", "note"], ..act("user-ban", Some("user"), "ban", Some("user")) },
@@ -176,6 +180,7 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     // servers
     RoomAction { form: &["query"], need: &["query"], ..act("server-find", Some("server"), "find", None) },
     act("server-view", Some("server"), "view", Some("server")),
+    act("server-automod", Some("server"), "automod", Some("server")),
     RoomAction { form: &["action", "reason"], ..act("server-mark", Some("server"), "mark", Some("server")) },
     RoomAction { form: &["user", "reason"], ..act("server-transfer", Some("server"), "transfer", Some("server")) },
     RoomAction { form: &["confirm_name", "reason"], ..act("server-delete", Some("server"), "delete", Some("server")) },
@@ -449,6 +454,56 @@ mod tests {
         assert!(options.iter().any(|o| o.name == "on" && matches!(o.value, Some(InteractionOptionValue::Boolean(false)))));
         assert!(room_command("zd:act:billing-reconcile:-", &none).is_some());
         assert!(room_command("zd:act:billing-reconcile:01ABCDEF", &none).is_none(), "no id where none is taken");
+    }
+
+    #[test]
+    fn what_someone_owns_badge_holders_automod_approving_and_renaming_open_from_a_room() {
+        let (entry, options) = room_command("zd:act:user-owned:01ABCDEF", &none).unwrap();
+        assert_eq!(entry.key(), "user.owned");
+        assert!(!entry.changes);
+        assert_eq!(text(&options, "user").as_deref(), Some("01ABCDEF"));
+        let (entry, options) = room_command("zd:act:server-automod:01ABCDEF", &none).unwrap();
+        assert_eq!(entry.key(), "server.automod");
+        assert!(!entry.changes);
+        assert_eq!(text(&options, "server").as_deref(), Some("01ABCDEF"));
+
+        // the badge comes from the form; the id is `-`
+        assert!(room_command("zd:act:badge-holders:-", &none).is_none());
+        let badge = |n: &str| if n == "badge" { "community_helper".to_string() } else { String::new() };
+        let (entry, options) = room_command("zd:act:badge-holders:-", &badge).unwrap();
+        assert_eq!(entry.key(), "badge.holders");
+        assert!(!entry.changes);
+        assert_eq!(text(&options, "badge").as_deref(), Some("community_helper"));
+        assert!(room_command("zd:act:badge-holders:01ABCDEF", &badge).is_none());
+
+        // every waiting request: a change, its kind and note optional
+        let (entry, options) = room_command("zd:act:discover-approve-waiting:-", &none).unwrap();
+        assert_eq!(entry.key(), "discover.approve_waiting");
+        assert!(entry.changes);
+        assert!(options.is_empty());
+        let both = |n: &str| if n == "kind" { "both".to_string() } else { String::new() };
+        let (_, options) = room_command("zd:act:discover-approve-waiting:-", &both).unwrap();
+        assert_eq!(text(&options, "kind").as_deref(), Some("both"));
+        let wrong = |n: &str| if n == "kind" { "users".to_string() } else { String::new() };
+        assert!(room_command("zd:act:discover-approve-waiting:-", &wrong).is_none());
+        assert!(room_command("zd:act:discover-approve-waiting:01ABCDEF", &none).is_none());
+
+        // a rename needs its reason; a tag longer than four is refused
+        let rename = |n: &str| match n {
+            "username" => "layla".to_string(),
+            "reason" => "Asked in a support ticket".to_string(),
+            _ => String::new(),
+        };
+        let (entry, options) = room_command("zd:act:user-rename:01ABCDEF", &rename).unwrap();
+        assert_eq!(entry.key(), "user.rename");
+        assert!(entry.changes && entry.irreversible);
+        assert_eq!(text(&options, "user").as_deref(), Some("01ABCDEF"));
+        assert_eq!(text(&options, "username").as_deref(), Some("layla"));
+        assert!(options.iter().all(|o| o.name != "display_name"));
+        let no_reason = |n: &str| if n == "reason" { String::new() } else { rename(n) };
+        assert!(room_command("zd:act:user-rename:01ABCDEF", &no_reason).is_none());
+        let long_tag = |n: &str| if n == "discriminator" { "12345".to_string() } else { rename(n) };
+        assert!(room_command("zd:act:user-rename:01ABCDEF", &long_tag).is_none());
     }
 
     #[test]
