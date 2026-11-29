@@ -6448,14 +6448,14 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/lookup.rs",
-      "sha256": "bbb4da8784b0037e75e58c3d734cf46d7f440399a25bc6ec967300a81ae20967",
-      "bytes": 67771,
+      "sha256": "1bc6c5cc5d1aef08e6e233da0d85c0e205418a97352ff0748c43d0b3dfd002b4",
+      "bytes": 67926,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/staff/desk/lookup_tests.rs",
-      "sha256": "09a49b790ae52e74c2c01ab866bd53472cf010f2ab27e4bb9b4a594ed3b0e6ce",
-      "bytes": 48207,
+      "sha256": "685152a2e4b723bf293b10930f657fc6b5c71ac6c4af7f919fbbf7b25e9ea68e",
+      "bytes": 49655,
       "category": "product-source-or-build-manifest"
     },
     {
