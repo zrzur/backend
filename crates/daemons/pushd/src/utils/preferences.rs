@@ -31,6 +31,9 @@ pub struct PushContext<'a> {
     /// The message mentions them (by name, reply, @everyone or a role)
     pub mentions_me: bool,
     pub kind: MentionKind,
+    /// A message request they have not accepted: it waits with the other
+    /// requests, quietly (it rang them like a friend's message)
+    pub unaccepted_request: bool,
 }
 
 /// Milliseconds since the epoch, as the app writes a mute's end
@@ -84,6 +87,9 @@ pub fn wants_push(
     ctx: &PushContext,
     now: f64,
 ) -> bool {
+    if ctx.unaccepted_request {
+        return false;
+    }
     // Busy: no notifications at all; Focus: mentions only (as in the app)
     if matches!(presence, Some(Presence::Busy)) {
         return false;
@@ -168,11 +174,31 @@ mod tests {
     const NOW: f64 = 1_000_000.0;
 
     fn dm(mentions_me: bool) -> PushContext<'static> {
-        PushContext { channel_id: "D1", server_id: None, mentions_me, kind: MentionKind::Direct }
+        PushContext {
+            channel_id: "D1",
+            server_id: None,
+            mentions_me,
+            kind: MentionKind::Direct,
+            unaccepted_request: false,
+        }
     }
 
     fn server(kind: MentionKind) -> PushContext<'static> {
-        PushContext { channel_id: "C1", server_id: Some("S1"), mentions_me: true, kind }
+        PushContext {
+            channel_id: "C1",
+            server_id: Some("S1"),
+            mentions_me: true,
+            kind,
+            unaccepted_request: false,
+        }
+    }
+
+    #[test]
+    fn a_request_not_yet_accepted_sends_nothing() {
+        let request = PushContext { unaccepted_request: true, ..dm(true) };
+        assert!(!wants_push(None, None, &request, NOW));
+        // the one who sent it is not held back by it
+        assert!(wants_push(None, None, &dm(false), NOW));
     }
 
     #[test]

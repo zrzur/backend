@@ -68,6 +68,10 @@ impl Consumer for MessageConsumer {
             // message mentions; in a conversation to everyone in it
             mentions_me: server_id.is_some() || mentioned.iter().any(|id| id == user),
             kind: MentionKind::Direct,
+            unaccepted_request: matches!(
+                channel,
+                revolt_models::v0::Channel::DirectMessage { request_for: Some(id), .. } if id == user
+            ),
         })
         .await;
 

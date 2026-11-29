@@ -42,6 +42,7 @@ impl MassMessageConsumer {
             server_id: Some(server_id),
             mentions_me: true,
             kind,
+            unaccepted_request: false,
         })
         .await;
         if let Ok(sessions) = revolt_database::Session::fetch_for_push(&self.db, &users).await {
