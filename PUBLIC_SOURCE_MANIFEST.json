@@ -58,7 +58,7 @@
     },
     {
       "path": ".github/workflows/source-check.yml",
-      "sha256": "55f5bc25cb48a3dfa18281bd8c2c70806f9b4dae12b7fc4b526e4faa88abd753",
+      "sha256": "d095b8e3dd676dbea05ea964a38634d2d3bcc3ab964b69c1f4346e654568ca50",
       "bytes": 956,
       "category": "reviewed-build-and-ci"
     },
@@ -202,8 +202,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "7701ba30045c2b2105effde55a0a26442687a2180a210a80f3ec233ce4724a5a",
-      "bytes": 184689,
+      "sha256": "c9bd69cb7ce0f7d7fbf1d9f6d082ce4bc775501c85d4b50d3ea88b1f52b8fcf7",
+      "bytes": 185186,
       "category": "public-documentation"
     },
     {
@@ -226,8 +226,8 @@
     },
     {
       "path": "Cargo.toml",
-      "sha256": "4225c87ee02e19dc2a3947efcf892339b777295e49e5d34ec82c00ab6596f5f0",
-      "bytes": 4745,
+      "sha256": "f8dd673284b68d94da061c086b32131c9d90e145aa6a3d7c2819045f53fa9a52",
+      "bytes": 4744,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -274,7 +274,7 @@
     },
     {
       "path": "RELEASE.json",
-      "sha256": "b705a3826ad6dce024744441f8225ceb6b561b9a21bf35a5dec7a325aab02099",
+      "sha256": "728d7b218b34c3a6a916beba6e5c065ec5b792a464d072842095a8fb57af4bb6",
       "bytes": 285,
       "category": "product-source-or-build-manifest"
     },
@@ -298,13 +298,13 @@
     },
     {
       "path": "ZRZUR_RELEASE.md",
-      "sha256": "e88a6d4b6337eb5a9eef1ec211caf09040df026982214a8afb4514a2002c2fd9",
+      "sha256": "40f8a2a2cca0712056d105d155d8d0e97c1ca961a14af46de3c0d1f0eb17e568",
       "bytes": 1417,
       "category": "public-documentation"
     },
     {
       "path": "ZRZUR_VERSION",
-      "sha256": "f3a8824ad61e9e3fa8f6f636fbaff7354a4d92ac00219592a3850149fe51c014",
+      "sha256": "28265c59c6a9a3641b1b8eb5bd3f07712ae26ef40f46b730aa6f9313f265846d",
       "bytes": 344,
       "category": "product-source-or-build-manifest"
     },
@@ -7894,7 +7894,7 @@
     },
     {
       "path": "scripts/check-version-selftest.sh",
-      "sha256": "6a21c72b05a6741c2f22a3bcd0877ca270d976cfdadfa84638eb011466841b64",
+      "sha256": "944f537437f2747fdccf2c86ccf2064732bbcbfd168ef37a232cba2327d4a63b",
       "bytes": 1299,
       "category": "reviewed-build-and-ci"
     },
