@@ -226,8 +226,8 @@
     },
     {
       "path": "Cargo.toml",
-      "sha256": "4225c87ee02e19dc2a3947efcf892339b777295e49e5d34ec82c00ab6596f5f0",
-      "bytes": 4745,
+      "sha256": "f8dd673284b68d94da061c086b32131c9d90e145aa6a3d7c2819045f53fa9a52",
+      "bytes": 4744,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5404,8 +5404,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/voice_join.rs",
-      "sha256": "3540e380572ecf6f72ac4f3d650ab48feb0f0021c25950fdb4bf8b7857af3ae8",
-      "bytes": 17354,
+      "sha256": "c19110af80808624a355961a5ce122161e18d16d4b1f6c6858ca2399cee9d3bc",
+      "bytes": 22655,
       "category": "product-source-or-build-manifest"
     },
     {
