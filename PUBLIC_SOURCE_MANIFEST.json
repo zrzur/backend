@@ -220,14 +220,14 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "cfe9fb1a200e31b20379ef5121e477b6bd908e50b6812e8343f3e279ac6d34b5",
-      "bytes": 266493,
+      "sha256": "9560968abcb5eb9d4a79982f5d7e18826c19a6c15e5202e175c31a75344ccf6b",
+      "bytes": 264532,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "f8dd673284b68d94da061c086b32131c9d90e145aa6a3d7c2819045f53fa9a52",
-      "bytes": 4744,
+      "sha256": "4225c87ee02e19dc2a3947efcf892339b777295e49e5d34ec82c00ab6596f5f0",
+      "bytes": 4745,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4078,8 +4078,8 @@
     },
     {
       "path": "crates/core/models/src/v0/sessions.rs",
-      "sha256": "ca03308324baf8e5189ab1e6f397c881690c2a93aa85b801c6d4a76d51bb3b9e",
-      "bytes": 2835,
+      "sha256": "ed3a84c7c2b42ad661719dadf7ef2c0521fdcb1e8b835f523f4f3b6e1be81c35",
+      "bytes": 3977,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6286,8 +6286,8 @@
     },
     {
       "path": "crates/delta/src/routes/session/login.rs",
-      "sha256": "dccacf7e86babe9af36d2d9ef14c780145044297f73e5ba8f0ff19a1a41ea6cf",
-      "bytes": 31882,
+      "sha256": "252d29f7e747f7b51fb3534e2796ce7420fd55a125c61c8a79b696f4fe056d82",
+      "bytes": 35204,
       "category": "product-source-or-build-manifest"
     },
     {

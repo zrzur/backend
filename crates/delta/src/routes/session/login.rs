@@ -173,8 +173,10 @@ pub async fn login(
 
     // Prevent disabled accounts from logging in
     if account.disabled {
+        let restriction = restriction_of(db, &account.id).await;
         return Ok(Json(v0::ResponseLogin::Disabled {
             user_id: account.id,
+            restriction,
         }));
     }
 
@@ -182,6 +184,48 @@ pub async fn login(
     Ok(Json(v0::ResponseLogin::Success(
         account.create_session(db, name).await?.into(),
     )))
+}
+
+/// Why a closed account is closed, for the person who just gave its
+/// password: a ban or a suspension and the decision behind it (its reason,
+/// reference and whether it can be appealed). Best effort: a closed account
+/// with nothing on file says only that it is closed.
+async fn restriction_of(db: &Database, user_id: &str) -> Option<v0::AccountRestriction> {
+    let user = db.fetch_user(user_id).await.ok()?;
+    let flags = user.flags.unwrap_or_default();
+    let banned = flags & v0::UserFlags::Banned as i32 != 0;
+    let suspended = flags & v0::UserFlags::SuspendedUntil as i32 != 0 || user.suspended_until.is_some();
+    let kind = if banned {
+        v0::SafetyActionKind::BanAccount
+    } else if suspended {
+        v0::SafetyActionKind::SuspendAccount
+    } else {
+        return Some(v0::AccountRestriction {
+            kind: "Disabled".to_string(),
+            until: None,
+            reason: None,
+            reference: None,
+            appealable: false,
+        });
+    };
+    let action = db
+        .fetch_safety_actions_for_user(user_id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.kind == kind && a.revoked.is_none())
+        .max_by_key(|a| a.created_at);
+    Some(v0::AccountRestriction {
+        kind: if banned { "Banned" } else { "Suspended" }.to_string(),
+        until: if banned {
+            None
+        } else {
+            user.suspended_until.map(|until| until.format().to_string())
+        },
+        reason: action.as_ref().map(|a| a.public_reason.clone()).filter(|r| !r.is_empty()),
+        reference: action.as_ref().map(|a| v0::safety_reference(&a.id)),
+        appealable: action.as_ref().is_some_and(|a| a.appealable),
+    })
 }
 
 #[cfg(test)]
@@ -505,6 +549,45 @@ mod tests {
             .expect("`ResponseLogin`");
 
         assert!(matches!(response, v0::ResponseLogin::Disabled { .. }));
+    }
+
+    /// A banned person who gives the right password is told so in the app:
+    /// a ban, its reason and reference, never a bare refusal
+    #[rocket::async_test]
+    async fn a_banned_account_is_told_why_at_sign_in() {
+        let harness = TestHarness::new().await;
+        let (mut account, _, user) = harness.new_user().await;
+        account.disabled = true;
+        account.save(&harness.db).await.unwrap();
+        harness
+            .db
+            .update_user(
+                &user.id,
+                &revolt_database::PartialUser {
+                    flags: Some(v0::UserFlags::Banned as i32),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        let res = harness
+            .client
+            .post("/auth/session/login")
+            .header(ContentType::JSON)
+            .body(json!({ "email": account.email, "password": "password_insecure" }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Ok);
+        let response = serde_json::from_str::<v0::ResponseLogin>(&res.into_string().await.unwrap())
+            .expect("`ResponseLogin`");
+        let v0::ResponseLogin::Disabled { restriction, .. } = response else {
+            panic!("not disabled: {response:?}");
+        };
+        let restriction = restriction.expect("the restriction");
+        assert_eq!(restriction.kind, "Banned");
+        assert!(restriction.until.is_none());
     }
 
     #[rocket::async_test]
