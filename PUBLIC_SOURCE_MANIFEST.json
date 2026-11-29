@@ -4522,14 +4522,14 @@
     },
     {
       "path": "crates/daemons/pushd/src/consumers/inbound/mass_mention.rs",
-      "sha256": "08dfbedab76a57c634b45e02becb64fe178498859fc7e2b6372d26763b8cc07c",
-      "bytes": 9802,
+      "sha256": "8e01aeed116ab6b6c3bf40daaf48234a2a086e6b0cec3daf866fa62d7265bbdb",
+      "bytes": 10688,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/daemons/pushd/src/consumers/inbound/message.rs",
-      "sha256": "a21a917b843ab0da4f1a1478b20c342962c2d26061dc2013aac9c26491c2a8d3",
-      "bytes": 2818,
+      "sha256": "579adac26828f1ab5ae2e8da62b88cede53192f60d20557759156bb1cd3b51b3",
+      "bytes": 3817,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4582,8 +4582,14 @@
     },
     {
       "path": "crates/daemons/pushd/src/utils/mod.rs",
-      "sha256": "1ec60fbdc7ce0ebdb89c75fa6dd25fe3a3b7e661fce331554135cb0922ed38c5",
-      "bytes": 115,
+      "sha256": "5ebd9af4a1f9319aee18018bd363434e8870333ef1450ed50b1fc5b606c67f61",
+      "bytes": 136,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "crates/daemons/pushd/src/utils/preferences.rs",
+      "sha256": "69d7c139db059e229243e6be827db54a676c83bb0459f6d93be761e2d91bf573",
+      "bytes": 8975,
       "category": "product-source-or-build-manifest"
     },
     {
