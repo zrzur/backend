@@ -1043,14 +1043,29 @@ fn promise() -> serde_json::Value {
     json!({ "confirmed": true, "terms_version": TERMS, "ai_parts": "none" })
 }
 
+/// An effect sent by its creator: live at once, as every design
 async fn approved_effect(harness: &TestHarness, session: &Session, user: &User, name: &str) -> v0::CommunityItem {
     let file = upload_effect(harness, user).await;
     let (status, item) = post_effect(harness, session, &file, name, promise(), true).await;
     assert_eq!(status, Status::Ok);
     let item = item.unwrap();
-    let (boss, _) = reviewer(harness).await;
-    assert_eq!(act(harness, &boss, &item.id, "approve", None).await, Status::Ok);
+    assert_eq!(item.status, v0::CommunityItemStatus::Published);
     item
+}
+
+/// An effect sent before effects went live at once (2026-11-29): it still
+/// waits in the review queue, and a reviewer decides it as before
+async fn waiting_effect(harness: &TestHarness, session: &Session, user: &User) -> String {
+    let file = upload_effect(harness, user).await;
+    let (status, item) = post_effect(harness, session, &file, "Snow", promise(), false).await;
+    assert_eq!(status, Status::Ok);
+    let id = item.unwrap().id;
+    let mut stored = harness.db.fetch_community_item(&id).await.unwrap();
+    let version = stored.version;
+    stored.status = revolt_database::CommunityItemStatus::PendingReview;
+    stored.version += 1;
+    assert!(harness.db.update_community_item(&stored, version, false).await.unwrap());
+    id
 }
 
 async fn effects_list(harness: &TestHarness) -> v0::CommunityPage {
@@ -1077,25 +1092,21 @@ async fn wear_effect(harness: &TestHarness, session: &Session, id: &str) -> Stat
 }
 
 #[rocket::async_test]
-async fn an_effect_waits_for_a_reviewer_then_anyone_can_wear_it() {
+// owner, 2026-11-29: an effect waited for a reviewer, unlike its siblings
+async fn an_effect_goes_live_at_once_then_anyone_can_wear_it() {
     let harness = TestHarness::new().await;
     let (session, user) = creator(&harness).await;
-    let (boss, _) = reviewer(&harness).await;
     let (_, wearer_session, wearer) = harness.new_user().await;
 
     let file = upload_effect(&harness, &user).await;
     let (status, item) = post_effect(&harness, &session, &file, "Snow", promise(), true).await;
     assert_eq!(status, Status::Ok);
     let item = item.unwrap();
-    assert_eq!(item.status, v0::CommunityItemStatus::PendingReview);
-    assert!(item.published_at.is_none());
+    assert_eq!(item.status, v0::CommunityItemStatus::Published);
+    assert!(item.published_at.is_some());
     assert_eq!(item.rights.as_ref().unwrap().terms_version, TERMS);
     assert!(item.rights.as_ref().unwrap().confirmed_at > 0);
-    assert!(!listed(&effects_list(&harness).await, &item.id));
-    // not published yet: nobody can put it on
-    assert_ne!(wear_effect(&harness, &wearer_session, &item.id).await, Status::Ok);
 
-    assert_eq!(act(&harness, &boss, &item.id, "approve", None).await, Status::Ok);
     let page = effects_list(&harness).await;
     assert!(listed(&page, &item.id));
     // what the creator promised stays between them and the reviewers
@@ -1141,11 +1152,9 @@ async fn an_effect_needs_the_creators_promise() {
 async fn a_new_file_needs_a_new_promise() {
     let harness = TestHarness::new().await;
     let (session, user) = creator(&harness).await;
-    let (boss, _) = reviewer(&harness).await;
     let file = upload_effect(&harness, &user).await;
     let (_, item) = post_effect(&harness, &session, &file, "Snow", promise(), true).await;
     let item = item.unwrap();
-    act(&harness, &boss, &item.id, "approve", None).await;
 
     let new_file = upload_effect(&harness, &user).await;
     let refused = harness
@@ -1166,15 +1175,11 @@ async fn a_new_file_needs_a_new_promise() {
         .dispatch()
         .await;
     assert_eq!(sent.status(), Status::Ok);
-    // the public keeps the old file until a reviewer approves the new one
-    let stored = harness.db.fetch_community_item(&item.id).await.unwrap();
-    assert_eq!(stored.file.id, file);
-    assert_eq!(stored.status, revolt_database::CommunityItemStatus::Published);
-    assert_eq!(stored.pending.unwrap().status, revolt_database::CommunityItemStatus::PendingReview);
-
-    assert_eq!(act(&harness, &boss, &item.id, "approve", None).await, Status::Ok);
+    // sent with the promise, the new file is live at once
     let stored = harness.db.fetch_community_item(&item.id).await.unwrap();
     assert_eq!(stored.file.id, new_file);
+    assert_eq!(stored.status, revolt_database::CommunityItemStatus::Published);
+    assert!(stored.pending.is_none());
 }
 
 #[rocket::async_test]
@@ -1754,7 +1759,6 @@ async fn erasable(harness: &TestHarness) -> Erasable {
     let (status, pending) = post_effect(harness, &session, &effect, "Waiting", promise(), true).await;
     assert_eq!(status, Status::Ok);
     let pending = pending.unwrap();
-    assert_eq!(pending.status, v0::CommunityItemStatus::PendingReview);
     let draft = create_design(harness, &session, &user, "Draft", false).await.1.unwrap();
 
     Erasable {
@@ -1926,18 +1930,18 @@ async fn changing_a_waiting_effect_takes_it_out_of_review() {
     let harness = TestHarness::new().await;
     let (session, user) = creator(&harness).await;
     let (boss, _) = reviewer(&harness).await;
-    let file = upload_effect(&harness, &user).await;
-    let (_, item) = post_effect(&harness, &session, &file, "Snow", promise(), true).await;
-    let id = item.unwrap().id;
+    let id = waiting_effect(&harness, &session, &user).await;
 
     assert_eq!(edit_design(&harness, &session, &id, json!({ "name": "Other" })).await, Status::Ok);
     let item = harness.db.fetch_community_item(&id).await.unwrap();
     assert_eq!(item.status, revolt_database::CommunityItemStatus::Draft);
     assert_ne!(act(&harness, &boss, &id, "approve", None).await, Status::Ok);
 
-    // sending it again puts the new content in front of a reviewer
+    // sending it again puts it live, as any design
     assert_eq!(act(&harness, &session, &id, "submit", None).await, Status::Ok);
-    assert_eq!(act(&harness, &boss, &id, "approve", None).await, Status::Ok);
+    let item = harness.db.fetch_community_item(&id).await.unwrap();
+    assert_eq!(item.status, revolt_database::CommunityItemStatus::Published);
+    assert_eq!(item.name, "Other");
 }
 
 #[rocket::async_test]
@@ -1947,16 +1951,18 @@ async fn changing_a_waiting_new_version_takes_it_out_of_review() {
     let (boss, _) = reviewer(&harness).await;
     let item = approved_effect(&harness, &session, &user, "Snow").await;
 
+    // a new version sent goes live at once; one only saved waits as a draft
     let sent = json!({ "name": "Frost", "submit": true });
     assert_eq!(edit_design(&harness, &session, &item.id, sent).await, Status::Ok);
     let later = json!({ "name": "Unseen" });
     assert_eq!(edit_design(&harness, &session, &item.id, later).await, Status::Ok);
 
     let stored = harness.db.fetch_community_item(&item.id).await.unwrap();
+    assert_eq!(stored.name, "Frost");
     assert_eq!(stored.pending.unwrap().status, revolt_database::CommunityItemStatus::Draft);
     assert_ne!(act(&harness, &boss, &item.id, "approve", None).await, Status::Ok);
     let stored = harness.db.fetch_community_item(&item.id).await.unwrap();
-    assert_eq!(stored.name, "Snow");
+    assert_eq!(stored.name, "Frost");
 }
 
 #[rocket::async_test]
@@ -1964,9 +1970,7 @@ async fn an_effect_without_the_promise_is_not_approved() {
     let harness = TestHarness::new().await;
     let (session, user) = creator(&harness).await;
     let (boss, _) = reviewer(&harness).await;
-    let file = upload_effect(&harness, &user).await;
-    let (_, item) = post_effect(&harness, &session, &file, "Snow", promise(), true).await;
-    let id = item.unwrap().id;
+    let id = waiting_effect(&harness, &session, &user).await;
 
     let mut stored = harness.db.fetch_community_item(&id).await.unwrap();
     let version = stored.version;
@@ -2046,7 +2050,6 @@ async fn a_holder_under_18_is_not_shown_as_a_creator() {
 async fn the_promise_is_kept_when_given_by_an_edit_and_dropped_with_the_file() {
     let harness = TestHarness::new().await;
     let (session, user) = creator(&harness).await;
-    let (boss, _) = reviewer(&harness).await;
     let file = upload_effect(&harness, &user).await;
     let (status, item) = post_effect(&harness, &session, &file, "Snow", json!(null), false).await;
     assert_eq!(status, Status::Ok);
@@ -2064,10 +2067,11 @@ async fn the_promise_is_kept_when_given_by_an_edit_and_dropped_with_the_file() {
     let stored = harness.db.fetch_community_item(&id).await.unwrap();
     assert!(stored.rights.is_none());
 
-    // promised again and sent, a reviewer can approve it
+    // promised again and sent, it is live
     let sent = json!({ "rights": promise(), "submit": true });
     assert_eq!(edit_design(&harness, &session, &id, sent).await, Status::Ok);
-    assert_eq!(act(&harness, &boss, &id, "approve", None).await, Status::Ok);
+    let stored = harness.db.fetch_community_item(&id).await.unwrap();
+    assert_eq!(stored.status, revolt_database::CommunityItemStatus::Published);
 }
 
 async fn delete(harness: &TestHarness, session: &Session, id: &str) -> Status {
