@@ -4078,8 +4078,8 @@
     },
     {
       "path": "crates/core/models/src/v0/sessions.rs",
-      "sha256": "ca03308324baf8e5189ab1e6f397c881690c2a93aa85b801c6d4a76d51bb3b9e",
-      "bytes": 2835,
+      "sha256": "ed3a84c7c2b42ad661719dadf7ef2c0521fdcb1e8b835f523f4f3b6e1be81c35",
+      "bytes": 3977,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6286,8 +6286,8 @@
     },
     {
       "path": "crates/delta/src/routes/session/login.rs",
-      "sha256": "dccacf7e86babe9af36d2d9ef14c780145044297f73e5ba8f0ff19a1a41ea6cf",
-      "bytes": 31882,
+      "sha256": "252d29f7e747f7b51fb3534e2796ce7420fd55a125c61c8a79b696f4fe056d82",
+      "bytes": 35204,
       "category": "product-source-or-build-manifest"
     },
     {
