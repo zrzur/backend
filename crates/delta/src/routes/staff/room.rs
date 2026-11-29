@@ -79,6 +79,59 @@ pub(crate) fn ticket_card(ticket: &SupportTicket, username: String) -> RoomTicke
     }
 }
 
+/// One button of the rooms, for the bot to build it: the desk command it
+/// stands for (the tree's `command` › `group` › `name`), and which of the
+/// command's options the button's id, the action itself and the form give
+#[derive(Serialize, Debug, PartialEq)]
+pub struct RoomActionInfo {
+    pub action: &'static str,
+    pub command: &'static str,
+    pub group: Option<&'static str>,
+    pub name: &'static str,
+    /// The option the button's id fills (none: the id is `-`)
+    pub id: Option<&'static str>,
+    pub fixed: Vec<(&'static str, &'static str)>,
+    pub form: Vec<&'static str>,
+    pub need: Vec<&'static str>,
+    /// A form field that fills several options with the same value
+    pub same: Vec<(&'static str, Vec<&'static str>)>,
+    /// It changes something: the answer is a confirmation card
+    pub changes: bool,
+}
+
+/// The rooms' buttons, as the desk takes them
+pub fn room_actions_info() -> Vec<RoomActionInfo> {
+    super::desk::actions::ROOM_ACTIONS
+        .iter()
+        .filter_map(|a| {
+            let entry = a.entry()?;
+            Some(RoomActionInfo {
+                action: a.action,
+                command: entry.command(),
+                group: a.group,
+                name: a.name,
+                id: a.id,
+                fixed: a.fixed.to_vec(),
+                form: a.form.to_vec(),
+                need: a.need.to_vec(),
+                same: a.same.iter().map(|(field, targets)| (*field, targets.to_vec())).collect(),
+                changes: entry.changes,
+            })
+        })
+        .collect()
+}
+
+/// # Zrzur Desk: the rooms' buttons
+///
+/// Every press the rooms may make (`zd:act:<action>:<id>`) and the desk
+/// command it stands for, so the bot builds each form from the command's
+/// own options. Only what a button is: nothing about anyone.
+#[get("/desk/room/actions")]
+pub async fn room_actions(user: revolt_database::User) -> Result<Json<Vec<RoomActionInfo>>> {
+    super::desk::settings(&user).await?;
+    Ok(Json(room_actions_info()))
+}
+
 /// # Zrzur Desk: support tickets for the support room
 ///
 /// The open tickets (waiting for the team), oldest first, at most 50.
@@ -228,5 +281,24 @@ mod tests {
     fn long_text_is_cut() {
         assert_eq!(cut("abcdef", 4), "abc…");
         assert_eq!(cut("abc", 4), "abc");
+    }
+}
+
+#[cfg(test)]
+mod actions_info_tests {
+    use super::*;
+
+    #[test]
+    fn every_room_button_is_offered_to_the_bot_with_its_command() {
+        let info = room_actions_info();
+        assert_eq!(info.len(), super::super::desk::actions::ROOM_ACTIONS.len(), "an action has no desk command");
+        let ban = info.iter().find(|a| a.action == "user-ban").unwrap();
+        assert_eq!((ban.command, ban.group, ban.name, ban.id), ("desk-mod", Some("user"), "ban", Some("user")));
+        assert!(ban.changes);
+        let notice = info.iter().find(|a| a.action == "notice-send").unwrap();
+        assert_eq!(notice.same[0], ("title", vec!["title_en", "title_ar", "title_de"]));
+        let list = serde_json::to_value(info.iter().find(|a| a.action == "case-list").unwrap()).unwrap();
+        assert_eq!(list["changes"], false);
+        assert_eq!(list["id"], serde_json::Value::Null);
     }
 }
