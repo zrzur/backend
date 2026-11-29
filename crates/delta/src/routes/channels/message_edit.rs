@@ -52,6 +52,13 @@ pub async fn edit(
         ..Default::default()
     };
 
+    // Zrzur Shield: an edit can't bring in a link to a known scam site
+    let texts = revolt_database::util::link_safety::message_texts(
+        edit.content.as_deref(),
+        edit.embeds.as_deref().unwrap_or_default(),
+    );
+    revolt_database::util::link_safety::check_links(texts).await?;
+
     // AutoMod checks the new text too
     if let (Some(content), Some(server_id)) = (&edit.content, channel.server()) {
         let server = db.fetch_server(server_id).await?;

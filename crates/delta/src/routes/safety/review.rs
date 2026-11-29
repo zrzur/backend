@@ -566,6 +566,9 @@ pub struct SafetyUserHistory {
     pub appeals: Vec<SafetyAppeal>,
     /// Reports about content this account is responsible for
     pub reported: Vec<SafetyCase>,
+    /// Other accounts staff linked to this one (the same person, directly
+    /// or through other links); their violations count together
+    pub linked_accounts: Vec<String>,
 }
 
 /// # Account history
@@ -598,6 +601,11 @@ pub(crate) async fn user_history_of(db: &Database, user_id: &str) -> Result<Safe
         actions: db.fetch_safety_actions_for_user(user_id).await?,
         appeals: db.fetch_safety_appeals_for_user(user_id).await?,
         reported,
+        linked_accounts: revolt_database::linked_accounts(db, user_id)
+            .await?
+            .into_iter()
+            .skip(1)
+            .collect(),
     })
 }
 

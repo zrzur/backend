@@ -1037,3 +1037,74 @@ async fn desk_lists_page() {
         Some("desk: a changing command has no pages")
     );
 }
+
+/// A list opened by a room button (here the Find user form) pages like a
+/// typed one: Next on its answer gives page 2 of the same search, with the
+/// same checks; another person can't page it
+#[rocket::async_test]
+async fn room_button_lists_page() {
+    use revolt_models::v0::ModalFieldValue;
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let other = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    s.sign_in(&other, -1).await;
+    for n in 0..(PAGE_SIZE + 3) {
+        revolt_database::User::create(&s.harness.db, format!("roompager{n}"), None, None)
+            .await
+            .unwrap();
+    }
+    let (mut interaction, token) = Interaction::new(
+        InteractionType::ModalSubmit,
+        s.bot.id.clone(),
+        owner.user.id.clone(),
+        Some(s.server_id.clone()),
+        s.place.id().to_string(),
+        ulid::Ulid::new().to_string(),
+    );
+    interaction.custom_id = Some("zd:act:user-find:-".to_string());
+    interaction.session_id = Some(owner.session.id.clone());
+    interaction.modal_fields = vec![ModalFieldValue {
+        custom_id: "query".to_string(),
+        value: Some("roompager".to_string()),
+        values: None,
+        checked: None,
+    }];
+    s.harness.db.insert_interaction(&interaction).await.unwrap();
+    let first = (interaction.id, token);
+    let (status, page1) = s.hand("act", &first).await;
+    assert_eq!(status, Status::Ok, "{page1}");
+    assert_eq!(page1["page"], json!(1));
+    assert!(page1["pages"].as_u64().unwrap() >= 2, "{page1}");
+    let next = page1["buttons"].as_array().unwrap().last().unwrap()["action_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(next, format!("{PAGE_PREFIX}{}:2", first.0));
+    // the form's own values are gone once read; the options the server
+    // checked are kept with the interaction, as for a typed command
+    let stored = s.harness.db.fetch_interaction(&first.0).await.unwrap();
+    assert!(stored.modal_fields.is_empty());
+    assert!(
+        stored.command_options.iter().any(|o| o.name == "query"),
+        "{:?}",
+        stored.command_options
+    );
+
+    let pressed = page_press(&s, &owner, &next, &first.0).await;
+    let (status, page2) = s.hand("run", &pressed).await;
+    assert_eq!(status, Status::Ok, "{page2}");
+    assert_eq!(page2["page"], json!(2));
+    assert_ne!(page2["lines"], page1["lines"]);
+    // the same search: every row is still one of the people looked for
+    let rows = page2["lines"].as_array().unwrap();
+    assert!(
+        rows[..rows.len() - 1].iter().all(|l| l.as_str().unwrap().contains("roompager")),
+        "{page2}"
+    );
+
+    let forged = page_press(&s, &other, &next, &first.0).await;
+    let (_, body) = s.hand("run", &forged).await;
+    assert_eq!(error_type(&body), "InvalidOperation", "{body}");
+}

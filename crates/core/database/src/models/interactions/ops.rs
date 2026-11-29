@@ -61,6 +61,15 @@ pub trait AbstractInteractions: Sync + Send {
     /// not stay stored once it was read)
     async fn clear_interaction_modal_fields(&self, id: &str) -> Result<()>;
 
+    /// Keep the options the server checked for a desk list opened from a
+    /// form, as for a command (`command_options`): its next pages run the
+    /// same search after the form's own values are gone
+    async fn keep_interaction_options(
+        &self,
+        id: &str,
+        options: &[revolt_models::v0::InteractionDataOption],
+    ) -> Result<()>;
+
     /// Forget the stored form values of Zrzur Desk forms (`custom_id` starting
     /// with `zd:`) whose interaction expires at or before `expires_before`
     /// (the caller turns "older than 2 minutes" into that time). Other forms

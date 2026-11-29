@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 101; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 102; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -80,6 +80,9 @@ const PENDING_DESK_PENDING_INDEXES: i32 = 98;
 const PENDING_PURGE_AT_INDEXES: i32 = 99;
 // Stream remove-builtin-designs: the coordinator gives the number at merge; -1 never runs
 const PENDING_CLEAR_BUILTIN_STYLE: i32 = 100; // numbered at the 26.3.1 merge (coordinator, 2026-11-26)
+/// Trust & Safety links between accounts of one person (three strikes).
+/// Index only, no data moves.
+const PENDING_ACCOUNT_LINK_INDEXES: i32 = 101;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2721,6 +2724,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         clear_builtin_style(&db.db()).await;
     }
 
+    if revision <= PENDING_ACCOUNT_LINK_INDEXES {
+        info!("Running migration [revision {PENDING_ACCOUNT_LINK_INDEXES} / 28-11-2026]: Index for Trust & Safety account links");
+        create_safety_account_link_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -2901,6 +2909,19 @@ pub async fn create_desk_pending_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the desk pending index");
+}
+
+/// Links between accounts of one person are looked up by either account
+/// (`user_ids` is an array: a multikey index). Safe to run twice.
+pub async fn create_safety_account_link_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "safety_account_links",
+        "indexes": [
+            { "key": { "user_ids": 1_i32 }, "name": "user_ids" }
+        ]
+    })
+    .await
+    .expect("Failed to create the safety account link index");
 }
 
 /// Interactions and OAuth codes and tokens disappear when they expire: a
@@ -4186,6 +4207,28 @@ mod statement_migration_tests {
         }
         // the rows still read as the models
         assert_eq!(mongo.fetch_interaction(&interaction.id).await.unwrap().id, interaction.id);
+    }
+
+    /// MongoDB only: the account link index can be made twice
+    #[tokio::test]
+    async fn safety_account_link_indexes_run_twice_on_mongodb() {
+        let db = crate::DatabaseInfo::Test("safety_account_link_indexes".to_string())
+            .connect()
+            .await
+            .expect("Database connection failed.");
+        let crate::Database::MongoDb(mongo) = &db else {
+            return;
+        };
+        for _ in 0..2 {
+            super::create_safety_account_link_indexes(&mongo.db()).await;
+        }
+        let names = mongo
+            .db()
+            .collection::<Document>("safety_account_links")
+            .list_index_names()
+            .await
+            .unwrap();
+        assert_eq!(names.iter().filter(|n| *n == "user_ids").count(), 1, "{names:?}");
     }
 
     /// MongoDB only: the desk pending index can be made twice

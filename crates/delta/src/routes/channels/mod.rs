@@ -20,6 +20,7 @@ mod message_embeds_remove;
 mod message_pin;
 mod message_polls;
 mod message_query;
+mod message_request_accept;
 mod message_react;
 pub(crate) mod message_search;
 mod message_send;
@@ -59,6 +60,8 @@ mod official_tests;
 mod forward_tests;
 #[cfg(test)]
 mod poll_tests;
+#[cfg(test)]
+mod link_safety_tests;
 
 #[cfg(test)]
 mod invite_defaults_tests;
@@ -76,6 +79,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         invite_create::create_invite,
         message_send::message_send,
         message_forward::forward,
+        message_request_accept::accept_request,
         message_query::query,
         message_search::search,
         typing::start_typing,

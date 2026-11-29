@@ -213,6 +213,12 @@ creator_figures_fresh_days = 30
 # the code in the channel description or pinned post is accepted this long
 creator_code_days = 90
 
+[api.safety]
+# Three strikes: after two warnings or other penalties on any of a person's
+# linked accounts (staff link them), a third bans every one of those
+# accounts for good and tells the team. Bans can be appealed as usual.
+three_strikes = true
+
 [api.users]
 # Minimum allowed length of usernames
 min_username_length = 2
@@ -919,6 +925,48 @@ recording_hours_by_level = [5, 20, 60]
 # Longest single episode, and how many days an episode is kept (0 = kept)
 episode_max_minutes = 60
 episode_retention_days = 90
+
+[features.automod]
+# AutoMod's "Commonly flagged words" (Zrzur Shield): a server owner switches
+# on Insults and Slurs, Sexual Content and Severe Profanity, and chooses what
+# a hit does (block, alert, timeout), in server channels only. The word lists
+# are not in this source: they are read from this directory on the server,
+# {insults,sexual,profanity}.{en,ar}.txt, one entry on each line (# starts a
+# note, * at the start or end matches part of a word), and read again every
+# five minutes. A missing directory or file makes that list match nothing.
+presets_dir = "/etc/zrzur/shield/automod"
+# The Arabic lists are read too: leave off until the owner has reviewed them
+arabic_presets = false
+
+[features.link_safety]
+# Zrzur Shield: messages (and edits, and webhook messages) with a link to a
+# known scam or phishing site are refused everywhere, with BlockedLink.
+enabled = true
+# crond downloads these lists every refresh_hours (10 s and 20 MB at most
+# each; a failed download keeps the last good list). Plain text, one domain
+# on each line, or JSON ({"domains": [...]}). A small built-in list works
+# while none has been downloaded.
+sources = [
+    "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt",
+    "https://raw.githubusercontent.com/nikolaischunk/discord-phishing-links/main/domain-list.json",
+]
+refresh_hours = 24
+# Never refused, with everything under them, whatever a list says (zrzur.com
+# and zrzur.cc never are in any case)
+allow = [
+    "discord.com",
+    "discord.gg",
+    "discordapp.com",
+    "steamcommunity.com",
+    "steampowered.com",
+    "google.com",
+    "youtube.com",
+    "youtu.be",
+    "github.com",
+    "microsoft.com",
+    "apple.com",
+    "wikipedia.org",
+]
 
 [features.vanity]
 # Custom invite links (zrzur.cc/<name>). Official and partner servers may

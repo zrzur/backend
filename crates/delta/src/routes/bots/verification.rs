@@ -69,7 +69,7 @@ fn optional_link(value: Option<&str>, field: &str) -> Result<Option<String>> {
 }
 
 /// A public https link: no other scheme, a real host, no password in it
-fn required_link(value: &str, field: &str) -> Result<String> {
+pub(crate) fn required_link(value: &str, field: &str) -> Result<String> {
     let value = value.trim();
     let valid = reqwest::Url::parse(value).is_ok_and(|url| {
         url.scheme() == "https"

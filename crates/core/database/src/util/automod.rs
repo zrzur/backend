@@ -6,11 +6,13 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use iso8601_timestamp::{Duration, Timestamp};
 use redis_kiss::{get_connection, AsyncCommands};
-use revolt_models::v0::{AutoModRule, AutoModTrigger};
+use revolt_models::v0::{AutoModPreset, AutoModRule, AutoModTrigger};
 use revolt_result::{create_error, Result};
 
 use crate::{
@@ -202,14 +204,7 @@ fn join_split_letters(text: &str) -> String {
 fn keywords_match(text: &str, patterns: &[Pattern], allow: &HashSet<String>) -> bool {
     let text = words_to_judge(text);
     let text = text.as_str();
-    let joined = join_split_letters(text);
-    let spelled = [text, joined.as_str()].into_iter().any(|view| {
-        patterns
-            .iter()
-            .filter_map(|pattern| pattern.find(view))
-            .any(|word| !allow.contains(&word))
-    });
-    if spelled {
+    if spelled_match(text, patterns, allow) {
         return true;
     }
     let words: Vec<(&str, Option<String>)> = text
@@ -226,6 +221,203 @@ fn keywords_match(text: &str, patterns: &[Pattern], allow: &HashSet<String>) -> 
         .iter()
         .filter_map(|pattern| pattern.skeleton.as_deref())
         .any(|keyword| arabizi_matches(keyword, &words))
+}
+
+/// Whether a pattern finds a word not on `allow`, in the text or with its
+/// split letters joined
+fn spelled_match(text: &str, patterns: &[Pattern], allow: &HashSet<String>) -> bool {
+    let joined = join_split_letters(text);
+    [text, joined.as_str()].into_iter().any(|view| {
+        patterns
+            .iter()
+            .filter_map(|pattern| pattern.find(view))
+            .any(|word| !allow.contains(&word))
+    })
+}
+
+/// Digits and signs written for letters in Latin words ("b1tch", "a$$",
+/// "sh!t") turned back into the letters, as the Haris bot's `plain()` does.
+/// Only words that have a Latin letter change, so numbers stay numbers.
+fn undo_leet(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|token| {
+            if !token.chars().any(|c| c.is_ascii_alphabetic()) {
+                return token.to_string();
+            }
+            let letters: Vec<char> = token.chars().collect();
+            letters
+                .iter()
+                .enumerate()
+                .map(|(at, &c)| match c {
+                    '0' => 'o',
+                    '1' => 'i',
+                    '3' => 'e',
+                    '4' | '@' => 'a',
+                    '5' | '$' => 's',
+                    '7' => 't',
+                    // a sign in the middle of a word, not the end of a sentence
+                    '!' | '|' if letters.get(at + 1).is_some_and(|n| n.is_alphabetic()) => 'i',
+                    c => c,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Whether a preset's list matches: as a keyword rule, and once more with
+/// letter tricks undone
+fn preset_match(text: &str, patterns: &[Pattern], allow: &HashSet<String>) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    if keywords_match(text, patterns, allow) {
+        return true;
+    }
+    let plain = undo_leet(&words_to_judge(text));
+    plain != text && spelled_match(&plain, patterns, allow)
+}
+
+/// The file name of a preset's lists, before the language
+fn preset_file(preset: AutoModPreset) -> &'static str {
+    match preset {
+        AutoModPreset::InsultsAndSlurs => "insults",
+        AutoModPreset::SexualContent => "sexual",
+        AutoModPreset::SevereProfanity => "profanity",
+    }
+}
+
+const PRESETS: [AutoModPreset; 3] = [
+    AutoModPreset::InsultsAndSlurs,
+    AutoModPreset::SexualContent,
+    AutoModPreset::SevereProfanity,
+];
+
+/// The word lists of the presets (Zrzur Shield), compiled. The lists are
+/// not part of the source: they are read from the server's
+/// `features.automod.presets_dir`.
+#[derive(Default)]
+pub struct PresetLists {
+    lists: HashMap<AutoModPreset, Vec<Pattern>>,
+}
+
+/// One list: an entry on each line, `#` starts a note. Arabic entries also
+/// match their Arabizi spelling, but only with four consonants or more: a
+/// long list of short skeletons would catch everyday Latin words.
+fn parse_list(text: &str) -> Vec<Pattern> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(Pattern::parse)
+        .map(|mut pattern| {
+            let letters: usize = pattern
+                .skeleton
+                .iter()
+                .flatten()
+                .map(|word| word.consonants.chars().count())
+                .sum();
+            if letters < 4 {
+                pattern.skeleton = None;
+            }
+            pattern
+        })
+        .collect()
+}
+
+/// Files already reported missing, so the log says it once
+static MISSING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+impl PresetLists {
+    /// The lists in `dir`, `{insults,sexual,profanity}.en.txt`, and the
+    /// `.ar.txt` ones when `arabic`. A missing file matches nothing.
+    pub fn load(dir: &Path, arabic: bool) -> PresetLists {
+        let languages: &[&str] = if arabic { &["en", "ar"] } else { &["en"] };
+        let mut lists = HashMap::new();
+        for preset in PRESETS {
+            let mut patterns = vec![];
+            for language in languages {
+                let path = dir.join(format!("{}.{language}.txt", preset_file(preset)));
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        MISSING.lock().unwrap().remove(&path);
+                        patterns.extend(parse_list(&text));
+                    }
+                    Err(error) => {
+                        if MISSING.lock().unwrap().insert(path.clone()) {
+                            log::warn!(
+                                "AutoMod preset list {} can't be read ({error}); it matches nothing",
+                                path.display()
+                            );
+                        }
+                    }
+                }
+            }
+            lists.insert(preset, patterns);
+        }
+        PresetLists { lists }
+    }
+
+    /// Lists made from text, for tests: (preset, list) pairs
+    pub fn from_texts(texts: &[(AutoModPreset, &str)]) -> PresetLists {
+        let mut lists: HashMap<AutoModPreset, Vec<Pattern>> = HashMap::new();
+        for (preset, text) in texts {
+            lists.entry(*preset).or_default().extend(parse_list(text));
+        }
+        PresetLists { lists }
+    }
+
+    /// Whether one of `presets` matches `text` (normalised), leaving out
+    /// words on `allow` (normalised)
+    fn matches(&self, presets: &[AutoModPreset], text: &str, allow: &HashSet<String>) -> bool {
+        presets.iter().any(|preset| {
+            self.lists
+                .get(preset)
+                .is_some_and(|patterns| preset_match(text, patterns, allow))
+        })
+    }
+
+    /// [`Self::matches`] on raw text and a raw allow list
+    pub fn matches_text(&self, presets: &[AutoModPreset], text: &str, allow: &[String]) -> bool {
+        let allow: HashSet<String> = allow.iter().map(|word| normalise(word.trim())).collect();
+        self.matches(presets, &normalise(text), &allow)
+    }
+}
+
+/// How long the preset lists are used before they are read again
+const PRESET_RELOAD: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+struct LoadedPresets {
+    dir: String,
+    arabic: bool,
+    at: Instant,
+    lists: Arc<PresetLists>,
+}
+
+static LOADED_PRESETS: LazyLock<Mutex<Option<LoadedPresets>>> = LazyLock::new(|| Mutex::new(None));
+
+/// The preset lists of `features.automod`, read again every five minutes
+/// and when the setting changes
+async fn preset_lists() -> Arc<PresetLists> {
+    let settings = revolt_config::config().await.features.automod;
+    let mut loaded = LOADED_PRESETS.lock().unwrap();
+    if let Some(current) = loaded.as_ref() {
+        if current.dir == settings.presets_dir
+            && current.arabic == settings.arabic_presets
+            && current.at.elapsed() < PRESET_RELOAD
+        {
+            return current.lists.clone();
+        }
+    }
+    let lists = Arc::new(PresetLists::load(
+        Path::new(&settings.presets_dir),
+        settings.arabic_presets,
+    ));
+    *loaded = Some(LoadedPresets {
+        dir: settings.presets_dir.clone(),
+        arabic: settings.arabic_presets,
+        at: Instant::now(),
+        lists: lists.clone(),
+    });
+    lists
 }
 
 /// First entry of a word list that matches a text, with the same matching
@@ -336,6 +528,10 @@ enum Compiled {
         patterns: Vec<Pattern>,
         allow: HashSet<String>,
     },
+    Preset {
+        presets: Vec<AutoModPreset>,
+        allow: HashSet<String>,
+    },
     Other,
 }
 
@@ -363,6 +559,10 @@ fn compile(rules: &[AutoModRule]) -> Vec<CompiledRule> {
             compiled: match &rule.trigger {
                 AutoModTrigger::Keywords { words, allow } => Compiled::Keywords {
                     patterns: words.iter().filter_map(|w| Pattern::parse(w)).collect(),
+                    allow: allow.iter().map(|w| normalise(w.trim())).collect(),
+                },
+                AutoModTrigger::Preset { presets, allow } => Compiled::Preset {
+                    presets: presets.clone(),
                     allow: allow.iter().map(|w| normalise(w.trim())).collect(),
                 },
                 _ => Compiled::Other,
@@ -409,7 +609,7 @@ fn count_mentions(content: &str) -> usize {
 }
 
 /// Hosts of the links in a message (http, https or www.), lower case
-fn link_hosts(content: &str) -> Vec<String> {
+pub(crate) fn link_hosts(content: &str) -> Vec<String> {
     let lower = content.to_lowercase();
     let mut hosts = vec![];
     for (at, _) in lower.match_indices("http://").chain(lower.match_indices("https://")) {
@@ -551,6 +751,8 @@ async fn apply_rules(
     let rules = compiled_rules(server);
     let text = normalise(content);
     let mut blocked: Option<String> = None;
+    // read when a preset rule is met, once for the message
+    let mut preset_lists_now: Option<Arc<PresetLists>> = None;
 
     for CompiledRule { rule, compiled } in rules.iter() {
         if rule.exempt_channels.iter().any(|id| id == channel)
@@ -564,6 +766,17 @@ async fn apply_rules(
         let matched = match (&rule.trigger, compiled) {
             (AutoModTrigger::Keywords { .. }, Compiled::Keywords { patterns, allow }) => {
                 keywords_match(&text, patterns, allow)
+            }
+            (AutoModTrigger::Preset { .. }, Compiled::Preset { presets, allow }) => {
+                let lists = match &preset_lists_now {
+                    Some(lists) => lists.clone(),
+                    None => {
+                        let lists = preset_lists().await;
+                        preset_lists_now = Some(lists.clone());
+                        lists
+                    }
+                };
+                lists.matches(presets, &text, allow)
             }
             (AutoModTrigger::MentionSpam { max }, _) => count_mentions(content) > *max as usize,
             (
@@ -693,6 +906,16 @@ pub fn validate_rules(server: &Server, rules: &[AutoModRule]) -> Result<()> {
             }
             AutoModTrigger::RepeatedMessages { channels, seconds } => {
                 if *channels < 2 || *channels > 20 || *seconds == 0 || *seconds > 3600 {
+                    return invalid();
+                }
+            }
+            AutoModTrigger::Preset { presets, allow } => {
+                let chosen: HashSet<_> = presets.iter().collect();
+                if presets.is_empty()
+                    || chosen.len() != presets.len()
+                    || allow.len() > 100
+                    || allow.iter().any(|w| w.trim().is_empty() || w.len() > 60)
+                {
                     return invalid();
                 }
             }
@@ -841,6 +1064,98 @@ mod tests {
         // only the picker's own host is left out
         assert_eq!(super::word_list_match("https://klipy.com/gifs/x", &list, &[]), Some(1));
         assert_eq!(super::word_list_match("https://static.klipy.com.evil.io/kalb", &list, &[]), Some(1));
+    }
+
+    // The preset tests use made-up or everyday words: the real lists are
+    // not part of the source.
+    use super::PresetLists;
+    use revolt_models::v0::AutoModPreset::{InsultsAndSlurs, SevereProfanity, SexualContent};
+
+    fn fixture() -> PresetLists {
+        PresetLists::from_texts(&[
+            (InsultsAndSlurs, "# a note\n\nfooslur\nbarcurse*\n"),
+            (SexualContent, "zapword\n"),
+            (SevereProfanity, "قطة\nأرنب\nمستشفى\nمكتب\nقلم\n"),
+        ])
+    }
+
+    #[test]
+    fn a_preset_matches_whole_words_in_any_case() {
+        let lists = fixture();
+        assert!(lists.matches_text(&[InsultsAndSlurs], "you FOOSLUR!", &[]));
+        assert!(lists.matches_text(&[InsultsAndSlurs], "barcursed", &[]));
+        assert!(lists.matches_text(&[InsultsAndSlurs], "f o o s l u r", &[]));
+        assert!(lists.matches_text(&[SexualContent], "zapword", &[]));
+        // only the chosen presets count
+        assert!(!lists.matches_text(&[SexualContent], "fooslur", &[]));
+    }
+
+    #[test]
+    fn a_preset_sees_through_letter_tricks() {
+        let lists = fixture();
+        assert!(lists.matches_text(&[InsultsAndSlurs], "f00slur", &[]));
+        assert!(lists.matches_text(&[InsultsAndSlurs], "b4rcur$e", &[]));
+        assert!(lists.matches_text(&[SexualContent], "z@pw0rd", &[]));
+        assert!(lists.matches_text(&[InsultsAndSlurs], "fooooslur", &[]));
+        // numbers stay numbers, and a sentence may end with "!"
+        assert_eq!(super::undo_leet("call 911 now!"), "call 911 now!");
+        assert_eq!(super::undo_leet("sh!t 4ever"), "shit aever");
+    }
+
+    #[test]
+    fn a_preset_folds_arabic_letters() {
+        let lists = fixture();
+        // harakat, shadda and tatweel
+        assert!(lists.matches_text(&[SevereProfanity], "يا قِطّـــة", &[]));
+        // alef forms, ta marbuta and alif maqsura
+        assert!(lists.matches_text(&[SevereProfanity], "ارنب", &[]));
+        assert!(lists.matches_text(&[SevereProfanity], "إرنب", &[]));
+        assert!(lists.matches_text(&[SevereProfanity], "قطه", &[]));
+        assert!(lists.matches_text(&[SevereProfanity], "مستشفي", &[]));
+        // Arabizi only for words of four consonants or more
+        assert!(lists.matches_text(&[SevereProfanity], "ya maktab", &[]));
+        assert!(!lists.matches_text(&[SevereProfanity], "qalam", &[]));
+    }
+
+    #[test]
+    fn a_preset_leaves_out_the_allow_list_and_everyday_words() {
+        let lists = fixture();
+        let allow = vec!["barcursed".to_string(), "قطة".to_string()];
+        assert!(!lists.matches_text(&[InsultsAndSlurs], "barcursed", &allow));
+        assert!(lists.matches_text(&[InsultsAndSlurs], "barcurses", &allow));
+        assert!(!lists.matches_text(&[SevereProfanity], "قطه", &allow));
+        // parts of other words, and everyday text, are not hits
+        for text in ["myfooslurs", "zapwords", "قطار سريع", "مكتبة", "the class is at 5", "hello there"] {
+            assert!(
+                !lists.matches_text(&[InsultsAndSlurs, SexualContent, SevereProfanity], text, &[]),
+                "{text}"
+            );
+        }
+        // an empty list matches nothing
+        assert!(!PresetLists::default().matches_text(&[InsultsAndSlurs], "fooslur", &[]));
+    }
+
+    #[test]
+    fn preset_lists_are_read_from_a_directory_and_arabic_waits_for_its_switch() {
+        let dir = std::env::temp_dir().join(format!("automod-presets-{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("insults.en.txt"), "fooslur\n").unwrap();
+        std::fs::write(dir.join("insults.ar.txt"), "# DRAFT\nقطة\n").unwrap();
+
+        let english = PresetLists::load(&dir, false);
+        assert!(english.matches_text(&[InsultsAndSlurs], "fooslur", &[]));
+        assert!(!english.matches_text(&[InsultsAndSlurs], "قطة", &[]));
+        // a list without a file matches nothing
+        assert!(!english.matches_text(&[SexualContent], "fooslur", &[]));
+
+        let both = PresetLists::load(&dir, true);
+        assert!(both.matches_text(&[InsultsAndSlurs], "قطة", &[]));
+        assert!(both.matches_text(&[InsultsAndSlurs], "fooslur", &[]));
+
+        // no directory at all: nothing matches, nothing fails
+        let missing = PresetLists::load(&dir.join("nowhere"), true);
+        assert!(!missing.matches_text(&[InsultsAndSlurs], "fooslur", &[]));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

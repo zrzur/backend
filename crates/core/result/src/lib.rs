@@ -539,6 +539,11 @@ pub enum ErrorType {
     AutoModBlocked {
         rule: String,
     },
+    /// Zrzur Shield refused the message: it links to `domain`, a known scam
+    /// or phishing site
+    BlockedLink {
+        domain: String,
+    },
     /// Rules screening: accept the server rules before talking
     RulesNotAccepted,
     /// The server paused invites for now (security action)

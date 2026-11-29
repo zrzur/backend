@@ -74,6 +74,7 @@ async fn main() {
         cron_task_wrapper(team_volunteers::task, db.clone(), amqp.clone()),
         cron_task_wrapper(voice_episodes::task, db.clone(), amqp.clone()),
         cron_task_wrapper(vanity_links::task, db.clone(), amqp.clone()),
+        cron_task_wrapper(link_safety::task, db.clone(), amqp.clone()),
 
         cron_task_wrapper(community_badges::task, db.clone(), amqp.clone()),
         cron_task_wrapper(badge_programs::task, db.clone(), amqp.clone()),

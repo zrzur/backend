@@ -155,6 +155,21 @@ impl AbstractInteractions for MongoDb {
         Ok(())
     }
 
+    async fn keep_interaction_options(
+        &self,
+        id: &str,
+        options: &[revolt_models::v0::InteractionDataOption],
+    ) -> Result<()> {
+        self.col::<Interaction>(COL)
+            .update_one(
+                doc! { "_id": id },
+                doc! { "$set": { "command_options": to_bson(&options)? } },
+            )
+            .await
+            .map_err(|_| create_database_error!("update_one", COL))?;
+        Ok(())
+    }
+
     async fn clear_stale_desk_modal_fields(&self, expires_before: Timestamp) -> Result<u64> {
         // the few desk forms still holding fields are read and their time is
         // compared here, not in the query: no dependence on how the stored

@@ -19,8 +19,9 @@ use revolt_database::{
 };
 use revolt_models::v0::{
     DataSafetyAction, DataSafetyAppealDecision, DataSafetyCaseEdit, DataSafetyCaseStatus,
-    DataSafetyNote, DataSafetyRevoke, SafetyAction, SafetyActionKind, SafetyAppeal, SafetyCase,
-    SafetyCaseDetails, SafetyCasePage, SafetyCategory, SafetyTargetKind,
+    DataSafetyNote, DataSafetyRevoke, SafetyAccountLink, SafetyAction, SafetyActionKind,
+    SafetyAppeal, SafetyCase, SafetyCaseDetails, SafetyCasePage, SafetyCategory,
+    SafetyTargetKind,
 };
 use revolt_result::{Error, ErrorType, Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -701,5 +702,88 @@ pub(super) async fn user_action_core(
         )
         .await
     }))
+    .await
+}
+
+/// Two accounts of one person, linked from the user page
+#[derive(serde::Deserialize)]
+pub struct DataAccountLink {
+    /// The other account of the same person
+    pub other_id: String,
+    /// Why staff think so (staff only, 300 at most)
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// # Link two accounts of one person
+///
+/// Their violations count together from now on: after two warnings or
+/// other penalties on any of them, a third bans every linked account
+/// (three strikes). Needs `platform.reports.resolve`, as taking an action.
+#[post("/users/<id>/links", data = "<data>")]
+pub async fn link_accounts(
+    db: &State<Database>,
+    staff: StaffContext,
+    id: &str,
+    data: Json<DataAccountLink>,
+) -> Result<Json<SafetyAccountLink>> {
+    link_accounts_core(db, &staff, id, data.into_inner())
+        .await
+        .map(Json)
+}
+
+/// The console's `link_accounts`, for any caller holding a
+/// [`StaffContext`] (the console route and Zrzur Desk): the same checks
+/// and records
+pub(super) async fn link_accounts_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+    data: DataAccountLink,
+) -> Result<SafetyAccountLink> {
+    staff.require(db, StaffPermission::ReportsResolve).await?;
+    let other_id = data.other_id.trim().to_string();
+    let note = data
+        .note
+        .as_deref()
+        .map(crate::routes::safety::clean_text)
+        .filter(|n| !n.is_empty());
+    if note.as_ref().is_some_and(|n| n.chars().count() > 300) {
+        return Err(revolt_result::failed_validation(vec![
+            revolt_result::ValidationProblem::length("note", 0, 300),
+        ]));
+    }
+    // one account is not two people's
+    if other_id == id {
+        return Err(create_error!(InvalidOperation));
+    }
+    let user = db.fetch_user(id).await?;
+    let other = db.fetch_user(&other_id).await?;
+    if user.bot.is_some() || other.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    if db
+        .fetch_safety_account_links(&user.id)
+        .await?
+        .iter()
+        .any(|link| link.user_ids.contains(&other.id))
+    {
+        return Err(create_error!(NoEffect));
+    }
+    let link = SafetyAccountLink {
+        id: ulid::Ulid::new().to_string(),
+        user_ids: vec![user.id.clone(), other.id.clone()],
+        actor_id: staff.user.id.clone(),
+        created_at: revolt_database::safety_now(),
+        note,
+    };
+    let mut record = staff.record("staff.user.link", Some(StaffPermission::ReportsResolve));
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(user.id.clone());
+    record.reason = note_reason(link.note.as_deref());
+    record.summary = Some(format!("linked to {}", other.id));
+    audited(db, staff, record, async {
+        db.insert_safety_account_link(&link).await.map(|_| link.clone())
+    })
     .await
 }

@@ -1,5 +1,5 @@
 use revolt_models::v0::{
-    SafetyAction, SafetyActionKind, SafetyAppeal, SafetyAppealStatus, SafetyCase, SafetyEvidence,
+    SafetyAccountLink, SafetyAction, SafetyActionKind, SafetyAppeal, SafetyAppealStatus, SafetyCase, SafetyEvidence,
     SafetyLogEntry, SafetyStatus, SafetyTargetKind,
 };
 use revolt_result::Result;
@@ -442,6 +442,23 @@ impl AbstractTrustSafety for ReferenceDb {
             .appeals
             .iter()
             .filter(|a| a.case_id.as_deref() == Some(case_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn insert_safety_account_link(&self, link: &SafetyAccountLink) -> Result<()> {
+        self.trust_safety.lock().await.account_links.push(link.clone());
+        Ok(())
+    }
+
+    async fn fetch_safety_account_links(&self, user_id: &str) -> Result<Vec<SafetyAccountLink>> {
+        Ok(self
+            .trust_safety
+            .lock()
+            .await
+            .account_links
+            .iter()
+            .filter(|l| l.user_ids.iter().any(|id| id == user_id))
             .cloned()
             .collect())
     }

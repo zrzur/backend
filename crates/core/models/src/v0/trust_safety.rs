@@ -414,6 +414,21 @@ auto_derived!(
         pub basis: SafetyActionBasis,
     }
 
+    /// Two accounts staff found to belong to the same person. Violations
+    /// on any of a person's linked accounts count together (three strikes).
+    pub struct SafetyAccountLink {
+        #[cfg_attr(feature = "serde", serde(rename = "_id"))]
+        pub id: String,
+        /// The two accounts
+        pub user_ids: Vec<String>,
+        /// The staff member who linked them
+        pub actor_id: String,
+        pub created_at: i64,
+        /// Why staff think they are one person (staff only)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub note: Option<String>,
+    }
+
     /// State of an appeal
     #[derive(Copy, Hash, PartialOrd, Ord)]
     pub enum SafetyAppealStatus {

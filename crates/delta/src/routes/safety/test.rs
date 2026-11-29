@@ -200,6 +200,7 @@ async fn hidden_and_foreign_content_is_not_found() {
         last_message_id: None,
         started_by: vec![],
         stopped_by: vec![],
+        request_for: None,
     };
     harness.db.insert_channel(&dm).await.unwrap();
     let private = Message {

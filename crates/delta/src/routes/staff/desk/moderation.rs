@@ -22,8 +22,8 @@ use serde_json::Value;
 use super::super::bots::{DataDisableBot, disable_core};
 use super::super::platform::revoke_user_sessions_core;
 use super::super::safety::{
-    DataUserAction, decide_core, edit_core, note_core, revoke_core, set_status_core, take_core,
-    user_action_core,
+    DataAccountLink, DataUserAction, decide_core, edit_core, link_accounts_core, note_core,
+    revoke_core, set_status_core, take_core, user_action_core,
 };
 use super::super::{DataReason, StaffContext};
 use super::lookup::{Show, fields};
@@ -65,6 +65,11 @@ mod w {
     pub const T_WARN: Text = t("Warn a user", "تحذير مستخدم", "Benutzer verwarnen");
     pub const T_SUSPEND: Text = t("Suspend a user", "إيقاف مستخدم", "Benutzer sperren");
     pub const T_BAN: Text = t("Ban a user", "حظر مستخدم", "Benutzer bannen");
+    pub const T_LINK: Text = t(
+        "Link two accounts of one person",
+        "ربط حسابين لشخص واحد",
+        "Zwei Konten einer Person verknüpfen",
+    );
     pub const T_SESSIONS: Text = t(
         "End all sessions",
         "إنهاء كل الجلسات",
@@ -115,6 +120,17 @@ mod w {
         "يحظر {user} ({id}) بسبب {category}؛ لا يمكن استخدام الحساب حتى يُلغى الحظر.",
         "Bannt {user} ({id}) wegen {category}; das Konto ist bis zur Aufhebung des Banns nicht nutzbar.",
     );
+    pub const LINK: Text = t(
+        "Links {user} ({id}) and {other} ({other_id}) as accounts of the same person.",
+        "يربط {user} ({id}) و{other} ({other_id}) على أنهما حسابان للشخص نفسه.",
+        "Verknüpft {user} ({id}) und {other} ({other_id}) als Konten derselben Person.",
+    );
+    pub const LINK_COUNTS: Text = t(
+        "Their violations count together: after two warnings on any of their accounts, the next violation bans all of them.",
+        "تُحسب مخالفاتهما معًا: بعد تحذيرين على أي من حساباته، تحظر المخالفة التالية حساباته كلها.",
+        "Ihre Verstöße zählen zusammen: nach zwei Verwarnungen auf einem der Konten sperrt der nächste Verstoß alle Konten.",
+    );
+    pub const LINKED: Text = t("Linked accounts", "الحسابات المرتبطة", "Verknüpfte Konten");
     pub const THEY_SEE: Text = t(
         "They see this reason: {reason}",
         "يرى السبب التالي: {reason}",
@@ -186,6 +202,18 @@ mod w {
         "Revokes the action {kind} ({id}) on {subject}; its effect is reversed.",
         "يلغي الإجراء {kind} ({id}) على {subject}؛ ويُعكس أثره.",
         "Hebt die Maßnahme {kind} ({id}) gegen {subject} auf; ihre Wirkung wird zurückgenommen.",
+    );
+    pub const T_UNBAN: Text = t("Lift a ban", "رفع الحظر", "Sperre aufheben");
+    pub const T_UNSUSPEND: Text = t("Lift a suspension", "رفع الإيقاف", "Aussetzung aufheben");
+    pub const LIFT: Text = t(
+        "Lifts {kind} ({action}) from {user} ({id}): they can sign in again.",
+        "يرفع {kind} ({action}) عن {user} ({id}): يستطيع الدخول من جديد.",
+        "Hebt {kind} ({action}) von {user} ({id}) auf: die Person kann sich wieder anmelden.",
+    );
+    pub const LIFT_FLAG: Text = t(
+        "Lifts the restriction on {user} ({id}), set on the account without an action on file: they can sign in again.",
+        "يرفع القيد عن {user} ({id})، وهو مسجّل على الحساب دون إجراء محفوظ: يستطيع الدخول من جديد.",
+        "Hebt die Einschränkung von {user} ({id}) auf, die ohne gespeicherte Maßnahme am Konto steht: die Person kann sich wieder anmelden.",
     );
     pub const OVERTURN: Text = t(
         "Overturns appeal {id} by {user}: the action is reversed.",
@@ -433,6 +461,191 @@ boxed!(user_suspend_card, suspend_card, Prepared);
 boxed!(user_suspend, suspend_run, DeskView);
 boxed!(user_ban_card, ban_card, Prepared);
 boxed!(user_ban, ban_run, DeskView);
+
+async fn link_card(db: &Database, _: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let lang = input.lang;
+    let id = required_user(input, "user")?;
+    let other_id = required_user(input, "other")?;
+    // the console's refusals: not one account twice, no bots, not again
+    if id == other_id {
+        return Err(create_error!(InvalidOperation));
+    }
+    let user = db.fetch_user(&id).await?;
+    let other = db.fetch_user(&other_id).await?;
+    if user.bot.is_some() || other.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    if db
+        .fetch_safety_account_links(&user.id)
+        .await?
+        .iter()
+        .any(|link| link.user_ids.contains(&other.id))
+    {
+        return Err(create_error!(NoEffect));
+    }
+    let mut lines = vec![
+        w::LINK.fill(
+            lang,
+            &[
+                ("user", &handle(&user)),
+                ("id", &user.id),
+                ("other", &handle(&other)),
+                ("other_id", &other.id),
+            ],
+        ),
+        w::LINK_COUNTS.get(lang).to_string(),
+    ];
+    if let Some(note) = input.text("note").filter(|n| !n.is_empty()) {
+        lines.push(w::INTERNAL.fill(lang, &[("note", &note)]));
+    }
+    Ok(prepared("user", &user.id, w::T_LINK, lang, lines))
+}
+
+async fn link_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let id = required_user(input, "user")?;
+    let data = DataAccountLink {
+        other_id: required_user(input, "other")?,
+        note: input.text("note").filter(|n| !n.is_empty()),
+    };
+    let link = on_heap(|| link_accounts_core(db, staff, &id, data)).await?;
+    Ok(DeskView::new(w::DONE.get(input.lang))
+        .field(w::ID.get(input.lang), link.id.clone())
+        .field(w::LINKED.get(input.lang), link.user_ids.join(", ")))
+}
+boxed!(user_link_card, link_card, Prepared);
+boxed!(user_link, link_run, DeskView);
+
+/// The person's ban or suspension in force now, the newest one
+async fn in_force(
+    db: &Database,
+    user_id: &str,
+    kind: SafetyActionKind,
+    now: i64,
+) -> Result<Option<revolt_models::v0::SafetyAction>> {
+    Ok(db
+        .fetch_safety_actions_for_user(user_id)
+        .await?
+        .into_iter()
+        .filter(|a| a.kind == kind && a.revoked.is_none() && a.expires_at.is_none_or(|at| at > now))
+        .max_by_key(|a| a.created_at))
+}
+
+/// A restriction set on the account itself, with no action on file (set
+/// before actions were recorded, or by hand)
+fn flagged(user: &User, kind: SafetyActionKind) -> bool {
+    let flags = user.flags.unwrap_or_default();
+    match kind {
+        SafetyActionKind::BanAccount => flags & revolt_models::v0::UserFlags::Banned as i32 != 0,
+        _ => {
+            flags & revolt_models::v0::UserFlags::SuspendedUntil as i32 != 0
+                || user.suspended_until.is_some()
+        }
+    }
+}
+
+/// The card of "lift a ban" or "lift a suspension": the action in force is
+/// found by the person, no action id to look up (owner, 2026-11-28)
+async fn lift_card(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+    kind: SafetyActionKind,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let id = required_user(input, "user")?;
+    let user = db.fetch_user(&id).await?;
+    let reason = required(input, "reason")?;
+    let title = if kind == SafetyActionKind::BanAccount { w::T_UNBAN } else { w::T_UNSUSPEND };
+    let first = match in_force(db, &user.id, kind, staff.now).await? {
+        Some(action) => {
+            let kind_word = json(&action.kind).as_str().unwrap_or_default().to_string();
+            w::LIFT.fill(
+                lang,
+                &[
+                    ("kind", &named(&KIND, &kind_word, lang)),
+                    ("action", &action.id),
+                    ("user", &handle(&user)),
+                    ("id", &user.id),
+                ],
+            )
+        }
+        None if flagged(&user, kind) => {
+            w::LIFT_FLAG.fill(lang, &[("user", &handle(&user)), ("id", &user.id)])
+        }
+        None => return Err(create_error!(NoEffect)),
+    };
+    let mut prepared = prepared(
+        "user",
+        &user.id,
+        title,
+        lang,
+        vec![first, w::REASON.fill(lang, &[("reason", &reason)])],
+    );
+    // giving an account back: the console asks for a step-up, as for revoke
+    prepared.irreversible = true;
+    Ok(prepared)
+}
+
+async fn lift_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+    kind: SafetyActionKind,
+) -> Result<DeskView> {
+    let id = required_user(input, "user")?;
+    let reason = required(input, "reason")?;
+    if let Some(action) = in_force(db, &id, kind, staff.now).await? {
+        let data = DataSafetyRevoke { reason };
+        let action_id = action.id.clone();
+        let action = on_heap(|| revoke_core(db, staff, &action_id, data)).await?;
+        return Ok(done(json(&action), ACTION_DONE, input.lang));
+    }
+    let mut user = db.fetch_user(&id).await?;
+    if !flagged(&user, kind) {
+        return Err(create_error!(NoEffect));
+    }
+    staff
+        .require_step_up(db, StaffPermission::UsersSuspend)
+        .await?;
+    let mut record = staff.record("staff.user.lift", Some(StaffPermission::UsersSuspend));
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(user.id.clone());
+    record.reason = Some(reason.chars().take(500).collect());
+    record.summary = Some(format!("desk: {kind:?} lifted (set on the account, no action on file)"));
+    revolt_database::record_platform_audit(db, record, revolt_database::AuditOutcome::Success).await?;
+    if kind == SafetyActionKind::BanAccount {
+        user.update(
+            db,
+            revolt_database::PartialUser {
+                flags: Some(user.flags.unwrap_or_default() & !(revolt_models::v0::UserFlags::Banned as i32)),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await?;
+    }
+    user.unsuspend(db).await?;
+    Ok(DeskView::new(w::DONE.get(input.lang)).field(w::ID.get(input.lang), user.id.clone()))
+}
+
+async fn unban_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    lift_card(db, staff, input, SafetyActionKind::BanAccount).await
+}
+async fn unban_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    // built on the heap: the lift's own chain is larger than a desk handler may be
+    on_heap(|| lift_run(db, staff, input, SafetyActionKind::BanAccount)).await
+}
+async fn unsuspend_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    lift_card(db, staff, input, SafetyActionKind::SuspendAccount).await
+}
+async fn unsuspend_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    // built on the heap: the lift's own chain is larger than a desk handler may be
+    on_heap(|| lift_run(db, staff, input, SafetyActionKind::SuspendAccount)).await
+}
+boxed!(user_unban_card, unban_card, Prepared);
+boxed!(user_unban, unban_run, DeskView);
+boxed!(user_unsuspend_card, unsuspend_card, Prepared);
+boxed!(user_unsuspend, unsuspend_run, DeskView);
 
 async fn sessions_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
     let lang = input.lang;
@@ -977,6 +1190,17 @@ const USER: DeskOption = opt(
         "Benutzer-ID oder Name#Tag",
     ),
 );
+/// The second account of `user link`
+const OTHER: DeskOption = opt(
+    "other",
+    CommandOptionType::User,
+    true,
+    t(
+        "The other account: ID or name#tag",
+        "الحساب الآخر: المعرّف أو الاسم#الرمز",
+        "Das andere Konto: ID oder Name#Tag",
+    ),
+);
 const REASON: DeskOption = DeskOption {
     max_length: Some(300),
     ..opt(
@@ -1277,6 +1501,40 @@ pub static ENTRIES: &[DeskCommand] = &[
         true,
         user_ban_card,
         user_ban,
+    ),
+    change(
+        "user",
+        "unban",
+        t("Lift a ban", "رفع الحظر", "Sperre aufheben"),
+        &[USER, STAFF_REASON],
+        P::UsersSuspend,
+        true,
+        user_unban_card,
+        user_unban,
+    ),
+    change(
+        "user",
+        "unsuspend",
+        t("Lift a suspension", "رفع الإيقاف", "Aussetzung aufheben"),
+        &[USER, STAFF_REASON],
+        P::UsersSuspend,
+        true,
+        user_unsuspend_card,
+        user_unsuspend,
+    ),
+    change(
+        "user",
+        "link",
+        t(
+            "Link two accounts of one person",
+            "ربط حسابين لشخص واحد",
+            "Zwei Konten einer Person verknüpfen",
+        ),
+        &[USER, OTHER, NOTE],
+        P::ReportsResolve,
+        false,
+        user_link_card,
+        user_link,
     ),
     change(
         "user",

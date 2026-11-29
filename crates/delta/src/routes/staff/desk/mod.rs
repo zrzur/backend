@@ -13,7 +13,7 @@
 //!
 //! [`StaffContext`]: super::StaffContext
 
-mod actions;
+pub(crate) mod actions;
 mod actor;
 mod admin;
 #[cfg(test)]

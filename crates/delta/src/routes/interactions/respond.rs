@@ -160,6 +160,12 @@ pub async fn send_public_message(
     if data.embeds.as_ref().is_some_and(|embeds| !embeds.is_empty()) {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::SendEmbeds)?;
     }
+    // Zrzur Shield: no links to known scam and phishing sites
+    let texts = revolt_database::util::link_safety::message_texts(
+        data.content.as_deref(),
+        data.embeds.as_deref().unwrap_or_default(),
+    );
+    revolt_database::util::link_safety::check_links(texts).await?;
 
     let author: v0::User = bot_user.clone().into(db, Some(&bot_user)).await;
     query.are_we_a_member().await;

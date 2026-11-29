@@ -153,6 +153,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::InvitesPaused => Status::Forbidden,
             ErrorType::RulesNotAccepted => Status::Forbidden,
             ErrorType::AutoModBlocked { .. } => Status::Forbidden,
+            ErrorType::BlockedLink { .. } => Status::BadRequest,
             ErrorType::DirectMessagesPaused => Status::Forbidden,
             ErrorType::BotNeedsVerification => Status::Forbidden,
             ErrorType::NotElevated => Status::Forbidden,

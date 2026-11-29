@@ -593,7 +593,7 @@ async fn desk_moderation_refused_without_permission() {
     let entries: Vec<_> = super::registry::entries()
         .filter(|e| e.area == Some("moderation"))
         .collect();
-    assert_eq!(entries.len(), 13);
+    assert_eq!(entries.len(), 16);
     for entry in entries {
         let before = s.records(&analyst).await.len();
         let pressed = press(
@@ -1188,4 +1188,135 @@ fn desk_irreversible_confirms_fit_a_worker_stack() {
             "the warning was recorded"
         );
     });
+}
+
+/// `user link`: the card names both accounts and what linking means, the
+/// confirmation links them with the console's own record; the same account
+/// twice, a bot or a link made already gives no card
+#[rocket::async_test]
+async fn desk_user_link_links_two_accounts_of_one_person() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_offered(&s).await;
+    let (_, _, a) = s.harness.new_user().await;
+    let (_, _, b) = s.harness.new_user().await;
+    let options = |user: &str, other: &str| {
+        json!([
+            user_opt(user),
+            { "type": "User", "name": "other", "value": other },
+            text("note", "Same person, second account")
+        ])
+    };
+
+    let c = card(&s, &owner, &command, "user", "link", options(&a.id, &b.id)).await;
+    assert!(!c.danger(), "a link changes no account by itself");
+    let content = c.view["content"].as_str().unwrap();
+    assert!(content.contains(&a.id) && content.contains(&b.id), "{content}");
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &owner, "staff.user.link").await;
+    let links = s.harness.db.fetch_safety_account_links(&b.id).await.unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].user_ids, vec![a.id.clone(), b.id.clone()]);
+    assert_eq!(links[0].actor_id, owner.user.id);
+
+    let (_, body) = run_card(&s, &owner, &command, "user", "link", options(&b.id, &a.id)).await;
+    assert_eq!(error_type(&body), "NoEffect", "{body}");
+    let (_, body) = run_card(&s, &owner, &command, "user", "link", options(&a.id, &a.id)).await;
+    assert_eq!(error_type(&body), "InvalidOperation", "{body}");
+    let (_, body) = run_card(&s, &owner, &command, "user", "link", options(&a.id, &s.bot.id)).await;
+    assert_eq!(error_type(&body), "IsBot", "{body}");
+    assert_eq!(s.harness.db.fetch_safety_account_links(&a.id).await.unwrap().len(), 1);
+}
+
+/// Lifting a ban or a suspension finds the action in force by the person
+/// (no action id to look up), and a ban set on the account without an
+/// action on file is lifted too (owner, 2026-11-28)
+#[rocket::async_test]
+async fn desk_lifts_a_ban_and_a_suspension_by_the_person() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_offered(&s).await;
+    let (_, _, someone) = s.harness.new_user().await;
+
+    // suspend, then lift it with the person only
+    let c = card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "suspend",
+        json!([
+            user_opt(&someone.id),
+            text("category", "Spam"),
+            json!({ "type": "Integer", "name": "days", "value": 3 }),
+            text("reason", "Spam again and again")
+        ]),
+    )
+    .await;
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let lift = card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "unsuspend",
+        json!([user_opt(&someone.id), text("reason", "Talked it through")]),
+    )
+    .await;
+    assert!(lift.danger());
+
+    // nothing to lift now
+    let (status, body) = run_card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "unban",
+        json!([user_opt(&someone.id), text("reason", "No ban here")]),
+    )
+    .await;
+    assert_eq!(error_type(&body), "NoEffect", "{status} {body}");
+
+    // a ban set on the account itself, with no action on file
+    let mut user = s.harness.db.fetch_user(&someone.id).await.unwrap();
+    user.update(
+        &s.harness.db,
+        revolt_database::PartialUser {
+            flags: Some(revolt_models::v0::UserFlags::Banned as i32),
+            ..Default::default()
+        },
+        vec![],
+    )
+    .await
+    .unwrap();
+    let unban = card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "unban",
+        json!([user_opt(&someone.id), text("reason", "Second chance")]),
+    )
+    .await;
+
+    // one step-up after both cards confirms both: a code is taken only once
+    // and only next to the present 30-second step, so a third one in the
+    // same minute is refused
+    step_up(&s, &owner, 1).await;
+    let (status, body) = confirm(&s, &owner, &lift).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let actions = s.harness.db.fetch_safety_actions_for_user(&someone.id).await.unwrap();
+    assert!(actions.iter().all(|a| a.revoked.is_some()), "the suspension is lifted");
+    let (status, body) = confirm(&s, &owner, &unban).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let user = s.harness.db.fetch_user(&someone.id).await.unwrap();
+    assert_eq!(user.flags.unwrap_or_default() & revolt_models::v0::UserFlags::Banned as i32, 0);
+    recorded(&s, &owner, "staff.user.lift").await;
 }

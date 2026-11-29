@@ -331,3 +331,133 @@ async fn edits_are_checked_too() {
         .await;
     assert_eq!(response.status(), Status::Forbidden);
 }
+
+/// The real preset lists are kept on the server, not in this source: the
+/// tests write tiny made-up ones to `features.automod.presets_dir`. Every
+/// test writes the same files (each one whole, by renaming), so tests that
+/// run at the same time never see half a file.
+async fn write_preset_fixtures() {
+    let dir = revolt_config::config().await.features.automod.presets_dir;
+    let dir = std::path::Path::new(&dir);
+    std::fs::create_dir_all(dir).unwrap();
+    for (name, text) in [
+        ("insults.en.txt", "# made up for the tests\nfooslur\n"),
+        ("sexual.en.txt", "zapword\n"),
+        ("profanity.en.txt", "barcurse*\n"),
+        // the Arabic lists wait for `arabic_presets`, off in the tests
+        ("insults.ar.txt", "# DRAFT\nقطة\n"),
+    ] {
+        let partial = dir.join(format!("{name}.{}", ulid::Ulid::new()));
+        std::fs::write(&partial, text).unwrap();
+        std::fs::rename(&partial, dir.join(name)).unwrap();
+    }
+}
+
+#[rocket::async_test]
+async fn a_preset_rule_round_trips_and_is_checked() {
+    let setup = setup().await;
+    let trigger = json!({ "type": "Preset",
+        "presets": ["InsultsAndSlurs", "SevereProfanity"], "allow": ["okword"] });
+    setup.rule(trigger.clone(), json!({ "block": true })).await;
+
+    let fetched = setup
+        .harness
+        .client
+        .get(format!("/servers/{}/automod", setup.server.id))
+        .header(Header::new("x-session-token", setup.owner.token.clone()))
+        .dispatch()
+        .await
+        .into_string()
+        .await
+        .unwrap();
+    let fetched: Value = serde_json::from_str(&fetched).unwrap();
+    assert_eq!(fetched["rules"][0]["trigger"], trigger, "{fetched}");
+
+    // the allow list may be left out
+    setup
+        .rule(json!({ "type": "Preset", "presets": ["SexualContent"] }), json!({ "block": true }))
+        .await;
+
+    let long = "x".repeat(61);
+    let many: Vec<String> = (0..101).map(|n| format!("word{n}")).collect();
+    for trigger in [
+        json!({ "type": "Preset", "presets": [] }),
+        json!({ "type": "Preset", "presets": ["SexualContent", "SexualContent"] }),
+        json!({ "type": "Preset", "presets": ["SexualContent"], "allow": many }),
+        json!({ "type": "Preset", "presets": ["SexualContent"], "allow": [long] }),
+    ] {
+        let (status, body) = setup
+            .set_rules(
+                &setup.owner,
+                json!([{ "id": "r1", "name": "No spam", "trigger": trigger, "actions": { "block": true } }]),
+            )
+            .await;
+        assert_eq!(status, Status::BadRequest, "{trigger} {body}");
+    }
+}
+
+#[rocket::async_test]
+async fn a_preset_blocks_its_words_and_spares_the_allow_list() {
+    write_preset_fixtures().await;
+    let setup = setup().await;
+    setup
+        .rule(
+            json!({ "type": "Preset", "presets": ["InsultsAndSlurs", "SevereProfanity"],
+                "allow": ["barcursed"] }),
+            json!({ "block": true }),
+        )
+        .await;
+    assert!(setup.blocked(&setup.general, "you FOOSLUR").await);
+    assert!(setup.blocked(&setup.general, "you f00slur").await);
+    assert!(setup.blocked(&setup.general, "barcurses everywhere").await);
+    // on the allow list
+    assert!(!setup.blocked(&setup.general, "barcursed").await);
+    // a preset that was not chosen
+    assert!(!setup.blocked(&setup.general, "zapword").await);
+    // part of a longer word, and an everyday message
+    assert!(!setup.blocked(&setup.general, "myfooslurs").await);
+    assert!(!setup.blocked(&setup.general, "good morning everyone").await);
+    // the Arabic list is not read while `arabic_presets` is off
+    assert!(!setup.blocked(&setup.general, "قطة").await);
+}
+
+/// Friends call each other names: presets, like every AutoMod rule, are for
+/// server channels only, never for direct messages
+#[rocket::async_test]
+async fn a_preset_never_reads_direct_messages() {
+    write_preset_fixtures().await;
+    let setup = setup().await;
+    setup
+        .rule(
+            json!({ "type": "Preset", "presets": ["InsultsAndSlurs"] }),
+            json!({ "block": true }),
+        )
+        .await;
+    assert!(setup.blocked(&setup.general, "fooslur").await);
+
+    // friends, so they may write to each other
+    let mut owner_user = setup.harness.db.fetch_user(&setup.server.owner).await.unwrap();
+    let mut member_user = setup.member_user.clone();
+    #[allow(clippy::disallowed_methods)]
+    member_user
+        .apply_relationship(
+            &setup.harness.db,
+            &mut owner_user,
+            revolt_database::RelationshipStatus::Friend,
+            revolt_database::RelationshipStatus::Friend,
+        )
+        .await
+        .unwrap();
+    let dm = revolt_database::Channel::DirectMessage {
+        id: ulid::Ulid::new().to_string(),
+        active: true,
+        recipients: vec![setup.member_user.id.clone(), owner_user.id.clone()],
+        last_message_id: None,
+        started_by: vec![],
+        stopped_by: vec![],
+        request_for: None,
+    };
+    setup.harness.db.insert_channel(&dm).await.unwrap();
+    let (status, body) = setup.send(dm.id(), "fooslur").await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
