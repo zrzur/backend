@@ -2,7 +2,8 @@ use revolt_result::Result;
 
 use crate::{
     BadgeChangeRequest, BadgeGrant, BadgeLogEntry, BadgeRequestStatus, BetaFeature, BetaMember,
-    BetaStatus, BugReport, BugStatus, CommunityBadgeCheck, CommunityCheckStatus, StaffAppointment,
+    BetaStatus, BugReport, BugStatus, CommunityBadgeCheck, CommunityCheckStatus, OwnerGrantRequest,
+    OwnerGrantStatus, StaffAppointment,
 };
 
 #[cfg(feature = "mongodb")]
@@ -121,6 +122,23 @@ pub trait AbstractBadges: Sync + Send {
         &self,
         request: &BadgeChangeRequest,
         expected: BadgeRequestStatus,
+    ) -> Result<bool>;
+
+    /// Save a new owner grant proposal
+    async fn insert_owner_grant_request(&self, request: &OwnerGrantRequest) -> Result<()>;
+
+    async fn fetch_owner_grant_request(&self, id: &str) -> Result<OwnerGrantRequest>;
+
+    /// Every owner grant proposal still pending (expired ones included),
+    /// newest first
+    async fn fetch_pending_owner_grant_requests(&self) -> Result<Vec<OwnerGrantRequest>>;
+
+    /// Replace an owner grant proposal if it still has status `expected`;
+    /// false otherwise
+    async fn decide_owner_grant_request(
+        &self,
+        request: &OwnerGrantRequest,
+        expected: OwnerGrantStatus,
     ) -> Result<bool>;
 
     /// The community badge check of one server

@@ -91,6 +91,7 @@ fn source_name(source: &BadgeSource) -> &'static str {
         BadgeSource::Admin => "admin",
         BadgeSource::System => "system",
         BadgeSource::Legacy => "legacy",
+        BadgeSource::OwnerGrant => "owner_grant",
     }
 }
 

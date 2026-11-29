@@ -8,7 +8,7 @@ use ulid::Ulid;
 
 use crate::{
     grant_by_system, held_badges, mutate_badge, record_platform_audit, revoke_badge, AuditOutcome,
-    AuditRecord, BadgeActor, BadgeChange, BadgeMutation, Database, PartialUser, User,
+    AuditRecord, BadgeActor, BadgeChange, BadgeMutation, BadgeSource, Database, PartialUser, User,
     BADGE_SYSTEM_ACTOR,
 };
 
@@ -27,12 +27,14 @@ pub async fn owns_verified_bot(db: &Database, user_id: &str) -> Result<bool> {
 
 /// The badge follows the record, through the badge gate (system path, with
 /// its audit record): given when earned and not held, taken away when held
-/// and no longer earned. A badge a person took away is not given back.
+/// and no longer earned. A badge a person took away is not given back. A
+/// badge the two owners gave without the record ([`BadgeSource::OwnerGrant`])
+/// never rested on it: the record ending leaves it alone.
 async fn follow(db: &Database, user_id: &str, badge: &str, earned: bool, source_ref: &str) -> Result<()> {
     let held = held_badges(db, user_id).await?.contains(badge);
     if earned && !held {
         grant_by_system(db, user_id, badge, source_ref, "the record backs it").await?;
-    } else if !earned && held {
+    } else if !earned && held && !owner_granted(db, user_id, badge).await? {
         match mutate_badge(
             db,
             &BadgeActor::system(),
@@ -52,6 +54,16 @@ async fn follow(db: &Database, user_id: &str, badge: &str, earned: bool, source_
         }
     }
     Ok(())
+}
+
+/// Whether the held grant of this badge was given by the two owners
+async fn owner_granted(db: &Database, user_id: &str, badge: &str) -> Result<bool> {
+    let now = crate::epoch_ms(iso8601_timestamp::Timestamp::now_utc());
+    Ok(db
+        .fetch_badge_grants(user_id)
+        .await?
+        .iter()
+        .any(|grant| grant.badge == badge && grant.held(now) && grant.source == BadgeSource::OwnerGrant))
 }
 
 // Verified Server Owner no longer follows a verified server (cancelled by
