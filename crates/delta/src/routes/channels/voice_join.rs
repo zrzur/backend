@@ -48,6 +48,18 @@ pub async fn call(
         return Err(create_error!(NotAVoiceChannel));
     };
 
+    // A message request the other person has not accepted: no call. It
+    // rang them and pushed a call notification past the request, which is
+    // there to shield them from strangers (owner, 2026-11-29). Said before
+    // the permission check, so the sender learns why and not "no Connect".
+    if matches!(
+        &channel,
+        revolt_database::Channel::DirectMessage { request_for: Some(_), .. }
+    ) && !message_requests::is_request_for(&channel, &user.id)
+    {
+        return Err(create_error!(NotFriends));
+    }
+
     let mut permissions = perms(db, &user).channel(&channel);
 
     let current_permissions = calculate_channel_permissions(&mut permissions).await;
@@ -59,17 +71,10 @@ pub async fn call(
     // The server's verification level (members without a role)
     revolt_database::util::verification::assert_can_talk(db, &user, &channel).await?;
 
-    // A message request the other person has not accepted: no call. It
-    // rang them and pushed a call notification past the request, which is
-    // there to shield them from strangers (owner, 2026-11-29). The person
-    // the request is for may call: that accepts it, as a reply does.
+    // The person the request is for may call: that accepts it, as a reply
+    // does, once the checks above have let them in
     if message_requests::is_request_for(&channel, &user.id) {
         message_requests::accept_on_reply(db, &channel, &user).await;
-    } else if matches!(
-        &channel,
-        revolt_database::Channel::DirectMessage { request_for: Some(_), .. }
-    ) {
-        return Err(create_error!(NotFriends));
     }
 
     // A device rejoining after a network drop must not push out the tab or
@@ -172,7 +177,7 @@ mod test {
         util::test::{PubSubTestHelper, TestHarness},
     };
     use revolt_database::{
-        Channel, Member, PartialMember, Server, Session,
+        Channel, Member, Message, PartialMember, Server, Session,
         events::client::EventV1,
         iso8601_timestamp::Timestamp,
         voice::{
@@ -449,6 +454,19 @@ mod test {
         )
         .await
         .unwrap();
+        // a request is made by writing: the sender's message is what lets
+        // the person it is for answer, by message or by call
+        harness
+            .db
+            .insert_message(&Message {
+                id: ulid::Ulid::new().to_string(),
+                channel: dm.id().to_string(),
+                author: sender.id.clone(),
+                content: Some("hello".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
 
         let (status, body) = rejoin(&harness, &recipient_session, &dm, None).await;
         assert_eq!(status, Status::Ok, "{body}");
