@@ -3,7 +3,7 @@ use revolt_result::Result;
 
 use crate::{
     Bot, PlatformAuditEntry, ReferenceDb, Server, StaffCollectionStat, StaffCounted, StaffDbStats,
-    StaffGrant, StaffSession, StaffSessionKind, User,
+    StaffGrant, StaffRanks, StaffSession, StaffSessionKind, User,
 };
 
 fn in_range(id: &str, from: Option<&str>, to: Option<&str>) -> bool {
@@ -48,6 +48,31 @@ impl AbstractPlatformStaff for ReferenceDb {
             }
             _ => Ok(false),
         }
+    }
+
+    async fn fetch_staff_ranks(&self, user_id: &str) -> Result<Option<StaffRanks>> {
+        Ok(self.platform_staff.lock().await.ranks.get(user_id).cloned())
+    }
+
+    async fn fetch_all_staff_ranks(&self) -> Result<Vec<StaffRanks>> {
+        let mut all: Vec<_> = self.platform_staff.lock().await.ranks.values().cloned().collect();
+        all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        all.truncate(1000);
+        Ok(all)
+    }
+
+    async fn save_staff_ranks(
+        &self,
+        ranks: &StaffRanks,
+        expected_version: Option<i64>,
+    ) -> Result<bool> {
+        let mut store = self.platform_staff.lock().await;
+        let current = store.ranks.get(&ranks.id).map(|r| r.version);
+        if current != expected_version {
+            return Ok(false);
+        }
+        store.ranks.insert(ranks.id.clone(), ranks.clone());
+        Ok(true)
     }
 
     async fn insert_staff_session(&self, session: &StaffSession) -> Result<()> {

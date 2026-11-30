@@ -7,10 +7,12 @@
 mod logic;
 mod model;
 mod ops;
+mod ranks;
 
 pub use logic::*;
 pub use model::*;
 pub use ops::*;
+pub use ranks::*;
 
 use revolt_result::Result;
 use ulid::Ulid;
@@ -145,6 +147,8 @@ pub struct PlatformStaffStore {
     pub grants: std::collections::HashMap<String, StaffGrant>,
     pub sessions: std::collections::HashMap<String, StaffSession>,
     pub audit: Vec<PlatformAuditEntry>,
+    #[serde(default)]
+    pub ranks: std::collections::HashMap<String, StaffRanks>,
 }
 
 #[cfg(test)]

@@ -572,3 +572,59 @@ async fn an_owner_grant_is_not_taken_back_by_the_record() {
             .contains("verified_bot_developer")
     );
 }
+
+/// The leadership gives a program badge at once (owner, 2026-11-30): one
+/// Owner, one fresh code, no second person; a Leadership rank may too, a
+/// Senior Support may not
+#[rocket::async_test]
+async fn the_leadership_gives_a_program_badge_at_once() {
+    let s = stage().await;
+    let (owner, _, command) = two_owners(&s).await;
+    let (_, _, someone) = s.harness.new_user().await;
+    let give = |user: &str, badge: &str| {
+        json!([
+            user_opt(user),
+            text("badge", badge),
+            text("reason", "Known creator, given by the owner")
+        ])
+    };
+    let c = card(&s, &owner, &command, "badge", "give_direct", give(&someone.id, "content_creator")).await;
+    let (_, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(error_type(&body), "NotElevated", "{body}");
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &owner, "staff.badge.owner_grant.give").await;
+    recorded(&s, &owner, "staff.badge.owner_grant.confirm").await;
+    let db = &s.harness.db;
+    assert!(held_badges(db, &someone.id).await.unwrap().contains("content_creator"));
+
+    // the Leadership rank: the same, without an Owner grant
+    let leader = s.person(vec![StaffRole::SeniorSupport]).await;
+    db.save_staff_ranks(
+        &revolt_database::StaffRanks {
+            id: leader.user.id.clone(),
+            ranks: vec!["leadership".to_string()],
+            version: 1,
+            updated_at: staff_now(),
+            updated_by: owner.user.id.clone(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let senior = s.person(vec![StaffRole::SeniorSupport]).await;
+    s.sign_in(&leader, -1).await;
+    s.sign_in(&senior, -1).await;
+    let (_, _, other) = s.harness.new_user().await;
+    let c = card(&s, &leader, &command, "badge", "give_direct", give(&other.id, "content_creator")).await;
+    step_up(&s, &leader, 0).await;
+    let (status, body) = confirm(&s, &leader, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(held_badges(db, &other.id).await.unwrap().contains("content_creator"));
+    // badges.manage alone is not the leadership
+    let (_, _, third) = s.harness.new_user().await;
+    let error = refused_card(&s, &senior, &command, "give_direct", give(&third.id, "content_creator")).await;
+    assert_eq!(error, "NotPrivileged");
+    assert!(last(&s, &senior).await.2.contains("leadership_only"));
+}

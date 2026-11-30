@@ -30,6 +30,7 @@ use super::super::billing::{
 };
 use super::super::policies::{DataPolicyChange, DataWithdrawPolicy, publish_core, withdraw_core};
 use super::super::security::{DataLock, lock_core};
+use super::super::ranks::{DataRank, set_rank_core};
 use super::super::{
     DataReason, DataSetMember, StaffContext, disable_member_core, revoke_member_sessions_core,
     set_member_core,
@@ -108,6 +109,18 @@ mod w {
         "تغيير أدوار الإدارة",
         "Team-Rollen ändern",
     );
+    pub const T_RANK: Text = t("Change a team rank", "تغيير رتبة في الفريق", "Team-Rang ändern");
+    pub const RANK_GIVE: Text = t(
+        "Gives {rank} to {user}. Ranks: {from} → {to}. Platform roles: {rfrom} → {rto}. Haris gives the matching roles on every staff server.",
+        "يعطي رتبة {rank} لـ {user}. الرتب: {from} ← {to}. أدوار المنصة: {rfrom} ← {rto}. حارس يعطي الأدوار المطابقة في كل سيرفرات الطاقم.",
+        "Gibt {user} den Rang {rank}. Ränge: {from} → {to}. Plattform-Rollen: {rfrom} → {rto}. Haris vergibt die passenden Rollen auf allen Team-Servern.",
+    );
+    pub const RANK_TAKE: Text = t(
+        "Takes {rank} from {user}. Ranks: {from} → {to}. Platform roles: {rfrom} → {rto}. Haris takes the matching roles on every staff server.",
+        "يسحب رتبة {rank} من {user}. الرتب: {from} ← {to}. أدوار المنصة: {rfrom} ← {rto}. حارس يسحب الأدوار المطابقة من كل سيرفرات الطاقم.",
+        "Nimmt {user} den Rang {rank}. Ränge: {from} → {to}. Plattform-Rollen: {rfrom} → {rto}. Haris nimmt die passenden Rollen auf allen Team-Servern.",
+    );
+    pub const RANKS: Text = t("Ranks", "الرتب", "Ränge");
     pub const T_DISABLE: Text = t(
         "Disable a staff member",
         "تعطيل عضو في الإدارة",
@@ -964,6 +977,97 @@ async fn roles_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Re
         .field(w::ROLES.get(input.lang), role_names(&member.roles)))
 }
 boxed!(staff_roles_card, roles_card, Prepared);
+
+fn rank_give(input: &DeskInput) -> Result<bool> {
+    match input.text("action").as_deref() {
+        Some("give") => Ok(true),
+        Some("take") => Ok(false),
+        _ => Err(create_error!(InvalidOperation)),
+    }
+}
+
+fn list_or_none(list: &[String], lang: Lang) -> String {
+    if list.is_empty() {
+        w::NONE.get(lang).to_string()
+    } else {
+        list.join(", ")
+    }
+}
+
+async fn rank_card(db: &Database, _: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let lang = input.lang;
+    let id = required_user(input, "user")?;
+    let target = db.fetch_user(&id).await?;
+    if target.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    let key = required(input, "rank")?;
+    let rank = revolt_database::team_rank(&key).ok_or_else(|| create_error!(InvalidOperation))?;
+    let give = rank_give(input)?;
+    let before = db
+        .fetch_staff_ranks(&id)
+        .await?
+        .map(|r| r.ranks)
+        .unwrap_or_default();
+    let mut after: Vec<String> = before.iter().filter(|k| k.as_str() != rank.key).cloned().collect();
+    if give {
+        after.push(rank.key.to_string());
+    }
+    if after.len() == before.len() && after.iter().all(|k| before.contains(k)) {
+        return Err(create_error!(NoEffect));
+    }
+    let roles_before = db
+        .fetch_staff_grant(&id)
+        .await?
+        .map(|g| g.roles)
+        .unwrap_or_default();
+    let roles_after = revolt_database::roles_after_ranks(&roles_before, &before, &after);
+    let line = if give { w::RANK_GIVE } else { w::RANK_TAKE };
+    let shown_roles = |roles: &[StaffRole]| {
+        if roles.is_empty() {
+            w::NONE.get(lang).to_string()
+        } else {
+            role_names(roles)
+        }
+    };
+    // who may do it is checked on the confirmation, by the rank rules
+    Ok(prepared(
+        "user",
+        &id,
+        w::T_RANK,
+        lang,
+        vec![
+            line.fill(
+                lang,
+                &[
+                    ("rank", rank.name),
+                    ("user", &super::registry::person_line(&target)),
+                    ("from", &list_or_none(&before, lang)),
+                    ("to", &list_or_none(&after, lang)),
+                    ("rfrom", &shown_roles(&roles_before)),
+                    ("rto", &shown_roles(&roles_after)),
+                ],
+            ),
+            reason_line(input)?,
+        ],
+    ))
+}
+
+async fn rank_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let user = required_user(input, "user")?;
+    let data = DataRank {
+        rank: required(input, "rank")?,
+        give: rank_give(input)?,
+        reason: required(input, "reason")?,
+    };
+    let done = on_heap(|| set_rank_core(db, staff, &user, data)).await?;
+    Ok(DeskView::new(w::DONE.get(input.lang))
+        .field(w::USER.get(input.lang), done.user_id)
+        .field(w::RANKS.get(input.lang), list_or_none(&done.ranks, input.lang))
+        .field(w::ROLES.get(input.lang), list_or_none(&done.roles, input.lang)))
+}
+boxed!(staff_rank_card, rank_card, Prepared);
+boxed!(staff_rank, rank_run, DeskView);
 boxed!(staff_roles, roles_run, DeskView);
 
 async fn disable_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
@@ -1192,6 +1296,38 @@ const USER: DeskOption = opt(
     ),
 );
 const REASON: DeskOption = text("reason", true, 300, t("Reason", "السبب", "Grund"));
+
+/// The ladder (`TEAM_RANKS`), highest first; `desk_rank_choices_match_the_ladder` keeps them the same
+const RANK: DeskOption = DeskOption {
+    choices: &[
+        choice("leadership", "Leadership", "القيادة", "Leitung"),
+        choice("team_lead", "Team Lead", "قائد الفريق", "Teamleitung"),
+        choice("head_trust_safety", "Head of Trust & Safety", "رئيس الثقة والأمان", "Leitung Trust & Safety"),
+        choice("head_support", "Head of Support", "رئيس الدعم", "Leitung Support"),
+        choice("designs_lead", "Designs Lead", "قائد التصاميم", "Leitung Designs"),
+        choice("developers_lead", "Developers Lead", "قائد المطورين", "Leitung Entwickler"),
+        choice("discover_lead", "Discover Lead", "قائد الاستكشاف", "Leitung Discover"),
+        choice("senior_moderator", "Senior Moderator", "مشرف أول", "Senior-Moderator"),
+        choice("senior_support", "Senior Support", "دعم أول", "Senior-Support"),
+        choice("senior_reviewer", "Senior Reviewer", "مراجع أول", "Senior-Prüfer"),
+        choice("trust_safety", "Trust & Safety", "الثقة والأمان", "Trust & Safety"),
+        choice("reviewer", "Reviewer", "مراجع", "Prüfer"),
+        choice("support", "Support", "الدعم", "Support"),
+        choice("billing", "Billing", "الفوترة", "Abrechnung"),
+        choice("moderator", "Community Moderator", "مشرف المجتمع", "Community-Moderator"),
+        choice("translator", "Translator", "مترجم", "Übersetzer"),
+        choice("trial", "Trial", "تحت التجربة", "Probezeit"),
+    ],
+    ..opt("rank", CommandOptionType::String, true, t("Rank", "الرتبة", "Rang"))
+};
+
+const RANK_ACTION: DeskOption = DeskOption {
+    choices: &[
+        choice("give", "Give", "إعطاء", "Geben"),
+        choice("take", "Take", "سحب", "Nehmen"),
+    ],
+    ..opt("action", CommandOptionType::String, true, t("Give or take", "إعطاء أو سحب", "Geben oder nehmen"))
+};
 const ORDER: DeskOption = text(
     "order",
     true,
@@ -1517,6 +1653,18 @@ pub static ENTRIES: &[DeskCommand] = &[
         staff_roles_card,
         staff_roles,
     ),
+    // a rank: the rank rules decide who may (`check_rank_change`); every
+    // desk session holds the dashboard, so the entry is shown to all staff
+    entry(
+        "staff",
+        "staff",
+        "rank",
+        t("Give or take a team rank", "إعطاء رتبة أو سحبها", "Team-Rang geben oder nehmen"),
+        &[USER, RANK, RANK_ACTION, REASON],
+        P::DashboardRead,
+        staff_rank_card,
+        staff_rank,
+    ),
     entry(
         "staff",
         "staff",
@@ -1548,3 +1696,13 @@ pub static ENTRIES: &[DeskCommand] = &[
         security_lock,
     ),
 ];
+
+#[cfg(test)]
+mod rank_choice_tests {
+    #[test]
+    fn desk_rank_choices_match_the_ladder() {
+        let choices: Vec<&str> = super::RANK.choices.iter().map(|c| c.value).collect();
+        let ladder: Vec<&str> = revolt_database::TEAM_RANKS.iter().map(|r| r.key).collect();
+        assert_eq!(choices, ladder);
+    }
+}
