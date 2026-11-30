@@ -502,3 +502,94 @@ async fn their_conversation_is_no_tie_for_a_bot_with_open_privacy() {
     assert_eq!(status, Status::Ok);
     assert_eq!(s.send(&channel, s.as_bot(), "hi!").await, Status::Ok);
 }
+
+#[rocket::async_test]
+async fn a_command_in_the_dm_can_be_answered_before_start() {
+    let s = setup(true).await;
+    let channel = s.channel().await;
+    let command = revolt_database::create_application_command(
+        &s.harness.db,
+        &s.bot.id,
+        None,
+        v0::DataApplicationCommand {
+            name: "ping".into(),
+            description: "Ping".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut bot_events = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let mut channel_events = PubSubTestHelper::new(&channel).await;
+
+    let run = |nonce: &'static str| {
+        let body = json!({
+            "type": "Command",
+            "application_id": s.bot.id,
+            "channel_id": channel,
+            "command_id": command.id,
+            "nonce": nonce,
+        })
+        .to_string();
+        s.harness
+            .client
+            .post("/interactions")
+            .header(s.person())
+            .header(ContentType::JSON)
+            .body(body)
+            .dispatch()
+    };
+
+    // the person never pressed Start or wrote: they only ran /ping
+    let response = run("ping-1").await;
+    assert_eq!(response.status(), Status::Ok);
+    let interaction = next_interaction(&mut bot_events).await;
+    let token = interaction.token.unwrap();
+
+    // the bot's public answer goes through
+    let response = s
+        .harness
+        .client
+        .post(format!("/interactions/{}/{token}/callback", interaction.id))
+        .header(ContentType::JSON)
+        .body(json!({ "type": "Message", "data": { "content": "Pong",
+            "embeds": [{ "title": "Pong" }] } }).to_string())
+        .dispatch()
+        .await;
+    let status = response.status();
+    let body = response.into_string().await.unwrap_or_default();
+    assert_eq!(status, Status::NoContent, "{body}");
+    let message = channel_events.wait_for_message().await;
+    assert_eq!(message.author, s.bot.id);
+    assert_eq!(message.content.as_deref(), Some("Pong"));
+
+    // and so does a follow-up to the same interaction
+    let response = s
+        .harness
+        .client
+        .post(format!("/interactions/{}/{token}/followups", interaction.id))
+        .header(ContentType::JSON)
+        .body(json!({ "content": "More" }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+
+    // running a command is no Start: the bot still may not write on its own
+    assert_eq!(s.send(&channel, s.as_bot(), "spam").await, Status::Forbidden);
+
+    // once the person blocks the bot, an answer to an earlier command is refused
+    let response = run("ping-2").await;
+    assert_eq!(response.status(), Status::Ok);
+    let interaction = next_interaction(&mut bot_events).await;
+    let token = interaction.token.unwrap();
+    s.block(true).await;
+    let response = s
+        .harness
+        .client
+        .post(format!("/interactions/{}/{token}/callback", interaction.id))
+        .header(ContentType::JSON)
+        .body(json!({ "type": "Message", "data": { "content": "Pong" } }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Forbidden);
+}
