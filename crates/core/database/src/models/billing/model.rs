@@ -53,6 +53,10 @@ auto_derived!(
         /// else only counts on test and sandbox servers)
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub live: bool,
+        /// Given by Zrzur staff: no money involved, so it counts in every
+        /// mode while grants are on, the store open or not
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub grant: bool,
     }
 );
 

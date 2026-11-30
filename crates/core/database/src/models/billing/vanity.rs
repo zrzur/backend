@@ -139,10 +139,11 @@ pub async fn server_activity(db: &Database, server: &Server, fresh: bool) -> Res
     Ok(activity)
 }
 
-/// Whether the server's Wings level unlocks a custom link (billing on only)
+/// Whether the server's feather level unlocks a custom link (bought
+/// feathers while the store is on, given ones while grants are on)
 async fn has_wings_level(server: &Server) -> bool {
     let billing = config().await.features.billing;
-    if !billing.available() {
+    if !billing.perks_on() {
         return false;
     }
     match billing.vanity_level() {

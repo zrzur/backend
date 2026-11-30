@@ -4,8 +4,10 @@
 //!
 //! - `platform.billing.read`: summary, orders, billing audit, webhooks,
 //!   reconciliation issues
-//! - `platform.billing.manage` + a fresh step-up: refund, grant Feather,
-//!   deliver again, retry a webhook, reconcile now
+//! - `platform.billing.manage` + a fresh step-up: refund, grant Plus or
+//!   feathers (and end a grant early), deliver again, retry a webhook,
+//!   reconcile now. Grants work while the store is off; nobody grants
+//!   themselves.
 //!
 //! Every change is written to the platform audit log first (and the
 //! billing functions keep writing their own billing audit). No payment is
@@ -14,7 +16,8 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
     AuditOutcome, AuditRecord, Database, OrderSearch, StaffPermission, WebhookEventStatus,
-    admin_summary, epoch_ms, fulfil_order, grant_plus, process_webhook_event, reconcile,
+    admin_summary, end_grant, epoch_ms, fulfil_order, grant_feathers, grant_plus,
+    process_webhook_event, reconcile,
     record_platform_audit, request_refund,
 };
 use revolt_models::v0::{self, OrderStatus};
@@ -377,9 +380,10 @@ pub(super) async fn reconcile_now_core(
     ))
 }
 
-/// # Grant Feather
+/// # Grant Plus
 ///
-/// Feather for some days without payment, recorded with the reason.
+/// Plus for some days without payment, recorded with the reason. Works
+/// while the store is off.
 #[post("/billing/grants", data = "<data>")]
 pub async fn grant(
     db: &State<Database>,
@@ -424,4 +428,132 @@ pub(super) async fn grant_core(
     Ok(std::convert::identity(
         crate::routes::billing::overview_of(db, &data.user).await?,
     ))
+}
+
+/// # Grant feathers
+///
+/// Feathers for some days without payment, to a person (unplaced) or onto
+/// a server (to the person named, or the server's owner), recorded with the
+/// reason. Works while the store is off.
+#[post("/billing/grants/feathers", data = "<data>")]
+pub async fn grant_feathers_route(
+    db: &State<Database>,
+    staff: StaffContext,
+    data: Json<v0::DataGrantFeathers>,
+) -> Result<Json<v0::BillingOverview>> {
+    grant_feathers_core(db, &staff, data.into_inner()).await.map(Json)
+}
+
+/// The console's `grant_feathers_route`, for the console and Zrzur Desk
+pub(super) async fn grant_feathers_core(
+    db: &Database,
+    staff: &StaffContext,
+    data: v0::DataGrantFeathers,
+) -> Result<v0::BillingOverview> {
+    staff
+        .require_step_up(db, StaffPermission::BillingManage)
+        .await?;
+    let data = validated(data)?;
+    short_reason(&data.reason)?;
+    // who gets them, worked out the same way the grant does
+    let server = match &data.server {
+        Some(id) => Some(db.fetch_server(id).await?),
+        None => None,
+    };
+    let subject_id = match (&data.user, &server) {
+        (Some(user), _) => user.clone(),
+        (None, Some(server)) => server.owner.clone(),
+        (None, None) => {
+            return Err(create_error!(FailedValidation {
+                error: "user".to_string()
+            }))
+        }
+    };
+    // nobody gives themselves free feathers
+    if subject_id == staff.user.id {
+        return Err(create_error!(NotPrivileged));
+    }
+    let mut record = staff.record(
+        "staff.billing.grant_feathers",
+        Some(StaffPermission::BillingManage),
+    );
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(subject_id.clone());
+    record.reason = Some(data.reason.trim().chars().take(500).collect());
+    record.summary = Some(format!(
+        "{} feathers, {} days{}",
+        data.count,
+        data.days,
+        server
+            .as_ref()
+            .map(|server| format!(", server {}", server.id))
+            .unwrap_or_default()
+    ));
+    audited(
+        db,
+        record,
+        grant_feathers(
+            db,
+            &staff.user.id,
+            Some(&subject_id),
+            server.as_ref().map(|server| server.id.as_str()),
+            data.count,
+            data.days,
+            &data.reason,
+        ),
+    )
+    .await?;
+    crate::util::official::feathers_granted(
+        db,
+        &subject_id,
+        data.count as i64,
+        data.days as i64,
+        server.as_ref().map(|server| server.name.as_str()),
+    )
+    .await;
+    crate::routes::billing::overview_of(db, &subject_id).await
+}
+
+/// # End a grant
+///
+/// Ends given Plus, or one feather grant, before its time. Bought Plus and
+/// bought feathers are never ended here (refund them instead).
+#[post("/billing/grants/end", data = "<data>")]
+pub async fn end_grant_route(
+    db: &State<Database>,
+    staff: StaffContext,
+    data: Json<v0::DataEndGrant>,
+) -> Result<Json<v0::BillingOverview>> {
+    end_grant_core(db, &staff, data.into_inner()).await.map(Json)
+}
+
+/// The console's `end_grant_route`, for the console and Zrzur Desk
+pub(super) async fn end_grant_core(
+    db: &Database,
+    staff: &StaffContext,
+    data: v0::DataEndGrant,
+) -> Result<v0::BillingOverview> {
+    staff
+        .require_step_up(db, StaffPermission::BillingManage)
+        .await?;
+    let data = validated(data)?;
+    short_reason(&data.reason)?;
+    db.fetch_user(&data.user).await?;
+    let mut record = staff.record("staff.billing.end_grant", Some(StaffPermission::BillingManage));
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(data.user.clone());
+    record.reason = Some(data.reason.trim().chars().take(500).collect());
+    record.summary = Some(
+        data.grant
+            .clone()
+            .unwrap_or_else(|| "plus".to_string()),
+    );
+    audited(
+        db,
+        record,
+        end_grant(db, &staff.user.id, &data.user, data.grant.as_deref(), &data.reason),
+    )
+    .await?;
+    crate::util::official::grant_ended(db, &data.user, data.grant.is_none(), &data.reason).await;
+    crate::routes::billing::overview_of(db, &data.user).await
 }

@@ -1179,6 +1179,11 @@ pub struct FeaturesBilling {
     /// Most supercharges one member may hold (stops runaway purchases)
     #[serde(default = "default_max_supercharges")]
     pub max_supercharges_per_user: usize,
+    /// Plus and feathers given by staff (no money involved) work even while
+    /// the store is off (`enabled = false`): staff can grant them and they
+    /// count. Off, grants follow the store like everything else.
+    #[serde(default = "default_true_grants")]
+    pub grants: bool,
 
     /// Discover promotion
     #[serde(default)]
@@ -1187,6 +1192,10 @@ pub struct FeaturesBilling {
 
 fn default_max_supercharges() -> usize {
     30
+}
+
+fn default_true_grants() -> bool {
+    true
 }
 
 /// One Discover boost tier
@@ -1275,6 +1284,13 @@ impl FeaturesBilling {
 
     pub fn mode(&self) -> BillingMode {
         self.resolved_mode
+    }
+
+    /// Whether perks can apply at all: the store is on, or staff grants
+    /// work while it is off (`grants`). Granted items count whenever this
+    /// is true; bought ones only by `counts`.
+    pub fn perks_on(&self) -> bool {
+        self.available() || self.grants
     }
 
     /// Whether something bought with this test flag counts right now:
@@ -1458,7 +1474,12 @@ impl FeaturesBilling {
     /// Emoji slots of a server at this level
     pub fn server_emoji(&self, level: usize, global: usize) -> usize {
         if !self.available() {
-            return global;
+            // store off: a level reached with staff-given feathers still
+            // raises the slots, never lowers them
+            return match self.perks(level) {
+                Some(perks) if self.perks_on() => perks.server_emoji.max(global),
+                _ => global,
+            };
         }
         match self.perks(level) {
             Some(perks) => perks.server_emoji,

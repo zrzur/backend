@@ -985,11 +985,14 @@ notice_days = 30
 activity_cache_hours = 6
 
 [features.billing]
-# Zrzur Feather (member subscription) and Wings (server supercharges).
-# Only test mode exists: purchases are simulated and nothing is charged.
-# Off by default; billing routes refuse and no perks apply while off.
+# Zrzur Plus (member subscription) and Feathers (server supercharges).
+# `enabled` is the store: off by default, nothing can be bought or gifted
+# and bought perks don't apply. See BillingMode for sandbox and live.
 enabled = false
 test_mode = false
+# Plus and Feathers given by staff (no payment, kept in the billing audit
+# log) work even while the store is off. Off, grants follow the store.
+grants = true
 currency = "USD"
 # Monthly prices in cents
 plus_price = 499

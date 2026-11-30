@@ -6,7 +6,10 @@
 //! (`webhook.rs`). Staff tools are in `admin.rs`. Billing modes and the
 //! live gate are in `revolt_config::BillingMode`: with billing off every
 //! route here except the plan listing refuses, and while live payments are
-//! not open nobody can start a purchase.
+//! not open nobody can start a purchase. Staff grants are the exception:
+//! while `grants` is on, what someone was given can be seen and placed
+//! (overview, badge, placing feathers, a server's level) with the store
+//! off; nothing can be bought, gifted, cancelled or resumed.
 
 use std::collections::HashMap;
 
@@ -80,6 +83,20 @@ async fn billing() -> Result<FeaturesBilling> {
     }
 }
 
+/// Billing settings, if perks can apply: the store is on, or staff grants
+/// work while it is off. For seeing and placing what someone has, never
+/// for buying.
+async fn perks() -> Result<FeaturesBilling> {
+    let billing = config().await.features.billing;
+    if billing.perks_on() {
+        Ok(billing)
+    } else {
+        Err(create_error!(FeatureDisabled {
+            feature: "billing".to_string()
+        }))
+    }
+}
+
 fn not_bot(user: &User) -> Result<()> {
     if user.bot.is_some() {
         Err(create_error!(IsBot))
@@ -117,6 +134,7 @@ pub async fn plans(_user: User) -> Result<Json<v0::BillingPlans>> {
     let mode = billing.mode();
     Ok(Json(v0::BillingPlans {
         available: billing.available(),
+        perks_available: billing.perks_on(),
         checkout_available: mode.checkout_open(),
         mode: mode.name().to_string(),
         // the preferred provider (kept for older apps)
@@ -209,6 +227,7 @@ pub(crate) async fn overview_of(db: &Database, user_id: &str) -> Result<v0::Bill
 #[openapi(tag = "Billing")]
 #[get("/@me")]
 pub async fn overview(db: &State<Database>, user: User) -> Result<Json<v0::BillingOverview>> {
+    perks().await?;
     not_bot(&user)?;
     Ok(Json(overview_of(db, &user.id).await?))
 }
@@ -223,11 +242,13 @@ pub async fn edit_plus(
     mut user: User,
     data: Json<v0::DataEditPlus>,
 ) -> Result<Json<v0::BillingOverview>> {
-    billing().await?;
+    perks().await?;
     not_bot(&user)?;
     let data = data.into_inner();
 
     if let Some(cancel) = data.cancel_at_period_end {
+        // renewal is part of the store
+        billing().await?;
         let mut sub = db
             .fetch_plus_subscription(&user.id)
             .await?
@@ -278,7 +299,7 @@ pub async fn apply_supercharge(
     user: User,
     data: Json<v0::DataApplySupercharge>,
 ) -> Result<Json<v0::BillingOverview>> {
-    billing().await?;
+    perks().await?;
     not_bot(&user)?;
     let data = validated(data.into_inner())?;
 
@@ -328,7 +349,7 @@ pub async fn edit_supercharge(
     id: &str,
     data: Json<v0::DataEditSupercharge>,
 ) -> Result<Json<v0::BillingOverview>> {
-    billing().await?;
+    perks().await?;
     not_bot(&user)?;
     let data = data.into_inner();
 
@@ -338,6 +359,7 @@ pub async fn edit_supercharge(
     }
 
     if let Some(cancel) = data.cancel_at_period_end {
+        billing().await?;
         if item.source != v0::SuperchargeSource::Purchase {
             return Err(create_error!(InvalidOperation));
         }
@@ -394,15 +416,7 @@ pub async fn server_supercharges(
         .map_err(|_| create_error!(NotFound))?;
 
     let billing = config().await.features.billing;
-    let items: Vec<_> = if billing.available() {
-        db.fetch_supercharges_by_server(&server.id)
-            .await?
-            .into_iter()
-            .filter(|item| billing.counts(item.test))
-            .collect()
-    } else {
-        vec![]
-    };
+    let items = revolt_database::counted_supercharges(db, &server.id).await?;
 
     let mut by_user: HashMap<String, (u32, Timestamp)> = HashMap::new();
     for item in &items {

@@ -1656,11 +1656,13 @@ async fn billing_follows_staff_roles() {
     assert_eq!(body["type"], "NotElevated");
     let (status, _) = send(&harness, &billing, &token, Post, "/staff/session/step-up", json!({ "totp_code": code(0) })).await;
     assert_eq!(status, Status::Ok);
-    // billing is switched off in the test config: refused, and the attempt
-    // is followed by a "failed" audit record
+    // the store is off in the test config, but grants work
     let (status, body) = send(&harness, &billing, &token, Post, "/staff/billing/grants", grant).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    // a grant the billing code refuses is followed by a "failed" record
+    let (status, body) = send(&harness, &billing, &token, Post, "/staff/billing/grants",
+        json!({ "user": target.id, "days": 0, "reason": "Zero days" })).await;
     assert_eq!(status, Status::BadRequest, "{body}");
-    assert_eq!(body["type"], "FeatureDisabled");
     // never to yourself
     let (status, _) = send(&harness, &billing, &token, Post, "/staff/billing/grants",
         json!({ "user": billing.user.id, "days": 7, "reason": "for me please" })).await;
@@ -1673,6 +1675,227 @@ async fn billing_follows_staff_roles() {
     let actions = audit_actions(&harness).await;
     assert!(actions.iter().any(|(a, o)| a == "staff.billing.grant" && o == "Success"));
     assert!(actions.iter().any(|(a, o)| a == "staff.billing.grant" && o == "Failed"));
+}
+
+/// Grants with the store off: Plus and feathers count, nothing can be
+/// bought, each grant can be ended early, and every step is recorded
+#[rocket::async_test]
+async fn grants_work_while_the_store_is_off() {
+    use rocket::http::Method::Post;
+    let harness = TestHarness::new().await;
+    let config = revolt_config::config().await;
+    assert!(!config.features.billing.available(), "the test config keeps the store off");
+    let (_, member_session, target) = harness.new_user().await;
+    let (server, _) = harness.new_server(&target).await;
+    let billing = member(&harness, vec![StaffRole::Billing]).await;
+    let support = member(&harness, vec![StaffRole::Support]).await;
+    let token = sign_in(&harness, &billing, -1).await;
+    let support_token = sign_in(&harness, &support, 0).await;
+    step_up(&harness, &billing, &token).await;
+
+    let as_member = |path: &'static str| {
+        let token = member_session.token.clone();
+        let client = &harness.client;
+        async move {
+            let res = client
+                .get(path.to_string())
+                .header(Header::new("x-session-token", token))
+                .dispatch()
+                .await;
+            let status = res.status();
+            (status, res.into_json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+
+    // the store: shows perks, sells nothing
+    let (status, plans) = as_member("/billing/plans").await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(plans["available"], false);
+    assert_eq!(plans["perks_available"], true);
+    let res = harness
+        .client
+        .post("/billing/orders")
+        .header(Header::new("x-session-token", member_session.token.clone()))
+        .header(ContentType::JSON)
+        .body(json!({ "product": { "type": "Plus" }, "idempotency_key": "grant-test-key-1" }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(res.status(), Status::BadRequest);
+    let body: Value = res.into_json().await.unwrap();
+    assert_eq!(body["type"], "FeatureDisabled");
+
+    // Plus
+    let (status, body) = send(&harness, &billing, &token, Post, "/staff/billing/grants",
+        json!({ "user": target.id, "days": 30, "reason": "Helped test voice rooms" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let user = harness.db.fetch_user(&target.id).await.unwrap();
+    assert!(user.has_plus().await);
+    assert!(user.plus.as_ref().unwrap().grant);
+    let plus_limit = config.features.limits.roles.get("plus").unwrap().message_length;
+    assert_eq!(user.limits().await.message_length, plus_limit);
+    let (status, overview) = as_member("/billing/@me").await;
+    assert_eq!(status, Status::Ok, "{overview}");
+    assert_eq!(overview["plus"]["source"]["type"], "Grant");
+
+    // Support can't grant
+    let (status, _) = send(&harness, &support, &support_token, Post, "/staff/billing/grants/feathers",
+        json!({ "server": server.id, "count": 2, "days": 30, "reason": "Nice server" })).await;
+    assert_eq!(status, Status::Forbidden);
+    // nobody gives themselves feathers
+    let (status, _) = send(&harness, &billing, &token, Post, "/staff/billing/grants/feathers",
+        json!({ "user": billing.user.id, "count": 2, "days": 30, "reason": "For me" })).await;
+    assert_eq!(status, Status::Forbidden);
+    // bounds
+    for (count, days) in [(0, 30), (15, 30), (2, 0), (2, 367)] {
+        let (status, body) = send(&harness, &billing, &token, Post, "/staff/billing/grants/feathers",
+            json!({ "server": server.id, "count": count, "days": days, "reason": "Out of bounds" })).await;
+        assert_eq!(status, Status::BadRequest, "{count} {days} {body}");
+    }
+
+    // feathers on the server, to its owner
+    let (status, body) = send(&harness, &billing, &token, Post, "/staff/billing/grants/feathers",
+        json!({ "server": server.id, "count": 2, "days": 30, "reason": "Arabic community launch" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let feathers = body["supercharges"].as_array().unwrap();
+    // two given ones, plus the one that comes with the given Plus
+    assert_eq!(
+        feathers.iter().filter(|f| f["source"] == "Grant" && f["server_id"] == server.id.as_str()).count(),
+        2,
+        "{body}"
+    );
+    let grant_id = feathers
+        .iter()
+        .find(|f| f["source"] == "Grant")
+        .and_then(|f| f["order_id"].as_str())
+        .unwrap()
+        .to_string();
+    let stored = harness.db.fetch_server(&server.id).await.unwrap();
+    assert_eq!(stored.supercharge.clone().unwrap_or_default().level, 1);
+    assert_eq!(revolt_database::server_supercharge_level(&stored).await, 1);
+    // the level raises the emoji slots while the store is off
+    let level_one = config.features.billing.perks(1).unwrap().server_emoji;
+    let global = config.features.limits.global.server_emoji;
+    assert_eq!(config.features.billing.server_emoji(1, global), level_one.max(global));
+    assert_eq!(config.features.billing.server_emoji(0, global), global);
+
+    // the included feather placed too: still level 1 (3 < 7)
+    let included = feathers.iter().find(|f| f["source"] == "Plus").unwrap()["_id"].as_str().unwrap().to_string();
+    let res = harness
+        .client
+        .post("/billing/supercharges")
+        .header(Header::new("x-session-token", member_session.token.clone()))
+        .header(ContentType::JSON)
+        .body(json!({ "server": server.id, "supercharge": included }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(res.status(), Status::Ok);
+    drop(res);
+    let res = harness
+        .client
+        .get(format!("/billing/servers/{}", server.id))
+        .header(Header::new("x-session-token", member_session.token.clone()))
+        .dispatch()
+        .await;
+    assert_eq!(res.status(), Status::Ok);
+    let info: Value = res.into_json().await.unwrap();
+    assert_eq!(info["count"], 3, "{info}");
+    assert_eq!(info["level"], 1);
+    // renewal belongs to the store
+    let res = harness
+        .client
+        .patch("/billing/plus")
+        .header(Header::new("x-session-token", member_session.token.clone()))
+        .header(ContentType::JSON)
+        .body(json!({ "cancel_at_period_end": true }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(res.status(), Status::BadRequest);
+    drop(res);
+
+    // end the feathers early
+    let (status, body) = send(&harness, &billing, &token, Post, "/staff/billing/grants/end",
+        json!({ "user": target.id, "grant": grant_id, "reason": "Given by mistake" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let stored = harness.db.fetch_server(&server.id).await.unwrap();
+    assert_eq!(stored.supercharge.unwrap_or_default().count, 1);
+    // an unknown grant
+    let (status, _) = send(&harness, &billing, &token, Post, "/staff/billing/grants/end",
+        json!({ "user": target.id, "grant": "grant-nope", "reason": "Unknown grant" })).await;
+    assert_eq!(status, Status::NotFound);
+
+    // end the Plus early: the included feather goes with it
+    let (status, body) = send(&harness, &billing, &token, Post, "/staff/billing/grants/end",
+        json!({ "user": target.id, "reason": "Account sold" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let user = harness.db.fetch_user(&target.id).await.unwrap();
+    assert!(!user.has_plus().await);
+    let stored = harness.db.fetch_server(&server.id).await.unwrap();
+    assert_eq!(stored.supercharge.unwrap_or_default().count, 0);
+
+    let audit = harness.db.fetch_billing_audit(None, Some(&target.id), 50).await.unwrap();
+    for action in ["plus.granted", "feathers.granted", "feathers.grant_ended", "plus.grant_ended"] {
+        assert!(audit.iter().any(|e| e.action == action && e.actor_id == billing.user.id), "{action}");
+    }
+    let actions = audit_actions(&harness).await;
+    for action in ["staff.billing.grant", "staff.billing.grant_feathers", "staff.billing.end_grant"] {
+        assert!(actions.iter().any(|(a, o)| a == action && o == "Success"), "{action}");
+    }
+}
+
+/// With the store off, given feathers end on time, and bought ones (from
+/// before it was switched off) don't count
+#[rocket::async_test]
+async fn given_feathers_end_and_bought_ones_wait_while_the_store_is_off() {
+    let harness = TestHarness::new().await;
+    let db = &harness.db;
+    let (_, _, owner) = harness.new_user().await;
+    let (server, _) = harness.new_server(&owner).await;
+
+    let id = revolt_database::grant_feathers(db, "staff-test", Some(&owner.id), Some(&server.id), 2, 10, "launch")
+        .await
+        .unwrap();
+    // a bought sandbox feather from before: counted only with the store on
+    let now = iso8601_timestamp::Timestamp::now_utc();
+    db.ensure_supercharge(&revolt_database::Supercharge {
+        id: "bought:0".to_string(),
+        user_id: owner.id.clone(),
+        server_id: Some(server.id.clone()),
+        source: revolt_models::v0::SuperchargeSource::Purchase,
+        created_at: now,
+        current_period_end: Some(now + iso8601_timestamp::Duration::days(20)),
+        cancel_at_period_end: false,
+        test: true,
+        order_id: Some("bought".to_string()),
+        provider_subscription_id: None,
+    })
+    .await
+    .unwrap();
+    revolt_database::sync_server_supercharge(db, &server.id).await.unwrap();
+    let level = db.fetch_server(&server.id).await.unwrap().supercharge.unwrap_or_default();
+    assert_eq!((level.count, level.level), (2, 1));
+
+    // the given ones run out
+    for n in 0..2 {
+        let mut item = db.fetch_supercharge(&format!("{id}:{n}")).await.unwrap();
+        item.current_period_end = Some(now - iso8601_timestamp::Duration::minutes(1));
+        db.save_supercharge(&item).await.unwrap();
+    }
+    revolt_database::process_lapsed_grants(db).await.unwrap();
+    assert!(db.fetch_supercharge(&format!("{id}:0")).await.is_err());
+    // the bought one is left for when the store is on again
+    assert!(db.fetch_supercharge("bought:0").await.is_ok());
+    let level = db.fetch_server(&server.id).await.unwrap().supercharge.unwrap_or_default();
+    assert_eq!((level.count, level.level), (0, 0));
+
+    // given Plus runs out too
+    revolt_database::grant_plus(db, "staff-test", &owner.id, 1, "thanks").await.unwrap();
+    assert!(db.fetch_user(&owner.id).await.unwrap().has_plus().await);
+    let mut sub = db.fetch_plus_subscription(&owner.id).await.unwrap().unwrap();
+    sub.current_period_end = now - iso8601_timestamp::Duration::minutes(1);
+    db.save_plus_subscription(&sub).await.unwrap();
+    revolt_database::process_lapsed_grants(db).await.unwrap();
+    assert!(db.fetch_plus_subscription(&owner.id).await.unwrap().is_none());
+    assert!(!db.fetch_user(&owner.id).await.unwrap().has_plus().await);
 }
 
 #[rocket::async_test]

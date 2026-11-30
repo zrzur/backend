@@ -1819,7 +1819,8 @@ pub async fn grant_plus(
     reason: &str,
 ) -> Result<String> {
     let billing = config().await.features.billing;
-    if !billing.available() {
+    // works while the store is off, unless grants are switched off too
+    if !billing.perks_on() {
         return Err(create_error!(FeatureDisabled {
             feature: "billing".to_string()
         }));
@@ -1854,6 +1855,178 @@ pub async fn grant_plus(
     )
     .await;
     Ok(id)
+}
+
+/// Most feathers one grant gives (a full server)
+pub const MAX_GRANT_FEATHERS: u32 = 14;
+
+/// Give feathers without payment (staff only, kept in the audit log). They
+/// go to `user` (or the owner of `server`), already placed on `server`
+/// when one is named, and end after `days`. Returns the grant id, shared
+/// by every feather it gave.
+pub async fn grant_feathers(
+    db: &Database,
+    actor: &str,
+    user_id: Option<&str>,
+    server_id: Option<&str>,
+    count: u32,
+    days: u32,
+    reason: &str,
+) -> Result<String> {
+    let billing = config().await.features.billing;
+    if !billing.perks_on() {
+        return Err(create_error!(FeatureDisabled {
+            feature: "billing".to_string()
+        }));
+    }
+    if !(1..=366).contains(&days) {
+        return Err(create_error!(FailedValidation {
+            error: "days".to_string()
+        }));
+    }
+    if !(1..=MAX_GRANT_FEATHERS).contains(&count) {
+        return Err(create_error!(FailedValidation {
+            error: "count".to_string()
+        }));
+    }
+    let server = match server_id {
+        Some(id) => Some(db.fetch_server(id).await?),
+        None => None,
+    };
+    let user_id = match (user_id, &server) {
+        (Some(user), _) => user.to_string(),
+        (None, Some(server)) => server.owner.clone(),
+        (None, None) => {
+            return Err(create_error!(FailedValidation {
+                error: "user".to_string()
+            }))
+        }
+    };
+    let user = db.fetch_user(&user_id).await?;
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    if let Some(server) = &server {
+        // feathers are placed by members only, given ones too
+        db.fetch_member(&server.id, &user.id)
+            .await
+            .map_err(|_| create_error!(NotFound))?;
+    }
+    let held = db.fetch_supercharges_by_user(&user.id).await?.len();
+    if held + count as usize > billing.max_supercharges_per_user {
+        return Err(create_error!(TooManySupercharges {
+            max: billing.max_supercharges_per_user
+        }));
+    }
+
+    let id = format!("grant-{}", Ulid::new());
+    let now = Timestamp::now_utc();
+    let ends = now + Duration::days(days as i64);
+    for n in 0..count {
+        db.ensure_supercharge(&Supercharge {
+            id: format!("{id}:{n}"),
+            user_id: user.id.clone(),
+            server_id: server.as_ref().map(|server| server.id.clone()),
+            source: SuperchargeSource::Grant,
+            created_at: now,
+            current_period_end: Some(ends),
+            cancel_at_period_end: false,
+            // no money involved: not tied to sandbox or live
+            test: false,
+            order_id: Some(id.clone()),
+            provider_subscription_id: None,
+        })
+        .await?;
+    }
+    if let Some(server) = &server {
+        sync_server_supercharge(db, &server.id).await?;
+    }
+    audit(
+        db,
+        actor,
+        "feathers.granted",
+        Some(&id),
+        Some(&user.id),
+        Some(format!(
+            "{count} for {days} days{}: {reason}",
+            server
+                .as_ref()
+                .map(|server| format!(" on {}", server.id))
+                .unwrap_or_default()
+        )),
+    )
+    .await;
+    Ok(id)
+}
+
+/// End something staff gave before its time: one feather grant (`grant`),
+/// or the person's given Plus. Bought Plus is never ended here (that is a
+/// refund).
+pub async fn end_grant(
+    db: &Database,
+    actor: &str,
+    user_id: &str,
+    grant: Option<&str>,
+    reason: &str,
+) -> Result<()> {
+    match grant {
+        Some(grant) => {
+            let items: Vec<Supercharge> = db
+                .fetch_supercharges_by_user(user_id)
+                .await?
+                .into_iter()
+                .filter(|item| {
+                    item.source == SuperchargeSource::Grant
+                        && item.order_id.as_deref() == Some(grant)
+                })
+                .collect();
+            if items.is_empty() {
+                return Err(create_error!(NotFound));
+            }
+            let mut servers = vec![];
+            for item in &items {
+                db.delete_supercharge(&item.id).await?;
+                if let Some(server) = &item.server_id {
+                    if !servers.contains(server) {
+                        servers.push(server.clone());
+                    }
+                }
+            }
+            for server in servers {
+                sync_server_supercharge(db, &server).await?;
+            }
+            audit(
+                db,
+                actor,
+                "feathers.grant_ended",
+                Some(grant),
+                Some(user_id),
+                Some(format!("{}: {reason}", items.len())),
+            )
+            .await;
+        }
+        None => {
+            let sub = db
+                .fetch_plus_subscription(user_id)
+                .await?
+                .ok_or_else(|| create_error!(NotFound))?;
+            if !matches!(sub.source, PlusSource::Grant) {
+                return Err(create_error!(InvalidOperation));
+            }
+            db.end_plus_subscription(&sub).await?;
+            sync_user_plus(db, user_id).await?;
+            audit(
+                db,
+                actor,
+                "plus.grant_ended",
+                sub.order_id.as_deref(),
+                Some(user_id),
+                Some(reason.to_string()),
+            )
+            .await;
+        }
+    }
+    Ok(())
 }
 
 /// Staff view of billing

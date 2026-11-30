@@ -68,6 +68,9 @@ auto_derived!(
         Plus,
         /// Bought on its own, renews monthly until cancelled
         Purchase,
+        /// Given by Zrzur staff for a fixed time (recorded in the billing
+        /// audit log), does not renew. Counts even while the store is off.
+        Grant,
     }
 
     /// One supercharge owned by a member
@@ -180,6 +183,11 @@ auto_derived!(
         /// Whether billing is on (store, perks). Purchases also need
         /// `checkout_available`.
         pub available: bool,
+        /// Perks can apply even though the store may be off: Plus and
+        /// feathers given by Zrzur staff work. Show what someone has; show
+        /// buying only when `available` is true.
+        #[serde(default)]
+        pub perks_available: bool,
         /// Purchases can be started right now. False while live payments
         /// are not open yet: show that instead of a pay button.
         #[serde(default)]
@@ -627,6 +635,37 @@ auto_derived!(
         pub user: String,
         /// 1 to 366
         pub days: u32,
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
+        pub reason: String,
+    }
+
+    /// Give feathers to someone without payment (staff only, kept in the
+    /// audit log). They come unplaced, or already on `server` when given.
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataGrantFeathers {
+        /// Who gets them (left out: the owner of `server`)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub user: Option<String>,
+        /// Server to put them on (the person must be a member)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub server: Option<String>,
+        /// 1 to 14
+        pub count: u32,
+        /// 1 to 366
+        pub days: u32,
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
+        pub reason: String,
+    }
+
+    /// End something staff gave before its time (kept in the audit log)
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataEndGrant {
+        /// Whose grant
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub user: String,
+        /// Feather grant id; left out, the given Plus ends
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub grant: Option<String>,
         #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
         pub reason: String,
     }

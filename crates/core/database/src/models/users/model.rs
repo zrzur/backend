@@ -332,14 +332,21 @@ impl User {
         Ok(user)
     }
 
-    /// Whether Plus is active for this user (and billing is available)
+    /// Whether Plus is active for this user: bought Plus while the store
+    /// is on, Plus given by staff while grants are on
     pub async fn has_plus(&self) -> bool {
         let billing = config().await.features.billing;
         // sandbox or simulated Plus never counts on a live server, and
         // live Plus never on a test server
-        self.plus
-            .as_ref()
-            .is_some_and(|plus| plus.active() && billing.counts(!plus.live))
+        self.plus.as_ref().is_some_and(|plus| {
+            plus.active()
+                && if plus.grant {
+                    // given by staff: works while the store is off
+                    billing.perks_on()
+                } else {
+                    billing.counts(!plus.live)
+                }
+        })
     }
 
     /// Whether the account is younger than `new_user_hours`

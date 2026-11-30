@@ -115,7 +115,7 @@ impl AbstractBilling for ReferenceDb {
             .await
             .values()
             .filter(|item| {
-                item.source == SuperchargeSource::Purchase
+                matches!(item.source, SuperchargeSource::Purchase | SuperchargeSource::Grant)
                     && item.current_period_end.is_some_and(|end| end <= now)
             })
             .cloned()

@@ -26,7 +26,8 @@ use serde_json::Value;
 
 use super::super::beta::{member_core, save_core};
 use super::super::billing::{
-    deliver_core, grant_core, reconcile_now_core, refund_core, retry_webhook_core,
+    deliver_core, end_grant_core, grant_core, grant_feathers_core, reconcile_now_core, refund_core,
+    retry_webhook_core,
 };
 use super::super::policies::{DataPolicyChange, DataWithdrawPolicy, publish_core, withdraw_core};
 use super::super::security::{DataLock, lock_core};
@@ -82,7 +83,13 @@ mod w {
         "Zahlungsereignis erneut verarbeiten",
     );
     pub const T_RECONCILE: Text = t("Reconcile now", "مطابقة الآن", "Jetzt abgleichen");
-    pub const T_GRANT: Text = t("Give Feather", "منح ريشة", "Feather schenken");
+    pub const T_GRANT: Text = t("Give Plus", "منح بلس", "Plus schenken");
+    pub const T_GRANT_FEATHERS: Text = t("Give Feathers", "منح ريش", "Federn schenken");
+    pub const T_END_GRANT: Text = t(
+        "End a grant early",
+        "إنهاء منحة قبل موعدها",
+        "Geschenk vorzeitig beenden",
+    );
     pub const T_FEATURE: Text = t(
         "Switch a beta feature",
         "تبديل ميزة تجريبية",
@@ -165,9 +172,25 @@ mod w {
         "Gleicht Bestellungen und Abos mit dem Zahlungsanbieter ab und liefert Fehlgeschlagenes. Es entsteht nie eine Zahlung oder Erstattung. Offene Probleme werden danach gezeigt.",
     );
     pub const GRANT: Text = t(
-        "Gives {user} Feather for {days} without payment; they are told.",
-        "يمنح {user} ريشة دون دفع، وعدد الأيام ({days})؛ ويُبلَّغ بذلك.",
-        "Gibt {user} Feather für {days} ohne Zahlung; die Person wird informiert.",
+        "Gives {user} Zrzur Plus for {days} without payment; they are told. Works while the store is off.",
+        "يمنح {user} اشتراك زرزور بلس دون دفع، وعدد الأيام ({days})؛ ويُبلَّغ بذلك. يعمل والمتجر مطفأ.",
+        "Gibt {user} Zrzur Plus für {days} ohne Zahlung; die Person wird informiert. Funktioniert auch bei geschlossenem Shop.",
+    );
+    pub const GRANT_FEATHERS: Text = t(
+        "Gives {user} {count} Feathers for {days} without payment{where}; they are told. Works while the store is off.",
+        "يمنح {user} ريشاً ({count}) دون دفع، وعدد الأيام ({days}){where}؛ ويُبلَّغ بذلك. يعمل والمتجر مطفأ.",
+        "Gibt {user} {count} Federn für {days} ohne Zahlung{where}; die Person wird informiert. Funktioniert auch bei geschlossenem Shop.",
+    );
+    pub const ON_SERVER: Text = t(", placed on {server}", "، موضوعة على {server}", ", gesetzt auf {server}");
+    pub const END_PLUS: Text = t(
+        "Ends the Zrzur Plus given to {user} now; they are told. Bought Plus is never ended here.",
+        "يُنهي الآن اشتراك بلس الممنوح لـ{user}، ويُبلَّغ بذلك. لا يُنهى هنا أي اشتراك مدفوع.",
+        "Beendet das {user} geschenkte Zrzur Plus jetzt; die Person wird informiert. Gekauftes Plus wird hier nie beendet.",
+    );
+    pub const END_FEATHERS: Text = t(
+        "Ends the Feathers of grant {grant} given to {user} now; they are told.",
+        "يُنهي الآن ريش المنحة {grant} الممنوحة لـ{user}، ويُبلَّغ بذلك.",
+        "Beendet die Federn des Geschenks {grant} an {user} jetzt; die Person wird informiert.",
     );
     pub const FEATURE_ON: Text = t(
         "Switches the beta feature {name} ({id}) on for {who}.",
@@ -615,6 +638,115 @@ async fn grant_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Re
 }
 boxed!(billing_grant_card, grant_card, Prepared);
 boxed!(billing_grant, grant_run, DeskView);
+
+/// Who a feather grant goes to: the person named, else the server's owner
+async fn feathers_subject(db: &Database, input: &DeskInput) -> Result<(String, Option<revolt_database::Server>)> {
+    let server = match optional(input, "server") {
+        Some(id) => Some(db.fetch_server(&id).await?),
+        None => None,
+    };
+    let user = match (input.user("user").filter(|v| !v.is_empty()), &server) {
+        (Some(user), _) => user,
+        (None, Some(server)) => server.owner.clone(),
+        (None, None) => return Err(create_error!(InvalidOperation)),
+    };
+    Ok((user, server))
+}
+
+async fn grant_feathers_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let lang = input.lang;
+    let (user, server) = feathers_subject(db, input).await?;
+    let subject = db.fetch_user(&user).await?;
+    if subject.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    if subject.id == staff.user.id {
+        return Err(create_error!(NotPrivileged));
+    }
+    let invalid = |error: &str| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    };
+    let count = input
+        .integer("count")
+        .filter(|n| (1..=revolt_database::MAX_GRANT_FEATHERS as i64).contains(n))
+        .ok_or_else(|| invalid("count"))?;
+    let days = input
+        .integer("days")
+        .filter(|d| (1..=366).contains(d))
+        .ok_or_else(|| invalid("days"))?;
+    let place = server
+        .as_ref()
+        .map(|server| w::ON_SERVER.fill(lang, &[("server", &server.name)]))
+        .unwrap_or_default();
+    Ok(prepared(
+        "user",
+        &user,
+        w::T_GRANT_FEATHERS,
+        lang,
+        vec![
+            w::GRANT_FEATHERS.fill(
+                lang,
+                &[
+                    ("user", &super::registry::person_line(&subject)),
+                    ("count", &count.to_string()),
+                    (
+                        "days",
+                        &super::registry::counted(
+                            lang,
+                            &days.to_string(),
+                            ("day", "Tag"),
+                            ("days", "Tage"),
+                        ),
+                    ),
+                    ("where", &place),
+                ],
+            ),
+            reason_line(input)?,
+        ],
+    ))
+}
+
+async fn grant_feathers_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let (user, server) = feathers_subject(db, input).await?;
+    let data = v0::DataGrantFeathers {
+        user: Some(user.clone()),
+        server: server.map(|server| server.id),
+        count: input.integer("count").unwrap_or_default() as u32,
+        days: input.integer("days").unwrap_or_default() as u32,
+        reason: required(input, "reason")?,
+    };
+    on_heap(|| grant_feathers_core(db, staff, data)).await?;
+    Ok(DeskView::new(w::DONE.get(input.lang)).field(w::USER.get(input.lang), user))
+}
+boxed!(billing_grant_feathers_card, grant_feathers_card, Prepared);
+boxed!(billing_grant_feathers, grant_feathers_run, DeskView);
+
+async fn end_grant_card(db: &Database, _staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let lang = input.lang;
+    let user = required_user(input, "user")?;
+    let subject = db.fetch_user(&user).await?;
+    let person = super::registry::person_line(&subject);
+    let line = match optional(input, "grant") {
+        Some(grant) => w::END_FEATHERS.fill(lang, &[("user", &person), ("grant", &grant)]),
+        None => w::END_PLUS.fill(lang, &[("user", &person)]),
+    };
+    Ok(prepared("user", &user, w::T_END_GRANT, lang, vec![line, reason_line(input)?]))
+}
+
+async fn end_grant_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let user = required_user(input, "user")?;
+    let data = v0::DataEndGrant {
+        user: user.clone(),
+        grant: optional(input, "grant"),
+        reason: required(input, "reason")?,
+    };
+    on_heap(|| end_grant_core(db, staff, data)).await?;
+    Ok(DeskView::new(w::DONE.get(input.lang)).field(w::USER.get(input.lang), user))
+}
+boxed!(billing_end_grant_card, end_grant_card, Prepared);
+boxed!(billing_end_grant, end_grant_run, DeskView);
 
 // ---- settings: beta ----
 
@@ -1341,7 +1473,7 @@ pub static ENTRIES: &[DeskCommand] = &[
         "billing",
         "billing",
         "grant",
-        t("Give Feather", "منح ريشة", "Feather schenken"),
+        t("Give Plus", "منح بلس", "Plus schenken"),
         &[
             USER,
             integer("days", true, 1.0, 366.0, t("Days", "الأيام", "Tage")),
@@ -1350,6 +1482,57 @@ pub static ENTRIES: &[DeskCommand] = &[
         P::BillingManage,
         billing_grant_card,
         billing_grant,
+    ),
+    entry(
+        "billing",
+        "billing",
+        "grant-feathers",
+        t("Give Feathers", "منح ريش", "Federn schenken"),
+        &[
+            integer("count", true, 1.0, 14.0, t("Feathers", "عدد الريش", "Federn")),
+            integer("days", true, 1.0, 366.0, t("Days", "الأيام", "Tage")),
+            REASON,
+            DeskOption {
+                required: false,
+                ..USER
+            },
+            text(
+                "server",
+                false,
+                64,
+                t(
+                    "Server ID to put them on (without a user: its owner gets them)",
+                    "معرّف السيرفر لوضعها عليه (دون مستخدم: يأخذها مالكه)",
+                    "Server-ID, auf die sie kommen (ohne Benutzer: der Eigentümer)",
+                ),
+            ),
+        ],
+        P::BillingManage,
+        billing_grant_feathers_card,
+        billing_grant_feathers,
+    ),
+    entry(
+        "billing",
+        "billing",
+        "end-grant",
+        t("End a grant early", "إنهاء منحة قبل موعدها", "Geschenk vorzeitig beenden"),
+        &[
+            USER,
+            REASON,
+            text(
+                "grant",
+                false,
+                64,
+                t(
+                    "Feather grant ID (left out: the given Plus ends)",
+                    "معرّف منحة الريش (دونه: ينتهي بلس الممنوح)",
+                    "ID des Feder-Geschenks (ohne: das geschenkte Plus endet)",
+                ),
+            ),
+        ],
+        P::BillingManage,
+        billing_end_grant_card,
+        billing_end_grant,
     ),
     entry(
         "billing",

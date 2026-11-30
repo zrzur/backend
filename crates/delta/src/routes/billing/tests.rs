@@ -1223,6 +1223,7 @@ async fn live_ready_never_starts_a_checkout() {
                     until: Some(Timestamp::now_utc() + iso8601_timestamp::Duration::days(30)),
                     hide_badge: false,
                     live: false,
+                    grant: false,
                 }),
                 ..Default::default()
             },
