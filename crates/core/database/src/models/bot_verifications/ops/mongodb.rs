@@ -13,6 +13,8 @@ fn status_name(status: BotVerificationStatus) -> &'static str {
         BotVerificationStatus::Approved => "Approved",
         BotVerificationStatus::Denied => "Denied",
         BotVerificationStatus::Revoked => "Revoked",
+        BotVerificationStatus::ChangesRequested => "ChangesRequested",
+        BotVerificationStatus::Withdrawn => "Withdrawn",
     }
 }
 

@@ -339,11 +339,33 @@ impl TestHarness {
     }
 
     pub async fn new_bot(&self, user: &User,) -> (Bot, User) {
-        let (bot, bot_user) = Bot::create(&self.db, TestHarness::rand_string(), user, None)
+        let (bot, _) = Bot::create(&self.db, TestHarness::rand_string(), user, None)
             .await
             .expect("`Bot`");
+        // a verification request needs a description on its profile
+        let bot_user = self.describe_bot(&bot.id).await;
 
         (bot, bot_user)
+    }
+
+    /// Give a bot a description on its profile, as its owner would
+    pub async fn describe_bot(&self, bot_id: &str) -> User {
+        let mut bot_user = self.db.fetch_user(bot_id).await.expect("bot user");
+        bot_user
+            .update(
+                &self.db,
+                revolt_database::PartialUser {
+                    profile: Some(revolt_database::UserProfile {
+                        content: Some("Moderation helper for Arabic communities.".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .expect("profile");
+        bot_user
     }
 
     /// A person who counts everywhere: an account `days_old` days old with

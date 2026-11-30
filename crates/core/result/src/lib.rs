@@ -192,6 +192,7 @@ impl ValidationProblem {
             "per_day" => self.bounds(" a day"),
             "image" => "is not an image that can be used".to_string(),
             "adult" => "must have declared an age of 18 or over".to_string(),
+            "age16" => "must have declared an age of 16 or over".to_string(),
             _ => "is not valid".to_string(),
         };
         format!("{} {rule}", self.field)
@@ -250,6 +251,8 @@ pub enum ErrorType {
     DirectMessagesRestricted,
     /// Their privacy settings don't let you add them to a group chat
     GroupInvitesRestricted,
+    /// Their privacy settings don't let you send them a friend request
+    FriendRequestsRestricted,
     TooManyPendingFriendRequests {
         max: usize,
     },

@@ -70,6 +70,18 @@ auto_derived!(
             serde(skip_serializing_if = "String::is_empty", default)
         )]
         pub privacy_policy_url: String,
+        /// Website or documentation (https)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "String::is_empty", default)
+        )]
+        pub website_url: String,
+        /// Where users get help (https)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "String::is_empty", default)
+        )]
+        pub support_url: String,
 
         /// Enum of bot flags
         #[cfg_attr(
@@ -110,6 +122,10 @@ auto_derived!(
         Token,
         InteractionsURL,
         InteractionsEndpoint,
+        PrivacyPolicyURL,
+        TermsOfServiceURL,
+        WebsiteURL,
+        SupportURL,
     }
 
     /// Flags that may be attributed to a bot
@@ -159,6 +175,18 @@ auto_derived!(
             serde(skip_serializing_if = "String::is_empty", default)
         )]
         pub terms_of_service_url: String,
+        /// Website or documentation
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "String::is_empty", default)
+        )]
+        pub website_url: String,
+        /// Where users get help
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "String::is_empty", default)
+        )]
+        pub support_url: String,
         /// Permissions the bot will ask for
         #[cfg_attr(
             feature = "serde",
@@ -274,6 +302,22 @@ auto_derived!(
         /// Show who made the bot on its public page
         #[serde(skip_serializing_if = "Option::is_none")]
         pub show_creator: Option<bool>,
+        /// The bot's privacy policy (https). To clear it, send `"remove": ["PrivacyPolicyURL"]`
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 200)))]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub privacy_policy_url: Option<String>,
+        /// The bot's terms of service (https); cleared with `TermsOfServiceURL`
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 200)))]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub terms_of_service_url: Option<String>,
+        /// Website or documentation (https); cleared with `WebsiteURL`
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 200)))]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub website_url: Option<String>,
+        /// Where users get help (https); cleared with `SupportURL`
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 200)))]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub support_url: Option<String>,
         /// Fields to remove from bot object
         #[cfg_attr(feature = "serde", serde(default))]
         pub remove: Vec<FieldsBot>,
@@ -339,6 +383,22 @@ auto_derived!(
         pub intents: Option<i64>,
     }
 
+    /// Change a request that is waiting, or answer a reviewer who asked
+    /// for changes (`resubmit`: back in the queue)
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
+    pub struct DataEditBotVerification {
+        /// What the bot does, who uses it, how it handles data
+        #[cfg_attr(feature = "validator", validate(length(min = 20, max = 1000)))]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub statement: Option<String>,
+        /// Privileged intents the bot needs
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub intents: Option<i64>,
+        /// Send a request the reviewer sent back to the queue again
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub resubmit: bool,
+    }
+
     /// A verification request as its owner sees it (no reviewer identity)
     pub struct BotVerificationRequest {
         #[serde(rename = "_id")]
@@ -356,9 +416,13 @@ auto_derived!(
         /// Privileged intents asked for
         #[serde(default)]
         pub intents: i64,
-        /// Pending, Approved, Denied or Revoked
+        /// Pending, ChangesRequested, Approved, Denied, Revoked or Withdrawn
         pub status: String,
         pub created_at: i64,
+        /// Last time the owner changed a request that was waiting or sent
+        /// it back after changes were asked for
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub updated_at: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub decided_at: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]

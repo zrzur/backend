@@ -210,16 +210,38 @@ pub async fn calculate_channel_permissions<P: PermissionQuery>(query: &mut P) ->
 /// What a server channel's defaults and overrides give the perspective user,
 /// from the server default to their own override
 async fn granted_in_channel<P: PermissionQuery>(query: &mut P) -> PermissionValue {
-    let mut permissions = PermissionValue::from(query.get_default_server_permissions().await);
-    revoke_default_masquerade_for_bots(query, &mut permissions).await;
-    permissions.apply(query.get_default_channel_permissions().await);
+    let server_default = query.get_default_server_permissions().await;
+    let server_roles = query.get_our_server_role_overrides().await;
 
-    for role_override in query.get_our_server_role_overrides().await {
+    // what the server's roles give, before any channel says otherwise: a
+    // moderator (Move Members there) still gets into a closed room
+    let mut in_server = PermissionValue::from(server_default);
+    for role_override in &server_roles {
+        in_server.apply(role_override.clone());
+    }
+    let closed = query.get_channel_closed_permissions().await;
+    let moderator = in_server.has(ChannelPermission::MoveMembers as u64);
+
+    let mut permissions = PermissionValue::from(server_default);
+    revoke_default_masquerade_for_bots(query, &mut permissions).await;
+    let mut channel_default = query.get_default_channel_permissions().await;
+    if moderator {
+        // the room's own lock (a deny on its defaults) does not keep them out
+        channel_default.deny &= !closed;
+    }
+    permissions.apply(channel_default);
+
+    for role_override in server_roles {
         permissions.apply(role_override);
     }
 
     for role_override in query.get_our_channel_role_overrides().await {
         permissions.apply(role_override);
+    }
+
+    // a locked or hidden temporary room: closed to every role
+    if closed != 0 && !moderator {
+        permissions.revoke(closed);
     }
 
     // a member's own override wins over every role (as on Discord)

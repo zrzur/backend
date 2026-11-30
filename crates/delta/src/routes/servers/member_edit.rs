@@ -150,6 +150,14 @@ pub async fn edit(
                     calculate_channel_permissions(&mut query.clone().channel(&source))
                         .await
                         .throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?;
+                    // out of a member's temporary room: only the server's
+                    // moderators. The room's owner removes people with the
+                    // room's own controls (older rooms still give their
+                    // owner Move Members there).
+                    if source.voice().is_some_and(|voice| voice.temporary.is_some()) {
+                        permissions
+                            .throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?;
+                    }
                 }
                 None => permissions
                     .throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?,

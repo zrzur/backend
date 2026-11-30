@@ -55,6 +55,7 @@ ForumThreadRequired
 ForumsDisabled
 ForwardMatureContent
 FriendHasTooManyFriends
+FriendRequestsRestricted
 GroupInvitesRestricted
 GroupTooLarge
 HeaderTooLarge
