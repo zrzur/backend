@@ -747,12 +747,16 @@ async fn desk_staff_rank_follows_the_ladder() {
     step_up(&s, &head, 1).await;
     let (_, body) = confirm(&s, &head, &support).await;
     assert_eq!(error_type(&body), "NotPrivileged", "{body}");
-    let (action, outcome, summary) = last(&s, &head).await;
-    assert_eq!((action.as_str(), outcome.as_str()), ("staff.rank.give", "Denied"));
-    assert!(summary.contains("NotTheirRank"), "{summary}");
+    // the rank rules' own Denied record (the desk adds its Failed one after it)
+    let denied = |records: Vec<(String, String, String)>, why: &str| {
+        records
+            .iter()
+            .any(|(action, outcome, summary)| action == "staff.rank.give" && outcome == "Denied" && summary.contains(why))
+    };
+    assert!(denied(s.records(&head).await, "NotTheirRank"), "{:?}", s.records(&head).await);
     let (_, body) = confirm(&s, &head, &own).await;
     assert_eq!(error_type(&body), "NotPrivileged", "{body}");
-    assert!(last(&s, &head).await.2.contains("SelfChange"));
+    assert!(denied(s.records(&head).await, "SelfChange"), "{:?}", s.records(&head).await);
 
     // the bot's feed
     let feed = super::super::ranks::ranks_feed(db, revolt_database::staff_now()).await.unwrap();

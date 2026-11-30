@@ -6436,8 +6436,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/admin_tests.rs",
-      "sha256": "ace934a301bc92036ebcf02740ab39f919470868af1b1df332af4f3f601d5524",
-      "bytes": 24617,
+      "sha256": "6c152be48056a9a30db3497c4d951b8f1d3e6b5df462899749ff99c6934b855b",
+      "bytes": 24854,
       "category": "product-source-or-build-manifest"
     },
     {
