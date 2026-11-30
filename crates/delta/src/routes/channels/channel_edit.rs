@@ -38,6 +38,32 @@ pub async fn edit(
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
 
+    // A member's temporary room: its owner renames it and sets its user
+    // limit, nothing more. The rest stays with the server's moderators.
+    if channel.voice().is_some_and(|voice| voice.temporary.is_some())
+        && !super::voice_rooms::is_room_moderator(db, &user, &channel).await
+    {
+        let only_limit = data.voice.as_ref().is_none_or(|voice| {
+            voice.stage.is_none() && voice.maker.is_none() && voice.room_name.is_none()
+        });
+        if data.description.is_some()
+            || data.icon.is_some()
+            || data.nsfw.is_some()
+            || data.archived.is_some()
+            || data.owner.is_some()
+            || data.slowmode.is_some()
+            || data.announcement.is_some()
+            || data.forum_tags.is_some()
+            || data.require_tag.is_some()
+            || !data.remove.is_empty()
+            || !only_limit
+        {
+            return Err(create_error!(MissingPermission {
+                permission: "ManagePermissions".to_string()
+            }));
+        }
+    }
+
     if data.name.is_none()
         && data.description.is_none()
         && data.icon.is_none()

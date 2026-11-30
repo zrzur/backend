@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use futures::future::join_all;
 use revolt_database::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
@@ -56,23 +58,25 @@ pub async fn member_experimental_query(
         }));
     }
 
-    let mut members = db.fetch_all_members(&server.id).await?;
+    let members = db.fetch_all_members(&server.id).await?;
+    let user_ids: Vec<String> = members.iter().map(|member| member.id.user.clone()).collect();
 
-    let mut user_ids = vec![];
-    for member in &members {
-        user_ids.push(member.id.user.clone());
-    }
-
-    let mut users = db.fetch_users(&user_ids).await?;
-
-    // Ensure the lists match up exactly
-    members.sort_by(|a, b| a.id.user.cmp(&b.id.user));
-    users.sort_by(|a, b| a.id.cmp(&b.id));
+    // paired by id: a member whose account is gone (or a list that comes
+    // back shorter) must not shift every pair after it onto someone else
+    let mut users: HashMap<String, User> = db
+        .fetch_users(&user_ids)
+        .await?
+        .into_iter()
+        .map(|user| (user.id.clone(), user))
+        .collect();
 
     // Filter all matches
     let mut zipped_vec: Vec<(Member, User)> = members
         .into_iter()
-        .zip(users)
+        .filter_map(|member| {
+            let user = users.remove(&member.id.user)?;
+            Some((member, user))
+        })
         .filter(|(member, user)| {
             // the name shown in the server, the display name or the username, in
             // any spelling (case, alef forms, ta marbuta, vowel marks, digits)

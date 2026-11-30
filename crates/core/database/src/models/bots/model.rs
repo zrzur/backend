@@ -45,6 +45,12 @@ auto_derived_partial!(
         /// URL for privacy policy
         #[serde(skip_serializing_if = "String::is_empty", default)]
         pub privacy_policy_url: String,
+        /// Website or documentation
+        #[serde(skip_serializing_if = "String::is_empty", default)]
+        pub website_url: String,
+        /// Where users get help
+        #[serde(skip_serializing_if = "String::is_empty", default)]
+        pub support_url: String,
 
         /// Enum of bot flags
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +91,10 @@ auto_derived!(
         Token,
         InteractionsURL,
         InteractionsEndpoint,
+        PrivacyPolicyURL,
+        TermsOfServiceURL,
+        WebsiteURL,
+        SupportURL,
     }
 );
 
@@ -103,6 +113,8 @@ impl Default for Bot {
             interactions_url: Default::default(),
             terms_of_service_url: Default::default(),
             privacy_policy_url: Default::default(),
+            website_url: Default::default(),
+            support_url: Default::default(),
             flags: Default::default(),
             privileged_intents: Default::default(),
             approved_intents: Default::default(),
@@ -227,6 +239,10 @@ impl Bot {
             FieldsBot::InteractionsEndpoint => {
                 self.interactions_endpoint = None;
             }
+            FieldsBot::PrivacyPolicyURL => self.privacy_policy_url = String::new(),
+            FieldsBot::TermsOfServiceURL => self.terms_of_service_url = String::new(),
+            FieldsBot::WebsiteURL => self.website_url = String::new(),
+            FieldsBot::SupportURL => self.support_url = String::new(),
         }
     }
 

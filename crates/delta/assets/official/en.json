@@ -67,6 +67,10 @@
     "title": "ℹ️ Bot verification",
     "body": "We didn't verify “{name}” this time.\n{note}"
   },
+  "bot.changes_requested": {
+    "title": "✏️ Your bot verification needs changes",
+    "body": "The team looked at “{name}” and asks for a few changes before it can be verified:\n{note}\n\nOpen the Developer Portal → your bot → Verification, make the changes and send the request again. There is no waiting time."
+  },
   "bot.unverified": {
     "title": "⚠️ Verified mark removed",
     "body": "“{name}” no longer shows the verified mark.\n{note}"

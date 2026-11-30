@@ -70,6 +70,34 @@ pub async fn edit_bot(
         }
     }
 
+    // the bot's links: https only, any time (before, during and after a
+    // verification request); clear one with `remove`
+    let link = |value: &Option<String>, field: &str| -> Result<Option<String>> {
+        value
+            .as_deref()
+            .map(|v| crate::routes::bots::verification::required_link(v, field))
+            .transpose()
+    };
+    let privacy_policy_url = link(&data.privacy_policy_url, "privacy_policy_url")?;
+    let terms_of_service_url = link(&data.terms_of_service_url, "terms_of_service_url")?;
+    let website_url = link(&data.website_url, "website_url")?;
+    let support_url = link(&data.support_url, "support_url")?;
+    // which of them really change, for an open request and the team
+    let mut links_changed: Vec<&str> = vec![];
+    for (name, new, removed, old) in [
+        ("privacy policy", &privacy_policy_url, v0::FieldsBot::PrivacyPolicyURL, &bot.privacy_policy_url),
+        ("terms of service", &terms_of_service_url, v0::FieldsBot::TermsOfServiceURL, &bot.terms_of_service_url),
+        ("website", &website_url, v0::FieldsBot::WebsiteURL, &bot.website_url),
+        ("support link", &support_url, v0::FieldsBot::SupportURL, &bot.support_url),
+    ] {
+        let set = new.as_ref().is_some_and(|n| n != old);
+        let cleared = new.is_none() && data.remove.contains(&removed) && !old.is_empty();
+        if set || cleared {
+            links_changed.push(name);
+        }
+    }
+    let renamed_verified = data.name.is_some() && bot.flags.unwrap_or_default() & crate::routes::bots::verification::VERIFIED != 0;
+
     let mut user = db.fetch_user(&bot.id).await?;
     if data.name.is_some() && revolt_database::is_official_bot_flag(&bot) {
         // a system bot keeps the name it was given on the server
@@ -123,7 +151,14 @@ pub async fn edit_bot(
         && data.default_permissions.is_none()
         && data.privileged_intents.is_none()
         && data.show_creator.is_none()
+        && privacy_policy_url.is_none()
+        && terms_of_service_url.is_none()
+        && website_url.is_none()
+        && support_url.is_none()
     {
+        if renamed_verified {
+            crate::routes::bots::verification::bot_links_changed(db, &bot, &["name"]).await;
+        }
         return Ok(Json(v0::BotWithUserResponse {
             bot: bot.into(),
             user: user.into_self(false).await,
@@ -148,6 +183,10 @@ pub async fn edit_bot(
         default_permissions,
         privileged_intents,
         show_creator,
+        privacy_policy_url,
+        terms_of_service_url,
+        website_url,
+        support_url,
         ..Default::default()
     };
 
@@ -162,6 +201,10 @@ pub async fn edit_bot(
     .await?;
     // who may read its commands follows the public flag
     crate::util::public_commands::forget(&bot.id);
+    if renamed_verified {
+        links_changed.push("name");
+    }
+    crate::routes::bots::verification::bot_links_changed(db, &bot, &links_changed).await;
 
     Ok(Json(v0::BotWithUserResponse {
         bot: bot.into(),

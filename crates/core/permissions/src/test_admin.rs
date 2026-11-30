@@ -111,6 +111,10 @@ impl PermissionQuery for Member {
     async fn get_our_channel_member_override(&mut self) -> Option<Override> {
         self.member.clone()
     }
+    async fn get_channel_closed_permissions(&mut self) -> u64 {
+        0
+    }
+
     async fn do_we_own_the_channel(&mut self) -> bool {
         false
     }

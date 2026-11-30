@@ -34,6 +34,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         discover::discover_remove_bot::discover_remove_bot,
         verification::verification_state,
         verification::apply_verification,
+        verification::edit_verification,
+        verification::withdraw_verification,
     ]
 }
 
