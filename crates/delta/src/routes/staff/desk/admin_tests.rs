@@ -546,6 +546,9 @@ async fn desk_admin_refused_without_permission() {
     let commands = register_served(&s).await;
     let entries: Vec<_> = super::registry::entries()
         .filter(|e| matches!(e.area, Some("billing" | "settings" | "staff")))
+        // a rank is open to every desk session: the rank rules decide
+        // (`desk_staff_rank_follows_the_ladder`)
+        .filter(|e| e.key() != "staff.rank")
         .collect();
     assert_eq!(entries.len(), 13);
     for entry in entries {
@@ -691,4 +694,78 @@ async fn desk_roles_card_is_clear_about_access() {
         "{}",
         c.view
     );
+}
+
+/// A rank: the owner gives any, a head only the ranks below theirs in their
+/// own part; the platform roles come with it; each change has its record;
+/// the bot's feed lists who holds what
+#[rocket::async_test]
+async fn desk_staff_rank_follows_the_ladder() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let head = s.person(vec![StaffRole::Analyst]).await;
+    s.sign_in(&owner, -1).await;
+    let command = command(&s, "desk-staff").await;
+    let (_, _, newcomer) = s.harness.new_user().await;
+    let rank = |user: &str, key: &str, action: &str| {
+        json!([
+            user_opt(user),
+            text("rank", key),
+            text("action", action),
+            text("reason", "Team change")
+        ])
+    };
+
+    // the owner makes a head of Trust & Safety: rank and role together
+    let given = card(&s, &owner, &command, "staff", "rank", rank(&head.user.id, "head_trust_safety", "give")).await;
+    let content = given.view["content"].as_str().unwrap().to_string();
+    assert!(content.contains("Head of Trust & Safety") && content.contains("trust_safety"), "{content}");
+    let (_, body) = confirm(&s, &owner, &given).await;
+    assert_eq!(error_type(&body), "NotElevated", "{body}");
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &given).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &owner, "staff.rank.give").await;
+    let db = &s.harness.db;
+    let ranks = db.fetch_staff_ranks(&head.user.id).await.unwrap().unwrap();
+    assert_eq!(ranks.ranks, vec!["head_trust_safety".to_string()]);
+    let grant = db.fetch_staff_grant(&head.user.id).await.unwrap().unwrap();
+    // a role given another way stays
+    assert_eq!(grant.roles, vec![StaffRole::TrustSafety, StaffRole::Analyst]);
+
+    // the head, signed in again with the new power: a moderator, yes
+    s.sign_in(&head, -1).await;
+    let moderator = card(&s, &head, &command, "staff", "rank", rank(&newcomer.id, "moderator", "give")).await;
+    step_up(&s, &head, 0).await;
+    let (status, body) = confirm(&s, &head, &moderator).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &head, "staff.rank.give").await;
+    // support is not their part, nor their own rank anyone's: refused, recorded
+    let support = card(&s, &head, &command, "staff", "rank", rank(&newcomer.id, "support", "give")).await;
+    let own = card(&s, &head, &command, "staff", "rank", rank(&head.user.id, "trial", "give")).await;
+    step_up(&s, &head, 1).await;
+    let (_, body) = confirm(&s, &head, &support).await;
+    assert_eq!(error_type(&body), "NotPrivileged", "{body}");
+    let (action, outcome, summary) = last(&s, &head).await;
+    assert_eq!((action.as_str(), outcome.as_str()), ("staff.rank.give", "Denied"));
+    assert!(summary.contains("NotTheirRank"), "{summary}");
+    let (_, body) = confirm(&s, &head, &own).await;
+    assert_eq!(error_type(&body), "NotPrivileged", "{body}");
+    assert!(last(&s, &head).await.2.contains("SelfChange"));
+
+    // the bot's feed
+    let feed = super::super::ranks::ranks_feed(db, revolt_database::staff_now()).await.unwrap();
+    assert!(feed.owners.contains(&owner.user.id));
+    let holds = |user: &str| feed.members.iter().find(|m| m.user == user).map(|m| m.ranks.clone());
+    assert_eq!(holds(&newcomer.id), Some(vec!["moderator".to_string()]));
+    assert_eq!(holds(&head.user.id), Some(vec!["head_trust_safety".to_string()]));
+
+    // taken: the role it gave goes, the other stays
+    let taken = card(&s, &owner, &command, "staff", "rank", rank(&head.user.id, "head_trust_safety", "take")).await;
+    step_up(&s, &owner, 1).await;
+    let (status, body) = confirm(&s, &owner, &taken).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let grant = db.fetch_staff_grant(&head.user.id).await.unwrap().unwrap();
+    assert_eq!(grant.roles, vec![StaffRole::Analyst]);
 }
