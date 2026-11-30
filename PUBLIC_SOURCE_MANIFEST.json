@@ -4156,8 +4156,8 @@
     },
     {
       "path": "crates/core/permissions/src/impl.rs",
-      "sha256": "ae688a35df50bb8fc103c5f2063dea966dfe9263634bc5014063dcdf79a79653",
-      "bytes": 11472,
+      "sha256": "a8edab7765755d24ef6d400fbd0561464aa07a2aead6ed546d03aacd930f9d14",
+      "bytes": 11781,
       "category": "product-source-or-build-manifest"
     },
     {
