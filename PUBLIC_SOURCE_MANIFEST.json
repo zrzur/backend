@@ -4960,8 +4960,8 @@
     },
     {
       "path": "crates/delta/src/routes/billing/mod.rs",
-      "sha256": "58aed1cfd1b7d8ee3940f5caeff8e59fd39076447579523670bce51a9036407c",
-      "bytes": 16572,
+      "sha256": "54f9bf49acd10f5a78ac36edc1f719d97f18a27a092e317310ce4285f5699dce",
+      "bytes": 16743,
       "category": "product-source-or-build-manifest"
     },
     {
