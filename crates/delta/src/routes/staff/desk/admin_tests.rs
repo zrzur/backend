@@ -720,7 +720,7 @@ async fn desk_staff_rank_follows_the_ladder() {
     // the owner makes a head of Trust & Safety: rank and role together
     let given = card(&s, &owner, &command, "staff", "rank", rank(&head.user.id, "head_trust_safety", "give")).await;
     let content = given.view["content"].as_str().unwrap().to_string();
-    assert!(content.contains("Head of Trust & Safety") && content.contains("trust_safety"), "{content}");
+    assert!(content.contains("Head of Trust & Safety") && content.contains("analyst"), "{content}");
     let (_, body) = confirm(&s, &owner, &given).await;
     assert_eq!(error_type(&body), "NotElevated", "{body}");
     step_up(&s, &owner, 0).await;
