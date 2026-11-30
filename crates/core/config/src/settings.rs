@@ -1184,6 +1184,11 @@ pub struct FeaturesBilling {
     /// count. Off, grants follow the store like everything else.
     #[serde(default = "default_true_grants")]
     pub grants: bool,
+    /// Everyone holding the Zrzur Staff badge (`staff`, not Founder) has
+    /// Plus for free, in every mode, and sees the subscription pages while
+    /// the store is closed to everyone else
+    #[serde(default = "default_true_grants")]
+    pub staff_plus: bool,
 
     /// Discover promotion
     #[serde(default)]
@@ -1231,6 +1236,18 @@ pub struct DiscoverPromotionConfig {
     /// Places in the top row
     #[serde(default)]
     pub promoted_slots: usize,
+    /// Top-row lengths on offer (days and price each). Empty: one length,
+    /// `promotion_days` for `promoted_price`.
+    #[serde(default)]
+    pub top_row: Vec<TopRowOption>,
+}
+
+/// One length of a top-row place
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct TopRowOption {
+    pub days: u32,
+    /// Minor units for these days
+    pub price: u32,
 }
 
 fn default_promotion_days() -> u32 {
@@ -1245,11 +1262,38 @@ impl Default for DiscoverPromotionConfig {
             boosts: vec![],
             promoted_price: 0,
             promoted_slots: 0,
+            top_row: vec![],
         }
     }
 }
 
 impl DiscoverPromotionConfig {
+    /// Top-row lengths on offer, shortest first (priced ones only)
+    pub fn top_row_options(&self) -> Vec<TopRowOption> {
+        let mut options = if self.top_row.is_empty() {
+            vec![TopRowOption {
+                days: self.promotion_days,
+                price: self.promoted_price,
+            }]
+        } else {
+            self.top_row.clone()
+        };
+        options.retain(|option| option.days > 0 && option.price > 0);
+        options.sort_by_key(|option| option.days);
+        options.dedup_by_key(|option| option.days);
+        options
+    }
+
+    /// The top-row length bought: the one asked for if it is on offer, the
+    /// longest when none is asked for
+    pub fn top_row_option(&self, days: Option<u32>) -> Option<TopRowOption> {
+        let options = self.top_row_options();
+        match days {
+            Some(days) => options.into_iter().find(|option| option.days == days),
+            None => options.into_iter().last(),
+        }
+    }
+
     /// Rank of a boost kind (higher is bigger), if it exists
     pub fn boost_rank(&self, kind: &str) -> Option<usize> {
         self.boosts.iter().position(|tier| tier.kind == kind)

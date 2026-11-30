@@ -1898,6 +1898,112 @@ async fn given_feathers_end_and_bought_ones_wait_while_the_store_is_off() {
     assert!(!db.fetch_user(&owner.id).await.unwrap().has_plus().await);
 }
 
+/// Everyone with the Zrzur Staff badge has Plus for free while the store is
+/// closed, sees the store as a preview, and loses it with the badge;
+/// Founder alone doesn't count
+#[rocket::async_test]
+async fn zrzur_staff_badge_comes_with_plus() {
+    let harness = TestHarness::new().await;
+    let db = &harness.db;
+    let config = revolt_config::config().await;
+    assert!(!config.features.billing.available());
+    let (_, session, staff) = harness.new_user().await;
+    let (_, other_session, other) = harness.new_user().await;
+    let (server, _) = harness.new_server(&staff).await;
+
+    let get = |session: &Session, path: String| {
+        let token = session.token.clone();
+        let client = &harness.client;
+        async move {
+            let res = client
+                .get(path)
+                .header(Header::new("x-session-token", token))
+                .dispatch()
+                .await;
+            let status = res.status();
+            (status, res.into_json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+
+    // before the badge: the free plan, the store closed
+    let (_, plans) = get(&session, "/billing/plans".into()).await;
+    assert_eq!(plans["available"], false);
+    let (status, mine) = get(&session, "/billing/entitlements".into()).await;
+    assert_eq!(status, Status::Ok, "{mine}");
+    assert_eq!(mine["plus"], false);
+    let free = mine["message_length"].as_u64().unwrap();
+
+    revolt_database::grant_badge(
+        db,
+        &staff.id,
+        "staff",
+        revolt_database::BadgeSource::Admin,
+        None,
+        "owner-test",
+        Some("joined the team".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    let user = db.fetch_user(&staff.id).await.unwrap();
+    assert!(user.is_zrzur_staff());
+    assert!(user.has_plus().await);
+    let plus_limit = config.features.limits.roles.get("plus").unwrap().message_length as u64;
+    assert!(plus_limit > free);
+    let (_, mine) = get(&session, format!("/billing/entitlements?server={}", server.id)).await;
+    assert_eq!(mine["plus"], true);
+    assert_eq!(mine["plus_source"], "staff");
+    assert_eq!(mine["message_length"].as_u64().unwrap(), plus_limit);
+    // the badge shows Plus too
+    assert!(user.get_badges().await & revolt_models::v0::UserBadges::Plus as u32 != 0);
+
+    // the whole store as a preview: nothing can be bought
+    let (_, plans) = get(&session, "/billing/plans".into()).await;
+    assert_eq!(plans["available"], true, "{plans}");
+    assert_eq!(plans["checkout_available"], false);
+    let (status, overview) = get(&session, "/billing/@me".into()).await;
+    assert_eq!(status, Status::Ok, "{overview}");
+    assert_eq!(overview["staff"], true);
+    // the Feather that comes with Plus
+    assert_eq!(
+        overview["supercharges"].as_array().unwrap().iter().filter(|f| f["source"] == "Plus").count(),
+        config.features.billing.plus_free_supercharges
+    );
+    let res = harness
+        .client
+        .post("/billing/orders")
+        .header(Header::new("x-session-token", session.token.clone()))
+        .header(ContentType::JSON)
+        .body(json!({ "product": { "type": "Plus" }, "idempotency_key": "staff-preview-key-1" }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(res.status(), Status::BadRequest);
+    drop(res);
+    // everyone else: still closed
+    let (_, plans) = get(&other_session, "/billing/plans".into()).await;
+    assert_eq!(plans["available"], false);
+    assert!(!db.fetch_user(&other.id).await.unwrap().has_plus().await);
+    // a server you're not in: not answered
+    let (status, _) = get(&other_session, format!("/billing/entitlements?server={}", server.id)).await;
+    assert_eq!(status, Status::NotFound);
+
+    // hiding the badge keeps Plus
+    let mut grant = db.fetch_badge_grants(&staff.id).await.unwrap().into_iter().find(|g| g.badge == "staff").unwrap();
+    grant.hidden = true;
+    db.save_badge_grant(&grant).await.unwrap();
+    revolt_database::sync_user_badges(db, &staff.id).await.unwrap();
+    assert!(db.fetch_user(&staff.id).await.unwrap().has_plus().await);
+
+    // the badge goes: so does Plus, with its Feather
+    revolt_database::revoke_badge(db, &staff.id, "staff", "owner-test", Some("left the team".into()))
+        .await
+        .unwrap();
+    let user = db.fetch_user(&staff.id).await.unwrap();
+    assert!(!user.is_zrzur_staff());
+    assert!(!user.has_plus().await);
+    assert!(db.fetch_supercharges_by_user(&staff.id).await.unwrap().is_empty());
+}
+
 #[rocket::async_test]
 async fn beta_program_follows_staff_roles() {
     use rocket::http::Method::Post;

@@ -86,6 +86,9 @@ pub async fn promoted_bots(
         .filter(|item| item.ends_at > now && item.target_kind == "bot")
         .collect();
     placed.sort_by_key(|item| item.started_at);
+    // paid places take turns leading the row, by the hour
+    let turn = revolt_database::top_row_turn(placed.len(), now);
+    placed.rotate_left(turn);
     let taken = placed.len();
 
     let mut bots = Vec::new();

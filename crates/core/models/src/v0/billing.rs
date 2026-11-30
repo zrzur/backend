@@ -145,6 +145,39 @@ auto_derived!(
         pub vanity_invite: bool,
     }
 
+    /// What you may do right now, worked out by the server from your plan
+    /// (free, Plus bought, given or with the Zrzur Staff badge), the
+    /// server's Feather level and your rank: the same numbers every check
+    /// on the server uses
+    pub struct Entitlements {
+        /// You have Plus right now
+        pub plus: bool,
+        /// Where Plus comes from: `purchase`, `gift`, `grant` or `staff`
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub plus_source: Option<String>,
+        pub message_length: u32,
+        /// Attachment size (bytes), raised by the server's level
+        pub attachments: u64,
+        pub bots: u32,
+        /// Largest stream (width, height)
+        pub video_resolution: [u32; 2],
+        /// Stream frame rate
+        pub video_framerate: u32,
+        /// Voice bitrate in the server's calls (bits per second)
+        pub voice_bitrate: u32,
+        /// The server's Feather level (0 without a server or Feathers)
+        pub server_level: u32,
+        /// Emoji slots of the server, when one was asked about
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub server_emoji: Option<u32>,
+    }
+
     /// Limits of a plan, for comparing free and Plus
     pub struct PlanLimits {
         pub message_length: u32,
@@ -239,6 +272,9 @@ auto_derived!(
         /// Plus badge hidden from others
         pub hide_badge: bool,
         pub supercharges: Vec<Supercharge>,
+        /// Plus comes with your Zrzur Staff badge (free, nothing renews)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub staff: bool,
     }
 
     /// One member supercharging a server
@@ -359,6 +395,9 @@ auto_derived!(
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub promoted: Option<DiscoverPromotedStats>,
         pub promoted_price: u32,
+        /// Top-row lengths on offer with their prices, shortest first
+        #[serde(default)]
+        pub promoted_durations: Vec<PromotionDuration>,
         pub promoted_slots: u32,
         /// Top-row places free right now
         pub promoted_open: u32,
@@ -369,6 +408,13 @@ auto_derived!(
         pub promoted_position: Option<u32>,
         /// Signed-in people who browsed Discover in the last 7 days
         pub weekly_browsers: u64,
+    }
+
+    /// One length of a top-row place and its price
+    pub struct PromotionDuration {
+        pub days: u32,
+        /// Minor units, VAT included
+        pub price: u32,
     }
 
     /// The paid top row of Discover
@@ -422,12 +468,21 @@ auto_derived!(
         },
         /// A Discover boost for the promotion length, paid once
         DiscoverBoost { server: String, kind: String },
-        /// A top-row place on Discover for the promotion length, paid once
-        DiscoverPromoted { server: String },
+        /// A top-row place on Discover, paid once, for one of the lengths
+        /// on offer (1, 3 or 7 days; the longest when left out)
+        DiscoverPromoted {
+            server: String,
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            days: Option<u32>,
+        },
         /// A Discover boost for a bot you own, paid once
         BotBoost { bot: String, kind: String },
         /// A place in the bots' top row on Discover, paid once
-        BotPromoted { bot: String },
+        BotPromoted {
+            bot: String,
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            days: Option<u32>,
+        },
     }
 
     /// Where an order is. Allowed moves are in `OrderStatus::can_move_to`.
@@ -501,6 +556,10 @@ auto_derived!(
         /// Receipt page at the provider
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub receipt_url: Option<String>,
+        /// Until when you can withdraw from this purchase (14 days after
+        /// paying; none for renewals or once nothing is left to give back)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub withdraw_until: Option<Timestamp>,
     }
 
     /// Start a purchase
@@ -516,6 +575,11 @@ auto_derived!(
         /// the same order instead of buying twice
         #[cfg_attr(feature = "validator", validate(length(min = 16, max = 64)))]
         pub idempotency_key: String,
+        /// The buyer asked for the service to start now and acknowledged
+        /// that this affects the 14-day withdrawal right (needed for real
+        /// payments; kept in the billing audit log)
+        #[serde(default)]
+        pub start_now_consent: bool,
     }
 
     /// An order and how to pay for it

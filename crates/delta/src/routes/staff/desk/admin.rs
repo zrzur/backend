@@ -281,8 +281,10 @@ mod w {
     );
     pub const REASON: Text = t("Reason: {reason}", "السبب: {reason}", "Grund: {reason}");
 
-    pub const FEATHER: Text = t("Feather", "ريشة", "Feather");
-    pub const FEATHER_GIFT: Text = t("Feather gift", "ريشة هدية", "Feather-Geschenk");
+    pub const FEATHER: Text = t("Zrzur Plus", "زرزور بلس", "Zrzur Plus");
+    pub const FEATHER_GIFT: Text = t("Plus gift", "بلس هدية", "Plus-Geschenk");
+    pub const FEATHERS: Text = t("Feathers", "ريش", "Federn");
+    pub const TOP_ROW: Text = t("Discover top row", "الصف الأول في الاستكشاف", "Erste Reihe in Entdecken");
 }
 
 // ---- helpers ----
@@ -359,6 +361,8 @@ fn product(order: &revolt_database::BillingOrder, lang: Lang) -> String {
     match json(&order.product)["type"].as_str().unwrap_or_default() {
         "Plus" => w::FEATHER.get(lang).to_string(),
         "PlusGift" => w::FEATHER_GIFT.get(lang).to_string(),
+        "Supercharge" => w::FEATHERS.get(lang).to_string(),
+        "DiscoverPromoted" | "BotPromoted" => w::TOP_ROW.get(lang).to_string(),
         other => other.to_string(),
     }
 }

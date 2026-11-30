@@ -288,7 +288,28 @@ pub async fn sync_user_badges(db: &Database, user_id: &str) -> Result<User> {
         .filter(|g| g.held(now) && !g.hidden)
         .filter_map(|g| badge_definition(&g.badge))
         .fold(0, |bits, b| bits | b.bit);
+    // Plus comes with the Zrzur Staff badge, shown or hidden: keep that
+    // on the user, then give or take the Feather and HQ role that come
+    // with Plus
+    let staff_held = grants.iter().any(|g| g.badge == "staff" && g.held(now));
+    let staff_was = user.plus.as_ref().is_some_and(|plus| plus.staff);
     let next = (stored & !managed) | shown;
+    if staff_held != staff_was {
+        let mut plus = user.plus.clone().unwrap_or_default();
+        plus.staff = staff_held;
+        db.update_user(
+            user_id,
+            &PartialUser {
+                plus: Some(plus.clone()),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await?;
+        user.plus = Some(plus);
+    }
+    let staff_changed = staff_held != staff_was
+        || (stored & UserBadges::Staff as u32 != 0) != (next & UserBadges::Staff as u32 != 0);
     if next != stored {
         db.update_user(
             user_id,
@@ -301,6 +322,10 @@ pub async fn sync_user_badges(db: &Database, user_id: &str) -> Result<User> {
         .await?;
         user.badges = Some(next as i32);
         crate::publish_badges(&user).await;
+    }
+    if staff_changed {
+        crate::sync_user_plus(db, user_id).await?;
+        user = db.fetch_user(user_id).await?;
     }
     Ok(user)
 }

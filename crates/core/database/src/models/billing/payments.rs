@@ -111,6 +111,29 @@ fn boost_product_id(kind: &str) -> String {
     format!("discover.{}", kind.to_ascii_lowercase())
 }
 
+/// Catalog id of a top-row length: `discover.top_row` for the longest
+/// (what older apps buy), `discover.top_row.<days>d` for the others
+fn top_row_product_id(discover: &revolt_config::DiscoverPromotionConfig, days: u32) -> String {
+    if discover.top_row_option(None).is_some_and(|longest| longest.days == days) {
+        "discover.top_row".to_string()
+    } else {
+        format!("discover.top_row.{days}d")
+    }
+}
+
+/// Days a Discover order buys: the top-row length chosen, else the boost
+/// length
+pub fn promotion_days_of(product: &OrderProduct, billing: &FeaturesBilling) -> u32 {
+    match product {
+        OrderProduct::DiscoverPromoted { days, .. } | OrderProduct::BotPromoted { days, .. } => billing
+            .discover
+            .top_row_option(*days)
+            .map(|option| option.days)
+            .unwrap_or(billing.discover.promotion_days),
+        _ => billing.discover.promotion_days,
+    }
+}
+
 /// Everything that can be bought, with server-set prices
 pub fn catalog(billing: &FeaturesBilling) -> Vec<CatalogProduct> {
     let currency = billing.currency.clone();
@@ -151,14 +174,16 @@ pub fn catalog(billing: &FeaturesBilling) -> Vec<CatalogProduct> {
             max_quantity: 1,
         });
     }
-    products.push(CatalogProduct {
-        id: "discover.top_row".to_string(),
-        billing: ProductBilling::OneTime,
-        price: billing.discover.promoted_price,
-        currency,
-        days: Some(days),
-        max_quantity: 1,
-    });
+    for option in billing.discover.top_row_options() {
+        products.push(CatalogProduct {
+            id: top_row_product_id(&billing.discover, option.days),
+            billing: ProductBilling::OneTime,
+            price: option.price,
+            currency: currency.clone(),
+            days: Some(option.days),
+            max_quantity: 1,
+        });
+    }
     products.retain(|product| product.price > 0);
     products
 }
@@ -186,15 +211,18 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
             ),
         })
     };
-    let top_row = || Priced {
-        product_id: "discover.top_row".to_string(),
-        unit_amount: billing.discover.promoted_price,
-        quantity: 1,
-        monthly: false,
-        name: format!(
-            "Zrzur Discover top row ({} days)",
-            billing.discover.promotion_days
-        ),
+    let top_row = |days: &Option<u32>| -> Result<Priced> {
+        let option = billing
+            .discover
+            .top_row_option(*days)
+            .ok_or_else(|| create_error!(InvalidOperation))?;
+        Ok(Priced {
+            product_id: top_row_product_id(&billing.discover, option.days),
+            unit_amount: option.price,
+            quantity: 1,
+            monthly: false,
+            name: format!("Zrzur Discover top row ({} days, promoted)", option.days),
+        })
     };
 
     let priced = match product {
@@ -203,7 +231,7 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
             unit_amount: billing.plus_price,
             quantity: 1,
             monthly: true,
-            name: "Zrzur Feather".to_string(),
+            name: "Zrzur Plus".to_string(),
         },
         OrderProduct::PlusGift { months, .. } => {
             if !GIFT_MONTHS.contains(months) {
@@ -214,7 +242,7 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
                 unit_amount: billing.plus_price,
                 quantity: *months,
                 monthly: false,
-                name: format!("Zrzur Feather gift ({months} months)"),
+                name: format!("Zrzur Plus gift ({months} months)"),
             }
         }
         OrderProduct::Supercharge { quantity, .. } => {
@@ -229,13 +257,15 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
                 unit_amount: billing.supercharge_price,
                 quantity,
                 monthly: true,
-                name: "Zrzur Wings".to_string(),
+                name: "Zrzur Feathers".to_string(),
             }
         }
         OrderProduct::DiscoverBoost { kind, .. } | OrderProduct::BotBoost { kind, .. } => {
             boost(kind)?
         }
-        OrderProduct::DiscoverPromoted { .. } | OrderProduct::BotPromoted { .. } => top_row(),
+        OrderProduct::DiscoverPromoted { days, .. } | OrderProduct::BotPromoted { days, .. } => {
+            top_row(days)?
+        }
     };
     priced.amount()?;
     Ok(priced)
@@ -757,13 +787,13 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
         OrderProduct::DiscoverBoost { server, kind } => {
             place_or_queue(db, order, "server", server, kind, &billing).await
         }
-        OrderProduct::DiscoverPromoted { server } => {
+        OrderProduct::DiscoverPromoted { server, .. } => {
             place_or_queue(db, order, "server", server, PROMOTED_KIND, &billing).await
         }
         OrderProduct::BotBoost { bot, kind } => {
             place_or_queue(db, order, "bot", bot, kind, &billing).await
         }
-        OrderProduct::BotPromoted { bot } => {
+        OrderProduct::BotPromoted { bot, .. } => {
             place_or_queue(db, order, "bot", bot, PROMOTED_KIND, &billing).await
         }
     }
@@ -835,7 +865,7 @@ async fn place_or_queue(
     {
         return Ok(());
     }
-    let days = billing.discover.promotion_days;
+    let days = promotion_days_of(&order.product, billing);
     if claim_promotion(
         db,
         target_kind,
@@ -943,7 +973,7 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
         | OrderProduct::BotPromoted { .. } => {
             db.delete_waitlist_entry(&order.id).await?;
             if let Some(promotion) = db.fetch_promotion_by_order(&order.id).await? {
-                let remove_ms = billing.discover.promotion_days as i64 * DAY_MS;
+                let remove_ms = promotion_days_of(&order.product, &billing) as i64 * DAY_MS;
                 db.remove_promotion_time(&promotion.id, &order.id, remove_ms)
                     .await?;
             }
@@ -1337,6 +1367,85 @@ pub async fn request_refund(
         revoke(db, &order, actor, reason).await?;
     }
     sync_refunds(db, provider.as_ref(), &payment_id).await?;
+    db.fetch_order(&order.id).await
+}
+
+/// Days of the withdrawal right for purchases at a distance (EU)
+pub const WITHDRAWAL_DAYS: i64 = 14;
+
+/// Until when (milliseconds) the buyer may still withdraw from an order:
+/// paid purchases (not renewals) for 14 days after paying, while money is
+/// left to give back and what it bought hasn't been taken back
+pub fn withdraw_until(order: &BillingOrder, now: i64) -> Option<i64> {
+    if order.kind != OrderKind::Purchase
+        || !matches!(order.status, OrderStatus::Paid | OrderStatus::PartiallyRefunded)
+        || order.revoked
+        || order.amount_refunded >= order.amount
+    {
+        return None;
+    }
+    let until = order.paid_at? + WITHDRAWAL_DAYS * DAY_MS;
+    (until > now).then_some(until)
+}
+
+/// How long what an order bought lasts (milliseconds), for working out
+/// the share of a withdrawal that was already used
+pub fn service_period_ms(product: &OrderProduct, billing: &FeaturesBilling) -> i64 {
+    match product {
+        OrderProduct::Plus | OrderProduct::Supercharge { .. } => MONTH_MS,
+        OrderProduct::PlusGift { months, .. } => MONTH_MS * (*months).max(1) as i64,
+        _ => promotion_days_of(product, billing).max(1) as i64 * DAY_MS,
+    }
+}
+
+/// What a withdrawal gives back: what is left to refund, less the share of
+/// the service already used since paying (the buyer asked for it to start
+/// at once). Rounded down to the minor unit.
+pub fn withdrawal_refund(remaining: u32, period_ms: i64, paid_at: i64, now: i64) -> u32 {
+    if period_ms <= 0 {
+        return 0;
+    }
+    let used = (now - paid_at).clamp(0, period_ms);
+    ((remaining as i128 * (period_ms - used) as i128) / period_ms as i128) as u32
+}
+
+/// Withdraw from a purchase (the buyer's own, within 14 days): give back
+/// the unused share, take back what it bought and stop any renewal. Kept in
+/// the billing audit log.
+pub async fn withdraw_order(db: &Database, user_id: &str, order_id: &str) -> Result<BillingOrder> {
+    let billing = config().await.features.billing;
+    let order = db.fetch_order(order_id).await?;
+    if order.user_id != user_id {
+        return Err(create_error!(NotFound));
+    }
+    let now = now_ms();
+    if withdraw_until(&order, now).is_none() {
+        return Err(create_error!(InvalidOperation));
+    }
+    let remaining = order.amount.saturating_sub(order.amount_refunded);
+    let paid_at = order.paid_at.unwrap_or(now);
+    let amount = withdrawal_refund(
+        remaining,
+        service_period_ms(&order.product, &billing),
+        paid_at,
+        now,
+    );
+    audit(
+        db,
+        user_id,
+        "order.withdrawn",
+        Some(&order.id),
+        Some(user_id),
+        Some(format!("{amount} of {remaining} {} given back", order.currency)),
+    )
+    .await;
+    if amount > 0 {
+        request_refund(db, &order.id, Some(amount), Some(true), user_id, "withdrawal").await?;
+    }
+    let order = db.fetch_order(&order.id).await?;
+    if !order.revoked {
+        revoke(db, &order, user_id, "withdrawal").await?;
+    }
     db.fetch_order(&order.id).await
 }
 
@@ -2086,6 +2195,7 @@ mod tests {
                 ],
                 promoted_price: 799,
                 promoted_slots: 4,
+                top_row: vec![],
             },
             ..Default::default()
         }
@@ -2112,7 +2222,7 @@ mod tests {
             kind: "MegaBoost".into(),
         };
         assert_eq!(price_of(&boost, &b).unwrap().amount().unwrap(), 499);
-        let top = OrderProduct::BotPromoted { bot: "b".into() };
+        let top = OrderProduct::BotPromoted { bot: "b".into(), days: None };
         assert_eq!(price_of(&top, &b).unwrap().amount().unwrap(), 799);
     }
 
@@ -2143,6 +2253,73 @@ mod tests {
         let mut free = billing();
         free.plus_price = 0;
         assert!(price_of(&OrderProduct::Plus, &free).is_err());
+    }
+
+    #[test]
+    fn withdrawal_gives_back_the_unused_share() {
+        let day = DAY_MS;
+        // nothing used yet: everything back
+        assert_eq!(withdrawal_refund(499, 30 * day, 0, 0), 499);
+        // a third used
+        assert_eq!(withdrawal_refund(450, 30 * day, 0, 10 * day), 300);
+        // all used, or a clock that went backwards
+        assert_eq!(withdrawal_refund(499, 30 * day, 0, 40 * day), 0);
+        assert_eq!(withdrawal_refund(499, 30 * day, 10 * day, 0), 499);
+        assert_eq!(withdrawal_refund(499, 0, 0, 0), 0);
+        // one day of a 3-day top row
+        assert_eq!(withdrawal_refund(449, 3 * day, 0, day), 299);
+    }
+
+    #[test]
+    fn withdrawal_window_is_14_days_after_paying() {
+        let mut o = order();
+        o.status = OrderStatus::Paid;
+        o.paid_at = Some(1_000);
+        let until = 1_000 + 14 * DAY_MS;
+        assert_eq!(withdraw_until(&o, 1_000), Some(until));
+        assert_eq!(withdraw_until(&o, until), None);
+        o.kind = OrderKind::Renewal;
+        assert_eq!(withdraw_until(&o, 1_000), None);
+        o.kind = OrderKind::Purchase;
+        o.revoked = true;
+        assert_eq!(withdraw_until(&o, 1_000), None);
+        o.revoked = false;
+        o.amount_refunded = o.amount;
+        assert_eq!(withdraw_until(&o, 1_000), None);
+        o.amount_refunded = 0;
+        o.status = OrderStatus::Pending;
+        assert_eq!(withdraw_until(&o, 1_000), None);
+    }
+
+    #[test]
+    fn top_row_lengths_have_their_own_prices() {
+        let mut b = billing();
+        b.discover.top_row = vec![
+            revolt_config::TopRowOption { days: 7, price: 799 },
+            revolt_config::TopRowOption { days: 1, price: 199 },
+            revolt_config::TopRowOption { days: 3, price: 449 },
+        ];
+        let price = |days: Option<u32>| {
+            price_of(&OrderProduct::DiscoverPromoted { server: "s".into(), days }, &b)
+                .map(|priced| priced.amount().unwrap())
+        };
+        assert_eq!(price(Some(1)).unwrap(), 199);
+        assert_eq!(price(Some(3)).unwrap(), 449);
+        assert_eq!(price(Some(7)).unwrap(), 799);
+        // the longest when none is asked for; lengths not on offer are refused
+        assert_eq!(price(None).unwrap(), 799);
+        assert!(price(Some(2)).is_err());
+        assert!(price(Some(0)).is_err());
+        let days = |days| {
+            promotion_days_of(&OrderProduct::BotPromoted { bot: "b".into(), days }, &b)
+        };
+        assert_eq!((days(Some(1)), days(Some(3)), days(None)), (1, 3, 7));
+        let ids: Vec<String> = catalog(&b)
+            .into_iter()
+            .map(|p| p.id)
+            .filter(|id| id.starts_with("discover.top_row"))
+            .collect();
+        assert_eq!(ids, vec!["discover.top_row.1d", "discover.top_row.3d", "discover.top_row"]);
     }
 
     #[test]

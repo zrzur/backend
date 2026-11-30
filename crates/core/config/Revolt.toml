@@ -993,8 +993,11 @@ test_mode = false
 # Plus and Feathers given by staff (no payment, kept in the billing audit
 # log) work even while the store is off. Off, grants follow the store.
 grants = true
-currency = "USD"
-# Monthly prices in cents
+# Everyone with the Zrzur Staff badge (not Founder) has Plus for free and
+# sees the subscription pages while the store is closed to everyone else
+staff_plus = true
+currency = "EUR"
+# Monthly prices in cents, VAT included (EU law shows consumers gross prices)
 plus_price = 499
 supercharge_price = 299
 plus_free_supercharges = 1
@@ -1060,6 +1063,21 @@ promotion_days = 7
 promoted_price = 799
 # Places in the top row (servers and bots each have their own)
 promoted_slots = 4
+
+# Top-row lengths a buyer chooses from (price for those days, VAT
+# included). Without any, the top row is sold for promotion_days at
+# promoted_price.
+[[features.billing.discover.top_row]]
+days = 1
+price = 199
+
+[[features.billing.discover.top_row]]
+days = 3
+price = 449
+
+[[features.billing.discover.top_row]]
+days = 7
+price = 799
 
 # Boost tiers, lowest first. A boosted listing shows at its guaranteed
 # place or higher; only the biggest active boost counts. Each tier has as

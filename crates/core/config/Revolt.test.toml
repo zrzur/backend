@@ -156,3 +156,7 @@ bots = 1000
 
 [features.limits.plus]
 bots = 1000
+
+[features.billing]
+# the billing tests were written with US dollar amounts
+currency = "USD"

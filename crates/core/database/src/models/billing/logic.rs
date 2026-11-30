@@ -510,3 +510,65 @@ pub async fn billing_webhook_worker(db: Database) {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
 }
+
+/// Voice bitrate of calls without a Feather level (bits per second)
+pub const BASE_VOICE_BITRATE: u32 = 64_000;
+
+/// What a person may do right now, in a server if one is given: the one
+/// place that combines their plan (free, Plus bought, given or with the
+/// Zrzur Staff badge), the server's Feather level and their rank
+pub async fn entitlements(db: &Database, user: &User, server_id: Option<&str>) -> Result<v0::Entitlements> {
+    let config = config().await;
+    let billing = &config.features.billing;
+    let limits = user.limits().await;
+    let plus = user.has_plus().await;
+    let plus_source = if !plus {
+        None
+    } else if user.staff_plus().await {
+        Some("staff")
+    } else {
+        match db.fetch_plus_subscription(&user.id).await?.map(|sub| sub.source) {
+            Some(PlusSource::Purchase) => Some("purchase"),
+            Some(PlusSource::Gift { .. }) => Some("gift"),
+            Some(PlusSource::Grant) => Some("grant"),
+            None => None,
+        }
+    };
+
+    let server = match server_id {
+        Some(id) => Some(db.fetch_server(id).await?),
+        None => None,
+    };
+    let level = match &server {
+        Some(server) => server_supercharge_level(server).await,
+        None => 0,
+    };
+    let perks = billing.perks(level);
+    let own_attachments = limits
+        .file_upload_size_limit
+        .get("attachments")
+        .copied()
+        .unwrap_or_default() as u64;
+    let mut video = limits.video_resolution;
+    let mut framerate = limits.video_framerate;
+    if let Some(perks) = perks {
+        if perks.video_resolution[0] * perks.video_resolution[1] > video[0] * video[1] {
+            video = perks.video_resolution;
+        }
+        framerate = framerate.max(perks.video_framerate);
+    }
+    Ok(v0::Entitlements {
+        plus,
+        plus_source: plus_source.map(str::to_string),
+        message_length: limits.message_length as u32,
+        attachments: own_attachments.max(perks.map(|p| p.attachments as u64).unwrap_or_default()),
+        bots: limits.bots as u32,
+        video_resolution: video,
+        video_framerate: framerate,
+        voice_bitrate: perks.map(|p| p.voice_bitrate).unwrap_or(BASE_VOICE_BITRATE),
+        server_level: level as u32,
+        server_emoji: server.as_ref().map(|_| {
+            billing.server_emoji(level, config.features.limits.global.server_emoji) as u32
+        }),
+    })
+}

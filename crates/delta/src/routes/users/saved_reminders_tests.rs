@@ -615,6 +615,7 @@ async fn waiting_reminders_are_limited_and_feather_raises_it() {
                     hide_badge: false,
                     live: false,
                     grant: false,
+                    staff: false,
                 }),
                 ..Default::default()
             },

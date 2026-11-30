@@ -140,13 +140,13 @@ async fn check(
             }
         }
         // a full tier doesn't refuse: the buyer waits in line
-        OrderProduct::DiscoverBoost { server, .. } | OrderProduct::DiscoverPromoted { server } => {
+        OrderProduct::DiscoverBoost { server, .. } | OrderProduct::DiscoverPromoted { server, .. } => {
             let server = managed_server(db, user, server).await?;
             if !server.discoverable {
                 return Err(create_error!(NotOnDiscover));
             }
         }
-        OrderProduct::BotBoost { bot, .. } | OrderProduct::BotPromoted { bot } => {
+        OrderProduct::BotBoost { bot, .. } | OrderProduct::BotPromoted { bot, .. } => {
             listed_own_bot(db, user, bot).await?;
         }
     }
@@ -266,6 +266,15 @@ pub async fn create_order(
         return Ok(Json(checkout_of(db, open).await?));
     }
 
+    // real money: the buyer must ask for the service to start now and
+    // acknowledge what that means for the 14-day withdrawal right
+    if mode.live() && !data.start_now_consent {
+        return Err(create_error!(FailedValidation {
+            error: "start_now_consent".to_string()
+        }));
+    }
+    let consent = data.start_now_consent;
+
     let priced = check(db, &user, &data.product, &billing).await?;
 
     let mut order = BillingOrder::new(
@@ -296,6 +305,17 @@ pub async fn create_order(
         Some(format!("{} x{} {} {}", priced.product_id, priced.quantity, order.amount, order.currency)),
     )
     .await;
+    if consent {
+        audit(
+            db,
+            &user.id,
+            "consent.start_now",
+            Some(&id),
+            Some(&user.id),
+            Some("asked to start now; acknowledged the withdrawal right".to_string()),
+        )
+        .await;
+    }
 
     if let Some(provider) = provider {
         open_checkout(db, provider.as_ref(), &billing, &order).await?;
@@ -420,6 +440,21 @@ pub async fn cancel_order(db: &State<Database>, user: User, id: &str) -> Result<
         audit(db, &user.id, "order.cancelled", Some(id), Some(&user.id), None).await;
     }
     Ok(Json(db.fetch_order(id).await?.into()))
+}
+
+/// # Withdraw from a purchase
+///
+/// Within 14 days of paying, take back a purchase (EU withdrawal right):
+/// the unused share is refunded, what it bought ends now and nothing
+/// renews. Renewals can't be withdrawn from; cancel the subscription
+/// instead.
+#[openapi(tag = "Billing")]
+#[post("/orders/<id>/withdraw")]
+pub async fn withdraw_order(db: &State<Database>, user: User, id: &str) -> Result<Json<v0::Order>> {
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    Ok(Json(revolt_database::withdraw_order(db, &user.id, id).await?.into()))
 }
 
 /// # Billing history

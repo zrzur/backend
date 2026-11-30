@@ -39,6 +39,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         orders::pay_order,
         orders::fetch_order,
         orders::cancel_order,
+        orders::withdraw_order,
         orders::list_orders,
         orders::billing_portal,
         promote::promotion_status,
@@ -59,7 +60,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         edit_plus,
         apply_supercharge,
         edit_supercharge,
-        server_supercharges
+        server_supercharges,
+        entitlements
     ];
     // signed by the provider, not a client route: kept out of the API docs
     routes.extend(rocket::routes![webhook::provider_webhook]);
@@ -84,11 +86,11 @@ async fn billing() -> Result<FeaturesBilling> {
 }
 
 /// Billing settings, if perks can apply: the store is on, or staff grants
-/// work while it is off. For seeing and placing what someone has, never
-/// for buying.
-async fn perks() -> Result<FeaturesBilling> {
+/// work while it is off, or the person has Plus with the Zrzur Staff badge.
+/// For seeing and placing what someone has, never for buying.
+async fn perks(user: &User) -> Result<FeaturesBilling> {
     let billing = config().await.features.billing;
-    if billing.perks_on() {
+    if billing.perks_on() || user.staff_plus().await {
         Ok(billing)
     } else {
         Err(create_error!(FeatureDisabled {
@@ -125,16 +127,19 @@ fn plan_limits(limits: &FeaturesLimits) -> v0::PlanLimits {
 /// purchases can't be made.
 #[openapi(tag = "Billing")]
 #[get("/plans")]
-pub async fn plans(_user: User) -> Result<Json<v0::BillingPlans>> {
+pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
     let config = config().await;
     let billing = &config.features.billing;
     let free = &config.features.limits.default;
     let plus = config.features.limits.roles.get("plus").unwrap_or(free);
 
     let mode = billing.mode();
+    // Zrzur Staff see the whole store while it is closed to everyone else
+    // (nothing can be bought: checkout follows the mode)
+    let preview = !mode.active() && user.staff_plus().await;
     Ok(Json(v0::BillingPlans {
-        available: billing.available(),
-        perks_available: billing.perks_on(),
+        available: billing.available() || preview,
+        perks_available: billing.perks_on() || preview,
         checkout_available: mode.checkout_open(),
         mode: mode.name().to_string(),
         // the preferred provider (kept for older apps)
@@ -161,7 +166,11 @@ pub async fn plans(_user: User) -> Result<Json<v0::BillingPlans>> {
             vec![]
         },
         portal_available: mode.uses_provider(),
-        products: if mode.active() { catalog(billing) } else { vec![] },
+        products: if mode.active() || preview {
+            catalog(billing)
+        } else {
+            vec![]
+        },
         test_mode: mode.active() && !mode.live(),
         currency: billing.currency.clone(),
         plus_price: billing.plus_price,
@@ -216,7 +225,8 @@ pub(crate) async fn overview_of(db: &Database, user_id: &str) -> Result<v0::Bill
             .fetch_plus_subscription(user_id)
             .await?
             .map(|sub| sub.into()),
-        hide_badge: user.plus.is_some_and(|plus| plus.hide_badge),
+        hide_badge: user.plus.as_ref().is_some_and(|plus| plus.hide_badge),
+        staff: user.staff_plus().await,
         supercharges,
     })
 }
@@ -227,7 +237,7 @@ pub(crate) async fn overview_of(db: &Database, user_id: &str) -> Result<v0::Bill
 #[openapi(tag = "Billing")]
 #[get("/@me")]
 pub async fn overview(db: &State<Database>, user: User) -> Result<Json<v0::BillingOverview>> {
-    perks().await?;
+    perks(&user).await?;
     not_bot(&user)?;
     Ok(Json(overview_of(db, &user.id).await?))
 }
@@ -242,7 +252,7 @@ pub async fn edit_plus(
     mut user: User,
     data: Json<v0::DataEditPlus>,
 ) -> Result<Json<v0::BillingOverview>> {
-    perks().await?;
+    perks(&user).await?;
     not_bot(&user)?;
     let data = data.into_inner();
 
@@ -299,7 +309,7 @@ pub async fn apply_supercharge(
     user: User,
     data: Json<v0::DataApplySupercharge>,
 ) -> Result<Json<v0::BillingOverview>> {
-    perks().await?;
+    perks(&user).await?;
     not_bot(&user)?;
     let data = validated(data.into_inner())?;
 
@@ -349,7 +359,7 @@ pub async fn edit_supercharge(
     id: &str,
     data: Json<v0::DataEditSupercharge>,
 ) -> Result<Json<v0::BillingOverview>> {
-    perks().await?;
+    perks(&user).await?;
     not_bot(&user)?;
     let data = data.into_inner();
 
@@ -443,4 +453,27 @@ pub async fn server_supercharges(
         level: billing.level_for(items.len()) as u32,
         superchargers,
     }))
+}
+
+/// # What you may do
+///
+/// Your limits right now, from your plan and (when `server` is given and
+/// you're a member) that server's Feather level. Answers while the store
+/// is off too: then it is the free plan, Plus given by staff or with the
+/// Zrzur Staff badge, and levels from given Feathers.
+#[openapi(tag = "Billing")]
+#[get("/entitlements?<server>")]
+pub async fn entitlements(
+    db: &State<Database>,
+    user: User,
+    server: Option<String>,
+) -> Result<Json<v0::Entitlements>> {
+    if let Some(server) = &server {
+        db.fetch_member(server, &user.id)
+            .await
+            .map_err(|_| create_error!(NotFound))?;
+    }
+    Ok(Json(
+        revolt_database::entitlements(db, &user, server.as_deref()).await?,
+    ))
 }

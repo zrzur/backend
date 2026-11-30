@@ -92,8 +92,8 @@ pub async fn fetch_server(
 
 /// # Discover top row
 ///
-/// Servers in the paid top row, oldest placement first, and how many
-/// places are free. Servers that aren't listed (locked, taken off
+/// Servers in the paid top row, taking turns to lead it every hour (the
+/// same order for everyone), and how many places are free. Servers that aren't listed (locked, taken off
 /// Discover) don't show.
 #[openapi(tag = "Discover")]
 #[get("/promoted")]
@@ -112,6 +112,9 @@ pub async fn promoted(
         .filter(|item| item.ends_at > now && item.target_kind == "server")
         .collect();
     placed.sort_by_key(|item| item.started_at);
+    // paid places take turns leading the row, by the hour
+    let turn = revolt_database::top_row_turn(placed.len(), now);
+    placed.rotate_left(turn);
     let taken = placed.len();
 
     let mut servers = Vec::new();
