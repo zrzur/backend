@@ -666,7 +666,8 @@ impl Delivery {
             let (first, presence) = create_session(&self.user_id, 0).await;
             self.presence = Some(presence);
             if first {
-                state.broadcast_presence_change(true, listening).await;
+                let private = self.private_account().await;
+                state.broadcast_presence_change(true, listening, private).await;
             }
         }
     }
@@ -677,11 +678,23 @@ impl Delivery {
         if let Some(presence) = self.presence.take() {
             if delete_session(&self.user_id, presence).await {
                 // the last one: the activities went with it
-                state.broadcast_presence_change(false, listening).await;
+                let private = self.private_account().await;
+                state.broadcast_presence_change(false, listening, private).await;
             } else {
                 self.forget_activity().await;
             }
         }
+    }
+
+    /// Whether this person has a private account: only friends then hear
+    /// that they came online or went offline (read fresh, as the setting
+    /// can change while the session runs)
+    async fn private_account(&self) -> bool {
+        self.db
+            .fetch_user(&self.user_id)
+            .await
+            .map(|user| user.privacy().private_account)
+            .unwrap_or(false)
     }
 
     /// Still online elsewhere: only what this session set goes

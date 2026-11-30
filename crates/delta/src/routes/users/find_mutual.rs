@@ -11,6 +11,9 @@ use rocket::State;
 /// # Fetch Mutual Friends, Servers, Groups and DMs
 ///
 /// Retrieve a list of mutual friends, servers, groups and DMs with another user.
+///
+/// Empty when the other user keeps what you have in common to themselves
+/// (their `mutuals` privacy setting).
 #[openapi(tag = "Relationships")]
 #[get("/<target>/mutual")]
 pub async fn mutual(
@@ -28,6 +31,14 @@ pub async fn mutual(
     calculate_user_permissions(&mut query)
         .await
         .throw_if_lacking_user_permission(UserPermission::ViewProfile)?;
+
+    if !target.audience_includes(&target.effective_privacy(db).await.mutuals, &user.id) {
+        return Ok(Json(v0::MutualResponse {
+            users: vec![],
+            servers: vec![],
+            channels: vec![],
+        }));
+    }
 
     Ok(Json(v0::MutualResponse {
         users: db.fetch_mutual_user_ids(&user.id, &target.id).await?,
