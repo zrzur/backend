@@ -145,6 +145,9 @@ auto_derived!(
         /// The server may claim a custom invite link (zrzur.cc/<name>)
         #[cfg_attr(feature = "serde", serde(default))]
         pub vanity_invite: bool,
+        /// Soundboard sounds the server may keep
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub soundboard_sounds: u32,
     }
 
     /// What you may do right now, worked out by the server from your plan
@@ -258,6 +261,9 @@ auto_derived!(
         pub plus_free_supercharges: u32,
         /// Emoji slots of a server with no supercharges
         pub free_server_emoji: u32,
+        /// Soundboard sounds of a server with no supercharges
+        #[serde(default)]
+        pub free_soundboard_sounds: u32,
         /// Gift lengths in months
         pub gift_months: Vec<u32>,
         /// Plus members get a role in the official server

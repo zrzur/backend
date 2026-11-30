@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, FeaturesBilling, FeaturesLimits};
 use revolt_database::{
-    audit, catalog, sync_server_supercharge, sync_subscription, Database, User,
-    GIFT_MONTHS,
+    audit, catalog, soundboard_limit, sync_server_supercharge, sync_subscription, Database,
+    User, GIFT_MONTHS,
 };
 use revolt_models::v0;
 use revolt_result::{create_error, Result};
@@ -179,6 +179,7 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
         plus_free_supercharges: billing.plus_free_supercharges as u32,
         free_server_emoji: billing.server_emoji(0, config.features.limits.global.server_emoji)
             as u32,
+        free_soundboard_sounds: soundboard_limit(0) as u32,
         gift_months: GIFT_MONTHS.to_vec(),
         hq_lounge: !billing.hq_server.is_empty() && !billing.plus_role.is_empty(),
         free: plan_limits(free),
@@ -196,6 +197,7 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
                 video_resolution: level.video_resolution,
                 video_framerate: level.video_framerate,
                 vanity_invite: level.vanity_invite,
+                soundboard_sounds: soundboard_limit(i + 1) as u32,
             })
             .collect(),
     }))
