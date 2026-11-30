@@ -1,4 +1,5 @@
-//! Giving and removing the official mark, with two people.
+//! Giving and removing the official mark, with two people (or at once by
+//! the owner or the Leadership: [`direct_core`]).
 //!
 //! One staff member proposes, a different one confirms; both need
 //! `platform.official.manage` and a fresh TOTP step-up, and neither can be
@@ -280,6 +281,67 @@ pub(super) async fn confirm_core(
     }
     let mut subject = db.fetch_user(&request.user_id).await?;
 
+    request.status = OfficialMarkStatus::Confirmed;
+    request.decided_by = Some(staff.user.id.clone());
+    request.decided_at = Some(staff.now);
+    let official = request.grant;
+    decide_audited(
+        db,
+        record,
+        request.clone(),
+        subject.update(
+            db,
+            PartialUser {
+                official: Some(official),
+                ..Default::default()
+            },
+            vec![],
+        ),
+    )
+    .await?;
+    Ok(view(db, &request, staff.now).await)
+}
+
+/// The owner or the Leadership gives or removes the mark at once (owner,
+/// 2026-11-30: no second person). The same checks as a proposal, then the
+/// proposal is confirmed by the same person: two records, `propose` and
+/// `confirm` (its summary says "directly").
+pub(super) async fn direct_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+    data: DataOfficialProposal,
+) -> Result<OfficialRequestView> {
+    staff
+        .require_step_up(db, StaffPermission::OfficialManage)
+        .await?;
+    if !super::ranks::leads(db, staff).await? {
+        let mut record = staff.record(
+            "staff.official.direct",
+            Some(StaffPermission::OfficialManage),
+        );
+        record.target_kind = Some("user".to_string());
+        record.target_id = Some(id.to_string());
+        record.summary = Some("denied:leadership_only".to_string());
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotPrivileged));
+    }
+    let proposed = propose_core(db, staff, id, data).await?;
+    let mut request = db.fetch_official_mark_request(&proposed.id).await?;
+    let mut record = staff.record(
+        "staff.official.confirm",
+        Some(StaffPermission::OfficialManage),
+    );
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(request.user_id.clone());
+    record.reason = Some(request.reason.clone());
+    record.summary = Some(format!(
+        "{} {} directly by {} (no second person)",
+        if request.grant { "give" } else { "remove" },
+        request.id,
+        staff.user.id
+    ));
+    let mut subject = db.fetch_user(&request.user_id).await?;
     request.status = OfficialMarkStatus::Confirmed;
     request.decided_by = Some(staff.user.id.clone());
     request.decided_at = Some(staff.now);

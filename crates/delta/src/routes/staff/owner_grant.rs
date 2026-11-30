@@ -9,6 +9,11 @@
 //! reason, and the grant is recorded as `OwnerGrant` with both owners' ids.
 //! It gives only the badges in [`revolt_database::OWNER_GRANT_BADGES`] and
 //! changes nothing outside badges.
+//!
+//! Given directly (owner, 2026-11-30: the leadership acts without anyone
+//! else's approval): [`give_directly`] lets an Owner, or someone holding the
+//! Leadership rank, give the same badges at once, with a fresh code and the
+//! same checks, recorded as a proposal confirmed by the same person.
 
 use revolt_database::{
     AuditOutcome, AuditRecord, BadgeSource, Database, OWNER_GRANT_REQUEST_TTL_MS, OwnerGrantRequest,
@@ -158,6 +163,39 @@ async fn owner_only(
     .await)
 }
 
+/// Like [`owner_only`], for the direct grant: an Owner or the Leadership rank
+async fn leadership_only(
+    db: &Database,
+    staff: &StaffContext,
+    record: &AuditRecord,
+    code: bool,
+) -> Result<()> {
+    if code {
+        staff.require_step_up(db, PERMISSION).await?;
+    } else {
+        staff.require(db, PERMISSION).await?;
+    }
+    if super::ranks::leads(db, staff).await? {
+        return Ok(());
+    }
+    Err(denied(
+        db,
+        record.clone(),
+        "leadership_only",
+        create_error!(NotPrivileged),
+    )
+    .await)
+}
+
+/// Who may start an owner grant
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// A proposal for the other Owner
+    Owner,
+    /// Given at once
+    Leadership,
+}
+
 /// Whether this person holds an active Owner grant
 async fn is_owner(db: &Database, user_id: &str, now: i64) -> Result<bool> {
     Ok(db
@@ -239,14 +277,39 @@ pub(super) async fn proposal_checks(
     data: &DataOwnerGrantProposal,
     code: bool,
 ) -> Result<CheckedProposal> {
+    checks_as(db, staff, user_id, data, code, Gate::Owner).await
+}
+
+/// Every check of a direct grant (see [`give_directly`])
+pub(super) async fn direct_checks(
+    db: &Database,
+    staff: &StaffContext,
+    user_id: &str,
+    data: &DataOwnerGrantProposal,
+    code: bool,
+) -> Result<CheckedProposal> {
+    checks_as(db, staff, user_id, data, code, Gate::Leadership).await
+}
+
+async fn checks_as(
+    db: &Database,
+    staff: &StaffContext,
+    user_id: &str,
+    data: &DataOwnerGrantProposal,
+    code: bool,
+    gate: Gate,
+) -> Result<CheckedProposal> {
     let mut record = step_record(
         staff,
-        "propose",
+        if gate == Gate::Owner { "propose" } else { "give" },
         user_id,
         None,
         format!("{} for {}", known(&data.badge), known_id(user_id)),
     );
-    owner_only(db, staff, &record, code).await?;
+    match gate {
+        Gate::Owner => owner_only(db, staff, &record, code).await?,
+        Gate::Leadership => leadership_only(db, staff, &record, code).await?,
+    }
     let why = reason(&data.reason)?;
     record.reason = Some(why.clone());
 
@@ -344,6 +407,84 @@ pub(super) async fn propose_owner_grant(
     ));
     audited(db, record, db.insert_owner_grant_request(&request)).await?;
     revolt_database::util::staff_inbox::announce(db, "badges", inbox_line(&request)).await;
+    Ok(view(db, &request, staff.now).await)
+}
+
+/// An Owner or the Leadership gives a program badge at once, without its
+/// record and without a second person (owner, 2026-11-30): the same checks
+/// as a proposal, a fresh code, then the proposal is saved and confirmed by
+/// the same person in one go. Two records: `give`, then `confirm`.
+pub(super) async fn give_directly(
+    db: &Database,
+    staff: &StaffContext,
+    user_id: &str,
+    data: DataOwnerGrantProposal,
+) -> Result<OwnerGrantView> {
+    let checked = direct_checks(db, staff, user_id, &data, true).await?;
+    let badge = checked.badge;
+    let mut record = checked.record;
+    let mut request = OwnerGrantRequest {
+        id: Ulid::new().to_string(),
+        user_id: checked.user_id,
+        badge: badge.to_string(),
+        reason: checked.why,
+        days: data.days,
+        requested_by: staff.user.id.clone(),
+        status: OwnerGrantStatus::Pending,
+        created_at: staff.now,
+        expires_at: staff.now + OWNER_GRANT_REQUEST_TTL_MS,
+        decided_by: None,
+        decided_at: None,
+    };
+    record.summary = Some(format!(
+        "{} for {} request {} (given directly)",
+        request.badge, request.user_id, request.id
+    ));
+    audited(db, record, db.insert_owner_grant_request(&request)).await?;
+
+    let source_ref = owner_grant_source_ref(&request, &staff.user.id);
+    let expires_at = request.days.map(|days| staff.now + days * DAY_MS);
+    let confirm = step_record(
+        staff,
+        "confirm",
+        &request.user_id,
+        Some(request.reason.clone()),
+        format!(
+            "{badge} for {} via owner grant {}; given directly by {} (no second person)",
+            request.user_id, request.id, staff.user.id
+        ),
+    );
+    request.status = OwnerGrantStatus::Confirmed;
+    request.decided_by = Some(staff.user.id.clone());
+    request.decided_at = Some(staff.now);
+    let user = request.user_id.clone();
+    let note = request.reason.clone();
+    decide_audited(
+        db,
+        confirm,
+        request.clone(),
+        grant_badge(
+            db,
+            &user,
+            badge,
+            BadgeSource::OwnerGrant,
+            Some(source_ref),
+            &staff.user.id,
+            Some(note.clone()),
+            expires_at,
+        ),
+    )
+    .await?;
+    crate::util::official::badge(db, &user, true, badge, &note).await;
+    revolt_database::util::staff_inbox::announce(
+        db,
+        "badges",
+        format!(
+            "🏅 Badge given directly `{}` · {} for `{}` by `{}`",
+            request.id, badge, request.user_id, staff.user.id
+        ),
+    )
+    .await;
     Ok(view(db, &request, staff.now).await)
 }
 

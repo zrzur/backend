@@ -30,11 +30,13 @@ use super::super::bots::{
 use super::super::creators::{DataCreatorChange, change_core};
 use super::super::discover::decide_core;
 use super::super::official::{
-    DataOfficialProposal, DataOfficialRefusal, confirm_core, propose_core, refuse_core, status_of,
+    DataOfficialProposal, DataOfficialRefusal, confirm_core, direct_core, propose_core, refuse_core,
+    status_of,
 };
 use super::super::owner_grant::{
     DataOwnerGrantProposal, DataOwnerGrantRefusal, confirm_owner_grant, confirmation_checks,
-    pending_owner_grants, proposal_checks, propose_owner_grant, refusal_checks, refuse_owner_grant,
+    direct_checks, give_directly, pending_owner_grants, proposal_checks, propose_owner_grant,
+    refusal_checks, refuse_owner_grant,
 };
 use super::super::review::{
     DataStaffDesignDecision, DataStaffPluginDecision, design_decide_core, plugin_decide_core,
@@ -317,6 +319,26 @@ mod w {
         "Proposes giving {user} the badge {badge} without its program record. Nothing changes until the other owner confirms within 7 days; they are told then.",
         "يقترح منح {user} شارة {badge} دون سجل البرنامج. لا يتغير شيء حتى يؤكد المالك الآخر خلال 7 أيام؛ ويُبلَّغ حينها.",
         "Schlägt vor, {user} das Abzeichen {badge} ohne den Programmnachweis zu geben. Nichts ändert sich, bis der andere Owner binnen 7 Tagen bestätigt; dann wird die Person informiert.",
+    );
+    pub const T_OFFICIAL_DIRECT: Text = t(
+        "The official mark, now",
+        "العلامة الرسمية، الآن",
+        "Die offizielle Markierung, jetzt",
+    );
+    pub const OFFICIAL_DIRECT: Text = t(
+        "At once, by you alone: no second person confirms (the owner and Leadership only).",
+        "فوراً، منك وحدك: لا يؤكده شخص ثانٍ (المالك والقيادة فقط).",
+        "Sofort, von dir allein: keine zweite Person bestätigt (nur Owner und Leitung).",
+    );
+    pub const T_GRANT_DIRECT: Text = t(
+        "Give a program badge now",
+        "منح شارة برنامج الآن",
+        "Programmabzeichen jetzt geben",
+    );
+    pub const GRANT_DIRECT: Text = t(
+        "Gives {user} the badge {badge} now, without its program record and without a second person. They are told at once.",
+        "يمنح {user} شارة {badge} الآن، دون سجل البرنامج ودون شخص ثانٍ. ويُبلَّغ فوراً.",
+        "Gibt {user} das Abzeichen {badge} jetzt, ohne Programmnachweis und ohne zweite Person. Die Person wird sofort informiert.",
     );
     pub const GRANT_DAYS: Text = t(
         "For {days} days from the confirmation.",
@@ -1393,6 +1415,26 @@ async fn propose_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> 
     Ok(done(json(&view), OFFICIAL_DONE, input.lang))
 }
 boxed!(official_propose_card, propose_card, Prepared);
+
+async fn direct_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let mut card = propose_card(db, staff, input).await?;
+    card.title = w::T_OFFICIAL_DIRECT.get(input.lang).to_string();
+    let last = card.lines.len().saturating_sub(1);
+    card.lines.insert(last, w::OFFICIAL_DIRECT.get(input.lang).to_string());
+    Ok(card)
+}
+
+async fn direct_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let data = DataOfficialProposal {
+        grant: required(input, "action")? == "give",
+        reason: required(input, "reason")?,
+    };
+    let user = required_user(input, "user")?;
+    let view = on_heap(|| direct_core(db, staff, &user, data)).await?;
+    Ok(done(json(&view), OFFICIAL_DONE, input.lang))
+}
+boxed!(official_direct_card, direct_card, Prepared);
+boxed!(official_direct, direct_run, DeskView);
 boxed!(official_propose, propose_run, DeskView);
 
 async fn confirm_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
@@ -1547,6 +1589,48 @@ async fn grant_propose_run(
     Ok(done(json(&view), OWNER_GRANT_DONE, input.lang))
 }
 boxed!(badge_propose_grant_card, grant_propose_card, Prepared);
+
+async fn grant_direct_card(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let user = required_user(input, "user")?;
+    let data = owner_grant_data(input)?;
+    let checked = on_heap(|| direct_checks(db, staff, &user, &data, false)).await?;
+    let mut lines = vec![w::GRANT_DIRECT.fill(
+        lang,
+        &[
+            ("user", &person(db, &checked.user_id).await),
+            ("badge", &badge_name(checked.badge, lang)),
+        ],
+    )];
+    if let Some(days) = data.days {
+        lines.push(w::GRANT_DAYS.fill(lang, &[("days", &days.to_string())]));
+    }
+    lines.push(w::REASON.fill(lang, &[("reason", &data.reason)]));
+    Ok(prepared(
+        "user",
+        &checked.user_id,
+        w::T_GRANT_DIRECT,
+        lang,
+        lines,
+    ))
+}
+
+async fn grant_direct_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let user = required_user(input, "user")?;
+    let data = owner_grant_data(input)?;
+    let view = on_heap(|| give_directly(db, staff, &user, data)).await?;
+    Ok(done(json(&view), OWNER_GRANT_DONE, input.lang))
+}
+boxed!(badge_give_direct_card, grant_direct_card, Prepared);
+boxed!(badge_give_direct, grant_direct_run, DeskView);
 boxed!(badge_propose_grant, grant_propose_run, DeskView);
 
 async fn grant_confirm_card(
@@ -2262,6 +2346,22 @@ pub static ENTRIES: &[DeskCommand] = &[
         badge_propose_grant,
     )
     .checked(about_yourself_verify),
+    // the leadership gives one at once (owner, 2026-11-30)
+    entry(
+        "badge",
+        "give_direct",
+        t(
+            "Give a program badge now (Leadership)",
+            "منح شارة برنامج الآن (القيادة)",
+            "Programmabzeichen jetzt geben (Leitung)",
+        ),
+        &[USER, id("badge"), REASON, OWNER_GRANT_DAYS],
+        P::BadgesManage,
+        true,
+        Some(badge_give_direct_card),
+        badge_give_direct,
+    )
+    .checked(about_yourself_verify),
     entry(
         "badge",
         "confirm_grant",
@@ -2318,6 +2418,21 @@ pub static ENTRIES: &[DeskCommand] = &[
         true,
         Some(official_propose_card),
         official_propose,
+    ),
+    // the owner and Leadership: at once, no second person (owner, 2026-11-30)
+    entry(
+        "official",
+        "direct",
+        t(
+            "Give or remove the mark now (Leadership)",
+            "منح العلامة أو سحبها الآن (القيادة)",
+            "Markierung jetzt geben oder nehmen (Leitung)",
+        ),
+        &[USER, OFFICIAL_ACTION, REASON],
+        P::OfficialManage,
+        true,
+        Some(official_direct_card),
+        official_direct,
     ),
     entry(
         "official",

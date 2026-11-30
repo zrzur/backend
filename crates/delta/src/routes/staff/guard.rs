@@ -176,7 +176,7 @@ impl StaffContext {
         Err(create_error!(NotElevated))
     }
 
-    fn stepped_up(&self) -> bool {
+    pub(crate) fn stepped_up(&self) -> bool {
         self.session.step_up_until.is_some_and(|until| self.now < until)
     }
 }

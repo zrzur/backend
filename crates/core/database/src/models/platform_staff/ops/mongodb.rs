@@ -6,7 +6,7 @@ use revolt_result::Result;
 
 use crate::{
     Bot, MongoDb, PlatformAuditEntry, Server, StaffCollectionStat, StaffCounted, StaffDbStats,
-    StaffGrant, StaffSession, User, STAFF_DB_COLLECTIONS,
+    StaffGrant, StaffRanks, StaffSession, User, STAFF_DB_COLLECTIONS,
 };
 
 /// Statuses of a case someone still has to work on
@@ -33,6 +33,7 @@ use super::{AbstractPlatformStaff, PlatformAuditQuery};
 static GRANTS: &str = "platform_staff";
 static SESSIONS: &str = "staff_sessions";
 static AUDIT: &str = "platform_audit";
+static RANKS: &str = "staff_ranks";
 
 fn is_duplicate(error: &mongodb::error::Error) -> bool {
     error.to_string().contains("E11000")
@@ -86,6 +87,43 @@ impl AbstractPlatformStaff for MongoDb {
             .await
             .map(|result| result.modified_count == 1)
             .map_err(|_| create_database_error!("update_one", GRANTS))
+    }
+
+    async fn fetch_staff_ranks(&self, user_id: &str) -> Result<Option<StaffRanks>> {
+        query!(self, find_one_by_id, RANKS, user_id)
+    }
+
+    async fn fetch_all_staff_ranks(&self) -> Result<Vec<StaffRanks>> {
+        self.find_with_options(
+            RANKS,
+            doc! {},
+            FindOptions::builder()
+                .sort(doc! { "updated_at": -1 })
+                .limit(1000)
+                .build(),
+        )
+        .await
+        .map_err(|_| create_database_error!("find", RANKS))
+    }
+
+    async fn save_staff_ranks(
+        &self,
+        ranks: &StaffRanks,
+        expected_version: Option<i64>,
+    ) -> Result<bool> {
+        let col = self.col::<StaffRanks>(RANKS);
+        match expected_version {
+            None => match col.insert_one(ranks).await {
+                Ok(_) => Ok(true),
+                Err(error) if is_duplicate(&error) => Ok(false),
+                Err(_) => Err(create_database_error!("insert_one", RANKS)),
+            },
+            Some(version) => col
+                .replace_one(doc! { "_id": &ranks.id, "version": version }, ranks)
+                .await
+                .map(|result| result.matched_count == 1)
+                .map_err(|_| create_database_error!("replace_one", RANKS)),
+        }
     }
 
     async fn insert_staff_session(&self, session: &StaffSession) -> Result<()> {

@@ -274,7 +274,7 @@ pub async fn sync_user_plus(db: &Database, user_id: &str) -> Result<()> {
 
 /// Tell the user and everyone who can see them about their badges
 pub async fn publish_badges(user: &User) {
-    EventV1::UserUpdate {
+    let event = EventV1::UserUpdate {
         id: user.id.clone(),
         data: v0::PartialUser {
             badges: Some(user.get_badges().await),
@@ -282,9 +282,13 @@ pub async fn publish_badges(user: &User) {
         },
         clear: vec![],
         event_id: Some(Ulid::new().to_string()),
+    };
+    // a private account's badges are for friends only
+    if user.privacy().private_account {
+        event.private_broadcast(user.friends_and_self()).await;
+    } else {
+        event.p(user.id.clone()).await;
     }
-    .p(user.id.clone())
-    .await;
 }
 
 /// Change whether the Plus badge shows

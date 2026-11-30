@@ -1302,7 +1302,39 @@ fn bot_for_reader(
     })
 }
 
+/// What someone outside a private account's friends still gets: the id,
+/// username, display name and picture (and the account kind marks). The
+/// badges, pronouns, profile look, status, presence and activities go.
+pub fn hide_from_stranger(user: &mut User) {
+    user.badges = 0;
+    user.pronouns = None;
+    user.style = None;
+    user.status = None;
+    user.online = false;
+    user.activities.clear();
+}
+
+/// How `viewer` relates to the user `id`
+fn user_relationship(viewer: &crate::User, id: &str) -> RelationshipStatus {
+    if viewer.id == id {
+        return RelationshipStatus::User;
+    }
+    viewer
+        .relations
+        .as_ref()
+        .and_then(|relations| relations.iter().find(|relation| relation.id == id))
+        .map(|relation| relation.status.clone().into())
+        .unwrap_or_default()
+}
+
 impl crate::User {
+    /// Whether this is a private account and the one looking at it is
+    /// neither its owner nor a friend
+    pub fn private_to(&self, relationship: &RelationshipStatus) -> bool {
+        self.privacy().private_account
+            && !matches!(relationship, RelationshipStatus::Friend | RelationshipStatus::User)
+    }
+
     pub async fn into<'a, P>(self, db: &Database, perspective: P) -> User
     where
         P: Into<Option<&'a crate::User>>,
@@ -1334,11 +1366,9 @@ impl crate::User {
         } else {
             (RelationshipStatus::None, false)
         };
-        // a private account: only friends see whether they are online and
-        // their status
-        let presence_shown = can_see_profile
-            && !(self.privacy().private_account
-                && !matches!(relationship, RelationshipStatus::Friend | RelationshipStatus::User));
+        // a private account: only friends see more than the name and picture
+        let private_stranger = self.private_to(&relationship);
+        let presence_shown = can_see_profile && !private_stranger;
 
         let badges = self.get_badges().await;
         let viewer = perspective.map(|perspective| perspective.id.clone());
@@ -1393,6 +1423,9 @@ impl crate::User {
         crate::util::status_emoji::hide_for(db, &mut user.status, &user.id, viewer.as_deref())
             .await;
         crate::util::activity::fill_one(&mut user, perspective).await;
+        if private_stranger {
+            hide_from_stranger(&mut user);
+        }
         user
     }
 
@@ -1402,10 +1435,14 @@ impl crate::User {
     /// to a viewer; lists use `User::fetch_many_ids_as_mutuals`.
     pub async fn into_known_for(self, db: &Database, viewer: &crate::User, is_online: bool) -> User {
         let viewer_id = viewer.id.clone();
+        let private_stranger = self.private_to(&user_relationship(viewer, &self.id));
         let mut user = self.into_known(viewer, is_online).await;
         crate::util::status_emoji::hide_for(db, &mut user.status, &user.id.clone(), Some(&viewer_id))
             .await;
         crate::util::activity::fill_one(&mut user, Some(viewer)).await;
+        if private_stranger {
+            hide_from_stranger(&mut user);
+        }
         user
     }
 
@@ -1444,16 +1481,14 @@ impl crate::User {
         } else {
             (RelationshipStatus::None, false)
         };
-        // a private account: only friends see whether they are online and
-        // their status
-        let presence_shown = can_see_profile
-            && !(self.privacy().private_account
-                && !matches!(relationship, RelationshipStatus::Friend | RelationshipStatus::User));
+        // a private account: only friends see more than the name and picture
+        let private_stranger = self.private_to(&relationship);
+        let presence_shown = can_see_profile && !private_stranger;
 
         let badges = self.get_badges().await;
 
         let shown_bot = bot_for_reader(self.bot.clone(), &self.id, perspective);
-        User {
+        let mut user = User {
             username: self.username,
             discriminator: self.discriminator,
             display_name: self.display_name,
@@ -1485,7 +1520,11 @@ impl crate::User {
             activities: vec![],
             relationship,
             id: self.id,
+        };
+        if private_stranger {
+            hide_from_stranger(&mut user);
         }
+        user
     }
 
     /// Convert user object into user model without presence information
@@ -1495,7 +1534,7 @@ impl crate::User {
         let private = self.privacy().private_account;
 
         let shown_bot = bot_for_reader(self.bot.clone(), &self.id, None);
-        User {
+        let mut user = User {
             username: self.username,
             discriminator: self.discriminator,
             display_name: self.display_name,
@@ -1531,13 +1570,22 @@ impl crate::User {
             activities: vec![],
             relationship: RelationshipStatus::None, // events client will populate this from cache
             id: self.id,
+        };
+        if private {
+            hide_from_stranger(&mut user);
         }
+        user
     }
 
     /// Another person in a list (bans, join requests) with the fields of
     /// `into_self`, but a bot's owner id is left out
     pub async fn into_listed(self) -> User {
+        // a list for moderators, who need not be friends
+        let private = self.privacy().private_account;
         let mut user = self.into_self(false).await;
+        if private {
+            hide_from_stranger(&mut user);
+        }
         if let Some(bot) = user.bot.as_mut() {
             bot.owner_id.clear();
         }

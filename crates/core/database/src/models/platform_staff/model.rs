@@ -132,6 +132,24 @@ auto_derived!(
         pub activated_by: Option<String>,
     }
 
+    /// The team ranks of one user (`staff_ranks`): see `ranks.rs`. Kept
+    /// apart from the grant: a rank without platform power (a moderator, a
+    /// translator) has no grant at all.
+    pub struct StaffRanks {
+        /// User id
+        #[serde(rename = "_id")]
+        pub id: String,
+        /// Rank keys (`TeamRank::key`)
+        #[serde(default)]
+        pub ranks: Vec<String>,
+        /// Bumped on every change, for optimistic concurrency
+        #[serde(default)]
+        pub version: i64,
+        pub updated_at: i64,
+        /// User id, or `system:cli`
+        pub updated_by: String,
+    }
+
     /// A staff session (`staff_sessions`). Only the SHA-256 of the token is
     /// stored. It is bound to the ordinary session it was opened from.
     pub struct StaffSession {

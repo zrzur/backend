@@ -1124,3 +1124,37 @@ async fn desk_approve_waiting_needs_the_permission() {
         revolt_database::DiscoverRequestStatus::Pending
     );
 }
+
+/// The official mark at once (owner, 2026-11-30): the owner alone, with a
+/// fresh code; someone with the permission but not the Leadership is refused
+#[rocket::async_test]
+async fn the_owner_gives_the_official_mark_at_once() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let security = s.person(vec![StaffRole::Security]).await;
+    s.sign_in(&owner, -1).await;
+    s.sign_in(&security, -1).await;
+    let command = register_review(&s).await;
+    let (_, _, someone) = s.harness.new_user().await;
+    let options = |user: &str| {
+        json!([
+            user_opt(user),
+            text("action", "give"),
+            text("reason", "A Zrzur team account")
+        ])
+    };
+    let c = card(&s, &owner, &command, "official", "direct", options(&someone.id)).await;
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &owner, "staff.official.confirm").await;
+    assert!(s.harness.db.fetch_user(&someone.id).await.unwrap().official);
+
+    let (_, _, other) = s.harness.new_user().await;
+    let c = card(&s, &security, &command, "official", "direct", options(&other.id)).await;
+    step_up(&s, &security, 0).await;
+    let (_, body) = confirm(&s, &security, &c).await;
+    assert_eq!(error_type(&body), "NotPrivileged", "{body}");
+    assert!(!s.harness.db.fetch_user(&other.id).await.unwrap().official);
+}

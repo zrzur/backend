@@ -1086,7 +1086,49 @@ impl User {
         .p(self.id.clone())
         .await;
 
+        // a private account shows its badges, pronouns, look and status to
+        // friends only: becoming or ceasing to be friends brings them to the
+        // other person or takes them away, without a reload
+        if self.privacy().private_account {
+            self.send_view_to(db, target).await;
+        }
+        if target.privacy().private_account {
+            target.send_view_to(db, self).await;
+        }
+
         Ok(())
+    }
+
+    /// Tell `viewer` the parts of this user that depend on whether they are
+    /// friends: the badges, pronouns, profile look, status and presence
+    async fn send_view_to(&self, db: &Database, viewer: &User) {
+        let view = self.clone().into(db, Some(viewer)).await;
+        let mut clear = vec![];
+        if view.pronouns.is_none() {
+            clear.push(v0::FieldsUser::Pronouns);
+        }
+        if view.style.is_none() {
+            clear.push(v0::FieldsUser::Style);
+        }
+        if view.status.is_none() {
+            clear.push(v0::FieldsUser::StatusText);
+            clear.push(v0::FieldsUser::StatusPresence);
+        }
+        EventV1::UserUpdate {
+            id: self.id.clone(),
+            data: v0::PartialUser {
+                badges: Some(view.badges),
+                pronouns: view.pronouns,
+                style: view.style,
+                status: view.status,
+                online: Some(view.online),
+                ..Default::default()
+            },
+            clear,
+            event_id: Some(Ulid::new().to_string()),
+        }
+        .private(viewer.id.clone())
+        .await;
     }
 
     /// Add another user as a friend
@@ -1279,31 +1321,37 @@ impl User {
 
         let appearance = Self::changes_appearance(&partial, &remove);
 
-        // a private account: the status goes to friends (and the person's
-        // own sessions) only, not to everyone following the user's topic
+        // a private account: everything but the picture and names goes to
+        // friends (and the person's own sessions) only, not to everyone
+        // following the user's topic (DM and group partners)
         let mut partial = partial;
+        let mut remove = remove;
         if self.privacy().private_account {
-            if let Some(status) = partial.status.take() {
-                let mut friends: Vec<String> = self
-                    .relations
-                    .iter()
-                    .flatten()
-                    .filter(|relation| matches!(relation.status, RelationshipStatus::Friend))
-                    .map(|relation| relation.id.clone())
-                    .collect();
-                friends.push(self.id.clone());
+            let public = PartialUser {
+                avatar: partial.avatar.take(),
+                display_name: partial.display_name.take(),
+                username: partial.username.take(),
+                discriminator: partial.discriminator.take(),
+                flags: partial.flags.take(),
+                ..Default::default()
+            };
+            let (public_remove, private_remove): (Vec<FieldsUser>, Vec<FieldsUser>) = remove
+                .into_iter()
+                .partition(|field| matches!(field, FieldsUser::Avatar | FieldsUser::DisplayName));
+            if partial != PartialUser::default() || !private_remove.is_empty() {
                 EventV1::UserUpdate {
                     id: self.id.clone(),
-                    data: PartialUser {
-                        status: Some(status),
-                        ..Default::default()
-                    }
-                    .into(),
-                    clear: vec![],
+                    data: partial.into(),
+                    clear: private_remove.into_iter().map(|v| v.into()).collect(),
                     event_id: Some(Ulid::new().to_string()),
                 }
-                .private_broadcast(friends)
+                .private_broadcast(self.friends_and_self())
                 .await;
+            }
+            partial = public;
+            remove = public_remove;
+            if partial == PartialUser::default() && remove.is_empty() {
+                return Ok(appearance);
             }
         }
 
@@ -1317,6 +1365,89 @@ impl User {
         .await;
 
         Ok(appearance)
+    }
+
+    /// The private account was switched on or off: people outside the
+    /// friends drop (or get back) the badges, pronouns, profile look and
+    /// status they already hold, without a reload. Everyone following the
+    /// user (their topic and servers) gets the change; friends and the
+    /// person's own sessions then get the full values again.
+    pub async fn announce_private_switch(&self, db: &Database, private: bool) {
+        let full = self.clone().into_self(false).await;
+        let full_partial = v0::PartialUser {
+            badges: Some(full.badges),
+            pronouns: full.pronouns.clone(),
+            style: full.style.clone(),
+            status: full.status.clone(),
+            online: Some(full.online),
+            ..Default::default()
+        };
+        let mut topics: Vec<String> = db
+            .fetch_all_memberships(&self.id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|member| member.id.server)
+            .collect();
+        topics.push(self.id.clone());
+
+        let everyone = if private {
+            EventV1::UserUpdate {
+                id: self.id.clone(),
+                data: v0::PartialUser {
+                    badges: Some(0),
+                    online: Some(false),
+                    ..Default::default()
+                },
+                clear: vec![
+                    v0::FieldsUser::Pronouns,
+                    v0::FieldsUser::Style,
+                    v0::FieldsUser::StatusText,
+                    v0::FieldsUser::StatusPresence,
+                ],
+                event_id: Some(Ulid::new().to_string()),
+            }
+        } else {
+            let mut clear = vec![];
+            if full_partial.pronouns.is_none() {
+                clear.push(v0::FieldsUser::Pronouns);
+            }
+            if full_partial.style.is_none() {
+                clear.push(v0::FieldsUser::Style);
+            }
+            EventV1::UserUpdate {
+                id: self.id.clone(),
+                data: full_partial.clone(),
+                clear,
+                event_id: Some(Ulid::new().to_string()),
+            }
+        };
+        // one event id for every topic, so a session in several takes it once
+        join_all(topics.into_iter().map(|topic| everyone.clone().p(topic))).await;
+
+        if private {
+            EventV1::UserUpdate {
+                id: self.id.clone(),
+                data: full_partial,
+                clear: vec![],
+                event_id: Some(Ulid::new().to_string()),
+            }
+            .private_broadcast(self.friends_and_self())
+            .await;
+        }
+    }
+
+    /// Friends and the person themself: who sees all of a private account
+    pub fn friends_and_self(&self) -> Vec<String> {
+        let mut people: Vec<String> = self
+            .relations
+            .iter()
+            .flatten()
+            .filter(|relation| matches!(relation.status, RelationshipStatus::Friend))
+            .map(|relation| relation.id.clone())
+            .collect();
+        people.push(self.id.clone());
+        people
     }
 
     /// Send the user's current avatar and names to every server they are in,
