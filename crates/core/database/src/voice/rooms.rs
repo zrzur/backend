@@ -17,12 +17,19 @@ use crate::{Channel, Database, PartialChannel};
 use super::{get_voice_channel_members, get_voice_state, UserVoiceChannel};
 
 /// What the member a room was made for may do in it, on top of their own
-/// permissions: rename it, set its user limit, remove it, move people out,
-/// and always see and join it (also when it is locked or hidden)
+/// permissions: rename it, set its user limit, remove it, and always see and
+/// join it (also when it is locked or hidden). Moving people between rooms
+/// stays with the server's moderators: a room's owner removes people from
+/// their room with its own controls.
 pub const ROOM_OWNER_PERMISSIONS: i64 = ChannelPermission::ManageChannel as i64
-    | ChannelPermission::MoveMembers as i64
     | ChannelPermission::ViewChannel as i64
     | ChannelPermission::Connect as i64;
+
+/// What someone removed from a room loses there, until they are let in again
+pub const ROOM_KICKED_PERMISSIONS: i64 = ChannelPermission::Connect as i64;
+
+/// What someone muted in a room loses there: their microphone
+pub const ROOM_MUTED_PERMISSIONS: i64 = ChannelPermission::Speak as i64;
 
 /// What someone let into a locked or hidden room gets
 pub const ROOM_GUEST_PERMISSIONS: i64 =
