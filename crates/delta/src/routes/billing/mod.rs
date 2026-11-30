@@ -152,12 +152,13 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
         (0, 0)
     };
 
-    let mode = billing.mode();
+    // a sandbox on production is open only to its testers
+    let mode = billing.mode_for(config.production, &user.id);
     // Zrzur Staff see the whole store while it is closed to everyone else
     // (nothing can be bought: checkout follows the mode)
     let preview = !mode.active() && user.staff_plus().await;
     Ok(Json(v0::BillingPlans {
-        available: billing.available() || preview,
+        available: mode.active() || preview,
         perks_available: billing.perks_on() || preview,
         checkout_available: mode.checkout_open(),
         mode: mode.name().to_string(),

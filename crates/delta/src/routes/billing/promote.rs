@@ -9,7 +9,7 @@
 //! refunded.
 
 use iso8601_timestamp::Timestamp;
-use revolt_config::config;
+use revolt_config::{config, BillingMode};
 use revolt_database::{
     active_promotions, epoch_ms, from_epoch_ms, promotion_capacity, taken_places,
     waitlist_positions, weekly_discover_browsers, Database, User, PROMOTED_KIND,
@@ -36,6 +36,7 @@ struct Target {
 async fn status_of(
     db: &Database,
     target: Target,
+    mode: BillingMode,
     preview: bool,
 ) -> Result<v0::DiscoverPromotionStatus> {
     let billing = config().await.features.billing;
@@ -77,9 +78,9 @@ async fn status_of(
     let promoted_taken = taken.get(PROMOTED_KIND).copied().unwrap_or_default();
     Ok(v0::DiscoverPromotionStatus {
         target_kind: target.kind.to_string(),
-        available: billing.available() || preview,
-        checkout_available: billing.mode().checkout_open(),
-        test_mode: billing.available() && !billing.mode().live(),
+        available: mode.active() || preview,
+        checkout_available: mode.checkout_open(),
+        test_mode: mode.active() && !mode.live(),
         currency: billing.currency.clone(),
         days: discover.promotion_days,
         approved: target.approved,
@@ -155,8 +156,10 @@ pub async fn promotion_status(
             0
         },
     };
-    let preview = !billing.mode().active() && user.staff_plus().await;
-    Ok(Json(status_of(db, target, preview).await?))
+    // a sandbox on production is open only to its testers
+    let mode = billing.mode_for(config().await.production, &user.id);
+    let preview = !mode.active() && user.staff_plus().await;
+    Ok(Json(status_of(db, target, mode, preview).await?))
 }
 
 /// # Discover promotion of a bot
@@ -185,6 +188,8 @@ pub async fn bot_promotion_status(
         size: db.fetch_server_count(&bot.id).await.unwrap_or(0) as u32,
         min_size: 0,
     };
-    let preview = !config().await.features.billing.mode().active() && user.staff_plus().await;
-    Ok(Json(status_of(db, target, preview).await?))
+    let config = config().await;
+    let mode = config.features.billing.mode_for(config.production, &user.id);
+    let preview = !mode.active() && user.staff_plus().await;
+    Ok(Json(status_of(db, target, mode, preview).await?))
 }

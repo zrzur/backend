@@ -1334,6 +1334,20 @@ impl FeaturesBilling {
         self.resolved_mode
     }
 
+    /// The mode as this person sees it: a production server running the
+    /// sandbox shows the store only to its listed testers; to everyone
+    /// else it stays closed, as if billing were off
+    pub fn mode_for(&self, production: bool, user_id: &str) -> BillingMode {
+        if self.resolved_mode == BillingMode::Sandbox
+            && production
+            && !self.provider.sandbox_testers.iter().any(|id| id == user_id)
+        {
+            BillingMode::Disabled
+        } else {
+            self.resolved_mode
+        }
+    }
+
     /// Whether perks can apply at all: the store is on, or staff grants
     /// work while it is off (`grants`). Granted items count whenever this
     /// is true; bought ones only by `counts`.
@@ -2883,6 +2897,20 @@ mod billing_mode_tests {
         assert_eq!(billing.resolve_mode(&h, true, &legal(true)), BillingMode::Disabled);
         billing.provider.sandbox_testers = vec!["01TESTER".to_string()];
         assert_eq!(billing.resolve_mode(&h, true, &legal(true)), BillingMode::Sandbox);
+    }
+
+    #[test]
+    fn production_sandbox_is_closed_to_everyone_but_its_testers() {
+        let mut billing = stripe("sp2", "sandbox", Some("sk_test_abc"), true);
+        billing.provider.sandbox_testers = vec!["01TESTER".to_string()];
+        billing.resolved_mode = BillingMode::Sandbox;
+        assert_eq!(billing.mode_for(true, "01TESTER"), BillingMode::Sandbox);
+        assert_eq!(billing.mode_for(true, "01SOMEONE"), BillingMode::Disabled);
+        // off production (staging, local) the sandbox is open to all
+        assert_eq!(billing.mode_for(false, "01SOMEONE"), BillingMode::Sandbox);
+        // live mode is never narrowed
+        billing.resolved_mode = BillingMode::LiveEnabled;
+        assert_eq!(billing.mode_for(true, "01SOMEONE"), BillingMode::LiveEnabled);
     }
 
     #[test]
