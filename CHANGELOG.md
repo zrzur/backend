@@ -10,6 +10,12 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Private account hides everything but the name and picture (owner, 2026-12-01)
+
+- Someone who is not a friend now gets only the id, username, display name and avatar of a private account: no badges, pronouns, profile look (`style`: colours, name style, decoration, nameplate, effect, frame), status, presence or activity. This holds on every path: `GET /users/{id}`, member lists and Ready, the author copy sent with a message, moderators' ban and join request lists.
+- Live updates of a private account other than its picture and names (badges included) go to friends and the person's own sessions only.
+- Switching the private account on or off updates what others already hold at once, and becoming or ceasing to be friends with a private account brings or takes away those parts without a reload.
+
 ### Privacy: friend requests, profile, mutuals; no stated age counts as under 18 (owner, 2026-11-30)
 
 - `UserPrivacy` and `DataEditPrivacy` (`GET`/`PATCH /users/@me/privacy`) have three new fields, all additive:

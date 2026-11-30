@@ -104,6 +104,11 @@ pub async fn edit_privacy(
     }
     .private(user.id.clone())
     .await;
+    if before.private_account != answer.private_account {
+        privacy_user
+            .announce_private_switch(db, answer.private_account)
+            .await;
+    }
     let shared_now = answer.share_activity == Some(true);
     let steam_off = !answer.share_steam_activity;
     if shared_before && shared_now && before.activity_friends_only != answer.activity_friends_only {
@@ -763,6 +768,95 @@ mod test {
             .await;
         assert_eq!(response.status(), Status::Ok);
         response.into_json().await.unwrap()
+    }
+
+    async fn fetch_user(harness: &TestHarness, token: &str, target: &str) -> v0::User {
+        let response = harness
+            .client
+            .get(format!("/users/{target}"))
+            .header(Header::new("x-session-token", token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        response.into_json().await.unwrap()
+    }
+
+    /// A private account: someone who is not a friend gets the name and
+    /// picture only, never the pronouns, badges, profile look or status,
+    /// wherever the user reaches them (the user route, a member list, a
+    /// message sent to a channel, a moderator's list)
+    #[rocket::async_test]
+    async fn private_account_hides_everything_but_name_and_picture() {
+        let harness = TestHarness::new().await;
+        let (_, session, mut user) = harness.new_user().await;
+        let (_, session_s, stranger) = harness.new_user().await;
+        let (_, session_f, mut friend) = harness.new_user().await;
+        share_group(&harness, &user, &stranger).await;
+        befriend(&harness, &mut user, &mut friend).await;
+        harness
+            .db
+            .update_user(
+                &user.id,
+                &revolt_database::PartialUser {
+                    display_name: Some("Layla".into()),
+                    pronouns: Some("she/her".into()),
+                    style: Some(v0::UserStyle {
+                        theme: vec!["#112233".into()],
+                        ..Default::default()
+                    }),
+                    status: Some(revolt_database::UserStatus {
+                        text: Some("hello".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        let seen = fetch_user(&harness, &session_s.token, &user.id).await;
+        assert_eq!(seen.pronouns.as_deref(), Some("she/her"));
+        assert!(seen.style.is_some());
+
+        set_privacy(&harness, &session.token, json!({ "private_account": true })).await;
+
+        let seen = fetch_user(&harness, &session_s.token, &user.id).await;
+        assert_eq!(seen.display_name.as_deref(), Some("Layla"));
+        assert_eq!(seen.pronouns, None);
+        assert_eq!(seen.style, None);
+        assert_eq!(seen.badges, 0);
+        assert_eq!(seen.status, None);
+        assert!(!seen.online);
+
+        // friends and the person see everything
+        let seen = fetch_user(&harness, &session_f.token, &user.id).await;
+        assert_eq!(seen.pronouns.as_deref(), Some("she/her"));
+        assert!(seen.style.is_some());
+        let own = fetch_user(&harness, &session.token, &user.id).await;
+        assert!(own.style.is_some());
+
+        // the copy sent with a message to everyone in a channel, and the
+        // one in a member list or a moderator's list
+        let stored = harness.db.fetch_user(&user.id).await.unwrap();
+        let everyone = stored.clone().into_known_static(true).await;
+        assert_eq!(everyone.pronouns, None);
+        assert_eq!(everyone.style, None);
+        let listed = stored.clone().into_listed().await;
+        assert_eq!(listed.style, None);
+        assert_eq!(listed.status, None);
+        let stranger_user = harness.db.fetch_user(&stranger.id).await.unwrap();
+        let known = stored.clone().into_known(&stranger_user, true).await;
+        assert_eq!(known.pronouns, None);
+        let friend_user = harness.db.fetch_user(&friend.id).await.unwrap();
+        let known = stored.into_known(&friend_user, true).await;
+        assert_eq!(known.pronouns.as_deref(), Some("she/her"));
+
+        // off again: all of it is back for the stranger
+        set_privacy(&harness, &session.token, json!({ "private_account": false })).await;
+        let seen = fetch_user(&harness, &session_s.token, &user.id).await;
+        assert_eq!(seen.pronouns.as_deref(), Some("she/her"));
+        assert!(seen.style.is_some());
     }
 
     #[rocket::async_test]
