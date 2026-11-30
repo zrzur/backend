@@ -84,6 +84,7 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     // bot verification
     RoomAction { fixed: &[("decision", "approve")], form: &["note"], ..act("verify-approve", Some("verification"), "decide", Some("request")) },
     RoomAction { fixed: &[("decision", "deny")], form: &["note"], need: &["note"], ..act("verify-deny", Some("verification"), "decide", Some("request")) },
+    RoomAction { fixed: &[("decision", "changes")], form: &["note"], need: &["note"], ..act("verify-changes", Some("verification"), "decide", Some("request")) },
     RoomAction { form: &["reason"], need: &["reason"], ..act("bot-unverify", Some("bot"), "unverify", Some("bot")) },
     // designs
     RoomAction { fixed: &[("action", "approve")], form: &["reason"], ..act("design-approve", Some("design"), "review", Some("design")) },

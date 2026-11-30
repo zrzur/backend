@@ -120,6 +120,10 @@ impl IntoDocumentPath for FieldsBot {
         match self {
             FieldsBot::InteractionsURL => Some("interactions_url"),
             FieldsBot::InteractionsEndpoint => Some("interactions_endpoint"),
+            FieldsBot::PrivacyPolicyURL => Some("privacy_policy_url"),
+            FieldsBot::TermsOfServiceURL => Some("terms_of_service_url"),
+            FieldsBot::WebsiteURL => Some("website_url"),
+            FieldsBot::SupportURL => Some("support_url"),
             FieldsBot::Token => None,
         }
     }

@@ -284,3 +284,288 @@ async fn a_bot_in_no_server_that_counts_can_still_ask() {
     let request = harness.db.fetch_bot_verifications_for_bot(&bot.id).await.unwrap().remove(0);
     assert!(matches!(request.status, revolt_database::BotVerificationStatus::Pending));
 }
+
+async fn send(
+    harness: &TestHarness,
+    session: &Session,
+    method: rocket::http::Method,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> (Status, String) {
+    let mut request = harness
+        .client
+        .req(method, path)
+        .header(Header::new("x-session-token", session.token.clone()));
+    if let Some(body) = body {
+        request = request.header(ContentType::JSON).body(body.to_string());
+    }
+    let response = request.dispatch().await;
+    let status = response.status();
+    (status, response.into_string().await.unwrap_or_default())
+}
+
+async fn latest(harness: &TestHarness, bot: &Bot) -> revolt_database::BotVerification {
+    harness.db.fetch_bot_verifications_for_bot(&bot.id).await.unwrap().remove(0)
+}
+
+/// Owner, 2026-11-30: links and details stay editable before a request,
+/// while it waits, after approval and after a refusal
+#[rocket::async_test]
+async fn the_bot_links_can_be_changed_at_any_time() {
+    use rocket::http::Method::{Patch, Post};
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (bot, _) = harness.new_bot(&owner).await;
+    harness.legitimate_server_for(&bot.id).await;
+
+    // before any request, on the bot itself
+    let (status, body) = send(
+        &harness,
+        &session,
+        Patch,
+        format!("/bots/{}", bot.id),
+        Some(json!({
+            "privacy_policy_url": "https://example.org/privacy",
+            "terms_of_service_url": "https://example.org/terms",
+            "website_url": "https://example.org",
+            "support_url": "https://example.org/help",
+        })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let saved = harness.db.fetch_bot(&bot.id).await.unwrap();
+    assert_eq!(saved.website_url, "https://example.org");
+    assert_eq!(saved.support_url, "https://example.org/help");
+
+    // the request takes the bot's links: none need to be sent
+    let (status, body) = send(
+        &harness,
+        &session,
+        Post,
+        format!("/bots/{}/verification", bot.id),
+        Some(json!({ "statement": STATEMENT })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let request = latest(&harness, &bot).await;
+    assert_eq!(request.website.as_deref(), Some("https://example.org"));
+    assert_eq!(request.privacy_policy_url.as_deref(), Some("https://example.org/privacy"));
+
+    // while it waits: the bot and the waiting request both change
+    let (status, body) = send(
+        &harness,
+        &session,
+        Patch,
+        format!("/bots/{}", bot.id),
+        Some(json!({ "privacy_policy_url": "https://example.org/privacy-2", "remove": ["SupportURL"] })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let request = latest(&harness, &bot).await;
+    assert_eq!(request.privacy_policy_url.as_deref(), Some("https://example.org/privacy-2"));
+    assert_eq!(request.support, None);
+    assert!(request.updated_at.is_some());
+    assert!(harness.db.fetch_bot(&bot.id).await.unwrap().support_url.is_empty());
+
+    // after approval: still editable, the mark stays
+    let mut approved = request.clone();
+    approved.status = revolt_database::BotVerificationStatus::Approved;
+    assert!(harness
+        .db
+        .decide_bot_verification(&approved, revolt_database::BotVerificationStatus::Pending)
+        .await
+        .unwrap());
+    set_flags(&harness, &bot, v0::BotFlags::Verified as i32).await;
+    let (status, body) = send(
+        &harness,
+        &session,
+        Patch,
+        format!("/bots/{}", bot.id),
+        Some(json!({ "terms_of_service_url": "https://example.org/terms-2" })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let saved = harness.db.fetch_bot(&bot.id).await.unwrap();
+    assert_eq!(saved.terms_of_service_url, "https://example.org/terms-2");
+    assert_ne!(saved.flags.unwrap_or_default() & v0::BotFlags::Verified as i32, 0);
+    // the approved request keeps what was approved
+    assert_eq!(latest(&harness, &bot).await.terms_of_service_url.as_deref(), Some("https://example.org/terms"));
+}
+
+#[rocket::async_test]
+async fn a_bot_link_must_be_https() {
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (bot, _) = harness.new_bot(&owner).await;
+    for field in ["privacy_policy_url", "terms_of_service_url", "website_url", "support_url"] {
+        for bad in ["http://example.org", "javascript:alert(1)", "", "https://u:p@example.org"] {
+            let (status, body) = send(
+                &harness,
+                &session,
+                rocket::http::Method::Patch,
+                format!("/bots/{}", bot.id),
+                Some(json!({ field: bad })),
+            )
+            .await;
+            assert_eq!(status, Status::BadRequest, "{field} = {bad}: {body}");
+        }
+    }
+    let saved = harness.db.fetch_bot(&bot.id).await.unwrap();
+    assert!(saved.privacy_policy_url.is_empty() && saved.website_url.is_empty());
+}
+
+async fn pending_request(harness: &TestHarness, session: &Session, bot: &Bot) {
+    let status = apply(
+        harness,
+        session,
+        bot,
+        json!({
+            "statement": STATEMENT,
+            "privacy_policy_url": "https://example.org/privacy",
+            "terms_of_service_url": "https://example.org/terms",
+        }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+}
+
+#[rocket::async_test]
+async fn a_waiting_request_can_be_changed_and_withdrawn() {
+    use rocket::http::Method::{Delete, Patch};
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (bot, _) = harness.new_bot(&owner).await;
+    harness.legitimate_server_for(&bot.id).await;
+    pending_request(&harness, &session, &bot).await;
+
+    let statement = "Moderation helper for 40 Arabic communities, now with logs.";
+    let (status, body) = send(
+        &harness,
+        &session,
+        Patch,
+        format!("/bots/{}/verification", bot.id),
+        Some(json!({ "statement": statement })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let request = latest(&harness, &bot).await;
+    assert_eq!(request.statement, statement);
+    assert!(matches!(request.status, revolt_database::BotVerificationStatus::Pending));
+
+    // a waiting request is in the queue already
+    let (status, _) = send(
+        &harness,
+        &session,
+        Patch,
+        format!("/bots/{}/verification", bot.id),
+        Some(json!({ "resubmit": true })),
+    )
+    .await;
+    assert_ne!(status, Status::Ok);
+
+    // too short a statement is refused and changes nothing
+    let (status, _) = send(
+        &harness,
+        &session,
+        Patch,
+        format!("/bots/{}/verification", bot.id),
+        Some(json!({ "statement": "short" })),
+    )
+    .await;
+    assert_eq!(status, Status::BadRequest);
+    assert_eq!(latest(&harness, &bot).await.statement, statement);
+
+    let (status, body) = send(&harness, &session, Delete, format!("/bots/{}/verification", bot.id), None).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(matches!(latest(&harness, &bot).await.status, revolt_database::BotVerificationStatus::Withdrawn));
+
+    // nothing open to change any more, and a new request needs no wait
+    let (status, _) = send(&harness, &session, Delete, format!("/bots/{}/verification", bot.id), None).await;
+    assert_ne!(status, Status::Ok);
+    pending_request(&harness, &session, &bot).await;
+}
+
+#[rocket::async_test]
+async fn a_request_sent_back_for_changes_goes_back_in_the_queue() {
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (bot, _) = harness.new_bot(&owner).await;
+    harness.legitimate_server_for(&bot.id).await;
+    pending_request(&harness, &session, &bot).await;
+
+    let mut sent_back = latest(&harness, &bot).await;
+    sent_back.status = revolt_database::BotVerificationStatus::ChangesRequested;
+    sent_back.decision_note = Some("Say what data you keep".to_string());
+    assert!(harness
+        .db
+        .decide_bot_verification(&sent_back, revolt_database::BotVerificationStatus::Pending)
+        .await
+        .unwrap());
+
+    // the owner sees it and its note; a new request is not the way
+    let (status, body) = send(
+        &harness,
+        &session,
+        rocket::http::Method::Get,
+        format!("/bots/{}/verification", bot.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+    let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(state["request"]["status"], "ChangesRequested");
+    assert_eq!(state["request"]["decision_note"], "Say what data you keep");
+    assert!(state["can_apply_at"].is_null());
+    assert_eq!(
+        apply(&harness, &session, &bot, json!({ "statement": STATEMENT })).await,
+        Status::BadRequest
+    );
+
+    let (status, body) = send(
+        &harness,
+        &session,
+        rocket::http::Method::Patch,
+        format!("/bots/{}/verification", bot.id),
+        Some(json!({ "statement": "Moderation helper; it keeps message ids for 30 days only.", "resubmit": true })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(state["request"]["status"], "Pending");
+    let request = latest(&harness, &bot).await;
+    assert!(matches!(request.status, revolt_database::BotVerificationStatus::Pending));
+    assert!(request.updated_at.is_some());
+}
+
+#[rocket::async_test]
+async fn a_verified_bot_asks_again_only_for_new_intents() {
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (bot, _) = harness.new_bot(&owner).await;
+    harness.legitimate_server_for(&bot.id).await;
+    let content = v0::GatewayIntents::MESSAGE_CONTENT as i64;
+    let members = v0::GatewayIntents::SERVER_MEMBERS as i64;
+    harness
+        .db
+        .update_bot(
+            &bot.id,
+            &PartialBot {
+                flags: Some(v0::BotFlags::Verified as i32),
+                approved_intents: Some(content),
+                privacy_policy_url: Some("https://example.org/privacy".to_string()),
+                terms_of_service_url: Some("https://example.org/terms".to_string()),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    // nothing new to ask for
+    let status = apply(&harness, &session, &bot, json!({ "statement": STATEMENT, "intents": content })).await;
+    assert_ne!(status, Status::Ok);
+    // a new intent is
+    let status = apply(&harness, &session, &bot, json!({ "statement": STATEMENT, "intents": content | members })).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(latest(&harness, &bot).await.intents, content | members);
+}

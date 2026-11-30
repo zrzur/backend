@@ -31,6 +31,8 @@ impl crate::Bot {
                 .unwrap_or_default(),
             privacy_policy_url: self.privacy_policy_url,
             terms_of_service_url: self.terms_of_service_url,
+            website_url: self.website_url,
+            support_url: self.support_url,
             default_permissions: self.default_permissions,
         }
     }
@@ -49,6 +51,8 @@ impl From<crate::Bot> for Bot {
             interactions_url: value.interactions_url,
             terms_of_service_url: value.terms_of_service_url,
             privacy_policy_url: value.privacy_policy_url,
+            website_url: value.website_url,
+            support_url: value.support_url,
             flags: value.flags.unwrap_or_default() as u32,
             privileged_intents: value.privileged_intents,
             approved_intents: value.approved_intents,
@@ -65,6 +69,10 @@ impl From<FieldsBot> for crate::FieldsBot {
             FieldsBot::InteractionsURL => crate::FieldsBot::InteractionsURL,
             FieldsBot::InteractionsEndpoint => crate::FieldsBot::InteractionsEndpoint,
             FieldsBot::Token => crate::FieldsBot::Token,
+            FieldsBot::PrivacyPolicyURL => crate::FieldsBot::PrivacyPolicyURL,
+            FieldsBot::TermsOfServiceURL => crate::FieldsBot::TermsOfServiceURL,
+            FieldsBot::WebsiteURL => crate::FieldsBot::WebsiteURL,
+            FieldsBot::SupportURL => crate::FieldsBot::SupportURL,
         }
     }
 }
@@ -75,6 +83,10 @@ impl From<crate::FieldsBot> for FieldsBot {
             crate::FieldsBot::InteractionsURL => FieldsBot::InteractionsURL,
             crate::FieldsBot::InteractionsEndpoint => FieldsBot::InteractionsEndpoint,
             crate::FieldsBot::Token => FieldsBot::Token,
+            crate::FieldsBot::PrivacyPolicyURL => FieldsBot::PrivacyPolicyURL,
+            crate::FieldsBot::TermsOfServiceURL => FieldsBot::TermsOfServiceURL,
+            crate::FieldsBot::WebsiteURL => FieldsBot::WebsiteURL,
+            crate::FieldsBot::SupportURL => FieldsBot::SupportURL,
         }
     }
 }

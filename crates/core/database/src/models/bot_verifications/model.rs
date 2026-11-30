@@ -10,6 +10,11 @@ auto_derived!(
         Denied,
         /// Was verified, mark taken away
         Revoked,
+        /// The reviewer asked for changes; the owner edits the request and
+        /// sends it again (no waiting time)
+        ChangesRequested,
+        /// The owner took the request back before a decision
+        Withdrawn,
     }
 
     /// A bot owner's request for the verified mark (`bot_verifications`)
@@ -41,6 +46,10 @@ auto_derived!(
         pub status: BotVerificationStatus,
         /// Milliseconds since the epoch
         pub created_at: i64,
+        /// Last time the owner changed the request (while waiting, or when
+        /// sending it again after changes were asked for)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub updated_at: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub decided_at: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
