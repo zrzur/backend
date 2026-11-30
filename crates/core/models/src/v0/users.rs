@@ -244,6 +244,11 @@ auto_derived!(
         /// the profile route, not stored here.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
         pub connections: Vec<ProfileConnection>,
+        /// The person keeps their profile from this viewer (a private
+        /// account, or the profile shown to fewer people): everything else
+        /// here is empty, and the app says the account is private
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub private: bool,
     }
 
     /// User badge bitfield
@@ -543,6 +548,12 @@ auto_derived!(
         /// Who sees the friends, servers and groups you have in common
         #[cfg_attr(feature = "serde", serde(default))]
         pub mutuals: PrivacyAudience,
+        /// Private account: everyone who is not a friend sees only the
+        /// name, the picture and that the account is private. While on,
+        /// every setting above is answered and enforced at its narrow
+        /// choice; the saved choices stay and are back when it is off.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub private_account: bool,
     }
 
     /// Change privacy settings; fields left out stay the same
@@ -575,6 +586,9 @@ auto_derived!(
         /// Who sees what you have in common
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub mutuals: Option<PrivacyAudience>,
+        /// Turn the private account on or off
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub private_account: Option<bool>,
     }
 
     /// User flag reponse

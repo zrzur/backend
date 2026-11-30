@@ -36,10 +36,13 @@ pub async fn edit_privacy(
     }
 
     let data = data.into_inner();
-    let shared_before = user.effective_privacy(db).await.share_activity == Some(true);
-    // start from what is enforced now, so changing one setting never
-    // loosens the other (for example the friends-only default under 18)
-    let mut privacy = user.effective_privacy(db).await;
+    let before = user.effective_privacy(db).await;
+    let shared_before = before.share_activity == Some(true);
+    // start from what the age rules allow now, so changing one setting
+    // never loosens another (for example the friends-only default under
+    // 18); the private account is not folded in, so turning it off brings
+    // back the person's own choices
+    let mut privacy = user.age_privacy(db).await;
     if let Some(direct_messages) = data.direct_messages {
         privacy.direct_messages = direct_messages;
     }
@@ -69,11 +72,14 @@ pub async fn edit_privacy(
     if let Some(mutuals) = data.mutuals {
         privacy.mutuals = mutuals;
     }
+    if let Some(private_account) = data.private_account {
+        privacy.private_account = private_account;
+    }
     // under 18 the server keeps direct messages to friends, so that is what
     // is saved and answered, whatever was asked for
     let mut privacy_user = user.clone();
     privacy_user.privacy = Some(privacy.clone());
-    let mut saved = privacy_user.effective_privacy(db).await;
+    let mut saved = privacy_user.age_privacy(db).await;
     saved.share_activity = privacy.share_activity;
     // worked out by the server on every answer, never saved
     saved.activity_friends_only = false;
@@ -100,7 +106,14 @@ pub async fn edit_privacy(
     .await;
     let shared_now = answer.share_activity == Some(true);
     let steam_off = !answer.share_steam_activity;
-    if shared_before && !shared_now {
+    if shared_before && shared_now && before.activity_friends_only != answer.activity_friends_only {
+        // the private account changed who may see it: the audience follows,
+        // and those who may no longer see it lose it at once
+        if answer.activity_friends_only {
+            revolt_database::util::activity::withdraw(db, &privacy_user).await;
+        }
+        revolt_database::util::activity::publish(db, &privacy_user).await;
+    } else if shared_before && !shared_now {
         // nothing of what you were doing stays on show
         if revolt_database::util::activity::forget_all(&user.id).await {
             revolt_database::util::activity::publish(db, &user).await;
@@ -784,6 +797,7 @@ mod test {
         let profile = fetch_profile(&harness, &session_c.token, &user_b.id).await;
         assert_eq!(profile.content, None);
         assert_eq!(profile.sections, Some(vec![]));
+        assert!(profile.private);
         befriend(&harness, &mut user_a, &mut user_b).await;
         let profile = fetch_profile(&harness, &session_a.token, &user_b.id).await;
         assert_eq!(profile.content.as_deref(), Some("hello"));
@@ -820,5 +834,62 @@ mod test {
         set_privacy(&harness, &session_b.token, json!({ "mutuals": "Nobody" })).await;
         let found = fetch_mutual(&harness, &session_a.token, &user_b.id).await;
         assert!(found.users.is_empty() && found.servers.is_empty() && found.channels.is_empty());
+    }
+    /// The private account narrows everything while on, and the person's
+    /// own choices are back when it is off
+    #[rocket::async_test]
+    async fn private_account_on_and_off() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, session_s, stranger) = harness.new_user().await;
+        share_group(&harness, &user, &stranger).await;
+
+        set_privacy(
+            &harness,
+            &session.token,
+            json!({ "direct_messages": "Everyone", "group_invites": "Everyone" }),
+        )
+        .await;
+
+        // on: answered and enforced at the narrow choices
+        let (status, privacy) =
+            set_privacy(&harness, &session.token, json!({ "private_account": true })).await;
+        assert_eq!(status, Status::Ok);
+        let privacy = privacy.unwrap();
+        assert!(privacy.private_account);
+        assert_eq!(privacy.direct_messages, v0::DirectMessagePrivacy::Friends);
+        assert_eq!(privacy.group_invites, v0::GroupInvitePrivacy::Friends);
+        assert_eq!(privacy.friend_requests, v0::FriendRequestPrivacy::Mutual);
+        assert_eq!(privacy.profile, v0::PrivacyAudience::Friends);
+        assert_eq!(privacy.mutuals, v0::PrivacyAudience::Friends);
+        assert!(privacy.activity_friends_only);
+        let (status, kind) = open_dm(&harness, &session_s.token, &user.id).await;
+        assert_eq!(status, Status::Forbidden);
+        assert_eq!(kind, "DirectMessagesRestricted");
+        // a stranger sharing a group sees only that the account is private
+        let profile = fetch_profile(&harness, &session_s.token, &user.id).await;
+        assert!(profile.private);
+        assert_eq!(profile.sections, Some(vec![]));
+        let found = fetch_mutual(&harness, &session_s.token, &user.id).await;
+        assert!(found.channels.is_empty());
+
+        // the saved choices are untouched
+        let stored = harness.db.fetch_user(&user.id).await.unwrap();
+        assert!(stored.privacy().private_account);
+        assert_eq!(stored.privacy().direct_messages, v0::DirectMessagePrivacy::Everyone);
+        assert_eq!(stored.privacy().group_invites, v0::GroupInvitePrivacy::Everyone);
+
+        // off: the person's own choices are back
+        let (_, privacy) =
+            set_privacy(&harness, &session.token, json!({ "private_account": false })).await;
+        let privacy = privacy.unwrap();
+        assert!(!privacy.private_account);
+        assert_eq!(privacy.direct_messages, v0::DirectMessagePrivacy::Everyone);
+        assert_eq!(privacy.group_invites, v0::GroupInvitePrivacy::Everyone);
+        assert_eq!(privacy.profile, v0::PrivacyAudience::Mutual);
+        let (status, _) = open_dm(&harness, &session_s.token, &user.id).await;
+        assert_eq!(status, Status::Ok);
+        let profile = fetch_profile(&harness, &session_s.token, &user.id).await;
+        assert!(!profile.private);
     }
 }

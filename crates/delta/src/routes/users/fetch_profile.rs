@@ -59,7 +59,7 @@ pub async fn profile(
         .throw_if_lacking_user_permission(UserPermission::ViewProfile)?;
 
     // kept to fewer people: nothing of the profile, every section hidden
-    if !target.audience_includes(&target.privacy().profile, &user.id) {
+    if !target.audience_includes(&target.effective_privacy(db).await.profile, &user.id) {
         return Ok(Json(v0::UserProfile {
             creator: false,
             content: None,
@@ -70,6 +70,7 @@ pub async fn profile(
             hidden_sections: vec![],
             games: None,
             connections: vec![],
+            private: true,
         }));
     }
 

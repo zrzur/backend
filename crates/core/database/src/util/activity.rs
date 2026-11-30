@@ -822,6 +822,21 @@ fn update(user_id: &str, activities: Vec<UserActivity>) -> EventV1 {
 /// the others get an empty list and only the person's own sessions the
 /// real one. When only friends may see it, only friends are told (each on
 /// their private topic) and nobody else gets anything.
+/// Take what this person is doing off everyone's screen (their servers and
+/// their own topic), for example when they turn the private account on;
+/// `publish` then shows it again to those who may see it
+pub async fn withdraw(db: &Database, user: &User) {
+    let mut topics: Vec<String> = db
+        .fetch_all_memberships(&user.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|member| member.id.server)
+        .collect();
+    topics.push(user.id.clone());
+    update(&user.id, vec![]).p_broadcast(topics).await;
+}
+
 pub async fn publish(db: &Database, user: &User) {
     let current = list(&user.id).await;
     if let Some(friends_only) = sharing(db, user).await {

@@ -453,6 +453,17 @@ impl User {
     /// friends see it for the same people (RP-02). Message requests can't
     /// be turned off for them.
     pub async fn effective_privacy(&self, db: &Database) -> v0::UserPrivacy {
+        let mut privacy = self.age_privacy(db).await;
+        if privacy.private_account {
+            narrow_to_private(&mut privacy);
+        }
+        privacy
+    }
+
+    /// The privacy settings with the age rules applied, but not the private
+    /// account: what is saved, so turning the private account off brings
+    /// back the person's own choices
+    pub async fn age_privacy(&self, db: &Database) -> v0::UserPrivacy {
         let mut privacy = self.privacy();
         let band = if self.bot.is_some() {
             None
@@ -539,7 +550,12 @@ impl User {
             return Err(create_error!(GroupInvitesRestricted));
         }
 
-        let allowed = match self.privacy().group_invites {
+        let mut group_invites = self.privacy().group_invites;
+        // a private account: friends at most
+        if self.privacy().private_account && group_invites == v0::GroupInvitePrivacy::Everyone {
+            group_invites = v0::GroupInvitePrivacy::Friends;
+        }
+        let allowed = match group_invites {
             v0::GroupInvitePrivacy::Everyone => true,
             v0::GroupInvitePrivacy::Friends => by.is_friends_with(&self.id),
             v0::GroupInvitePrivacy::Nobody => false,
@@ -1231,6 +1247,34 @@ impl User {
 
         let appearance = Self::changes_appearance(&partial, &remove);
 
+        // a private account: the status goes to friends (and the person's
+        // own sessions) only, not to everyone following the user's topic
+        let mut partial = partial;
+        if self.privacy().private_account {
+            if let Some(status) = partial.status.take() {
+                let mut friends: Vec<String> = self
+                    .relations
+                    .iter()
+                    .flatten()
+                    .filter(|relation| matches!(relation.status, RelationshipStatus::Friend))
+                    .map(|relation| relation.id.clone())
+                    .collect();
+                friends.push(self.id.clone());
+                EventV1::UserUpdate {
+                    id: self.id.clone(),
+                    data: PartialUser {
+                        status: Some(status),
+                        ..Default::default()
+                    }
+                    .into(),
+                    clear: vec![],
+                    event_id: Some(Ulid::new().to_string()),
+                }
+                .private_broadcast(friends)
+                .await;
+            }
+        }
+
         EventV1::UserUpdate {
             id: self.id.clone(),
             data: partial.into(),
@@ -1715,6 +1759,28 @@ impl User {
 
         Ok(())
     }
+}
+
+/// A private account: every setting at its narrow choice, a narrower one
+/// kept. Only friends may write first, add to groups, see the profile, what
+/// you have in common and what you do; friend requests only from people
+/// sharing a server or group; first messages from others wait as requests.
+pub fn narrow_to_private(privacy: &mut v0::UserPrivacy) {
+    privacy.direct_messages = v0::DirectMessagePrivacy::Friends;
+    if privacy.group_invites == v0::GroupInvitePrivacy::Everyone {
+        privacy.group_invites = v0::GroupInvitePrivacy::Friends;
+    }
+    if privacy.friend_requests == v0::FriendRequestPrivacy::Everyone {
+        privacy.friend_requests = v0::FriendRequestPrivacy::Mutual;
+    }
+    if privacy.profile == v0::PrivacyAudience::Mutual {
+        privacy.profile = v0::PrivacyAudience::Friends;
+    }
+    if privacy.mutuals == v0::PrivacyAudience::Mutual {
+        privacy.mutuals = v0::PrivacyAudience::Friends;
+    }
+    privacy.message_requests_off = false;
+    privacy.activity_friends_only = true;
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ pub async fn mutual(
         .await
         .throw_if_lacking_user_permission(UserPermission::ViewProfile)?;
 
-    if !target.audience_includes(&target.privacy().mutuals, &user.id) {
+    if !target.audience_includes(&target.effective_privacy(db).await.mutuals, &user.id) {
         return Ok(Json(v0::MutualResponse {
             users: vec![],
             servers: vec![],
