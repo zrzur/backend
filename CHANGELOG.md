@@ -19,6 +19,20 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 - `/desk-servers user rename user:<id> reason [username] [discriminator] [display_name]` (room action `user-rename`): the Owner role, `platform.users.delete.request` and a fresh code. Only the given fields change. The username follows the rules of the account's own rename (length, letters, the model's clean-up and blocked names, reserved names); the tag is four digits; `name#tag` must be free, compared in any capitals, and a name another person owns is taken. The card shows before and after; the platform audit record `staff.user.rename` keeps both; the person's apps and servers get the change as after their own rename. Refused when nothing is given, nothing would change, or the names changed since the card.
 - `User::checked_username` (database): a username cleaned up and checked as `update_username` does.
 
+### Privacy: friend requests, profile, mutuals; no stated age counts as under 18 (owner, 2026-11-30)
+
+- `UserPrivacy` and `DataEditPrivacy` (`GET`/`PATCH /users/@me/privacy`) have three new fields, all additive:
+  - `friend_requests` (`Everyone` default, `Mutual`, `Nobody`): who may send a friend request. `Mutual` means sharing a server or group. A refused request is the new error `FriendRequestsRestricted` (403). Accepting an incoming request is never refused.
+  - `profile` (`Mutual` default, `Friends`, `Nobody`): who sees the profile (`GET /users/{id}/profile`). Anyone else, among those who may see the profile at all, gets an empty profile with every section hidden. The person always sees their own.
+  - `mutuals` (`Mutual` default, `Friends`, `Nobody`): who sees what they have in common (`GET /users/{id}/mutual`). Anyone else gets empty lists.
+- **Changed:** an account with no stated age, or whose age can't be read, now counts as under 18 for direct messages (friends only), message requests (always on) and friend requests (at most `Mutual`), as it already did for activity and personal profile sections (fails closed; GDPR Art. 25, DSA Art. 28). Under 18 a saved `Everyone` for friend requests is answered and enforced as `Mutual`; narrower choices stay theirs.
+- **Private account** (`private_account`, off by default): while on, everyone who is not a friend sees only the name, the picture and that the account is private:
+  - every setting above is answered and enforced at its narrow choice (direct messages and group chats friends only, friend requests from shared servers or groups, profile and mutuals friends only, activity friends only, message requests on). The saved choices stay untouched and are back when it is off: the route saves the settings with the age rules only (`User::age_privacy`), and `effective_privacy` adds the private account on top;
+  - `GET /users/{id}/profile` answers an empty profile with the new `private: true` (also when the profile is kept to fewer people);
+  - online status and the status text reach friends only: in user objects (`into`, `into_known`; message authors in `into_known_static` show neither), in the gateway's online/offline change (sent to friends and the person's own sessions instead of the servers) and in status changes (sent to friends instead of the user's topic);
+  - turning it on takes the activity off everyone's screen at once and shows it again to friends.
+- Stored in the existing `privacy` object of `users`: old documents read the defaults, so no migration is needed.
+
 ### Three strikes and linked accounts (owner, 2026-11-28)
 
 - Staff link accounts of one person: `POST /staff/users/{id}/links` with `{ "other_id", "note"? }` (`platform.reports.resolve`, as taking an action). Refused: the same account twice (`InvalidOperation`), a bot on either side (`IsBot`), a link made already in either order (`NoEffect`), unknown accounts (`NotFound`). The platform audit log records `staff.user.link`. Zrzur Desk: `/desk-mod user link user:<id> other:<id> [note]`, and the room action `user-link`. Links are stored in `safety_account_links` (`_id`, `user_ids`, `actor_id`, `created_at`, `note`).

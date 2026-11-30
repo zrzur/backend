@@ -1322,6 +1322,11 @@ impl crate::User {
         } else {
             (RelationshipStatus::None, false)
         };
+        // a private account: only friends see whether they are online and
+        // their status
+        let presence_shown = can_see_profile
+            && !(self.privacy().private_account
+                && !matches!(relationship, RelationshipStatus::Friend | RelationshipStatus::User));
 
         let badges = self.get_badges().await;
         let viewer = perspective.map(|perspective| perspective.id.clone());
@@ -1347,7 +1352,7 @@ impl crate::User {
                 vec![]
             },
             badges,
-            online: can_see_profile
+            online: presence_shown
                 && revolt_presence::is_online(&self.id).await
                 && !matches!(
                     self.status,
@@ -1356,7 +1361,7 @@ impl crate::User {
                         ..
                     })
                 ),
-            status: if can_see_profile {
+            status: if presence_shown {
                 self.status.and_then(|status| status.into(true))
             } else {
                 None
@@ -1427,6 +1432,11 @@ impl crate::User {
         } else {
             (RelationshipStatus::None, false)
         };
+        // a private account: only friends see whether they are online and
+        // their status
+        let presence_shown = can_see_profile
+            && !(self.privacy().private_account
+                && !matches!(relationship, RelationshipStatus::Friend | RelationshipStatus::User));
 
         let badges = self.get_badges().await;
 
@@ -1439,7 +1449,7 @@ impl crate::User {
             avatar: self.avatar.map(|file| file.into()),
             relations: vec![],
             badges,
-            online: can_see_profile
+            online: presence_shown
                 && is_online
                 && !matches!(
                     self.status,
@@ -1448,7 +1458,7 @@ impl crate::User {
                         ..
                     })
                 ),
-            status: if can_see_profile {
+            status: if presence_shown {
                 self.status.and_then(|status| status.into(true))
             } else {
                 None
@@ -1469,6 +1479,8 @@ impl crate::User {
     /// Convert user object into user model without presence information
     pub async fn into_known_static(self, is_online: bool) -> User {
         let badges = self.get_badges().await;
+        // sent to everyone: a private account shows neither
+        let private = self.privacy().private_account;
 
         let shown_bot = bot_for_reader(self.bot.clone(), &self.id, None);
         User {
@@ -1479,7 +1491,8 @@ impl crate::User {
             avatar: self.avatar.map(|file| file.into()),
             relations: vec![],
             badges,
-            online: is_online
+            online: !private
+                && is_online
                 && !matches!(
                     self.status,
                     Some(crate::UserStatus {
@@ -1489,7 +1502,9 @@ impl crate::User {
                 ),
             // sent to everyone in a channel: no custom status emoji, which
             // could name a server some of them are not in
-            status: {
+            status: if private {
+                None
+            } else {
                 let mut status = self.status.and_then(|status| status.into(true));
                 crate::util::status_emoji::drop_custom_emoji(&mut status);
                 status
@@ -1829,6 +1844,7 @@ impl crate::UserProfile {
                     hidden_sections: self.hidden_sections,
                     games: None,
                     connections: vec![],
+                    private: false,
                 };
             }
             ProfileViewer::Other { personal } => personal,
@@ -1862,6 +1878,7 @@ impl crate::UserProfile {
             hidden_sections: vec![],
             games: None,
             connections: vec![],
+            private: false,
         }
     }
 }

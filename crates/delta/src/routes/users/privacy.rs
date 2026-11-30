@@ -5,7 +5,8 @@ use rocket::{serde::json::Json, State};
 
 /// # Fetch Privacy Settings
 ///
-/// Who can message you and who can add you to group chats.
+/// Who can message you, add you to group chats, send you friend requests,
+/// see your profile and see what you have in common, as enforced.
 #[openapi(tag = "User Information")]
 #[get("/@me/privacy")]
 pub async fn fetch_privacy(db: &State<Database>, user: User) -> Result<Json<v0::UserPrivacy>> {
@@ -18,9 +19,11 @@ pub async fn fetch_privacy(db: &State<Database>, user: User) -> Result<Json<v0::
 
 /// # Edit Privacy Settings
 ///
-/// Change who can message you, who can add you to group chats and whether
+/// Change who can message you, add you to group chats, send you friend
+/// requests, see your profile and see what you have in common, and whether
 /// others see what you are doing right now. Fields left out stay the same.
-/// Turning activity sharing off removes what others see at once.
+/// Turning activity sharing off removes what others see at once. Under 18
+/// (or with no stated age) wider choices than the law allows are not taken.
 #[openapi(tag = "User Information")]
 #[patch("/@me/privacy", data = "<data>")]
 pub async fn edit_privacy(
@@ -33,10 +36,13 @@ pub async fn edit_privacy(
     }
 
     let data = data.into_inner();
-    let shared_before = user.effective_privacy(db).await.share_activity == Some(true);
-    // start from what is enforced now, so changing one setting never
-    // loosens the other (for example the friends-only default under 18)
-    let mut privacy = user.effective_privacy(db).await;
+    let before = user.effective_privacy(db).await;
+    let shared_before = before.share_activity == Some(true);
+    // start from what the age rules allow now, so changing one setting
+    // never loosens another (for example the friends-only default under
+    // 18); the private account is not folded in, so turning it off brings
+    // back the person's own choices
+    let mut privacy = user.age_privacy(db).await;
     if let Some(direct_messages) = data.direct_messages {
         privacy.direct_messages = direct_messages;
     }
@@ -57,11 +63,23 @@ pub async fn edit_privacy(
     if let Some(off) = data.message_requests_off {
         privacy.message_requests_off = off;
     }
+    if let Some(friend_requests) = data.friend_requests {
+        privacy.friend_requests = friend_requests;
+    }
+    if let Some(profile) = data.profile {
+        privacy.profile = profile;
+    }
+    if let Some(mutuals) = data.mutuals {
+        privacy.mutuals = mutuals;
+    }
+    if let Some(private_account) = data.private_account {
+        privacy.private_account = private_account;
+    }
     // under 18 the server keeps direct messages to friends, so that is what
     // is saved and answered, whatever was asked for
     let mut privacy_user = user.clone();
     privacy_user.privacy = Some(privacy.clone());
-    let mut saved = privacy_user.effective_privacy(db).await;
+    let mut saved = privacy_user.age_privacy(db).await;
     saved.share_activity = privacy.share_activity;
     // worked out by the server on every answer, never saved
     saved.activity_friends_only = false;
@@ -88,7 +106,14 @@ pub async fn edit_privacy(
     .await;
     let shared_now = answer.share_activity == Some(true);
     let steam_off = !answer.share_steam_activity;
-    if shared_before && !shared_now {
+    if shared_before && shared_now && before.activity_friends_only != answer.activity_friends_only {
+        // the private account changed who may see it: the audience follows,
+        // and those who may no longer see it lose it at once
+        if answer.activity_friends_only {
+            revolt_database::util::activity::withdraw(db, &privacy_user).await;
+        }
+        revolt_database::util::activity::publish(db, &privacy_user).await;
+    } else if shared_before && !shared_now {
         // nothing of what you were doing stays on show
         if revolt_database::util::activity::forget_all(&user.id).await {
             revolt_database::util::activity::publish(db, &user).await;
@@ -632,5 +657,239 @@ mod test {
             .dispatch()
             .await;
         assert_eq!(response.status(), Status::Ok);
+    }
+    async fn ask_friend(harness: &TestHarness, token: &str, username: &str) -> (Status, String) {
+        let response = harness
+            .client
+            .post("/users/friend")
+            .header(Header::new("x-session-token", token.to_string()))
+            .header(ContentType::JSON)
+            .body(json!({ "username": username }).to_string())
+            .dispatch()
+            .await;
+        let status = response.status();
+        let kind = if status == Status::Ok {
+            String::new()
+        } else {
+            error_type(response).await
+        };
+        (status, kind)
+    }
+
+    #[rocket::async_test]
+    async fn friend_requests_follow_setting() {
+        let harness = TestHarness::new().await;
+        let (_, session_a, user_a) = harness.new_user().await;
+        let (_, session_b, user_b) = harness.new_user().await;
+        let (_, session_c, _) = harness.new_user().await;
+        let (_, session_d, _) = harness.new_user().await;
+
+        // Nobody: no one can ask, not even someone in a shared group
+        let (status, privacy) = set_privacy(
+            &harness,
+            &session_b.token,
+            json!({ "friend_requests": "Nobody" }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(privacy.unwrap().friend_requests, v0::FriendRequestPrivacy::Nobody);
+        share_group(&harness, &user_a, &user_b).await;
+        let (status, kind) = ask_friend(&harness, &session_a.token, &user_b.username).await;
+        assert_eq!(status, Status::Forbidden);
+        assert_eq!(kind, "FriendRequestsRestricted");
+
+        // Mutual: someone in a shared group can, a stranger can't
+        set_privacy(
+            &harness,
+            &session_b.token,
+            json!({ "friend_requests": "Mutual" }),
+        )
+        .await;
+        let (status, kind) = ask_friend(&harness, &session_c.token, &user_b.username).await;
+        assert_eq!(status, Status::Forbidden);
+        assert_eq!(kind, "FriendRequestsRestricted");
+        let (status, _) = ask_friend(&harness, &session_a.token, &user_b.username).await;
+        assert_eq!(status, Status::Ok);
+
+        // and b can answer it
+        let (status, _) = ask_friend(&harness, &session_b.token, &user_a.username).await;
+        assert_eq!(status, Status::Ok);
+
+        // Everyone (the adult default): a stranger can ask
+        set_privacy(
+            &harness,
+            &session_b.token,
+            json!({ "friend_requests": "Everyone" }),
+        )
+        .await;
+        let (status, _) = ask_friend(&harness, &session_d.token, &user_b.username).await;
+        assert_eq!(status, Status::Ok);
+    }
+
+    /// Someone who has not stated an age counts as under 18: friends only
+    /// for direct messages, friend requests only from shared servers or
+    /// groups, message requests on (fails closed)
+    #[rocket::async_test]
+    async fn no_stated_age_counts_as_under_18() {
+        let harness = TestHarness::new().await;
+        let (_, _, mut unknown) = harness.new_user_without_age().await;
+        unknown.privacy = Some(v0::UserPrivacy {
+            direct_messages: v0::DirectMessagePrivacy::Everyone,
+            friend_requests: v0::FriendRequestPrivacy::Everyone,
+            message_requests_off: true,
+            ..Default::default()
+        });
+        let privacy = unknown.effective_privacy(&harness.db).await;
+        assert_eq!(privacy.direct_messages, v0::DirectMessagePrivacy::Friends);
+        assert_eq!(privacy.friend_requests, v0::FriendRequestPrivacy::Mutual);
+        assert!(!privacy.message_requests_off);
+        assert!(privacy.activity_friends_only);
+
+        // a narrower choice stays theirs
+        unknown.privacy = Some(v0::UserPrivacy {
+            friend_requests: v0::FriendRequestPrivacy::Nobody,
+            ..Default::default()
+        });
+        let privacy = unknown.effective_privacy(&harness.db).await;
+        assert_eq!(privacy.friend_requests, v0::FriendRequestPrivacy::Nobody);
+    }
+
+    async fn fetch_profile(harness: &TestHarness, token: &str, target: &str) -> v0::UserProfile {
+        let response = harness
+            .client
+            .get(format!("/users/{target}/profile"))
+            .header(Header::new("x-session-token", token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        response.into_json().await.unwrap()
+    }
+
+    #[rocket::async_test]
+    async fn profile_audience() {
+        let harness = TestHarness::new().await;
+        let (_, session_a, mut user_a) = harness.new_user().await;
+        let (_, session_b, mut user_b) = harness.new_user().await;
+        let (_, session_c, user_c) = harness.new_user().await;
+        share_group(&harness, &user_b, &user_c).await;
+        harness
+            .db
+            .update_user(
+                &user_b.id,
+                &revolt_database::PartialUser {
+                    profile: Some(revolt_database::UserProfile {
+                        content: Some("hello".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        // default: someone sharing a group sees the profile
+        let profile = fetch_profile(&harness, &session_c.token, &user_b.id).await;
+        assert_eq!(profile.content.as_deref(), Some("hello"));
+
+        // friends only: the shared group is not enough, a friend sees it
+        set_privacy(&harness, &session_b.token, json!({ "profile": "Friends" })).await;
+        let profile = fetch_profile(&harness, &session_c.token, &user_b.id).await;
+        assert_eq!(profile.content, None);
+        assert_eq!(profile.sections, Some(vec![]));
+        assert!(profile.private);
+        befriend(&harness, &mut user_a, &mut user_b).await;
+        let profile = fetch_profile(&harness, &session_a.token, &user_b.id).await;
+        assert_eq!(profile.content.as_deref(), Some("hello"));
+
+        // nobody: not even a friend, but always the person themselves
+        set_privacy(&harness, &session_b.token, json!({ "profile": "Nobody" })).await;
+        let profile = fetch_profile(&harness, &session_a.token, &user_b.id).await;
+        assert_eq!(profile.content, None);
+        let profile = fetch_profile(&harness, &session_b.token, &user_b.id).await;
+        assert_eq!(profile.content.as_deref(), Some("hello"));
+    }
+
+    async fn fetch_mutual(harness: &TestHarness, token: &str, target: &str) -> v0::MutualResponse {
+        let response = harness
+            .client
+            .get(format!("/users/{target}/mutual"))
+            .header(Header::new("x-session-token", token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        response.into_json().await.unwrap()
+    }
+
+    #[rocket::async_test]
+    async fn mutuals_audience() {
+        let harness = TestHarness::new().await;
+        let (_, session_a, user_a) = harness.new_user().await;
+        let (_, session_b, user_b) = harness.new_user().await;
+        let group = share_group(&harness, &user_a, &user_b).await;
+
+        let found = fetch_mutual(&harness, &session_a.token, &user_b.id).await;
+        assert_eq!(found.channels, vec![group.id().to_string()]);
+
+        set_privacy(&harness, &session_b.token, json!({ "mutuals": "Nobody" })).await;
+        let found = fetch_mutual(&harness, &session_a.token, &user_b.id).await;
+        assert!(found.users.is_empty() && found.servers.is_empty() && found.channels.is_empty());
+    }
+    /// The private account narrows everything while on, and the person's
+    /// own choices are back when it is off
+    #[rocket::async_test]
+    async fn private_account_on_and_off() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, session_s, stranger) = harness.new_user().await;
+        share_group(&harness, &user, &stranger).await;
+
+        set_privacy(
+            &harness,
+            &session.token,
+            json!({ "direct_messages": "Everyone", "group_invites": "Everyone" }),
+        )
+        .await;
+
+        // on: answered and enforced at the narrow choices
+        let (status, privacy) =
+            set_privacy(&harness, &session.token, json!({ "private_account": true })).await;
+        assert_eq!(status, Status::Ok);
+        let privacy = privacy.unwrap();
+        assert!(privacy.private_account);
+        assert_eq!(privacy.direct_messages, v0::DirectMessagePrivacy::Friends);
+        assert_eq!(privacy.group_invites, v0::GroupInvitePrivacy::Friends);
+        assert_eq!(privacy.friend_requests, v0::FriendRequestPrivacy::Mutual);
+        assert_eq!(privacy.profile, v0::PrivacyAudience::Friends);
+        assert_eq!(privacy.mutuals, v0::PrivacyAudience::Friends);
+        assert!(privacy.activity_friends_only);
+        let (status, kind) = open_dm(&harness, &session_s.token, &user.id).await;
+        assert_eq!(status, Status::Forbidden);
+        assert_eq!(kind, "DirectMessagesRestricted");
+        // a stranger sharing a group sees only that the account is private
+        let profile = fetch_profile(&harness, &session_s.token, &user.id).await;
+        assert!(profile.private);
+        assert_eq!(profile.sections, Some(vec![]));
+        let found = fetch_mutual(&harness, &session_s.token, &user.id).await;
+        assert!(found.channels.is_empty());
+
+        // the saved choices are untouched
+        let stored = harness.db.fetch_user(&user.id).await.unwrap();
+        assert!(stored.privacy().private_account);
+        assert_eq!(stored.privacy().direct_messages, v0::DirectMessagePrivacy::Everyone);
+        assert_eq!(stored.privacy().group_invites, v0::GroupInvitePrivacy::Everyone);
+
+        // off: the person's own choices are back
+        let (_, privacy) =
+            set_privacy(&harness, &session.token, json!({ "private_account": false })).await;
+        let privacy = privacy.unwrap();
+        assert!(!privacy.private_account);
+        assert_eq!(privacy.direct_messages, v0::DirectMessagePrivacy::Everyone);
+        assert_eq!(privacy.group_invites, v0::GroupInvitePrivacy::Everyone);
+        assert_eq!(privacy.profile, v0::PrivacyAudience::Mutual);
+        let (status, _) = open_dm(&harness, &session_s.token, &user.id).await;
+        assert_eq!(status, Status::Ok);
+        let profile = fetch_profile(&harness, &session_s.token, &user.id).await;
+        assert!(!profile.private);
     }
 }

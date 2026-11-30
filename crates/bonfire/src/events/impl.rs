@@ -754,7 +754,9 @@ impl State {
     /// servers, and the session ended at every drop: no resume could find it.
     /// At the start and the end of a session nothing is followed yet or any
     /// more, and they are published inline, as before.
-    pub async fn broadcast_presence_change(&self, target: bool, while_listening: bool) {
+    /// `private`: a private account, whose friends alone (and the person's
+    /// own sessions) are told, never the servers.
+    pub async fn broadcast_presence_change(&self, target: bool, while_listening: bool, private: bool) {
         let config = revolt_config::config().await;
         if config.disable_events_dont_use {
             return;
@@ -774,17 +776,43 @@ impl State {
                 event_id: Some(ulid::Ulid::new().to_string()),
             };
 
-            let topics: Vec<String> = self
-                .cache
-                .servers
-                .keys()
-                .cloned()
-                .chain(std::iter::once(self.cache.user_id.clone()))
-                .collect();
+            let topics: Vec<String> = if private {
+                vec![]
+            } else {
+                self.cache
+                    .servers
+                    .keys()
+                    .cloned()
+                    .chain(std::iter::once(self.cache.user_id.clone()))
+                    .collect()
+            };
+            // a private account: friends and the person's own sessions only
+            let people: Vec<String> = if private {
+                self.cache
+                    .users
+                    .get(&self.cache.user_id)
+                    .map(|me| {
+                        me.relations
+                            .iter()
+                            .flatten()
+                            .filter(|relation| matches!(relation.status, RelationshipStatus::Friend))
+                            .map(|relation| relation.id.clone())
+                            .collect::<Vec<String>>()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .chain(std::iter::once(self.cache.user_id.clone()))
+                    .collect()
+            } else {
+                vec![]
+            };
 
             let publish = async move {
                 for topic in topics {
                     event.clone().p(topic).await;
+                }
+                if !people.is_empty() {
+                    event.private_broadcast(people).await;
                 }
             };
             if while_listening {

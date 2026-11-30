@@ -30,6 +30,7 @@ impl IntoResponse for Error {
             ErrorType::NotFriends => StatusCode::FORBIDDEN,
             ErrorType::DirectMessagesRestricted => StatusCode::FORBIDDEN,
             ErrorType::GroupInvitesRestricted => StatusCode::FORBIDDEN,
+            ErrorType::FriendRequestsRestricted => StatusCode::FORBIDDEN,
             ErrorType::TooManyPendingFriendRequests { .. } => StatusCode::BAD_REQUEST,
 
             ErrorType::UnknownChannel => StatusCode::NOT_FOUND,
