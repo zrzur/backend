@@ -107,8 +107,13 @@ fn not_bot(user: &User) -> Result<()> {
     }
 }
 
-fn plan_limits(limits: &FeaturesLimits) -> v0::PlanLimits {
+/// What a plan allows; `reminders` and `voice_clips` come from their own
+/// features, since they are not part of the upload and call limits
+fn plan_limits(limits: &FeaturesLimits, reminders: usize, voice_clips: u32) -> v0::PlanLimits {
     v0::PlanLimits {
+        servers: limits.servers as u32,
+        reminders: reminders as u32,
+        voice_clips,
         message_length: limits.message_length as u32,
         attachments: limits
             .file_upload_size_limit
@@ -132,6 +137,14 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
     let billing = &config.features.billing;
     let free = &config.features.limits.default;
     let plus = config.features.limits.roles.get("plus").unwrap_or(free);
+    let saved = &config.features.saved_reminders;
+    // (free, Plus); none while reminders are off
+    let reminders = if saved.enabled {
+        (saved.max_active, saved.max_active_plus.max(saved.max_active))
+    } else {
+        (0, 0)
+    };
+    let capture = &config.features.voice_capture;
 
     let mode = billing.mode();
     // Zrzur Staff see the whole store while it is closed to everyone else
@@ -182,8 +195,8 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
         free_soundboard_sounds: soundboard_limit(0) as u32,
         gift_months: GIFT_MONTHS.to_vec(),
         hq_lounge: !billing.hq_server.is_empty() && !billing.plus_role.is_empty(),
-        free: plan_limits(free),
-        plus: plan_limits(plus),
+        free: plan_limits(free, reminders.0, capture.clips_per_month),
+        plus: plan_limits(plus, reminders.1, capture.clips_per_month_plus),
         levels: billing
             .levels
             .iter()

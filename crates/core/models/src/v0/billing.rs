@@ -191,6 +191,15 @@ auto_derived!(
         pub bots: u32,
         pub video_resolution: [u32; 2],
         pub video_framerate: u32,
+        /// Servers a person may be in
+        #[serde(default)]
+        pub servers: u32,
+        /// Reminders waiting at once (0: reminders are off)
+        #[serde(default)]
+        pub reminders: u32,
+        /// Voice clips a person may share a month
+        #[serde(default)]
+        pub voice_clips: u32,
     }
 
     /// How a product is paid for
