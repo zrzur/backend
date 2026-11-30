@@ -1042,7 +1042,7 @@ pub async fn revoke(
     let reason = clean_text(&data.reason);
     let revoked = revoke_as(db, &user, &perms, id, data).await?;
     if let Some(subject) = &revoked.subject_user_id {
-        crate::util::official::action_revoked(db, subject, &reason).await;
+        crate::util::official::action_revoked(db, subject, &revoked.id, &reason).await;
     }
     Ok(Json(revoked))
 }

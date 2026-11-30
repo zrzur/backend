@@ -113,8 +113,10 @@ pub async fn call(
             })
             .unwrap_or(0);
 
+        // a temporary room's owner always gets into their own room
         if occupancy >= max_users
             && !current_permissions.has(ChannelPermission::MoveMembers as u64)
+            && voice_info.temporary.as_deref() != Some(user.id.as_str())
         {
             return Err(create_error!(CannotJoinCall));
         }

@@ -374,7 +374,7 @@ pub fn vanity_notice_text(language: &str, vars: &[(&str, String)]) -> String {
     };
     let notice = &texts["vanity.ending"];
     format!(
-        "**{}**\n\n{}\n\n{}",
+        "### {}\n\n{}\n\n{}",
         fill(&notice.title),
         fill(&notice.body),
         texts["signature"].body

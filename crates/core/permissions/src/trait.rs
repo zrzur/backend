@@ -76,6 +76,13 @@ pub trait PermissionQuery {
     /// This member's own override in this channel, applied after every role
     async fn get_our_channel_member_override(&mut self) -> Option<Override>;
 
+    /// What a temporary room closed by its owner takes from everyone it was
+    /// not opened to: Connect while it is locked, View and Connect while it
+    /// is hidden. Taken after every role override, so no role walks in; the
+    /// member's own override (the room's owner, the people let in) gives it
+    /// back. Nothing for any other channel.
+    async fn get_channel_closed_permissions(&mut self) -> u64;
+
     /// Do we own this group or saved messages channel if it is one of those?
     async fn do_we_own_the_channel(&mut self) -> bool;
 

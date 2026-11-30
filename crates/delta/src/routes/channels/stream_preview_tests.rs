@@ -1,5 +1,5 @@
 //! Stream previews: only a sharer sends one, at most every 25 seconds, and
-//! only people who can see the channel fetch it.
+//! only people who could walk into the call fetch it.
 use revolt_database::{
     iso8601_timestamp::Timestamp,
     voice::{
@@ -277,5 +277,61 @@ async fn a_server_deafened_member_sees_no_preview() {
         )
         .await
         .unwrap();
+    assert_eq!(send(&harness, &viewer_session, false, get, None).await.0, Status::Forbidden);
+}
+
+/// The viewer's user id, from their session
+async fn viewer_id(harness: &TestHarness, session: &Session) -> String {
+    harness
+        .db
+        .fetch_session_by_token(&session.token)
+        .await
+        .unwrap()
+        .user_id
+}
+
+/// The owner closes the room to everyone (as locking a room does)
+async fn close_room(harness: &TestHarness, owner: &Session, channel: &Channel) {
+    let response = harness
+        .client
+        .put(format!("/channels/{}/permissions/default", channel.id()))
+        .header(Header::new("x-session-token", owner.token.clone()))
+        .header(ContentType::JSON)
+        .body(
+            json!({ "permissions": { "allow": 0, "deny": revolt_permissions::ChannelPermission::Connect as u64 } })
+                .to_string(),
+        )
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+}
+
+#[rocket::async_test]
+async fn a_closed_room_shows_nothing_to_those_outside() {
+    let (harness, sharer, sharer_session, viewer_session, channel, _) = sharing().await;
+    let get = format!("/channels/{}/stream_preview/{}", channel.id(), sharer.id);
+    // open: anyone who could walk in sees it
+    assert_eq!(send(&harness, &viewer_session, false, get.clone(), None).await.0, Status::Ok);
+
+    // closed (a locked room takes Connect away): hovering it shows nothing
+    close_room(&harness, &sharer_session, &channel).await;
+    assert_eq!(send(&harness, &viewer_session, false, get, None).await.0, Status::Forbidden);
+}
+
+#[rocket::async_test]
+async fn someone_inside_a_closed_room_still_sees_it() {
+    let (harness, sharer, sharer_session, viewer_session, channel, seat) = sharing().await;
+    let get = format!("/channels/{}/stream_preview/{}", channel.id(), sharer.id);
+    // let in before the room was closed: in the call, they see the screen
+    // anyway
+    let viewer = viewer_id(&harness, &viewer_session).await;
+    create_voice_state(&seat, &viewer, Timestamp::now_utc())
+        .await
+        .unwrap();
+    close_room(&harness, &sharer_session, &channel).await;
+    assert_eq!(send(&harness, &viewer_session, false, get.clone(), None).await.0, Status::Ok);
+
+    // and once they leave, nothing
+    delete_voice_state(&seat, &viewer).await.unwrap();
     assert_eq!(send(&harness, &viewer_session, false, get, None).await.0, Status::Forbidden);
 }

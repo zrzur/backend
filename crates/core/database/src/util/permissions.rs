@@ -395,6 +395,27 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
         }
     }
 
+    /// A locked or hidden temporary room takes Connect (and View) from
+    /// everyone it was not opened to
+    async fn get_channel_closed_permissions(&mut self) -> u64 {
+        match self.channel.as_deref() {
+            Some(Channel::TextChannel {
+                voice: Some(voice), ..
+            }) if voice.temporary.is_some() => {
+                use revolt_permissions::ChannelPermission;
+                let mut closed = 0;
+                if voice.locked {
+                    closed |= ChannelPermission::Connect as u64;
+                }
+                if voice.hidden {
+                    closed |= ChannelPermission::ViewChannel as u64 | ChannelPermission::Connect as u64;
+                }
+                closed
+            }
+            _ => 0,
+        }
+    }
+
     /// Do we own this group or saved messages channel if it is one of those?
     async fn do_we_own_the_channel(&mut self) -> bool {
         if let Some(channel) = &self.channel {

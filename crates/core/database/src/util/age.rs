@@ -33,8 +33,19 @@ pub async fn owner_band(db: &Database, user: &User) -> AgeBand {
 /// Minimum age for an account (GDPR Art. 8 default, the highest national age in the EU)
 pub const MINIMUM_AGE: i32 = 16;
 
-/// Age from which content marked as mature may be opened
+/// Age from which content marked as mature may be opened. Everything else
+/// that asks for an age (verification, the creator rank, Designs) asks for
+/// [FEATURE_AGE] (owner, 2026-11-30: "everything but 18+ content")
 pub const ADULT_AGE: i32 = 18;
+
+/// Age a feature asks for: the minimum age of an account, as a declared age
+pub const FEATURE_AGE: i32 = MINIMUM_AGE;
+
+/// Whether an age group declared [FEATURE_AGE] or over. No declared age
+/// does not count: it is the safe side.
+pub fn meets_feature_age(band: AgeBand) -> bool {
+    matches!(band, AgeBand::Teen | AgeBand::AdultDeclared)
+}
 
 /// Oldest accepted age, anything above is treated as a typo
 pub const OLDEST_AGE: i32 = 120;
