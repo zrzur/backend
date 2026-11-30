@@ -202,8 +202,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "e0dbd85aa799b9db6afe844d960f618c5a403bfc798bd932dc851819d8ff9cb0",
-      "bytes": 191172,
+      "sha256": "51bfe1cfe136025002a51a1f1f85a6d542f1577dd38cfb1e059bc0a0330722b4",
+      "bytes": 188548,
       "category": "public-documentation"
     },
     {
@@ -1774,8 +1774,8 @@
     },
     {
       "path": "crates/core/database/src/models/billing/logic.rs",
-      "sha256": "cf6718eef9ed3ab7fb0811341b058f8809564698f7be53af113a61891f456b2a",
-      "bytes": 14908,
+      "sha256": "0741fd7628cba94d642c41807fb8de359fc824f45fbbce037d90a454021b4754",
+      "bytes": 15103,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3172,8 +3172,8 @@
     },
     {
       "path": "crates/core/database/src/models/users/model.rs",
-      "sha256": "f89649f8a205371444ce1a7e6b30b87fd9ab8be6aa8afbc01128899a8da60706",
-      "bytes": 88021,
+      "sha256": "adec1e9694b8f1ee8afa85cc26b4a88e15bcbee5ce6f5c57829b404865a78102",
+      "bytes": 92690,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3352,8 +3352,8 @@
     },
     {
       "path": "crates/core/database/src/util/bridge/v0.rs",
-      "sha256": "08c006d82cd7aee38c1d27e7f12b826c588e4e837f9f819be74757890f7270ee",
-      "bytes": 93307,
+      "sha256": "5cba292af64eeea9a8a25de82302b8d9485b146cd505d066d46869a1ab2c0ad9",
+      "bytes": 94178,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6928,8 +6928,8 @@
     },
     {
       "path": "crates/delta/src/routes/users/privacy.rs",
-      "sha256": "70d9e1649f897a50851cfeaaee5af994f4c90ba76cb93b313bd9e6a00235e6a1",
-      "bytes": 35164,
+      "sha256": "1071c9135c4868410b48754c5bd4904de059503b5fe1f95b0d0a66ad6eda3c20",
+      "bytes": 39358,
       "category": "product-source-or-build-manifest"
     },
     {
