@@ -42,6 +42,7 @@ pub const GIFT_MONTHS: [u32; 3] = [1, 3, 12];
 
 const MONTH_MS: i64 = 30 * 86_400_000;
 const DAY_MS: i64 = 86_400_000;
+const YEAR_MS: i64 = 365 * DAY_MS;
 /// How long one delivery attempt may take before another may start
 const FULFILMENT_LEASE_MS: i64 = 5 * 60_000;
 /// Deliveries tried before staff are asked to look
@@ -148,6 +149,14 @@ pub fn catalog(billing: &FeaturesBilling) -> Vec<CatalogProduct> {
             max_quantity: 1,
         },
         CatalogProduct {
+            id: "plus.year".to_string(),
+            billing: ProductBilling::OneTime,
+            price: billing.plus_yearly_price,
+            currency: currency.clone(),
+            days: Some(365),
+            max_quantity: 1,
+        },
+        CatalogProduct {
             id: "plus.gift".to_string(),
             billing: ProductBilling::OneTime,
             price: billing.plus_price,
@@ -233,6 +242,18 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
             monthly: true,
             name: "Zrzur Plus".to_string(),
         },
+        OrderProduct::PlusYear => {
+            if billing.plus_yearly_price == 0 {
+                return Err(create_error!(InvalidOperation));
+            }
+            Priced {
+                product_id: "plus.year".to_string(),
+                unit_amount: billing.plus_yearly_price,
+                quantity: 1,
+                monthly: false,
+                name: "Zrzur Plus (one year)".to_string(),
+            }
+        }
         OrderProduct::PlusGift { months, .. } => {
             if !GIFT_MONTHS.contains(months) {
                 return Err(create_error!(InvalidOperation));
@@ -735,6 +756,18 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
             }
             sync_user_plus(db, &order.user_id).await
         }
+        OrderProduct::PlusYear => {
+            add_plus_for_order(
+                db,
+                &order.user_id,
+                &order.id,
+                YEAR_MS,
+                PlusSource::Prepaid,
+                order.test,
+            )
+            .await?;
+            sync_user_plus(db, &order.user_id).await
+        }
         OrderProduct::PlusGift { user: to, months, note } => {
             let add_ms = MONTH_MS * *months as i64;
             let note = note
@@ -928,9 +961,14 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
             }
             sync_user_plus(db, &order.user_id).await?;
         }
-        OrderProduct::PlusGift { user: to, months, .. } => {
+        OrderProduct::PlusGift { .. } | OrderProduct::PlusYear => {
+            let (to, remove_ms) = match &order.product {
+                OrderProduct::PlusGift { user, months, .. } => {
+                    (user.as_str(), MONTH_MS * *months as i64)
+                }
+                _ => (order.user_id.as_str(), YEAR_MS),
+            };
             if let Some(sub) = db.fetch_plus_subscription(to).await? {
-                let remove_ms = MONTH_MS * *months as i64;
                 if sub.order_id.as_deref() == Some(order.id.as_str())
                     && sub.applied_orders.len() <= 1
                     && sub.provider_subscription_id.is_none()
@@ -1394,6 +1432,7 @@ pub fn service_period_ms(product: &OrderProduct, billing: &FeaturesBilling) -> i
     match product {
         OrderProduct::Plus | OrderProduct::Supercharge { .. } => MONTH_MS,
         OrderProduct::PlusGift { months, .. } => MONTH_MS * (*months).max(1) as i64,
+        OrderProduct::PlusYear => YEAR_MS,
         _ => promotion_days_of(product, billing).max(1) as i64 * DAY_MS,
     }
 }
@@ -2253,6 +2292,19 @@ mod tests {
         let mut free = billing();
         free.plus_price = 0;
         assert!(price_of(&OrderProduct::Plus, &free).is_err());
+    }
+
+    #[test]
+    fn a_year_of_plus_is_paid_once_and_always_a_saving() {
+        let mut b = billing();
+        // not offered without a price
+        assert!(price_of(&OrderProduct::PlusYear, &b).is_err());
+        b.plus_yearly_price = 4499;
+        let priced = price_of(&OrderProduct::PlusYear, &b).unwrap();
+        assert_eq!((priced.amount().unwrap(), priced.monthly), (4499, false));
+        assert!(priced.unit_amount < 12 * b.plus_price);
+        assert!(catalog(&b).iter().any(|p| p.id == "plus.year" && p.days == Some(365)));
+        assert_eq!(service_period_ms(&OrderProduct::PlusYear, &b), 365 * DAY_MS);
     }
 
     #[test]

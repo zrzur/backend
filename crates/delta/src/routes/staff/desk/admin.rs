@@ -359,7 +359,7 @@ fn money(minor: u32, currency: &str) -> String {
 
 fn product(order: &revolt_database::BillingOrder, lang: Lang) -> String {
     match json(&order.product)["type"].as_str().unwrap_or_default() {
-        "Plus" => w::FEATHER.get(lang).to_string(),
+        "Plus" | "PlusYear" => w::FEATHER.get(lang).to_string(),
         "PlusGift" => w::FEATHER_GIFT.get(lang).to_string(),
         "Supercharge" => w::FEATHERS.get(lang).to_string(),
         "DiscoverPromoted" | "BotPromoted" => w::TOP_ROW.get(lang).to_string(),

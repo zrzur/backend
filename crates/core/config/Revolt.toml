@@ -999,6 +999,8 @@ staff_plus = true
 currency = "EUR"
 # Monthly prices in cents, VAT included (EU law shows consumers gross prices)
 plus_price = 499
+# A year of Plus, paid once (0 to not offer it): below 12 x plus_price
+plus_yearly_price = 4499
 supercharge_price = 299
 plus_free_supercharges = 1
 # Emoji slots of a server without supercharges

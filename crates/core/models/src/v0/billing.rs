@@ -22,6 +22,8 @@ auto_derived!(
         /// Granted by Zrzur staff for a fixed time (recorded in the
         /// billing audit log), does not renew
         Grant,
+        /// Bought for a fixed time (a year), paid once, does not renew
+        Prepaid,
     }
 
     /// State of a subscription at the payment provider
@@ -247,6 +249,9 @@ auto_derived!(
         pub currency: String,
         /// Monthly Plus price in minor units
         pub plus_price: u32,
+        /// A year of Plus, paid once, in minor units (0: not offered)
+        #[serde(default)]
+        pub plus_yearly_price: u32,
         /// Monthly supercharge price in minor units
         pub supercharge_price: u32,
         /// Supercharges included with Plus
@@ -452,6 +457,8 @@ auto_derived!(
     pub enum OrderProduct {
         /// The member subscription for yourself, monthly
         Plus,
+        /// A year of Plus for yourself, paid once; nothing renews
+        PlusYear,
         /// The member subscription for someone else, paid once
         PlusGift {
             user: String,

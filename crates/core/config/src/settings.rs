@@ -1158,6 +1158,10 @@ pub struct FeaturesBilling {
     /// Monthly Plus price in minor units (cents)
     #[serde(default)]
     pub plus_price: u32,
+    /// A whole year of Plus, paid once, nothing renews (0: not offered).
+    /// Always below twelve months, so the year is always a saving.
+    #[serde(default)]
+    pub plus_yearly_price: u32,
     /// Monthly price of one supercharge in minor units
     #[serde(default)]
     pub supercharge_price: u32,

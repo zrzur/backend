@@ -174,6 +174,7 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
         test_mode: mode.active() && !mode.live(),
         currency: billing.currency.clone(),
         plus_price: billing.plus_price,
+        plus_yearly_price: billing.plus_yearly_price,
         supercharge_price: billing.supercharge_price,
         plus_free_supercharges: billing.plus_free_supercharges as u32,
         free_server_emoji: billing.server_emoji(0, config.features.limits.global.server_emoji)

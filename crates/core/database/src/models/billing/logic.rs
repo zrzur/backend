@@ -531,6 +531,7 @@ pub async fn entitlements(db: &Database, user: &User, server_id: Option<&str>) -
             Some(PlusSource::Purchase) => Some("purchase"),
             Some(PlusSource::Gift { .. }) => Some("gift"),
             Some(PlusSource::Grant) => Some("grant"),
+            Some(PlusSource::Prepaid) => Some("prepaid"),
             None => None,
         }
     };

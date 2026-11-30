@@ -102,6 +102,16 @@ async fn check(
 ) -> Result<Priced> {
     let priced = price_of(product, billing)?;
     match product {
+        OrderProduct::PlusYear => {
+            // a year goes on top of what runs; never on a renewing one
+            if db
+                .fetch_plus_subscription(&user.id)
+                .await?
+                .is_some_and(|sub| sub.provider_subscription_id.is_some())
+            {
+                return Err(create_error!(InvalidOperation));
+            }
+        }
         OrderProduct::Plus => {
             if db.fetch_plus_subscription(&user.id).await?.is_some() {
                 // a cancelled one is resumed for free, not bought again
