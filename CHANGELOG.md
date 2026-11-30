@@ -10,6 +10,14 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Team ranks; the leadership acts without a second person (owner, 2026-11-30)
+
+- **Team ranks** (`TEAM_RANKS`, code like the staff roles): 17 ranks in 5 levels, each with its parts of Zrzur and the staff roles it gives. New collection `staff_ranks`.
+- `/desk-staff staff rank` (Zrzur Desk only): give or take a rank with a fresh code; the rank and the staff roles it carries change together with one audit record (`staff.rank.give` / `staff.rank.take`), rolled back without it. The owner gives any rank, Leadership any rank below it, a head or senior the ranks below theirs in their own part; nobody changes their own rank or hands out a permission they don't hold; the Owner role is never touched; platform power needs an authenticator app.
+- `GET /staff/desk/ranks` (the desk bot only): the ladder, who holds which ranks, the owners.
+- `/desk-review badge give_direct`: an Owner or the Leadership rank gives a program badge at once, without its record and without the other owner (records `staff.badge.owner_grant.give` then `.confirm`). The two-owner proposal stays.
+- `/desk-review official direct`: an Owner or the Leadership rank gives or removes the official mark at once (records `staff.official.propose` then `.confirm`, "directly"). The two-person proposal stays.
+
 ### Privacy: friend requests, profile, mutuals; no stated age counts as under 18 (owner, 2026-11-30)
 
 - `UserPrivacy` and `DataEditPrivacy` (`GET`/`PATCH /users/@me/privacy`) have three new fields, all additive:
