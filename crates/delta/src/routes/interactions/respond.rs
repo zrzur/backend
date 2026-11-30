@@ -3,14 +3,16 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
     events::client::EventV1, tasks, util::idempotency::IdempotencyKey,
-    util::permissions::DatabasePermissionQuery, Database, Interaction, InteractionSource,
-    Message, PartialMessage, AMQP,
+    util::permissions::DatabasePermissionQuery, Channel, Database, Interaction,
+    InteractionSource, Message, PartialMessage, RelationshipStatus, AMQP,
 };
 use revolt_models::v0::{
     self, validate_message_components, DataMessageSend, EphemeralMessage,
     InteractionResponseData, InteractionState,
 };
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionQuery};
+use revolt_permissions::{
+    calculate_channel_permissions, ChannelPermission, PermissionQuery, PermissionValue,
+};
 use revolt_result::{create_error, Result};
 use validator::Validate;
 
@@ -144,6 +146,52 @@ pub fn ephemeral_message(
     })
 }
 
+/// The bot's permissions for answering this interaction in its channel.
+///
+/// In a DM a bot may write only once the person started it (Start, or a
+/// message to it). Running one of its commands there, or pressing its button,
+/// asks for an answer too: the answers to that interaction (first answer,
+/// follow-ups, edits) may be written even before a Start. This does not start
+/// the conversation, so the bot still may not write to the person on its own.
+/// A person who blocked the bot, or whom the bot blocked, gets no answer.
+async fn answer_permissions(
+    db: &Database,
+    interaction: &Interaction,
+    channel: &Channel,
+    query: &mut DatabasePermissionQuery<'_>,
+) -> PermissionValue {
+    let mut permissions = calculate_channel_permissions(query).await;
+    if permissions.has_channel_permission(ChannelPermission::SendMessage)
+        || !permissions.has_channel_permission(ChannelPermission::ViewChannel)
+    {
+        return permissions;
+    }
+    let Channel::DirectMessage { recipients, .. } = channel else {
+        return permissions;
+    };
+    let ours = recipients.len() == 2
+        && recipients.contains(&interaction.application_id)
+        && recipients.contains(&interaction.user_id);
+    if !ours {
+        return permissions;
+    }
+    let Ok(person) = db.fetch_user(&interaction.user_id).await else {
+        return permissions;
+    };
+    let blocked = person.relations.iter().flatten().any(|relation| {
+        relation.id == interaction.application_id
+            && matches!(
+                relation.status,
+                RelationshipStatus::Blocked | RelationshipStatus::BlockedOther
+            )
+    });
+    if person.bot.is_none() && !person.official && !blocked {
+        permissions.allow(ChannelPermission::SendMessage as u64);
+        permissions.allow(ChannelPermission::SendEmbeds as u64);
+    }
+    permissions
+}
+
 /// Public answer: a normal channel message from the bot, under the bot's own permissions
 pub async fn send_public_message(
     db: &Database,
@@ -154,7 +202,7 @@ pub async fn send_public_message(
     let bot_user = db.fetch_user(&interaction.application_id).await?;
     let channel = db.fetch_channel(&interaction.channel_id).await?;
     let mut query = DatabasePermissionQuery::new(db, &bot_user).channel(&channel);
-    let permissions = calculate_channel_permissions(&mut query).await;
+    let permissions = answer_permissions(db, interaction, &channel, &mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
     revolt_database::util::threads::assert_can_write(db, &channel, &permissions).await?;
     if data.embeds.as_ref().is_some_and(|embeds| !embeds.is_empty()) {
@@ -219,7 +267,7 @@ pub async fn edit_public_message(
     let bot_user = db.fetch_user(&interaction.application_id).await?;
     let channel = db.fetch_channel(&interaction.channel_id).await?;
     let mut query = DatabasePermissionQuery::new(db, &bot_user).channel(&channel);
-    let permissions = calculate_channel_permissions(&mut query).await;
+    let permissions = answer_permissions(db, interaction, &channel, &mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
     revolt_database::util::threads::assert_can_write(db, &channel, &permissions).await?;
 
