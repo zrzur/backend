@@ -4192,20 +4192,20 @@
     },
     {
       "path": "crates/core/permissions/src/test.rs",
-      "sha256": "535a086e54a69f24ebddb3a9d9a46a4aaab978cf68703af78cd2e12f16e31f91",
-      "bytes": 19499,
+      "sha256": "5564dd3fcef1fb1bf0a14c1017afac755968dd2cb700be26e929abe20581ec6d",
+      "bytes": 20057,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/permissions/src/test_admin.rs",
-      "sha256": "c530cf3beea7f825d9faaf5b71f69c6bebb1ee0a036269812aef44ce0fc6249b",
-      "bytes": 7025,
+      "sha256": "a25a9679239d73dc25f21428996e75ce4392faab7337875a9d638b772acfbc13",
+      "bytes": 7106,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/permissions/src/trait.rs",
-      "sha256": "52106b7748b3bf893e83301c1325ebc3ec175c5859ae046f011270fecf5f30be",
-      "bytes": 4215,
+      "sha256": "f1d39892e767e19d7c1de63ea9244580db5f4c8a2c1ebec59450fa540929739d",
+      "bytes": 4198,
       "category": "product-source-or-build-manifest"
     },
     {

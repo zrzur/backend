@@ -81,9 +81,7 @@ pub trait PermissionQuery {
     /// is hidden. Taken after every role override, so no role walks in; the
     /// member's own override (the room's owner, the people let in) gives it
     /// back. Nothing for any other channel.
-    async fn get_channel_closed_permissions(&mut self) -> u64 {
-        0
-    }
+    async fn get_channel_closed_permissions(&mut self) -> u64;
 
     /// Do we own this group or saved messages channel if it is one of those?
     async fn do_we_own_the_channel(&mut self) -> bool;
