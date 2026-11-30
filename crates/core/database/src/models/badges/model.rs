@@ -10,6 +10,10 @@ auto_derived!(
         System,
         /// The bit was set on the user before grants were tracked
         Legacy,
+        /// The two owners gave a program badge without its program record:
+        /// one proposed, the other confirmed (`source_ref` is
+        /// `owner_grant:<request>:<proposer>:<confirmer>`)
+        OwnerGrant,
     }
 
     /// One badge a user holds or once held (`badge_grants`, id
@@ -268,6 +272,48 @@ auto_derived!(
         pub decided_at: Option<i64>,
     }
 
+    /// State of an owner's proposal to give a program badge directly
+    #[derive(Copy)]
+    pub enum OwnerGrantStatus {
+        /// Waiting for the other owner
+        Pending,
+        /// The other owner confirmed; the badge was given
+        Confirmed,
+        /// The other owner said no; nothing changed
+        Refused,
+        /// The proposer took it back; nothing changed
+        Withdrawn,
+    }
+
+    /// One owner's proposal to give a program badge (Partner, Content
+    /// Creator, ...) without the program record that normally backs it
+    /// (`owner_grant_requests`). Nothing changes until the other owner
+    /// confirms it.
+    pub struct OwnerGrantRequest {
+        #[serde(rename = "_id")]
+        pub id: String,
+        /// The person who would get the badge
+        pub user_id: String,
+        pub badge: String,
+        pub reason: String,
+        /// The badge lasts this many days from the confirmation (none: for
+        /// good)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub days: Option<i64>,
+        /// The owner who proposed
+        pub requested_by: String,
+        pub status: OwnerGrantStatus,
+        /// Milliseconds since the epoch
+        pub created_at: i64,
+        /// Not confirmed by then: void
+        pub expires_at: i64,
+        /// The owner who confirmed or refused (or the proposer, withdrawn)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub decided_by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub decided_at: Option<i64>,
+    }
+
     /// Where a server's community badges stand
     #[derive(Copy)]
     pub enum CommunityCheckStatus {
@@ -318,3 +364,7 @@ auto_derived!(
 
 /// A badge change request not approved within 7 days is void
 pub const BADGE_REQUEST_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// An owner grant proposal not confirmed within 7 days is void (the same
+/// time an official mark proposal has)
+pub const OWNER_GRANT_REQUEST_TTL_MS: i64 = crate::OFFICIAL_MARK_REQUEST_TTL_MS;

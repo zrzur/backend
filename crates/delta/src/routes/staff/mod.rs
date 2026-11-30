@@ -21,8 +21,10 @@ mod discover;
 mod guard;
 mod metrics;
 mod official;
+mod owner_grant;
 mod platform;
 mod policies;
+mod ranks;
 mod review;
 mod room;
 mod safety;
@@ -62,6 +64,7 @@ pub fn routes() -> Vec<Route> {
         room::room_tickets,
         room::room_designs,
         room::room_actions,
+        ranks::desk_ranks,
         words::list,
         words::add,
         words::remove,

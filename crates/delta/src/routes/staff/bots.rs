@@ -59,6 +59,8 @@ pub struct VerificationView {
     pub intents: i64,
     pub status: String,
     pub created_at: i64,
+    /// The owner changed the request (or sent it again after changes)
+    pub updated_at: Option<i64>,
     pub decided_at: Option<i64>,
     pub decided_by: Option<String>,
     pub decision_note: Option<String>,
@@ -77,6 +79,7 @@ fn view(r: BotVerification) -> VerificationView {
         terms_of_service_url: r.terms_of_service_url,
         intents: r.intents,
         created_at: r.created_at,
+        updated_at: r.updated_at,
         decided_at: r.decided_at,
         decided_by: r.decided_by,
         decision_note: r.decision_note,
@@ -338,6 +341,8 @@ pub(super) async fn verifications_core(
         Some("Approved") => Some(BotVerificationStatus::Approved),
         Some("Denied") => Some(BotVerificationStatus::Denied),
         Some("Revoked") => Some(BotVerificationStatus::Revoked),
+        Some("ChangesRequested") => Some(BotVerificationStatus::ChangesRequested),
+        Some("Withdrawn") => Some(BotVerificationStatus::Withdrawn),
         Some("all") => None,
         _ => return Err(create_error!(InvalidOperation)),
     };
@@ -458,7 +463,11 @@ pub(crate) async fn set_verified(db: &Database, bot_id: &str, verified: bool, in
 #[derive(Deserialize)]
 pub struct DataVerificationDecision {
     pub approve: bool,
-    /// Shown to the owner; required to deny
+    /// With `approve: false`: send the request back to the owner with the
+    /// changes asked for (no waiting time), instead of denying it
+    #[serde(default)]
+    pub changes: bool,
+    /// Shown to the owner; required to deny or to ask for changes
     pub note: Option<String>,
 }
 
@@ -484,6 +493,9 @@ pub(super) async fn decide_verification_core(
     data: DataVerificationDecision,
 ) -> Result<VerificationView> {
     staff.require(db, StaffPermission::ReviewsDecide).await?;
+    if data.approve && data.changes {
+        return Err(create_error!(InvalidOperation));
+    }
     let note = match data
         .note
         .as_deref()
@@ -537,9 +549,20 @@ pub(super) async fn decide_verification_core(
     record.target_kind = Some("bot".to_string());
     record.target_id = Some(bot.id.clone());
     record.reason = note.clone();
-    record.summary = Some(if data.approve { "approve" } else { "deny" }.to_string());
+    record.summary = Some(
+        if data.approve {
+            "approve"
+        } else if data.changes {
+            "changes"
+        } else {
+            "deny"
+        }
+        .to_string(),
+    );
     request.status = if data.approve {
         BotVerificationStatus::Approved
+    } else if data.changes {
+        BotVerificationStatus::ChangesRequested
     } else {
         BotVerificationStatus::Denied
     };
@@ -583,6 +606,8 @@ pub(super) async fn decide_verification_core(
         .unwrap_or_default();
     let key = if data.approve {
         "bot.verified"
+    } else if data.changes {
+        "bot.changes_requested"
     } else {
         "bot.denied"
     };

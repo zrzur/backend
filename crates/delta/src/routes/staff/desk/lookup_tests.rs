@@ -775,10 +775,19 @@ async fn desk_lookups_match_the_console() {
     for entry in
         super::registry::entries().filter(|e| matches!(e.area, Some("lookup") | Some("audit")))
     {
+        // the plugin queue, what a person owns, badge holders and AutoMod
+        // rules have tests of their own (no console route to compare with)
+        let own_test = matches!(
+            (entry.group, entry.name),
+            (Some("queue"), "plugins")
+                | (Some("user"), "owned")
+                | (Some("badge"), "holders")
+                | (Some("server"), "automod")
+        );
         let covered = cases
             .iter()
             .any(|c| Some(c.group) == entry.group && c.name == entry.name)
-            || (entry.group == Some("queue") && entry.name == "plugins");
+            || own_test;
         assert!(covered, "{} has no test", entry.key());
     }
 }
@@ -1107,4 +1116,313 @@ async fn room_button_lists_page() {
     let forged = page_press(&s, &other, &next, &first.0).await;
     let (_, body) = s.hand("run", &forged).await;
     assert_eq!(error_type(&body), "InvalidOperation", "{body}");
+}
+
+fn field_value(view: &Value, name: &str) -> Option<String> {
+    view["fields"]
+        .as_array()?
+        .iter()
+        .find(|f| f["name"] == json!(name))
+        .and_then(|f| f["value"].as_str().map(str::to_string))
+}
+
+/// A desk lookup as `who`, with the answer (status, view)
+async fn look(
+    s: &Stage,
+    who: &Person,
+    command: &ApplicationCommand,
+    group: &str,
+    name: &str,
+    options: Value,
+) -> (Status, Value) {
+    let pressed = press(s, who, command, group, name, options, None).await;
+    s.hand("run", &pressed).await
+}
+
+/// Refused without the permission, as the presser, with a Denied record
+async fn refused_as_presser(
+    s: &Stage,
+    who: &Person,
+    command: &ApplicationCommand,
+    group: &str,
+    name: &str,
+    options: Value,
+) {
+    let before = s.records(who).await.len();
+    let (status, body) = look(s, who, command, group, name, options).await;
+    assert_eq!(status, Status::Forbidden, "{group} {name}: {body}");
+    assert_eq!(error_type(&body), "MissingPlatformPermission");
+    let records = s.records(who).await;
+    assert_eq!(records.len(), before + 1);
+    assert_eq!(
+        (records[before].0.as_str(), records[before].1.as_str()),
+        ("staff.access.denied", "Denied")
+    );
+}
+
+/// `user owned`: only that person's servers and bots, with their numbers;
+/// no email, even for an Owner who may read emails
+#[rocket::async_test]
+async fn desk_user_owned_lists_only_their_servers_and_bots() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let analyst = s.person(vec![StaffRole::Analyst]).await;
+    s.sign_in(&owner, -1).await;
+    s.sign_in(&analyst, -1).await;
+    let command = register_offered(&s).await;
+
+    let (account, _, someone) = s.harness.new_user().await;
+    let (first, _) = s.harness.new_server(&someone).await;
+    let (second, _) = s.harness.new_server(&someone).await;
+    let (bot, bot_user) = s.harness.new_bot(&someone).await;
+    let (_, _, other) = s.harness.new_user().await;
+    let (others_server, _) = s.harness.new_server(&other).await;
+    let (others_bot, _) = s.harness.new_bot(&other).await;
+    let options = json!([{ "type": "User", "name": "user", "value": someone.id }]);
+
+    let (status, view) = look(&s, &owner, &command, "user", "owned", options.clone()).await;
+    assert_eq!(status, Status::Ok, "{view}");
+    let lines = view["lines"].to_string();
+    for id in [&first.id, &second.id, &bot.id] {
+        assert!(lines.contains(id.as_str()), "{id} missing: {view}");
+    }
+    assert!(lines.contains(&bot_user.username), "{view}");
+    for id in [&others_server.id, &others_bot.id, &s.server_id] {
+        assert!(!lines.contains(id.as_str()), "{id} is not theirs: {view}");
+    }
+    assert!(lines.contains("members: "), "{view}");
+    assert!(lines.contains("on Discover: no"), "{view}");
+    assert!(lines.contains("verified: no"), "{view}");
+    assert_eq!(field_value(&view, "Servers owned").as_deref(), Some("2"));
+    assert_eq!(field_value(&view, "Bots owned").as_deref(), Some("1"));
+    assert_eq!(field_value(&view, "ID").as_deref(), Some(someone.id.as_str()));
+    assert!(field_value(&view, "Email").is_none(), "{view}");
+    assert!(!view.to_string().contains(&account.email), "{view}");
+
+    // someone who owns nothing
+    let (_, _, nobody) = s.harness.new_user().await;
+    let (status, view) = look(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "owned",
+        json!([{ "type": "User", "name": "user", "value": nobody.id }]),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{view}");
+    assert_eq!(view["lines"], json!(["Nothing found."]));
+
+    // in Arabic the words are Arabic
+    let pressed = press(&s, &owner, &command, "user", "owned", options.clone(), Some("ar")).await;
+    let (status, view) = s.hand("run", &pressed).await;
+    assert_eq!(status, Status::Ok, "{view}");
+    assert_eq!(view["title"], json!("ما يملكه"));
+
+    refused_as_presser(&s, &analyst, &command, "user", "owned", options).await;
+}
+
+/// `badge holders`: the accounts holding the badge now (not a revoked or an
+/// expired grant, not someone without it), never an email
+#[rocket::async_test]
+async fn desk_badge_holders_lists_only_holders_and_no_emails() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let analyst = s.person(vec![StaffRole::Analyst]).await;
+    s.sign_in(&owner, -1).await;
+    s.sign_in(&analyst, -1).await;
+    let command = register_offered(&s).await;
+
+    let now = revolt_database::staff_now();
+    let grant = |user: &str, extra: Value| {
+        let mut grant = json!({
+            "_id": format!("{user}:community_helper"),
+            "user_id": user,
+            "badge": "community_helper",
+            "source": "Admin",
+            "granted_by": owner.user.id,
+            "granted_at": now - 1000,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            grant[key] = value.clone();
+        }
+        serde_json::from_value::<revolt_database::BadgeGrant>(grant).unwrap()
+    };
+    let (holder_account, _, holder) = s.harness.new_user().await;
+    let (_, _, timed) = s.harness.new_user().await;
+    let (_, _, revoked) = s.harness.new_user().await;
+    let (_, _, expired) = s.harness.new_user().await;
+    let (_, _, without) = s.harness.new_user().await;
+    for g in [
+        grant(&holder.id, json!({})),
+        grant(&timed.id, json!({ "expires_at": now + 86_400_000 })),
+        grant(&revoked.id, json!({ "revoked_at": now, "revoked_by": owner.user.id })),
+        grant(&expired.id, json!({ "expires_at": now - 10 })),
+    ] {
+        assert!(s.harness.db.insert_badge_grant(&g).await.unwrap());
+    }
+    let options = json!([{ "type": "String", "name": "badge", "value": "community_helper" }]);
+
+    let (status, view) = look(&s, &owner, &command, "badge", "holders", options.clone()).await;
+    assert_eq!(status, Status::Ok, "{view}");
+    let lines = view["lines"].to_string();
+    assert!(lines.contains(&holder.id), "{view}");
+    assert!(lines.contains(&holder.username), "{view}");
+    assert!(lines.contains(&timed.id), "{view}");
+    assert!(lines.contains("until "), "the end of a timed badge: {view}");
+    for id in [&revoked.id, &expired.id, &without.id] {
+        assert!(!lines.contains(id.as_str()), "{id} does not hold it: {view}");
+    }
+    assert_eq!(field_value(&view, "Holders").as_deref(), Some("2"));
+    assert_eq!(
+        field_value(&view, "Badge").as_deref(),
+        Some("community_helper")
+    );
+    assert!(!view.to_string().contains(&holder_account.email), "{view}");
+    assert!(!view.to_string().contains('@'), "no email: {view}");
+
+    // an unknown badge
+    let (status, body) = look(
+        &s,
+        &owner,
+        &command,
+        "badge",
+        "holders",
+        json!([{ "type": "String", "name": "badge", "value": "no_such_badge" }]),
+    )
+    .await;
+    assert_ne!(status, Status::Ok, "{body}");
+    assert_eq!(error_type(&body), "NotFound", "{body}");
+
+    refused_as_presser(&s, &analyst, &command, "badge", "holders", options).await;
+}
+
+/// `server automod`: every rule of the server, what it looks for, what it
+/// does and who is exempt
+#[rocket::async_test]
+async fn desk_server_automod_shows_the_rules() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let analyst = s.person(vec![StaffRole::Analyst]).await;
+    s.sign_in(&owner, -1).await;
+    s.sign_in(&analyst, -1).await;
+    let command = register_offered(&s).await;
+
+    let rules: Vec<revolt_models::v0::AutoModRule> = serde_json::from_value(json!([
+        {
+            "id": "r1",
+            "name": "No slurs",
+            "enabled": true,
+            "trigger": { "type": "Keywords", "words": ["badword", "worse*", "a-very-long-word-that-goes-on-and-on"], "allow": ["fine"] },
+            "actions": { "block": true, "timeout_minutes": 10 },
+            "exempt_roles": ["R1", "R2"],
+            "exempt_channels": []
+        },
+        {
+            "id": "r2",
+            "name": "Mentions",
+            "enabled": false,
+            "trigger": { "type": "MentionSpam", "max": 5 },
+            "actions": { "alert_channel": "C1" }
+        }
+    ]))
+    .unwrap();
+    s.harness
+        .db
+        .update_server(
+            &s.server_id,
+            &revolt_database::PartialServer {
+                automod: Some(rules),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+    let options = json!([{ "type": "String", "name": "server", "value": s.server_id }]);
+
+    let (status, view) = look(&s, &owner, &command, "server", "automod", options.clone()).await;
+    assert_eq!(status, Status::Ok, "{view}");
+    assert_eq!(field_value(&view, "Rules").as_deref(), Some("2"));
+    assert_eq!(field_value(&view, "ID").as_deref(), Some(s.server_id.as_str()));
+    let lines: Vec<String> = view["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(lines.len(), 2, "{view}");
+    let slurs = lines.iter().find(|l| l.starts_with("No slurs")).unwrap();
+    for part in [
+        "r1",
+        " on ",
+        "words: badword, worse*, a-very-long-word-that-g…",
+        "never matched: 1",
+        "block",
+        "timeout 10 min",
+        "exempt: 2 roles, 0 channels",
+    ] {
+        assert!(slurs.contains(part), "{part:?} in {slurs}");
+    }
+    let mentions = lines.iter().find(|l| l.starts_with("Mentions")).unwrap();
+    for part in ["r2", " off ", "more than 5 mentions", "alert in C1"] {
+        assert!(mentions.contains(part), "{part:?} in {mentions}");
+    }
+
+    // a server without rules
+    let (_, _, someone) = s.harness.new_user().await;
+    let (plain, _) = s.harness.new_server(&someone).await;
+    let (status, view) = look(
+        &s,
+        &owner,
+        &command,
+        "server",
+        "automod",
+        json!([{ "type": "String", "name": "server", "value": plain.id }]),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{view}");
+    assert_eq!(field_value(&view, "Rules").as_deref(), Some("0"));
+    assert_eq!(view["lines"], json!(["Nothing found."]));
+
+    refused_as_presser(&s, &analyst, &command, "server", "automod", options).await;
+}
+
+/// The Discover queue shows each request's kind and its own id (the API
+/// names them `type` and `id`), so a row can be opened by it
+#[rocket::async_test]
+async fn desk_discover_queue_rows_show_kind_and_id() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_offered(&s).await;
+
+    let (_, _, someone) = s.harness.new_user().await;
+    let (server, _) = s.harness.new_server(&someone).await;
+    s.harness
+        .db
+        .insert_discover_request(revolt_database::DiscoverRequestType::Server, &server.id)
+        .await
+        .unwrap();
+
+    let (status, view) = look(&s, &owner, &command, "queue", "discover", json!([])).await;
+    assert_eq!(status, Status::Ok, "{view}");
+    let lines = view["lines"].to_string();
+    assert!(lines.contains(server.id.as_str()), "the request's id: {view}");
+    assert!(lines.contains("Server"), "the request's kind: {view}");
+    // after the owner's id: the bot takes a row's last id as the row's own
+    let row = view["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap_or_default().to_string())
+        .find(|l| l.contains(server.id.as_str()))
+        .unwrap();
+    let owner_at = row.find(someone.username.as_str());
+    let id_at = row.find(server.id.as_str()).unwrap();
+    assert!(owner_at.is_none_or(|at| at < id_at), "{row}");
 }

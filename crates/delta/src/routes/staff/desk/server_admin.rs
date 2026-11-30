@@ -23,6 +23,7 @@ use super::super::deletion::{
     DataDeleteOwned, DataDeletionRequest, cancel_delete_request_core, cancel_outcome,
     delete_owned_core, delete_request_check, delete_request_core, deletions_core,
 };
+use super::super::platform::{DataRenameUser, RENAME_PERMISSION, rename_plan, rename_user_core};
 use super::super::servers::{DataServerAction, act_core};
 use super::lookup::{Show, fields, paged};
 use super::registry::{
@@ -174,6 +175,36 @@ mod w {
         "الاسم المكتوب لا يطابق {name}. اكتبه كما هو تمامًا.",
         "Der eingegebene Name stimmt nicht mit {name} überein. Gib ihn genau so ein.",
     );
+    pub const T_RENAME: Text = t("Rename an account", "إعادة تسمية حساب", "Konto umbenennen");
+    pub const RENAME: Text = t(
+        "Renames the account {user}; only these change:",
+        "يعيد تسمية الحساب {user}؛ ولا يتغير إلا ما يلي:",
+        "Benennt das Konto {user} um; nur das ändert sich:",
+    );
+    pub const RENAME_USERNAME: Text = t(
+        "Username: {before} → {after}",
+        "اسم المستخدم: من {before} إلى {after}",
+        "Benutzername: {before} → {after}",
+    );
+    pub const RENAME_TAG: Text = t(
+        "Tag: {before} → {after}",
+        "الرمز: من {before} إلى {after}",
+        "Tag: {before} → {after}",
+    );
+    pub const RENAME_DISPLAY: Text = t(
+        "Display name: {before} → {after}",
+        "الاسم الظاهر: من {before} إلى {after}",
+        "Anzeigename: {before} → {after}",
+    );
+    pub const RENAME_SEEN: Text = t(
+        "Their apps and servers show the new names at once, as after their own rename.",
+        "تظهر الأسماء الجديدة في تطبيقاته وسيرفراته فورًا، كما بعد تغييره اسمه بنفسه.",
+        "Ihre Apps und Server zeigen die neuen Namen sofort, wie nach einer eigenen Umbenennung.",
+    );
+    pub const USERNAME: Text = t("Username", "اسم المستخدم", "Benutzername");
+    pub const TAG: Text = t("Tag", "الرمز", "Tag");
+    pub const DISPLAY_NAME: Text = t("Display name", "الاسم الظاهر", "Anzeigename");
+    pub const NAMES_CHANGED: &str = "the account's names changed since the card";
     pub const NAME_CHANGED: &str = "the target's name changed since the card";
     pub const OWNER_CHANGED: &str = "the server's owner changed since the card";
     pub const PLAN_CHANGED: &str = "what the account owns changed since the card";
@@ -1018,6 +1049,109 @@ async fn deletions_view(
 }
 boxed!(deletion_list, deletions_view, DeskView);
 
+// ---- renaming an account ----
+
+/// The account's names as the card read them
+const NAMES: &str = "_names";
+
+fn names_of(user: &User) -> String {
+    format!(
+        "{}#{}|{}",
+        user.username,
+        user.discriminator,
+        user.display_name.as_deref().unwrap_or_default()
+    )
+}
+
+async fn rename_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let lang = input.lang;
+    let id = required_user(input, "user")?;
+    owner_only(
+        db,
+        staff,
+        "staff.user.rename",
+        "user",
+        &id,
+        RENAME_PERMISSION,
+    )
+    .await?;
+    let user = db.fetch_user(&id).await?;
+    // the rules of the account's own rename, and the name must be free
+    let (username, discriminator, display_name) = (
+        input.text("username"),
+        input.text("discriminator"),
+        input.text("display_name"),
+    );
+    let plan = on_heap(|| {
+        rename_plan(
+            db,
+            &user,
+            username.as_deref(),
+            discriminator.as_deref(),
+            display_name.as_deref(),
+        )
+    })
+    .await?;
+    let reason = required(input, "reason")?;
+    let mut lines = vec![w::RENAME.fill(lang, &[("user", &person(db, &id).await)])];
+    if let Some(name) = &plan.username {
+        lines.push(w::RENAME_USERNAME.fill(lang, &[("before", &user.username), ("after", name)]));
+    }
+    if let Some(tag) = &plan.discriminator {
+        lines.push(w::RENAME_TAG.fill(lang, &[("before", &user.discriminator), ("after", tag)]));
+    }
+    if let Some(display) = &plan.display_name {
+        lines.push(w::RENAME_DISPLAY.fill(
+            lang,
+            &[
+                ("before", user.display_name.as_deref().unwrap_or("-")),
+                ("after", display),
+            ],
+        ));
+    }
+    lines.push(w::RENAME_SEEN.get(lang).to_string());
+    lines.push(w::REASON.fill(lang, &[("reason", &reason)]));
+    let mut card = prepared("user", &id, w::T_RENAME, lang, lines);
+    card.stored = vec![stored_text(NAMES, names_of(&user))];
+    Ok(card)
+}
+
+/// Right before the rename: the names are still the ones on the card
+async fn rename_check(
+    db: &Database,
+    _: &StaffContext,
+    input: &DeskInput,
+) -> Result<Option<&'static str>> {
+    let user = db.fetch_user(&required_user(input, "user")?).await?;
+    Ok((input.raw_text(NAMES).as_deref() != Some(names_of(&user).as_str()))
+        .then_some(w::NAMES_CHANGED))
+}
+
+async fn rename_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let data = DataRenameUser {
+        username: input.text("username"),
+        discriminator: input.text("discriminator"),
+        display_name: input.text("display_name"),
+        reason: required(input, "reason")?,
+    };
+    let id = required_user(input, "user")?;
+    let renamed = on_heap(|| rename_user_core(db, staff, &id, data)).await?;
+    Ok(fields(
+        DeskView::new(w::DONE.get(input.lang)),
+        &json(&renamed),
+        &[
+            show("/id", w::ID),
+            show("/username", w::USERNAME),
+            show("/discriminator", w::TAG),
+            show("/display_name", w::DISPLAY_NAME),
+        ],
+        input.lang,
+    ))
+}
+boxed!(user_rename_card, rename_card, Prepared);
+boxed!(user_rename_verify, rename_check, Option<&'static str>);
+boxed!(user_rename, rename_run, DeskView);
+
 // ---- the registry entries ----
 
 const fn opt(
@@ -1303,6 +1437,44 @@ pub static ENTRIES: &[DeskCommand] = &[
         Some(user_delete_cancel_card),
         user_delete_cancel,
     ),
+    // the Owner role and a fresh code; only the names given change
+    DeskCommand {
+        verify: Some(user_rename_verify),
+        ..entry(
+            Some("user"),
+            "rename",
+            t(
+                "Rename an account (Owner)",
+                "إعادة تسمية حساب (المالك)",
+                "Konto umbenennen (Owner)",
+            ),
+            &[
+                USER,
+                REASON,
+                text(
+                    "username",
+                    false,
+                    32,
+                    t("New username", "اسم المستخدم الجديد", "Neuer Benutzername"),
+                ),
+                text(
+                    "discriminator",
+                    false,
+                    4,
+                    t("New tag, 4 digits", "الرمز الجديد، 4 أرقام", "Neuer Tag, 4 Ziffern"),
+                ),
+                text(
+                    "display_name",
+                    false,
+                    32,
+                    t("New display name", "الاسم الظاهر الجديد", "Neuer Anzeigename"),
+                ),
+            ],
+            RENAME_PERMISSION,
+            Some(user_rename_card),
+            user_rename,
+        )
+    },
     // who is leaving, and when: personal data
     entry(
         Some("deletion"),

@@ -30,6 +30,15 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
   - turning it on takes the activity off everyone's screen at once and shows it again to friends.
 - Stored in the existing `privacy` object of `users`: old documents read the defaults, so no migration is needed.
 
+### Zrzur Desk without the database (owner, 2026-11-29)
+
+- `/desk user owned user:<id>` (room action `user-owned`, `platform.users.read`): the servers a person owns (id, name, members, custom invite link, on Discover) and their bots (id, name, servers, verified, public), paged. No email.
+- `/desk badge holders badge:<id>` (room action `badge-holders`, the badge from the form, `platform.users.read` as the console's badge pages): the accounts holding a badge now, with since when and until when, at most 200, paged. Revoked and expired grants are left out; no email.
+- `/desk server automod server:<id>` (room action `server-automod`, `platform.servers.read`): the server's AutoMod rules, one a line: name, id, on or off, what it looks for (words and lists shortened), what it does, how many roles and channels are exempt.
+- `/desk-review discover approve_waiting [kind:server|bot|both] [note]` (room action `discover-approve-waiting`, `platform.reviews.decide`): the card says how many waiting Discover requests (pending or under review) will be approved, at most 50 per confirmation, and leaves out one's own listings. The confirmation approves each request on the card that still waits through the single approval's own core: its `staff.discover.decide` record, the listing and the owner's message, the note as the owner's note.
+- `/desk-servers user rename user:<id> reason [username] [discriminator] [display_name]` (room action `user-rename`): the Owner role, `platform.users.delete.request` and a fresh code. Only the given fields change. The username follows the rules of the account's own rename (length, letters, the model's clean-up and blocked names, reserved names); the tag is four digits; `name#tag` must be free, compared in any capitals, and a name another person owns is taken. The card shows before and after; the platform audit record `staff.user.rename` keeps both; the person's apps and servers get the change as after their own rename. Refused when nothing is given, nothing would change, or the names changed since the card.
+- `User::checked_username` (database): a username cleaned up and checked as `update_username` does.
+
 ### Three strikes and linked accounts (owner, 2026-11-28)
 
 - Staff link accounts of one person: `POST /staff/users/{id}/links` with `{ "other_id", "note"? }` (`platform.reports.resolve`, as taking an action). Refused: the same account twice (`InvalidOperation`), a bot on either side (`IsBot`), a link made already in either order (`NoEffect`), unknown accounts (`NotFound`). The platform audit log records `staff.user.link`. Zrzur Desk: `/desk-mod user link user:<id> other:<id> [note]`, and the room action `user-link`. Links are stored in `safety_account_links` (`_id`, `user_ids`, `actor_id`, `created_at`, `note`).

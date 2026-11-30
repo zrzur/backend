@@ -26,6 +26,15 @@ auto_derived!(
         AppearanceFanOut,
         /// A user made a server (created or imported; making them is paced)
         ServerCreation,
+        /// A staff member's press told someone about a server decision
+        /// (`/staff/desk/notify`, per presser)
+        OfficialNotice,
+        /// Someone was told about a server decision after a press
+        /// (`/staff/desk/notify`, per person told)
+        OfficialNoticeReceived,
+        /// Someone was told about an automatic removal
+        /// (`/staff/desk/notify`, per person told)
+        OfficialAutoNotice,
     }
 );
 

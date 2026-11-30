@@ -60,11 +60,11 @@ async fn checkout_allowed(billing: &FeaturesBilling, user: &User) -> Result<()> 
     Ok(())
 }
 
-/// Purchases are open only to people who declared an age of 18 or over
-/// (owner decision Q4, paid services terms, PS-2). No declared age counts
-/// as under 18.
+/// Purchases are open to people who declared an age of 16 or over (owner,
+/// 2026-11-30; it was 18, decision Q4, paid services terms PS-2). No
+/// declared age, or an age corrected below 16, is refused.
 async fn adult_buyer(db: &Database, user: &User) -> Result<()> {
-    if revolt_database::is_declared_adult(db, user).await {
+    if revolt_database::is_declared_16_or_over(db, user).await {
         Ok(())
     } else {
         Err(create_error!(AgeRequirementNotMet))

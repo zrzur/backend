@@ -30,7 +30,13 @@ use super::super::bots::{
 use super::super::creators::{DataCreatorChange, change_core};
 use super::super::discover::decide_core;
 use super::super::official::{
-    DataOfficialProposal, DataOfficialRefusal, confirm_core, propose_core, refuse_core, status_of,
+    DataOfficialProposal, DataOfficialRefusal, confirm_core, direct_core, propose_core, refuse_core,
+    status_of,
+};
+use super::super::owner_grant::{
+    DataOwnerGrantProposal, DataOwnerGrantRefusal, confirm_owner_grant, confirmation_checks,
+    direct_checks, give_directly, pending_owner_grants, proposal_checks, propose_owner_grant,
+    refusal_checks, refuse_owner_grant,
 };
 use super::super::review::{
     DataStaffDesignDecision, DataStaffPluginDecision, design_decide_core, plugin_decide_core,
@@ -40,6 +46,7 @@ use super::super::{DataReason, StaffContext};
 use super::lookup::{Show, fields};
 use super::registry::{
     DeskChoice, DeskCommand, DeskGroup, DeskInput, DeskOption, Lang, Prepare, Prepared, Text,
+    counted,
 };
 use super::view::DeskView;
 use crate::util::on_heap::on_heap;
@@ -180,6 +187,38 @@ mod w {
     pub const NAMEPLATE: Text = t("nameplate", "لوحة الاسم", "Namensschild");
     pub const EFFECT: Text = t("profile effect", "تأثير الملف الشخصي", "Profileffekt");
     pub const FRAME: Text = t("profile frame", "إطار الملف الشخصي", "Profilrahmen");
+    pub const T_APPROVE_WAITING: Text = t(
+        "Approve every waiting Discover request",
+        "قبول كل طلبات الاستكشاف المنتظرة",
+        "Alle wartenden Discover-Anfragen annehmen",
+    );
+    pub const APPROVE_WAITING: Text = t(
+        "Approves {requests} waiting for Discover ({servers}, {bots}), one by one as a single approval does: each is listed and its owner is told.",
+        "يقبل طلبات الاستكشاف المنتظرة واحدًا تلو الآخر كما في القبول المفرد (الطلبات: {requests}، السيرفرات: {servers}، البوتات: {bots}): يُدرج كل منها ويُبلَّغ مالكه.",
+        "Nimmt {requests} an, die auf Discover warten ({servers}, {bots}), eine nach der anderen wie bei einer einzelnen Annahme: jede wird gelistet und die Besitzer werden informiert.",
+    );
+    pub const APPROVE_CAP: Text = t(
+        "At most {max} requests per press.",
+        "بحد أقصى {max} طلبًا في كل ضغطة.",
+        "Höchstens {max} Anfragen pro Bestätigung.",
+    );
+    pub const APPROVE_MORE: Text = t(
+        "{n} more stay waiting for the next press.",
+        "ويبقى {n} من الطلبات الأخرى بانتظار الضغطة التالية.",
+        "{n} weitere warten auf die nächste Bestätigung.",
+    );
+    pub const APPROVE_OWN: Text = t(
+        "Your own listings are left out: {n}.",
+        "تُستثنى إدراجاتك أنت: {n}.",
+        "Deine eigenen Einträge bleiben außen vor: {n}.",
+    );
+    pub const APPROVED: Text = t("Approved", "مقبولة", "Angenommen");
+    pub const SKIPPED: Text = t(
+        "Skipped (no longer waiting)",
+        "متجاوزة (لم تعد منتظرة)",
+        "Übersprungen (wartet nicht mehr)",
+    );
+    pub const NOTHING_WAITING: &str = "no Discover request is waiting";
     /// Zrzur Desk's own rule, stricter than the console
     pub const ABOUT_YOURSELF: &str = "a decision about yourself";
     pub const REASON: Text = t("Reason: {reason}", "السبب: {reason}", "Grund: {reason}");
@@ -256,6 +295,77 @@ mod w {
         "يسحب اقتراحك {id} بشأن {user}؛ ولا يتغير شيء.",
         "Zieht deinen Vorschlag {id} zu {user} zurück; nichts ändert sich.",
     );
+    pub const T_GRANT_PROPOSE: Text = t(
+        "Propose an owner grant",
+        "اقتراح منح من المالك",
+        "Owner-Vergabe vorschlagen",
+    );
+    pub const T_GRANT_CONFIRM: Text = t(
+        "Confirm an owner grant",
+        "تأكيد منح من المالك",
+        "Owner-Vergabe bestätigen",
+    );
+    pub const T_GRANT_REFUSE: Text = t(
+        "Refuse an owner grant",
+        "رفض منح من المالك",
+        "Owner-Vergabe ablehnen",
+    );
+    pub const T_GRANTS_PENDING: Text = t(
+        "Owner grants waiting",
+        "منح المالك المنتظرة",
+        "Wartende Owner-Vergaben",
+    );
+    pub const GRANT_PROPOSE: Text = t(
+        "Proposes giving {user} the badge {badge} without its program record. Nothing changes until the other owner confirms within 7 days; they are told then.",
+        "يقترح منح {user} شارة {badge} دون سجل البرنامج. لا يتغير شيء حتى يؤكد المالك الآخر خلال 7 أيام؛ ويُبلَّغ حينها.",
+        "Schlägt vor, {user} das Abzeichen {badge} ohne den Programmnachweis zu geben. Nichts ändert sich, bis der andere Owner binnen 7 Tagen bestätigt; dann wird die Person informiert.",
+    );
+    pub const T_OFFICIAL_DIRECT: Text = t(
+        "The official mark, now",
+        "العلامة الرسمية، الآن",
+        "Die offizielle Markierung, jetzt",
+    );
+    pub const OFFICIAL_DIRECT: Text = t(
+        "At once, by you alone: no second person confirms (the owner and Leadership only).",
+        "فوراً، منك وحدك: لا يؤكده شخص ثانٍ (المالك والقيادة فقط).",
+        "Sofort, von dir allein: keine zweite Person bestätigt (nur Owner und Leitung).",
+    );
+    pub const T_GRANT_DIRECT: Text = t(
+        "Give a program badge now",
+        "منح شارة برنامج الآن",
+        "Programmabzeichen jetzt geben",
+    );
+    pub const GRANT_DIRECT: Text = t(
+        "Gives {user} the badge {badge} now, without its program record and without a second person. They are told at once.",
+        "يمنح {user} شارة {badge} الآن، دون سجل البرنامج ودون شخص ثانٍ. ويُبلَّغ فوراً.",
+        "Gibt {user} das Abzeichen {badge} jetzt, ohne Programmnachweis und ohne zweite Person. Die Person wird sofort informiert.",
+    );
+    pub const GRANT_DAYS: Text = t(
+        "For {days} days from the confirmation.",
+        "لمدة {days} يومًا من التأكيد.",
+        "Für {days} Tage ab der Bestätigung.",
+    );
+    pub const GRANT_CONFIRM: Text = t(
+        "Confirms owner grant {id} by {by}: {user} gets the badge {badge} now and is told.",
+        "يؤكد منح المالك {id} من {by}: يحصل {user} على شارة {badge} الآن ويُبلَّغ بذلك.",
+        "Bestätigt Owner-Vergabe {id} von {by}: {user} erhält jetzt das Abzeichen {badge} und wird informiert.",
+    );
+    pub const GRANT_REFUSE: Text = t(
+        "Refuses owner grant {id} by {by} of {badge} to {user}; nothing changes.",
+        "يرفض منح المالك {id} من {by} لشارة {badge} إلى {user}؛ ولا يتغير شيء.",
+        "Lehnt Owner-Vergabe {id} von {by} ({badge} an {user}) ab; nichts ändert sich.",
+    );
+    pub const GRANT_WITHDRAW: Text = t(
+        "Withdraws your own owner grant {id} of {badge} to {user}; nothing changes.",
+        "يسحب منحك {id} لشارة {badge} إلى {user}؛ ولا يتغير شيء.",
+        "Zieht deine Owner-Vergabe {id} ({badge} an {user}) zurück; nichts ändert sich.",
+    );
+    pub const GRANT_ROW: Text = t(
+        "{id} · {badge} for {user} · by {by} · until {time}",
+        "{id} · {badge} لـ{user} · من {by} · حتى {time}",
+        "{id} · {badge} für {user} · von {by} · bis {time}",
+    );
+    pub const WAITING: Text = t("Waiting", "المنتظرة", "Wartend");
 }
 
 // ---- helpers ----
@@ -355,6 +465,12 @@ const STATUS_DONE: &[Show] = &[
 const BADGE_DONE: &[Show] = &[show("/badge", w::BADGE), show("/status", w::STATUS)];
 const OFFICIAL_DONE: &[Show] = &[
     show("/id", w::ID),
+    show("/username", w::USER),
+    show("/status", w::STATUS),
+];
+const OWNER_GRANT_DONE: &[Show] = &[
+    show("/id", w::ID),
+    show("/badge", w::BADGE),
     show("/username", w::USER),
     show("/status", w::STATUS),
 ];
@@ -475,6 +591,205 @@ boxed!(discover_decide_verify, discover_self, Option<&'static str>);
 boxed!(about_yourself_verify, user_self, Option<&'static str>);
 boxed!(discover_decide, discover_run, DeskView);
 
+// ---- every waiting Discover request ----
+
+/// Most requests one confirmation approves
+pub(super) const APPROVE_MAX: usize = 50;
+/// The requests the card counted, `server:<id>` or `bot:<id>`, comma
+/// separated: the confirmation approves only those, if still waiting
+const ITEMS: &str = "_items";
+
+fn listing_kind(kind: &DiscoverRequestType) -> &'static str {
+    match kind {
+        DiscoverRequestType::Server => "server",
+        DiscoverRequestType::Bot => "bot",
+    }
+}
+
+/// Pending or under review: what a single approval decides
+fn still_waiting(status: &revolt_database::DiscoverRequestStatus) -> bool {
+    matches!(
+        status,
+        revolt_database::DiscoverRequestStatus::Pending
+            | revolt_database::DiscoverRequestStatus::UnderReview
+    )
+}
+
+/// The waiting requests of a kind (`server`, `bot`, `both`)
+struct WaitingRequests {
+    /// (kind, id), oldest filing first, at most [`APPROVE_MAX`]
+    items: Vec<(&'static str, String)>,
+    /// The presser's own listings, left out
+    own: usize,
+    /// Waiting beyond the cap
+    more: usize,
+}
+
+async fn waiting_requests(
+    db: &Database,
+    staff: &StaffContext,
+    kind: &str,
+) -> Result<WaitingRequests> {
+    let mut open = db.fetch_open_discover_requests().await?;
+    open.sort_by(|a, b| {
+        (a.submitted_at.unwrap_or(0), &a.request_id)
+            .cmp(&(b.submitted_at.unwrap_or(0), &b.request_id))
+    });
+    let mut found = WaitingRequests {
+        items: Vec::new(),
+        own: 0,
+        more: 0,
+    };
+    for request in open {
+        let word = listing_kind(&request.request_type);
+        if kind != "both" && kind != word {
+            continue;
+        }
+        if found.items.len() >= APPROVE_MAX {
+            found.more += 1;
+            continue;
+        }
+        // items deleted since they were filed are skipped, as in the queue
+        let owner = match word {
+            "server" => db.fetch_server(&request.request_id).await.map(|s| s.owner),
+            _ => db.fetch_bot(&request.request_id).await.map(|b| b.owner),
+        };
+        match owner {
+            Ok(owner) if owner == staff.user.id => found.own += 1,
+            Ok(_) => found.items.push((word, request.request_id)),
+            Err(_) => {}
+        }
+    }
+    Ok(found)
+}
+
+fn waiting_kind(input: &DeskInput) -> Result<String> {
+    let kind = optional(input, "kind").unwrap_or_else(|| "both".to_string());
+    if matches!(kind.as_str(), "server" | "bot" | "both") {
+        Ok(kind)
+    } else {
+        Err(create_error!(InvalidOperation))
+    }
+}
+
+async fn approve_waiting_card_inner(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let kind = waiting_kind(input)?;
+    let found = waiting_requests(db, staff, &kind).await?;
+    if found.items.is_empty() {
+        return Err(create_error!(FailedValidation {
+            error: w::NOTHING_WAITING.to_string()
+        }));
+    }
+    let servers = found.items.iter().filter(|(k, _)| *k == "server").count();
+    let bots = found.items.len() - servers;
+    let mut lines = vec![
+        w::APPROVE_WAITING.fill(
+            lang,
+            &[
+                (
+                    "requests",
+                    &counted(
+                        lang,
+                        &found.items.len().to_string(),
+                        ("request", "Anfrage"),
+                        ("requests", "Anfragen"),
+                    ),
+                ),
+                (
+                    "servers",
+                    &counted(
+                        lang,
+                        &servers.to_string(),
+                        ("server", "Server"),
+                        ("servers", "Server"),
+                    ),
+                ),
+                (
+                    "bots",
+                    &counted(lang, &bots.to_string(), ("bot", "Bot"), ("bots", "Bots")),
+                ),
+            ],
+        ),
+        w::APPROVE_CAP.fill(lang, &[("max", &APPROVE_MAX.to_string())]),
+    ];
+    if found.more > 0 {
+        lines.push(w::APPROVE_MORE.fill(lang, &[("n", &found.more.to_string())]));
+    }
+    if found.own > 0 {
+        lines.push(w::APPROVE_OWN.fill(lang, &[("n", &found.own.to_string())]));
+    }
+    if let Some(note) = optional(input, "note") {
+        lines.push(w::OWNER_READS.fill(lang, &[("reason", &note)]));
+    }
+    let items = found
+        .items
+        .iter()
+        .map(|(kind, id)| format!("{kind}:{id}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut card = prepared("discover", &kind, w::T_APPROVE_WAITING, lang, lines);
+    card.stored = vec![InteractionDataOption {
+        name: ITEMS.to_string(),
+        kind: CommandOptionType::String,
+        value: Some(InteractionOptionValue::String(items)),
+        options: None,
+    }];
+    Ok(card)
+}
+
+/// Each request on the card that still waits, approved by the console's
+/// own single approval (its checks, its record, the owner's message);
+/// one's own listing never
+async fn approve_waiting_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let lang = input.lang;
+    let note = optional(input, "note");
+    let stored = input.text(ITEMS).unwrap_or_default();
+    let (mut approved, mut skipped) = (0usize, 0usize);
+    for item in stored
+        .split(',')
+        .filter(|item| !item.is_empty())
+        .take(APPROVE_MAX)
+    {
+        let Some((kind, id)) = item.split_once(':') else {
+            continue;
+        };
+        let request_type = match kind {
+            "server" => DiscoverRequestType::Server,
+            "bot" => DiscoverRequestType::Bot,
+            _ => continue,
+        };
+        let waiting = db
+            .fetch_discover_request_by_item_id(request_type, id)
+            .await
+            .is_ok_and(|request| still_waiting(&request.status));
+        if !waiting || own_listing(db, staff, kind, id).await {
+            skipped += 1;
+            continue;
+        }
+        let data = DataDiscoverDecision {
+            decision: Some(revolt_models::v0::DiscoverDecision::Approve),
+            reason: note.clone(),
+            featured: None,
+        };
+        on_heap(|| decide_core(db, staff, kind, id, data)).await?;
+        approved += 1;
+    }
+    Ok(DeskView::new(w::DONE.get(lang))
+        .field(w::APPROVED.get(lang), approved.to_string())
+        .field(w::SKIPPED.get(lang), skipped.to_string()))
+}
+boxed!(approve_waiting_card, approve_waiting_card_inner, Prepared);
+boxed!(approve_waiting, approve_waiting_run, DeskView);
+
 // ---- bot verification ----
 
 async fn bot_names(db: &Database, bot_id: &str) -> Result<(String, String)> {
@@ -545,8 +860,10 @@ fn intent_names(bits: u64, lang: Lang) -> String {
 }
 
 async fn verify_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let decision = required(input, "decision")?;
     let data = DataVerificationDecision {
-        approve: required(input, "decision")? == "approve",
+        approve: decision == "approve",
+        changes: decision == "changes",
         note: optional(input, "note"),
     };
     let request = required(input, "request")?;
@@ -1098,6 +1415,26 @@ async fn propose_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> 
     Ok(done(json(&view), OFFICIAL_DONE, input.lang))
 }
 boxed!(official_propose_card, propose_card, Prepared);
+
+async fn direct_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let mut card = propose_card(db, staff, input).await?;
+    card.title = w::T_OFFICIAL_DIRECT.get(input.lang).to_string();
+    let last = card.lines.len().saturating_sub(1);
+    card.lines.insert(last, w::OFFICIAL_DIRECT.get(input.lang).to_string());
+    Ok(card)
+}
+
+async fn direct_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let data = DataOfficialProposal {
+        grant: required(input, "action")? == "give",
+        reason: required(input, "reason")?,
+    };
+    let user = required_user(input, "user")?;
+    let view = on_heap(|| direct_core(db, staff, &user, data)).await?;
+    Ok(done(json(&view), OFFICIAL_DONE, input.lang))
+}
+boxed!(official_direct_card, direct_card, Prepared);
+boxed!(official_direct, direct_run, DeskView);
 boxed!(official_propose, propose_run, DeskView);
 
 async fn confirm_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
@@ -1200,6 +1537,233 @@ async fn refuse_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> R
 boxed!(official_refuse_card, refuse_card, Prepared);
 boxed!(official_refuse, refuse_run, DeskView);
 
+// ---- owner grants: a program badge from the two owners ----
+
+/// The proposal as typed on the desk
+fn owner_grant_data(input: &DeskInput) -> Result<DataOwnerGrantProposal> {
+    Ok(DataOwnerGrantProposal {
+        badge: required(input, "badge")?,
+        reason: required(input, "reason")?,
+        days: input.integer("days"),
+    })
+}
+
+async fn grant_propose_card(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let user = required_user(input, "user")?;
+    let data = owner_grant_data(input)?;
+    // the core's own checks, before a card is made (the code comes next)
+    let checked = on_heap(|| proposal_checks(db, staff, &user, &data, false)).await?;
+    let mut lines = vec![w::GRANT_PROPOSE.fill(
+        lang,
+        &[
+            ("user", &person(db, &checked.user_id).await),
+            ("badge", &badge_name(checked.badge, lang)),
+        ],
+    )];
+    if let Some(days) = data.days {
+        lines.push(w::GRANT_DAYS.fill(lang, &[("days", &days.to_string())]));
+    }
+    lines.push(w::REASON.fill(lang, &[("reason", &data.reason)]));
+    Ok(prepared(
+        "user",
+        &checked.user_id,
+        w::T_GRANT_PROPOSE,
+        lang,
+        lines,
+    ))
+}
+
+async fn grant_propose_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let user = required_user(input, "user")?;
+    let data = owner_grant_data(input)?;
+    let view = on_heap(|| propose_owner_grant(db, staff, &user, data)).await?;
+    Ok(done(json(&view), OWNER_GRANT_DONE, input.lang))
+}
+boxed!(badge_propose_grant_card, grant_propose_card, Prepared);
+
+async fn grant_direct_card(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let user = required_user(input, "user")?;
+    let data = owner_grant_data(input)?;
+    let checked = on_heap(|| direct_checks(db, staff, &user, &data, false)).await?;
+    let mut lines = vec![w::GRANT_DIRECT.fill(
+        lang,
+        &[
+            ("user", &person(db, &checked.user_id).await),
+            ("badge", &badge_name(checked.badge, lang)),
+        ],
+    )];
+    if let Some(days) = data.days {
+        lines.push(w::GRANT_DAYS.fill(lang, &[("days", &days.to_string())]));
+    }
+    lines.push(w::REASON.fill(lang, &[("reason", &data.reason)]));
+    Ok(prepared(
+        "user",
+        &checked.user_id,
+        w::T_GRANT_DIRECT,
+        lang,
+        lines,
+    ))
+}
+
+async fn grant_direct_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let user = required_user(input, "user")?;
+    let data = owner_grant_data(input)?;
+    let view = on_heap(|| give_directly(db, staff, &user, data)).await?;
+    Ok(done(json(&view), OWNER_GRANT_DONE, input.lang))
+}
+boxed!(badge_give_direct_card, grant_direct_card, Prepared);
+boxed!(badge_give_direct, grant_direct_run, DeskView);
+boxed!(badge_propose_grant, grant_propose_run, DeskView);
+
+async fn grant_confirm_card(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let id = required(input, "request")?;
+    let checked = on_heap(|| confirmation_checks(db, staff, &id, false)).await?;
+    let request = &checked.request;
+    let line = w::GRANT_CONFIRM.fill(
+        lang,
+        &[
+            ("id", &request.id),
+            ("by", &person(db, &request.requested_by).await),
+            ("user", &person(db, &request.user_id).await),
+            ("badge", &badge_name(&request.badge, lang)),
+        ],
+    );
+    let mut lines = vec![line];
+    if let Some(days) = request.days {
+        lines.push(w::GRANT_DAYS.fill(lang, &[("days", &days.to_string())]));
+    }
+    lines.push(w::REASON.fill(lang, &[("reason", &request.reason)]));
+    Ok(prepared(
+        "user",
+        &request.user_id,
+        w::T_GRANT_CONFIRM,
+        lang,
+        lines,
+    ))
+}
+
+async fn grant_confirm_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let request = required(input, "request")?;
+    let view = on_heap(|| confirm_owner_grant(db, staff, &request)).await?;
+    Ok(done(json(&view), OWNER_GRANT_DONE, input.lang))
+}
+boxed!(badge_confirm_grant_card, grant_confirm_card, Prepared);
+boxed!(badge_confirm_grant, grant_confirm_run, DeskView);
+
+async fn grant_refuse_card(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<Prepared> {
+    let lang = input.lang;
+    let id = required(input, "request")?;
+    let reason = required(input, "reason")?;
+    let (request, _) = on_heap(|| refusal_checks(db, staff, &id, false)).await?;
+    let user = person(db, &request.user_id).await;
+    let badge = badge_name(&request.badge, lang);
+    let line = if request.requested_by == staff.user.id {
+        w::GRANT_WITHDRAW.fill(
+            lang,
+            &[("id", &request.id), ("badge", &badge), ("user", &user)],
+        )
+    } else {
+        w::GRANT_REFUSE.fill(
+            lang,
+            &[
+                ("id", &request.id),
+                ("by", &person(db, &request.requested_by).await),
+                ("badge", &badge),
+                ("user", &user),
+            ],
+        )
+    };
+    Ok(prepared(
+        "user",
+        &request.user_id,
+        w::T_GRANT_REFUSE,
+        lang,
+        vec![line, w::REASON.fill(lang, &[("reason", &reason)])],
+    ))
+}
+
+async fn grant_refuse_run(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let request = required(input, "request")?;
+    let data = DataOwnerGrantRefusal {
+        reason: required(input, "reason")?,
+    };
+    let view = on_heap(|| refuse_owner_grant(db, staff, &request, data)).await?;
+    Ok(done(json(&view), OWNER_GRANT_DONE, input.lang))
+}
+boxed!(badge_refuse_grant_card, grant_refuse_card, Prepared);
+boxed!(badge_refuse_grant, grant_refuse_run, DeskView);
+
+/// Most proposals one answer lists
+const GRANTS_SHOWN: usize = 20;
+
+async fn grants_pending_view(
+    db: &Database,
+    staff: &StaffContext,
+    input: &DeskInput,
+) -> Result<DeskView> {
+    let lang = input.lang;
+    let pending = on_heap(|| pending_owner_grants(db, staff)).await?;
+    let mut view = DeskView::new(w::T_GRANTS_PENDING.get(lang))
+        .field(w::WAITING.get(lang), pending.len().to_string());
+    for request in pending.iter().take(GRANTS_SHOWN) {
+        let user = request
+            .username
+            .clone()
+            .unwrap_or_else(|| request.user_id.clone());
+        let by = request
+            .requested_by_name
+            .clone()
+            .unwrap_or_else(|| request.requested_by.clone());
+        view = view.line(w::GRANT_ROW.fill(
+            lang,
+            &[
+                ("id", &request.id),
+                ("badge", &badge_name(&request.badge, lang)),
+                ("user", &user),
+                ("by", &by),
+                ("time", &super::registry::when(request.expires_at)),
+            ],
+        ));
+    }
+    Ok(view)
+}
+boxed!(badge_grants_pending, grants_pending_view, DeskView);
+
 // ---- the registry entries ----
 
 const fn opt(
@@ -1265,6 +1829,18 @@ const REASON_OPTIONAL: DeskOption = text(
     ),
 );
 
+/// How long an owner-granted badge lasts, as `badge give` allows
+const OWNER_GRANT_DAYS: DeskOption = DeskOption {
+    min_value: Some(1.0),
+    max_value: Some(3650.0),
+    ..opt(
+        "days",
+        CommandOptionType::Integer,
+        false,
+        t("For days", "لمدة أيام", "Für Tage"),
+    )
+};
+
 const KIND: DeskOption = DeskOption {
     choices: &[
         choice("server", "Server", "سيرفر", "Server"),
@@ -1275,6 +1851,19 @@ const KIND: DeskOption = DeskOption {
         CommandOptionType::String,
         true,
         t("What is listed", "ما المُدرج", "Was gelistet ist"),
+    )
+};
+const WAITING_KIND: DeskOption = DeskOption {
+    choices: &[
+        choice("server", "Servers", "السيرفرات", "Server"),
+        choice("bot", "Bots", "البوتات", "Bots"),
+        choice("both", "Both", "كلاهما", "Beides"),
+    ],
+    ..opt(
+        "kind",
+        CommandOptionType::String,
+        false,
+        t("Which requests", "أي الطلبات", "Welche Anfragen"),
     )
 };
 const DECISION: DeskOption = DeskOption {
@@ -1300,6 +1889,7 @@ const VERIFY_DECISION: DeskOption = DeskOption {
     choices: &[
         choice("approve", "Approve", "قبول", "Annehmen"),
         choice("deny", "Deny", "رفض", "Ablehnen"),
+        choice("changes", "Ask for changes", "طلب تعديلات", "Änderungen anfordern"),
     ],
     ..opt(
         "decision",
@@ -1528,6 +2118,33 @@ pub static ENTRIES: &[DeskCommand] = &[
         discover_decide,
     )
     .checked(discover_decide_verify),
+    // each one as the single approval above, at most 50 per confirmation
+    entry(
+        "discover",
+        "approve_waiting",
+        t(
+            "Approve every waiting request",
+            "قبول كل الطلبات المنتظرة",
+            "Alle wartenden annehmen",
+        ),
+        &[
+            WAITING_KIND,
+            text(
+                "note",
+                false,
+                300,
+                t(
+                    "Note for the owners",
+                    "ملاحظة للمالكين",
+                    "Notiz an die Besitzer",
+                ),
+            ),
+        ],
+        P::ReviewsDecide,
+        false,
+        Some(approve_waiting_card),
+        approve_waiting,
+    ),
     entry(
         "verification",
         "decide",
@@ -1544,9 +2161,9 @@ pub static ENTRIES: &[DeskCommand] = &[
                 false,
                 300,
                 t(
-                    "Note for the owner (needed to deny)",
-                    "ملاحظة للمالك (لازمة للرفض)",
-                    "Notiz an die Besitzer (zum Ablehnen nötig)",
+                    "Note for the owner (needed to deny or ask for changes)",
+                    "ملاحظة للمالك (لازمة للرفض أو طلب التعديلات)",
+                    "Notiz an die Besitzer (zum Ablehnen oder für Änderungen nötig)",
                 ),
             ),
         ],
@@ -1712,6 +2329,81 @@ pub static ENTRIES: &[DeskCommand] = &[
         badge_remove,
     )
     .checked(about_yourself_verify),
+    // the owners give a program badge without its record: one proposes,
+    // the other confirms; both Owners, both with a fresh code
+    entry(
+        "badge",
+        "propose_grant",
+        t(
+            "Propose giving a program badge (Owner)",
+            "اقتراح منح شارة برنامج (المالك)",
+            "Programmabzeichen vorschlagen (Owner)",
+        ),
+        &[USER, id("badge"), REASON, OWNER_GRANT_DAYS],
+        P::BadgesManage,
+        true,
+        Some(badge_propose_grant_card),
+        badge_propose_grant,
+    )
+    .checked(about_yourself_verify),
+    // the leadership gives one at once (owner, 2026-11-30)
+    entry(
+        "badge",
+        "give_direct",
+        t(
+            "Give a program badge now (Leadership)",
+            "منح شارة برنامج الآن (القيادة)",
+            "Programmabzeichen jetzt geben (Leitung)",
+        ),
+        &[USER, id("badge"), REASON, OWNER_GRANT_DAYS],
+        P::BadgesManage,
+        true,
+        Some(badge_give_direct_card),
+        badge_give_direct,
+    )
+    .checked(about_yourself_verify),
+    entry(
+        "badge",
+        "confirm_grant",
+        t(
+            "Confirm an owner grant (Owner)",
+            "تأكيد منح المالك (المالك)",
+            "Owner-Vergabe bestätigen (Owner)",
+        ),
+        &[id("request")],
+        P::BadgesManage,
+        true,
+        Some(badge_confirm_grant_card),
+        badge_confirm_grant,
+    ),
+    entry(
+        "badge",
+        "refuse_grant",
+        t(
+            "Refuse an owner grant (Owner)",
+            "رفض منح المالك (المالك)",
+            "Owner-Vergabe ablehnen (Owner)",
+        ),
+        &[id("request"), REASON],
+        P::BadgesManage,
+        true,
+        Some(badge_refuse_grant_card),
+        badge_refuse_grant,
+    ),
+    entry(
+        "badge",
+        "grants_pending",
+        t(
+            "Owner grants waiting (Owner)",
+            "منح المالك المنتظرة (المالك)",
+            "Wartende Owner-Vergaben (Owner)",
+        ),
+        &[],
+        P::BadgesManage,
+        false,
+        None,
+        badge_grants_pending,
+    ),
     // the console asks for a step-up on every change of the official mark
     entry(
         "official",
@@ -1726,6 +2418,21 @@ pub static ENTRIES: &[DeskCommand] = &[
         true,
         Some(official_propose_card),
         official_propose,
+    ),
+    // the owner and Leadership: at once, no second person (owner, 2026-11-30)
+    entry(
+        "official",
+        "direct",
+        t(
+            "Give or remove the mark now (Leadership)",
+            "منح العلامة أو سحبها الآن (القيادة)",
+            "Markierung jetzt geben oder nehmen (Leitung)",
+        ),
+        &[USER, OFFICIAL_ACTION, REASON],
+        P::OfficialManage,
+        true,
+        Some(official_direct_card),
+        official_direct,
     ),
     entry(
         "official",

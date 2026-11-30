@@ -436,6 +436,282 @@ pub(super) async fn revoke_user_sessions_core(
     Ok(count)
 }
 
+/// One server a person owns
+#[derive(Serialize)]
+pub struct OwnedServer {
+    pub id: String,
+    pub name: String,
+    pub members: usize,
+    /// The custom invite link's name (`zrzur.cc/<link>`), if it has one
+    pub link: Option<String>,
+    pub discoverable: bool,
+}
+
+/// One bot a person owns
+#[derive(Serialize)]
+pub struct OwnedBot {
+    pub id: String,
+    pub username: Option<String>,
+    /// Servers it is in
+    pub servers: usize,
+    pub verified: bool,
+    pub public: bool,
+}
+
+/// What a person owns: their servers and their bots. No email.
+#[derive(Serialize)]
+pub struct UserOwned {
+    pub user: UserRow,
+    pub servers: Vec<OwnedServer>,
+    pub bots: Vec<OwnedBot>,
+}
+
+/// The servers and bots a person owns, for any caller holding a
+/// [`StaffContext`] (Zrzur Desk): the permission of `user_core`
+pub(super) async fn user_owned_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+) -> Result<UserOwned> {
+    staff.require(db, StaffPermission::UsersRead).await?;
+    let user = db.fetch_user(id).await?;
+    let mut servers = Vec::new();
+    for server in db.fetch_owned_servers(&user.id).await? {
+        servers.push(OwnedServer {
+            members: db.fetch_member_count(&server.id).await.unwrap_or(0),
+            link: server.vanity_invite.as_ref().map(|v| v.code.clone()),
+            discoverable: server.discoverable,
+            id: server.id,
+            name: server.name,
+        });
+    }
+    let owned_bots = db.fetch_bots_by_user(&user.id).await?;
+    let bot_ids: Vec<String> = owned_bots.iter().map(|b| b.id.clone()).collect();
+    let bot_users = db.fetch_users(&bot_ids).await.unwrap_or_default();
+    let mut bots = Vec::new();
+    for bot in owned_bots {
+        bots.push(OwnedBot {
+            username: bot_users
+                .iter()
+                .find(|u| u.id == bot.id)
+                .map(|u| u.username.clone()),
+            servers: db.fetch_server_count(&bot.id).await.unwrap_or(0),
+            verified: bot.flags.unwrap_or_default() & crate::routes::bots::verification::VERIFIED
+                != 0,
+            public: bot.public,
+            id: bot.id,
+        });
+    }
+    Ok(UserOwned {
+        user: user_row(&user),
+        servers,
+        bots,
+    })
+}
+
+/// An Owner's rename of an account: only the fields given change
+#[derive(serde::Deserialize)]
+pub struct DataRenameUser {
+    pub username: Option<String>,
+    pub discriminator: Option<String>,
+    pub display_name: Option<String>,
+    pub reason: String,
+}
+
+/// The names after a rename
+#[derive(Serialize)]
+pub struct RenamedUser {
+    pub id: String,
+    pub username: String,
+    pub discriminator: String,
+    pub display_name: Option<String>,
+}
+
+/// What a rename changes: the new value of each field that changes
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RenamePlan {
+    pub username: Option<String>,
+    pub discriminator: Option<String>,
+    pub display_name: Option<String>,
+}
+
+/// The permission of a rename (with the Owner role and a fresh code), the
+/// one of the other Owner-only account actions
+pub(super) const RENAME_PERMISSION: StaffPermission = StaffPermission::UsersDeleteRequest;
+
+fn refused(error: &str) -> revolt_result::Error {
+    create_error!(FailedValidation {
+        error: error.to_string()
+    })
+}
+
+/// What renaming `user` to the given names changes, checked with the rules
+/// of the account's own rename (`PATCH /users/@me/username`, the model's
+/// clean-up and blocked names, reserved names) and of `PATCH /users/@me`
+/// for the display name. A tag is four digits. `name#tag` must be free,
+/// compared without regard to capitals as the API compares names; a name
+/// another person owns (its unique tag) is taken. Refused when nothing is
+/// given or nothing would change.
+pub(super) async fn rename_plan(
+    db: &Database,
+    user: &User,
+    username: Option<&str>,
+    discriminator: Option<&str>,
+    display_name: Option<&str>,
+) -> Result<RenamePlan> {
+    let given = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let (username, discriminator, display_name) =
+        (given(username), given(discriminator), given(display_name));
+    if username.is_none() && discriminator.is_none() && display_name.is_none() {
+        return Err(refused("give a new username, tag or display name"));
+    }
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    let username = match username {
+        Some(name) => {
+            let length = name.chars().count();
+            if !(2..=32).contains(&length) || !revolt_models::v0::RE_USERNAME.is_match(&name) {
+                return Err(create_error!(InvalidUsername));
+            }
+            let clean = User::checked_username(&name).await?;
+            // a reserved name cannot be taken; an account that carries one
+            // keeps it (and may change its capitals)
+            if clean.to_lowercase() != user.username.to_lowercase()
+                && revolt_database::is_reserved_username(&clean, false)
+            {
+                return Err(create_error!(InvalidUsername));
+            }
+            Some(clean)
+        }
+        None => None,
+    };
+    if let Some(tag) = &discriminator {
+        if tag.len() != 4 || !tag.chars().all(|c| c.is_ascii_digit()) {
+            return Err(refused("the tag is four digits"));
+        }
+    }
+    if let Some(display) = &display_name {
+        let length = display.chars().count();
+        if !(2..=32).contains(&length) || !revolt_models::v0::RE_DISPLAY_NAME.is_match(display) {
+            return Err(refused("the display name is 2 to 32 characters, on one line"));
+        }
+        // nobody else may look like Zrzur
+        if revolt_database::passes_for_official(display)
+            && !user.official
+            && user.display_name.as_deref() != Some(display.as_str())
+        {
+            return Err(create_error!(InvalidUsername));
+        }
+    }
+
+    let name = username.clone().unwrap_or_else(|| user.username.clone());
+    let tag = discriminator
+        .clone()
+        .unwrap_or_else(|| user.discriminator.clone());
+    let same_handle = name.to_lowercase() == user.username.to_lowercase() && tag == user.discriminator;
+    if !same_handle {
+        // `name#tag` of anyone else, in any capitals
+        if db
+            .fetch_user_by_username(&name, &tag)
+            .await
+            .is_ok_and(|other| other.id != user.id)
+        {
+            return Err(create_error!(UsernameTaken));
+        }
+        if tag == revolt_models::v0::UNIQUE_DISCRIMINATOR {
+            // the account's own rule for taking a name as one's own
+            User::claim_username(db, &name, Some(user)).await?;
+        } else if db
+            .fetch_people_with_username(&name)
+            .await?
+            .iter()
+            .any(|(id, held)| {
+                id != &user.id && held.as_str() == revolt_models::v0::UNIQUE_DISCRIMINATOR
+            })
+        {
+            // another person owns the name
+            return Err(create_error!(UsernameTaken));
+        }
+    }
+
+    let plan = RenamePlan {
+        username: username.filter(|n| n != &user.username),
+        discriminator: discriminator.filter(|t| t != &user.discriminator),
+        display_name: display_name.filter(|d| user.display_name.as_deref() != Some(d.as_str())),
+    };
+    if plan == RenamePlan::default() {
+        return Err(refused("nothing would change"));
+    }
+    Ok(plan)
+}
+
+/// `field old -> new` for each changed field, for the audit record
+pub(super) fn rename_summary(user: &User, plan: &RenamePlan) -> String {
+    let mut parts = Vec::new();
+    if let Some(name) = &plan.username {
+        parts.push(format!("username {} -> {name}", user.username));
+    }
+    if let Some(tag) = &plan.discriminator {
+        parts.push(format!("discriminator {} -> {tag}", user.discriminator));
+    }
+    if let Some(display) = &plan.display_name {
+        parts.push(format!(
+            "display_name {} -> {display}",
+            user.display_name.as_deref().unwrap_or("-")
+        ));
+    }
+    parts.join("; ").chars().take(300).collect()
+}
+
+/// An Owner renames an account: the Owner role, a fresh code, a reason;
+/// the record (before and after) first, then the change, which reaches
+/// the person's clients and servers as their own rename does
+pub(super) async fn rename_user_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+    data: DataRenameUser,
+) -> Result<RenamedUser> {
+    if !staff.grant.is_owner(staff.now) {
+        let mut record = staff.record("staff.user.rename", Some(RENAME_PERMISSION));
+        record.target_kind = Some("user".to_string());
+        record.target_id = Some(id.to_string());
+        record.summary = Some("owner role required".to_string());
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotPrivileged));
+    }
+    staff.require_step_up(db, RENAME_PERMISSION).await?;
+    let reason = reason(&data.reason)?;
+    let mut user = db.fetch_user(id).await?;
+    let plan = rename_plan(
+        db,
+        &user,
+        data.username.as_deref(),
+        data.discriminator.as_deref(),
+        data.display_name.as_deref(),
+    )
+    .await?;
+    let mut record = staff.record("staff.user.rename", Some(RENAME_PERMISSION));
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(user.id.clone());
+    record.reason = Some(reason);
+    record.summary = Some(rename_summary(&user, &plan));
+    let partial = revolt_database::PartialUser {
+        username: plan.username,
+        discriminator: plan.discriminator,
+        display_name: plan.display_name,
+        ..Default::default()
+    };
+    audited(db, record, user.update(db, partial, vec![])).await?;
+    Ok(RenamedUser {
+        id: user.id.clone(),
+        username: user.username.clone(),
+        discriminator: user.discriminator.clone(),
+        display_name: user.display_name.clone(),
+    })
+}
+
 // ---- servers ----
 
 #[derive(Serialize)]
@@ -576,6 +852,30 @@ pub(super) async fn server_core(
         flags: server.flags.unwrap_or(0),
         nsfw: server.nsfw,
         server: server_row(&server, &owners),
+    })
+}
+
+/// A server's AutoMod rules, as its moderators set them
+#[derive(Serialize)]
+pub struct ServerAutoMod {
+    pub id: String,
+    pub name: String,
+    pub rules: Vec<revolt_models::v0::AutoModRule>,
+}
+
+/// A server's AutoMod rules, for any caller holding a [`StaffContext`]
+/// (Zrzur Desk): the permission of `server_core`
+pub(super) async fn server_automod_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+) -> Result<ServerAutoMod> {
+    staff.require(db, StaffPermission::ServersRead).await?;
+    let server = db.fetch_server(id).await?;
+    Ok(ServerAutoMod {
+        rules: server.automod.clone().unwrap_or_default(),
+        id: server.id,
+        name: server.name,
     })
 }
 

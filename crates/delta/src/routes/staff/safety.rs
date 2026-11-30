@@ -491,7 +491,7 @@ pub(super) async fn revoke_core(
     )
     .await?;
     if let Some(subject) = &revoked.subject_user_id {
-        crate::util::official::action_revoked(db, subject, &note).await;
+        crate::util::official::action_revoked(db, subject, &revoked.id, &note).await;
     }
     Ok(revoked)
 }

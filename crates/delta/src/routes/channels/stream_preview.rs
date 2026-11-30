@@ -50,7 +50,8 @@ pub async fn set_preview(
 
 /// # Fetch Stream Preview
 ///
-/// The latest still of someone's screen share in a voice channel you can see.
+/// The latest still of someone's screen share in a voice channel you could
+/// join: none from a room closed to you (a locked one), unless you are in it.
 #[openapi(tag = "Voice")]
 #[get("/<target>/stream_preview/<member>")]
 pub async fn fetch_preview(
@@ -75,6 +76,19 @@ pub async fn fetch_preview(
     }
     // a mature channel's screen is for adults only, like the channel
     revolt_database::util::age::assert_can_view_channel(db, &user, &channel).await?;
+
+    // seeing someone's screen is walking in: a room closed to you shows you
+    // nothing of it. A locked room takes Connect away from everyone not let
+    // in (`PATCH /channels/{target}/room`), and so does any room its owner
+    // closed with permissions. Anyone could hover a locked room and see what
+    // was shared in it (owner, 2026-11-30). Someone already inside sees the
+    // screen in the call anyway, so they keep the preview.
+    let inside = get_voice_state(&UserVoiceChannel::from_channel(&channel), &user.id)
+        .await?
+        .is_some();
+    if !inside {
+        permissions.throw_if_lacking_channel_permission(ChannelPermission::Connect)?;
+    }
 
     // only while they still share their screen there
     let sharing = get_voice_state(&UserVoiceChannel::from_channel(&channel), member.id)

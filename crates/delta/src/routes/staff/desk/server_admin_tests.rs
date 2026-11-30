@@ -528,7 +528,7 @@ async fn desk_servers_refused_without_permission() {
     let entries: Vec<_> = super::registry::entries()
         .filter(|e| e.area == Some("servers"))
         .collect();
-    assert_eq!(entries.len(), 8);
+    assert_eq!(entries.len(), 9);
     for entry in entries {
         let before = s.records(&analyst).await.len();
         let pressed = press(
@@ -801,4 +801,264 @@ async fn desk_transfer_and_delete_check_the_owner_again() {
         third.id
     );
     assert!(s.harness.db.fetch_server(&doomed.id).await.is_ok());
+}
+
+// ---- an Owner renames an account ----
+
+fn rename(user: &str, fields: &[(&str, &str)]) -> Value {
+    let mut options = vec![user_opt(user), text("reason", "Asked in a support ticket")];
+    for (name, value) in fields {
+        options.push(text(name, value));
+    }
+    Value::Array(options)
+}
+
+/// A person whose name and tag are set as given
+async fn named(s: &Stage, username: &str, discriminator: &str) -> User {
+    let (_, _, user) = s.harness.new_user().await;
+    s.harness
+        .db
+        .update_user(
+            &user.id,
+            &PartialUser {
+                username: Some(username.to_string()),
+                discriminator: Some(discriminator.to_string()),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+    s.harness.db.fetch_user(&user.id).await.unwrap()
+}
+
+/// The rename changes only the fields given, after a card showing before
+/// and after and a fresh code; the platform audit keeps both
+#[rocket::async_test]
+async fn desk_user_rename_changes_only_the_given_fields() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_servers(&s).await;
+    let target = named(&s, "OmarKeeps", "0000").await;
+
+    let c = card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "rename",
+        rename(&target.id, &[("display_name", "Omar K")]),
+    )
+    .await;
+    assert!(c.danger(), "{}", c.view);
+    let shown = c.view["lines"].to_string();
+    assert!(shown.contains("Display name: - → Omar K"), "{shown}");
+    assert!(!shown.contains("Username:"), "{shown}");
+    assert!(!shown.contains("Tag:"), "{shown}");
+    // a fresh code made after the card
+    let (_, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(error_type(&body), "NotElevated", "{body}");
+    assert_eq!(
+        s.harness.db.fetch_user(&target.id).await.unwrap().display_name,
+        None
+    );
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &owner, "staff.desk.user.rename").await;
+    recorded(&s, &owner, "staff.user.rename").await;
+    let after = s.harness.db.fetch_user(&target.id).await.unwrap();
+    assert_eq!(after.display_name.as_deref(), Some("Omar K"));
+    assert_eq!(after.username, "OmarKeeps");
+    assert_eq!(after.discriminator, "0000");
+    let record = s
+        .records(&owner)
+        .await
+        .into_iter()
+        .find(|r| r.0 == "staff.user.rename" && r.1 == "Success")
+        .unwrap();
+    assert_eq!(record.2, "display_name - -> Omar K");
+
+    // the username and the tag, the display name kept; a second card made
+    // at the same time is refused once the first has renamed the account
+    let c = card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "rename",
+        rename(
+            &target.id,
+            &[("username", "OmarRenamed"), ("discriminator", "4821")],
+        ),
+    )
+    .await;
+    let stale = card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "rename",
+        rename(&target.id, &[("display_name", "Omar Again")]),
+    )
+    .await;
+    let shown = c.view["lines"].to_string();
+    assert!(shown.contains("Username: OmarKeeps → OmarRenamed"), "{shown}");
+    assert!(shown.contains("Tag: 0000 → 4821"), "{shown}");
+    assert!(!shown.contains("Display name:"), "{shown}");
+    step_up(&s, &owner, 1).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let after = s.harness.db.fetch_user(&target.id).await.unwrap();
+    assert_eq!(after.username, "OmarRenamed");
+    assert_eq!(after.discriminator, "4821");
+    assert_eq!(after.display_name.as_deref(), Some("Omar K"));
+    let summaries: Vec<String> = s
+        .records(&owner)
+        .await
+        .into_iter()
+        .filter(|r| r.0 == "staff.user.rename" && r.1 == "Success")
+        .map(|r| r.2)
+        .collect();
+    assert_eq!(
+        summaries.last().map(String::as_str),
+        Some("username OmarKeeps -> OmarRenamed; discriminator 0000 -> 4821")
+    );
+    let (_, body) = confirm(&s, &owner, &stale).await;
+    assert_eq!(error_type(&body), "InvalidOperation", "{body}");
+    assert_eq!(
+        s.harness
+            .db
+            .fetch_user(&target.id)
+            .await
+            .unwrap()
+            .display_name
+            .as_deref(),
+        Some("Omar K")
+    );
+}
+
+/// A name and tag someone else has is refused whatever the capitals, and
+/// so is a name another person owns; nothing given, a bad tag or a bad
+/// name is refused too
+#[rocket::async_test]
+async fn desk_user_rename_refuses_taken_names() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_servers(&s).await;
+    let target = named(&s, "OmarKeeps", "0000").await;
+    // `KarimTaken#4321`, and `LaylaOwns` owned (its unique tag)
+    named(&s, "KarimTaken", "4321").await;
+    named(&s, "LaylaOwns", "0000").await;
+
+    for fields in [
+        vec![("username", "karimtaken"), ("discriminator", "4321")],
+        vec![("username", "KARIMTAKEN"), ("discriminator", "4321")],
+        // taking it as one's own while another person holds it
+        vec![("username", "karimtaken"), ("discriminator", "0000")],
+        vec![("username", "laylaowns")],
+        vec![("username", "LAYLAOWNS"), ("discriminator", "1234")],
+    ] {
+        let error = refused(
+            &s,
+            &owner,
+            &command,
+            "user",
+            "rename",
+            rename(&target.id, &fields),
+        )
+        .await;
+        assert_eq!(error, "UsernameTaken", "{fields:?}");
+    }
+    // a free tag of that name is fine
+    card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "rename",
+        rename(
+            &target.id,
+            &[("username", "karimtaken"), ("discriminator", "4322")],
+        ),
+    )
+    .await;
+    // its own name in other capitals is fine
+    card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "rename",
+        rename(&target.id, &[("username", "omarkeeps")]),
+    )
+    .await;
+
+    for (fields, expected) in [
+        (vec![], "FailedValidation"),
+        (vec![("discriminator", "12a4")], "FailedValidation"),
+        (vec![("discriminator", "123")], "FailedValidation"),
+        (vec![("username", "has space")], "InvalidUsername"),
+        (vec![("username", "x")], "InvalidUsername"),
+        // nothing would change
+        (vec![("username", "OmarKeeps")], "FailedValidation"),
+    ] {
+        let error = refused(
+            &s,
+            &owner,
+            &command,
+            "user",
+            "rename",
+            rename(&target.id, &fields),
+        )
+        .await;
+        assert_eq!(error, expected, "{fields:?}");
+    }
+    let unchanged = s.harness.db.fetch_user(&target.id).await.unwrap();
+    assert_eq!(
+        (unchanged.username.as_str(), unchanged.discriminator.as_str()),
+        ("OmarKeeps", "0000")
+    );
+    assert!(
+        s.records(&owner)
+            .await
+            .iter()
+            .all(|r| r.0 != "staff.user.rename")
+    );
+}
+
+/// Only an Owner renames: another staff member with the permission gets no
+/// card (the console's Denied record), and the core refuses them too
+#[rocket::async_test]
+async fn desk_user_rename_refuses_non_owners() {
+    let s = stage().await;
+    all_areas(&s);
+    let trust = s.person(vec![StaffRole::TrustSafety]).await;
+    let support = s.person(vec![StaffRole::SeniorSupport]).await;
+    s.sign_in(&trust, -1).await;
+    s.sign_in(&support, -1).await;
+    let command = register_servers(&s).await;
+    let target = named(&s, "OmarKeeps", "0000").await;
+    let options = rename(&target.id, &[("username", "OmarRenamed")]);
+
+    let error = refused(&s, &trust, &command, "user", "rename", options.clone()).await;
+    assert_eq!(error, "NotPrivileged");
+    assert_eq!(
+        last(&s, &trust).await,
+        (
+            "staff.user.rename".to_string(),
+            "Denied".to_string(),
+            "owner role required".to_string()
+        )
+    );
+    let error = refused(&s, &support, &command, "user", "rename", options).await;
+    assert_eq!(error, "MissingPlatformPermission");
+    assert_eq!(
+        s.harness.db.fetch_user(&target.id).await.unwrap().username,
+        "OmarKeeps"
+    );
 }

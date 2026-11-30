@@ -1195,6 +1195,7 @@ async fn bots_and_verification_follow_staff_roles() {
         req
     };
 
+    harness.describe_bot(&bot.id).await;
     // the owner applies; a second request while one is open is refused
     let res = as_owner(Post, format!("/bots/{}/verification", bot.id),
         Some(json!({ "statement": "Moderation helper used in 40 Arabic communities.", "website": "https://example.org", "privacy_policy_url": "https://example.org/privacy", "terms_of_service_url": "https://example.org/terms" })))

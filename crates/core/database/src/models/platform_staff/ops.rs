@@ -1,7 +1,8 @@
 use revolt_result::Result;
 
 use crate::{
-    Bot, PlatformAuditEntry, Server, StaffCounted, StaffDbStats, StaffGrant, StaffSession, User,
+    Bot, PlatformAuditEntry, Server, StaffCounted, StaffDbStats, StaffGrant, StaffRanks,
+    StaffSession, User,
 };
 
 #[cfg(feature = "mongodb")]
@@ -35,6 +36,18 @@ pub trait AbstractPlatformStaff: Sync + Send {
     /// Move `last_totp_step` forward to `step` if it is newer. Returns
     /// false when the step was already used.
     async fn claim_staff_totp_step(&self, user_id: &str, step: u64) -> Result<bool>;
+
+    /// The team ranks of a user (`staff_ranks`)
+    async fn fetch_staff_ranks(&self, user_id: &str) -> Result<Option<StaffRanks>>;
+    /// Everyone with a rank row (capped at 1000)
+    async fn fetch_all_staff_ranks(&self) -> Result<Vec<StaffRanks>>;
+    /// Save ranks if the stored version is still `expected_version`
+    /// (`None`: only if there is no row yet). Returns false on a race.
+    async fn save_staff_ranks(
+        &self,
+        ranks: &StaffRanks,
+        expected_version: Option<i64>,
+    ) -> Result<bool>;
 
     async fn insert_staff_session(&self, session: &StaffSession) -> Result<()>;
     async fn fetch_staff_session_by_hash(&self, token_hash: &str) -> Result<Option<StaffSession>>;

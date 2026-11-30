@@ -889,3 +889,272 @@ async fn desk_card_refusals_match_the_console() {
         c.view
     );
 }
+
+// ---- every waiting Discover request ----
+
+async fn waiting_server(s: &Stage, owner: &revolt_database::User) -> String {
+    let (server, _) = s.harness.new_server(owner).await;
+    s.harness
+        .db
+        .insert_discover_request(revolt_database::DiscoverRequestType::Server, &server.id)
+        .await
+        .unwrap();
+    server.id
+}
+
+async fn discover_status(
+    s: &Stage,
+    kind: revolt_database::DiscoverRequestType,
+    id: &str,
+) -> revolt_database::DiscoverRequestStatus {
+    s.harness
+        .db
+        .fetch_discover_request_by_item_id(kind, id)
+        .await
+        .unwrap()
+        .status
+}
+
+fn approved(status: &revolt_database::DiscoverRequestStatus) -> bool {
+    matches!(status, revolt_database::DiscoverRequestStatus::Approved(_))
+}
+
+async fn decided(s: &Stage, who: &super::tests::Person) -> usize {
+    s.records(who)
+        .await
+        .iter()
+        .filter(|r| r.0 == "staff.discover.decide" && r.1 == "Success")
+        .count()
+}
+
+fn lines(view: &Value) -> Vec<String> {
+    view["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `discover approve_waiting`: a card first, saying how many; then every
+/// request on it that still waits is approved the way a single approval
+/// is (the console's record for each, listed); a decided request, one of
+/// another kind and the reviewer's own listing are left alone
+#[rocket::async_test]
+async fn desk_approve_waiting_approves_only_waiting_requests() {
+    use revolt_database::{DiscoverRequestStatus, DiscoverRequestType};
+
+    let s = stage().await;
+    all_areas(&s);
+    let reviewer = s.person(vec![StaffRole::Reviewer]).await;
+    s.sign_in(&reviewer, -1).await;
+    let command = register_review(&s).await;
+
+    let (_, _, lister) = s.harness.new_user().await;
+    let pending = waiting_server(&s, &lister).await;
+    let reviewing = waiting_server(&s, &lister).await;
+    s.harness
+        .db
+        .update_discover_request_status(
+            DiscoverRequestType::Server,
+            &reviewing,
+            DiscoverRequestStatus::UnderReview,
+        )
+        .await
+        .unwrap();
+    let late = waiting_server(&s, &lister).await;
+    let denied = waiting_server(&s, &lister).await;
+    s.harness
+        .db
+        .update_discover_request_status(
+            DiscoverRequestType::Server,
+            &denied,
+            DiscoverRequestStatus::Denied(Some("Not yet".to_string())),
+        )
+        .await
+        .unwrap();
+    let own = waiting_server(&s, &reviewer.user).await;
+    let (bot, _) = s.harness.new_bot(&lister).await;
+    s.harness
+        .db
+        .insert_discover_request(DiscoverRequestType::Bot, &bot.id)
+        .await
+        .unwrap();
+
+    // the card says how many; nothing is approved yet
+    let c = card(
+        &s,
+        &reviewer,
+        &command,
+        "discover",
+        "approve_waiting",
+        json!([text("kind", "server"), text("note", "Welcome to Discover")]),
+    )
+    .await;
+    assert!(!c.danger(), "{}", c.view);
+    let shown = lines(&c.view);
+    assert!(
+        shown[0].starts_with("Approves 3 requests waiting for Discover (3 servers, 0 bots)"),
+        "{shown:?}"
+    );
+    assert!(shown.contains(&"At most 50 requests per press.".to_string()), "{shown:?}");
+    assert!(shown.contains(&"Your own listings are left out: 1.".to_string()), "{shown:?}");
+    assert!(shown.contains(&"The owner reads: Welcome to Discover".to_string()), "{shown:?}");
+    assert!(!approved(&discover_status(&s, DiscoverRequestType::Server, &pending).await));
+    assert_eq!(decided(&s, &reviewer).await, 0);
+
+    // decided by someone else before the confirmation: left alone
+    s.harness
+        .db
+        .update_discover_request_status(
+            DiscoverRequestType::Server,
+            &late,
+            DiscoverRequestStatus::Denied(None),
+        )
+        .await
+        .unwrap();
+    let (status, body) = confirm(&s, &reviewer, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(field(&body, "Approved"), "2", "{body}");
+    assert_eq!(field(&body, "Skipped (no longer waiting)"), "1", "{body}");
+    recorded(&s, &reviewer, "staff.desk.discover.approve_waiting").await;
+    // each one as the single approval: its own record, listed
+    assert_eq!(decided(&s, &reviewer).await, 2);
+    for id in [&pending, &reviewing] {
+        assert!(approved(&discover_status(&s, DiscoverRequestType::Server, id).await));
+        assert!(s.harness.db.fetch_server(id).await.unwrap().discoverable);
+    }
+    assert_eq!(
+        discover_status(&s, DiscoverRequestType::Server, &late).await,
+        DiscoverRequestStatus::Denied(None)
+    );
+    assert_eq!(
+        discover_status(&s, DiscoverRequestType::Server, &denied).await,
+        DiscoverRequestStatus::Denied(Some("Not yet".to_string()))
+    );
+    assert_eq!(
+        discover_status(&s, DiscoverRequestType::Server, &own).await,
+        DiscoverRequestStatus::Pending
+    );
+    assert_eq!(
+        discover_status(&s, DiscoverRequestType::Bot, &bot.id).await,
+        DiscoverRequestStatus::Pending
+    );
+    // the same card a second time: refused
+    let (_, body) = confirm(&s, &reviewer, &c).await;
+    assert_eq!(error_type(&body), "InteractionExpired", "{body}");
+
+    // the bot is the only other one waiting
+    let c = card(&s, &reviewer, &command, "discover", "approve_waiting", json!([])).await;
+    assert!(lines(&c.view)[0].contains("(0 servers, 1 bot)"), "{}", c.view);
+}
+
+/// At most 50 requests per confirmation: the card says how many stay
+/// waiting, and they do
+#[rocket::async_test]
+async fn desk_approve_waiting_stops_at_fifty() {
+    let s = stage().await;
+    all_areas(&s);
+    let reviewer = s.person(vec![StaffRole::Reviewer]).await;
+    s.sign_in(&reviewer, -1).await;
+    let command = register_review(&s).await;
+    let (_, _, lister) = s.harness.new_user().await;
+    let mut ids = Vec::new();
+    for _ in 0..52 {
+        ids.push(waiting_server(&s, &lister).await);
+    }
+
+    let c = card(&s, &reviewer, &command, "discover", "approve_waiting", json!([])).await;
+    let shown = lines(&c.view);
+    assert!(shown[0].starts_with("Approves 50 requests"), "{shown:?}");
+    assert!(
+        shown.contains(&"2 more stay waiting for the next press.".to_string()),
+        "{shown:?}"
+    );
+    let (status, body) = confirm(&s, &reviewer, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(field(&body, "Approved"), "50", "{body}");
+    assert_eq!(decided(&s, &reviewer).await, 50);
+    let mut still = 0;
+    for id in &ids {
+        let status =
+            discover_status(&s, revolt_database::DiscoverRequestType::Server, id).await;
+        if !approved(&status) {
+            assert_eq!(status, revolt_database::DiscoverRequestStatus::Pending);
+            still += 1;
+        }
+    }
+    assert_eq!(still, 2);
+    assert_eq!(
+        s.harness.db.fetch_open_discover_requests().await.unwrap().len(),
+        2
+    );
+}
+
+/// Without the Discover permission there is no card, and nothing waiting
+/// is approved; with nothing waiting there is no card either
+#[rocket::async_test]
+async fn desk_approve_waiting_needs_the_permission() {
+    let s = stage().await;
+    all_areas(&s);
+    let support = s.person(vec![StaffRole::Support]).await;
+    let reviewer = s.person(vec![StaffRole::Reviewer]).await;
+    s.sign_in(&support, -1).await;
+    s.sign_in(&reviewer, -1).await;
+    let command = register_review(&s).await;
+
+    // nothing waits yet
+    let pressed = press(&s, &reviewer, &command, "discover", "approve_waiting", json!([])).await;
+    let (status, body) = s.hand("run", &pressed).await;
+    assert_ne!(status, Status::Ok, "{body}");
+    assert_eq!(error_type(&body), "FailedValidation", "{body}");
+
+    let (_, _, lister) = s.harness.new_user().await;
+    let id = waiting_server(&s, &lister).await;
+    let pressed = press(&s, &support, &command, "discover", "approve_waiting", json!([])).await;
+    let (status, body) = s.hand("run", &pressed).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "MissingPlatformPermission", "{body}");
+    assert_eq!(
+        s.records(&support).await.last().map(|r| (r.0.clone(), r.1.clone())),
+        Some(("staff.access.denied".to_string(), "Denied".to_string()))
+    );
+    assert_eq!(
+        discover_status(&s, revolt_database::DiscoverRequestType::Server, &id).await,
+        revolt_database::DiscoverRequestStatus::Pending
+    );
+}
+
+/// The official mark at once (owner, 2026-11-30): the owner alone, with a
+/// fresh code; someone with the permission but not the Leadership is refused
+#[rocket::async_test]
+async fn the_owner_gives_the_official_mark_at_once() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let security = s.person(vec![StaffRole::Security]).await;
+    s.sign_in(&owner, -1).await;
+    s.sign_in(&security, -1).await;
+    let command = register_review(&s).await;
+    let (_, _, someone) = s.harness.new_user().await;
+    let options = |user: &str| {
+        json!([
+            user_opt(user),
+            text("action", "give"),
+            text("reason", "A Zrzur team account")
+        ])
+    };
+    let c = card(&s, &owner, &command, "official", "direct", options(&someone.id)).await;
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    recorded(&s, &owner, "staff.official.confirm").await;
+    assert!(s.harness.db.fetch_user(&someone.id).await.unwrap().official);
+
+    let (_, _, other) = s.harness.new_user().await;
+    let c = card(&s, &security, &command, "official", "direct", options(&other.id)).await;
+    step_up(&s, &security, 0).await;
+    let (_, body) = confirm(&s, &security, &c).await;
+    assert_eq!(error_type(&body), "NotPrivileged", "{body}");
+    assert!(!s.harness.db.fetch_user(&other.id).await.unwrap().official);
+}
