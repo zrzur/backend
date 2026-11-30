@@ -104,6 +104,7 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     RoomAction { form: &["action", "reason", "verify_publisher", "acknowledge_high_risk"], ..act("plugin-review", Some("plugin"), "review", Some("id")) },
     RoomAction { form: &["action", "reason"], ..act("creator-change", Some("creator"), "change", Some("user")) },
     RoomAction { form: &["action", "reason"], ..act("official-propose", Some("official"), "propose", Some("user")) },
+    RoomAction { form: &["action", "reason"], ..act("official-direct", Some("official"), "direct", Some("user")) },
     act("official-confirm", Some("official"), "confirm", Some("request")),
     RoomAction { form: &["reason"], ..act("official-refuse", Some("official"), "refuse", Some("request")) },
     // support tickets

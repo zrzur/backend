@@ -30,7 +30,8 @@ use super::super::bots::{
 use super::super::creators::{DataCreatorChange, change_core};
 use super::super::discover::decide_core;
 use super::super::official::{
-    DataOfficialProposal, DataOfficialRefusal, confirm_core, propose_core, refuse_core, status_of,
+    DataOfficialProposal, DataOfficialRefusal, confirm_core, direct_core, propose_core, refuse_core,
+    status_of,
 };
 use super::super::owner_grant::{
     DataOwnerGrantProposal, DataOwnerGrantRefusal, confirm_owner_grant, confirmation_checks,
@@ -318,6 +319,16 @@ mod w {
         "Proposes giving {user} the badge {badge} without its program record. Nothing changes until the other owner confirms within 7 days; they are told then.",
         "يقترح منح {user} شارة {badge} دون سجل البرنامج. لا يتغير شيء حتى يؤكد المالك الآخر خلال 7 أيام؛ ويُبلَّغ حينها.",
         "Schlägt vor, {user} das Abzeichen {badge} ohne den Programmnachweis zu geben. Nichts ändert sich, bis der andere Owner binnen 7 Tagen bestätigt; dann wird die Person informiert.",
+    );
+    pub const T_OFFICIAL_DIRECT: Text = t(
+        "The official mark, now",
+        "العلامة الرسمية، الآن",
+        "Die offizielle Markierung, jetzt",
+    );
+    pub const OFFICIAL_DIRECT: Text = t(
+        "At once, by you alone: no second person confirms (the owner and Leadership only).",
+        "فوراً، منك وحدك: لا يؤكده شخص ثانٍ (المالك والقيادة فقط).",
+        "Sofort, von dir allein: keine zweite Person bestätigt (nur Owner und Leitung).",
     );
     pub const T_GRANT_DIRECT: Text = t(
         "Give a program badge now",
@@ -1402,6 +1413,26 @@ async fn propose_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> 
     Ok(done(json(&view), OFFICIAL_DONE, input.lang))
 }
 boxed!(official_propose_card, propose_card, Prepared);
+
+async fn direct_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let mut card = propose_card(db, staff, input).await?;
+    card.title = w::T_OFFICIAL_DIRECT.get(input.lang).to_string();
+    let last = card.lines.len().saturating_sub(1);
+    card.lines.insert(last, w::OFFICIAL_DIRECT.get(input.lang).to_string());
+    Ok(card)
+}
+
+async fn direct_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let data = DataOfficialProposal {
+        grant: required(input, "action")? == "give",
+        reason: required(input, "reason")?,
+    };
+    let user = required_user(input, "user")?;
+    let view = on_heap(|| direct_core(db, staff, &user, data)).await?;
+    Ok(done(json(&view), OFFICIAL_DONE, input.lang))
+}
+boxed!(official_direct_card, direct_card, Prepared);
+boxed!(official_direct, direct_run, DeskView);
 boxed!(official_propose, propose_run, DeskView);
 
 async fn confirm_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
@@ -2384,6 +2415,21 @@ pub static ENTRIES: &[DeskCommand] = &[
         true,
         Some(official_propose_card),
         official_propose,
+    ),
+    // the owner and Leadership: at once, no second person (owner, 2026-11-30)
+    entry(
+        "official",
+        "direct",
+        t(
+            "Give or remove the mark now (Leadership)",
+            "منح العلامة أو سحبها الآن (القيادة)",
+            "Markierung jetzt geben oder nehmen (Leitung)",
+        ),
+        &[USER, OFFICIAL_ACTION, REASON],
+        P::OfficialManage,
+        true,
+        Some(official_direct_card),
+        official_direct,
     ),
     entry(
         "official",

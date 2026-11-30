@@ -17,6 +17,20 @@ use serde::Serialize;
 
 use super::{StaffContext, reason, totp_secret};
 
+/// Whether this person holds the Leadership rank (full authority, no
+/// second person: owner, 2026-11-30)
+pub(super) async fn holds_leadership(db: &Database, user_id: &str) -> Result<bool> {
+    Ok(db
+        .fetch_staff_ranks(user_id)
+        .await?
+        .is_some_and(|r| r.ranks.iter().any(|k| k == "leadership")))
+}
+
+/// An Owner grant or the Leadership rank: acts without a second person
+pub(super) async fn leads(db: &Database, staff: &StaffContext) -> Result<bool> {
+    Ok(staff.grant.is_owner(staff.now) || holds_leadership(db, &staff.user.id).await?)
+}
+
 /// Give (`give: true`) or take one rank
 pub struct DataRank {
     pub rank: String,

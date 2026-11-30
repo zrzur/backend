@@ -175,7 +175,7 @@ async fn leadership_only(
     } else {
         staff.require(db, PERMISSION).await?;
     }
-    if staff.grant.is_owner(staff.now) || holds_leadership(db, &staff.user.id).await? {
+    if super::ranks::leads(db, staff).await? {
         return Ok(());
     }
     Err(denied(
@@ -185,14 +185,6 @@ async fn leadership_only(
         create_error!(NotPrivileged),
     )
     .await)
-}
-
-/// Whether this person holds the Leadership rank
-async fn holds_leadership(db: &Database, user_id: &str) -> Result<bool> {
-    Ok(db
-        .fetch_staff_ranks(user_id)
-        .await?
-        .is_some_and(|r| r.ranks.iter().any(|k| k == "leadership")))
 }
 
 /// Who may start an owner grant
