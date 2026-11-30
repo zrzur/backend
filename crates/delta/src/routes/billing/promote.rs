@@ -9,7 +9,7 @@
 //! refunded.
 
 use iso8601_timestamp::Timestamp;
-use revolt_config::config;
+use revolt_config::{config, BillingMode};
 use revolt_database::{
     active_promotions, epoch_ms, from_epoch_ms, promotion_capacity, taken_places,
     waitlist_positions, weekly_discover_browsers, Database, User, PROMOTED_KIND,
@@ -31,7 +31,14 @@ struct Target {
     min_size: u32,
 }
 
-async fn status_of(db: &Database, target: Target) -> Result<v0::DiscoverPromotionStatus> {
+/// `preview`: a Zrzur Staff member looking while the store is closed to
+/// everyone else (shown as available; checkout follows the mode)
+async fn status_of(
+    db: &Database,
+    target: Target,
+    mode: BillingMode,
+    preview: bool,
+) -> Result<v0::DiscoverPromotionStatus> {
     let billing = config().await.features.billing;
     let discover = &billing.discover;
     let now = epoch_ms(Timestamp::now_utc());
@@ -71,9 +78,9 @@ async fn status_of(db: &Database, target: Target) -> Result<v0::DiscoverPromotio
     let promoted_taken = taken.get(PROMOTED_KIND).copied().unwrap_or_default();
     Ok(v0::DiscoverPromotionStatus {
         target_kind: target.kind.to_string(),
-        available: billing.available(),
-        checkout_available: billing.mode().checkout_open(),
-        test_mode: billing.available() && !billing.mode().live(),
+        available: mode.active() || preview,
+        checkout_available: mode.checkout_open(),
+        test_mode: mode.active() && !mode.live(),
         currency: billing.currency.clone(),
         days: discover.promotion_days,
         approved: target.approved,
@@ -96,14 +103,25 @@ async fn status_of(db: &Database, target: Target) -> Result<v0::DiscoverPromotio
                 clicks: item.clicks.max(0) as u64,
                 joins: item.joins.max(0) as u64,
             }),
-        promoted_price: discover.promoted_price,
+        promoted_price: discover
+            .top_row_option(None)
+            .map(|option| option.price)
+            .unwrap_or(discover.promoted_price),
+        promoted_durations: discover
+            .top_row_options()
+            .into_iter()
+            .map(|option| v0::PromotionDuration {
+                days: option.days,
+                price: option.price,
+            })
+            .collect(),
         promoted_slots: discover.promoted_slots as u32,
         promoted_open: discover.promoted_slots.saturating_sub(promoted_taken) as u32,
         promoted_waiting: lengths.get(PROMOTED_KIND).copied().unwrap_or_default() as u32,
         promoted_position: positions
             .get(PROMOTED_KIND)
             .map(|(position, _)| *position as u32),
-        weekly_browsers: if billing.available() {
+        weekly_browsers: if billing.available() || preview {
             weekly_discover_browsers().await
         } else {
             0
@@ -138,7 +156,10 @@ pub async fn promotion_status(
             0
         },
     };
-    Ok(Json(status_of(db, target).await?))
+    // a sandbox on production is open only to its testers
+    let mode = billing.mode_for(config().await.production, &user.id);
+    let preview = !mode.active() && user.staff_plus().await;
+    Ok(Json(status_of(db, target, mode, preview).await?))
 }
 
 /// # Discover promotion of a bot
@@ -167,5 +188,8 @@ pub async fn bot_promotion_status(
         size: db.fetch_server_count(&bot.id).await.unwrap_or(0) as u32,
         min_size: 0,
     };
-    Ok(Json(status_of(db, target).await?))
+    let config = config().await;
+    let mode = config.features.billing.mode_for(config.production, &user.id);
+    let preview = !mode.active() && user.staff_plus().await;
+    Ok(Json(status_of(db, target, mode, preview).await?))
 }

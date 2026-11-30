@@ -237,7 +237,23 @@
   },
   "feather.granted": {
     "title": "🎁 Ein Geschenk von Zrzur",
-    "body": "Das Zrzur-Team schenkt dir Feder für {days} Tage. Danke!"
+    "body": "Das Zrzur-Team schenkt dir Zrzur Plus für {days} Tage. Danke!"
+  },
+  "feathers.granted": {
+    "title": "🪶 Federn von Zrzur",
+    "body": "Das Zrzur-Team schenkt dir {count} Federn für {days} Tage. Setze sie auf einen Server, auf dem du bist: Einstellungen → Abos."
+  },
+  "feathers.granted_server": {
+    "title": "🪶 Federn von Zrzur",
+    "body": "Das Zrzur-Team hat für dich {count} Federn auf {server} gesetzt, für {days} Tage. Danke!"
+  },
+  "plus.grant_ended": {
+    "title": "Zrzur Plus vom Team ist beendet",
+    "body": "Das Zrzur Plus, das dir das Team geschenkt hat, wurde vorzeitig beendet.\n{note}"
+  },
+  "feathers.grant_ended": {
+    "title": "Federn vom Team sind beendet",
+    "body": "Federn, die dir das Zrzur-Team geschenkt hat, wurden vorzeitig beendet.\n{note}"
   },
   "billing.refunded": {
     "title": "💳 Erstattung gesendet",
@@ -340,7 +356,7 @@
     "body": ""
   },
   "badge_name.plus": {
-    "title": "Zrzur Feather",
+    "title": "Zrzur Plus",
     "body": ""
   },
   "badge_name.early_supporter": {

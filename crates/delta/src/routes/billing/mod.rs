@@ -6,15 +6,18 @@
 //! (`webhook.rs`). Staff tools are in `admin.rs`. Billing modes and the
 //! live gate are in `revolt_config::BillingMode`: with billing off every
 //! route here except the plan listing refuses, and while live payments are
-//! not open nobody can start a purchase.
+//! not open nobody can start a purchase. Staff grants are the exception:
+//! while `grants` is on, what someone was given can be seen and placed
+//! (overview, badge, placing feathers, a server's level) with the store
+//! off; nothing can be bought, gifted, cancelled or resumed.
 
 use std::collections::HashMap;
 
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, FeaturesBilling, FeaturesLimits};
 use revolt_database::{
-    audit, catalog, sync_server_supercharge, sync_subscription, Database, User,
-    GIFT_MONTHS,
+    audit, catalog, soundboard_limit, sync_server_supercharge, sync_subscription, Database,
+    User, GIFT_MONTHS,
 };
 use revolt_models::v0;
 use revolt_result::{create_error, Result};
@@ -36,6 +39,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         orders::pay_order,
         orders::fetch_order,
         orders::cancel_order,
+        orders::withdraw_order,
         orders::list_orders,
         orders::billing_portal,
         promote::promotion_status,
@@ -56,7 +60,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         edit_plus,
         apply_supercharge,
         edit_supercharge,
-        server_supercharges
+        server_supercharges,
+        entitlements
     ];
     // signed by the provider, not a client route: kept out of the API docs
     routes.extend(rocket::routes![webhook::provider_webhook]);
@@ -80,6 +85,20 @@ async fn billing() -> Result<FeaturesBilling> {
     }
 }
 
+/// Billing settings, if perks can apply: the store is on, or staff grants
+/// work while it is off, or the person has Plus with the Zrzur Staff badge.
+/// For seeing and placing what someone has, never for buying.
+async fn perks(user: &User) -> Result<FeaturesBilling> {
+    let billing = config().await.features.billing;
+    if billing.perks_on() || user.staff_plus().await {
+        Ok(billing)
+    } else {
+        Err(create_error!(FeatureDisabled {
+            feature: "billing".to_string()
+        }))
+    }
+}
+
 fn not_bot(user: &User) -> Result<()> {
     if user.bot.is_some() {
         Err(create_error!(IsBot))
@@ -88,8 +107,13 @@ fn not_bot(user: &User) -> Result<()> {
     }
 }
 
-fn plan_limits(limits: &FeaturesLimits) -> v0::PlanLimits {
+/// What a plan allows; `reminders` and `voice_clips` come from their own
+/// features, since they are not part of the upload and call limits
+fn plan_limits(limits: &FeaturesLimits, reminders: usize, voice_clips: u32) -> v0::PlanLimits {
     v0::PlanLimits {
+        servers: limits.servers as u32,
+        reminders: reminders as u32,
+        voice_clips,
         message_length: limits.message_length as u32,
         attachments: limits
             .file_upload_size_limit
@@ -108,15 +132,34 @@ fn plan_limits(limits: &FeaturesLimits) -> v0::PlanLimits {
 /// purchases can't be made.
 #[openapi(tag = "Billing")]
 #[get("/plans")]
-pub async fn plans(_user: User) -> Result<Json<v0::BillingPlans>> {
+pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
     let config = config().await;
     let billing = &config.features.billing;
     let free = &config.features.limits.default;
     let plus = config.features.limits.roles.get("plus").unwrap_or(free);
+    let saved = &config.features.saved_reminders;
+    // (free, Plus); none while reminders are off
+    let reminders = if saved.enabled {
+        (saved.max_active, saved.max_active_plus.max(saved.max_active))
+    } else {
+        (0, 0)
+    };
+    let capture = &config.features.voice_capture;
+    // (free, Plus); none while voice clips are off
+    let clips = if config.features.voice_clips_enabled {
+        (capture.clips_per_month, capture.clips_per_month_plus)
+    } else {
+        (0, 0)
+    };
 
-    let mode = billing.mode();
+    // a sandbox on production is open only to its testers
+    let mode = billing.mode_for(config.production, &user.id);
+    // Zrzur Staff see the whole store while it is closed to everyone else
+    // (nothing can be bought: checkout follows the mode)
+    let preview = !mode.active() && user.staff_plus().await;
     Ok(Json(v0::BillingPlans {
-        available: billing.available(),
+        available: mode.active() || preview,
+        perks_available: billing.perks_on() || preview,
         checkout_available: mode.checkout_open(),
         mode: mode.name().to_string(),
         // the preferred provider (kept for older apps)
@@ -143,18 +186,24 @@ pub async fn plans(_user: User) -> Result<Json<v0::BillingPlans>> {
             vec![]
         },
         portal_available: mode.uses_provider(),
-        products: if mode.active() { catalog(billing) } else { vec![] },
+        products: if mode.active() || preview {
+            catalog(billing)
+        } else {
+            vec![]
+        },
         test_mode: mode.active() && !mode.live(),
         currency: billing.currency.clone(),
         plus_price: billing.plus_price,
+        plus_yearly_price: billing.plus_yearly_price,
         supercharge_price: billing.supercharge_price,
         plus_free_supercharges: billing.plus_free_supercharges as u32,
         free_server_emoji: billing.server_emoji(0, config.features.limits.global.server_emoji)
             as u32,
+        free_soundboard_sounds: soundboard_limit(0) as u32,
         gift_months: GIFT_MONTHS.to_vec(),
         hq_lounge: !billing.hq_server.is_empty() && !billing.plus_role.is_empty(),
-        free: plan_limits(free),
-        plus: plan_limits(plus),
+        free: plan_limits(free, reminders.0, clips.0),
+        plus: plan_limits(plus, reminders.1, clips.1),
         levels: billing
             .levels
             .iter()
@@ -168,6 +217,7 @@ pub async fn plans(_user: User) -> Result<Json<v0::BillingPlans>> {
                 video_resolution: level.video_resolution,
                 video_framerate: level.video_framerate,
                 vanity_invite: level.vanity_invite,
+                soundboard_sounds: soundboard_limit(i + 1) as u32,
             })
             .collect(),
     }))
@@ -198,7 +248,8 @@ pub(crate) async fn overview_of(db: &Database, user_id: &str) -> Result<v0::Bill
             .fetch_plus_subscription(user_id)
             .await?
             .map(|sub| sub.into()),
-        hide_badge: user.plus.is_some_and(|plus| plus.hide_badge),
+        hide_badge: user.plus.as_ref().is_some_and(|plus| plus.hide_badge),
+        staff: user.staff_plus().await,
         supercharges,
     })
 }
@@ -209,6 +260,7 @@ pub(crate) async fn overview_of(db: &Database, user_id: &str) -> Result<v0::Bill
 #[openapi(tag = "Billing")]
 #[get("/@me")]
 pub async fn overview(db: &State<Database>, user: User) -> Result<Json<v0::BillingOverview>> {
+    perks(&user).await?;
     not_bot(&user)?;
     Ok(Json(overview_of(db, &user.id).await?))
 }
@@ -223,11 +275,13 @@ pub async fn edit_plus(
     mut user: User,
     data: Json<v0::DataEditPlus>,
 ) -> Result<Json<v0::BillingOverview>> {
-    billing().await?;
+    perks(&user).await?;
     not_bot(&user)?;
     let data = data.into_inner();
 
     if let Some(cancel) = data.cancel_at_period_end {
+        // renewal is part of the store
+        billing().await?;
         let mut sub = db
             .fetch_plus_subscription(&user.id)
             .await?
@@ -278,7 +332,7 @@ pub async fn apply_supercharge(
     user: User,
     data: Json<v0::DataApplySupercharge>,
 ) -> Result<Json<v0::BillingOverview>> {
-    billing().await?;
+    perks(&user).await?;
     not_bot(&user)?;
     let data = validated(data.into_inner())?;
 
@@ -328,7 +382,7 @@ pub async fn edit_supercharge(
     id: &str,
     data: Json<v0::DataEditSupercharge>,
 ) -> Result<Json<v0::BillingOverview>> {
-    billing().await?;
+    perks(&user).await?;
     not_bot(&user)?;
     let data = data.into_inner();
 
@@ -338,6 +392,7 @@ pub async fn edit_supercharge(
     }
 
     if let Some(cancel) = data.cancel_at_period_end {
+        billing().await?;
         if item.source != v0::SuperchargeSource::Purchase {
             return Err(create_error!(InvalidOperation));
         }
@@ -394,15 +449,7 @@ pub async fn server_supercharges(
         .map_err(|_| create_error!(NotFound))?;
 
     let billing = config().await.features.billing;
-    let items: Vec<_> = if billing.available() {
-        db.fetch_supercharges_by_server(&server.id)
-            .await?
-            .into_iter()
-            .filter(|item| billing.counts(item.test))
-            .collect()
-    } else {
-        vec![]
-    };
+    let items = revolt_database::counted_supercharges(db, &server.id).await?;
 
     let mut by_user: HashMap<String, (u32, Timestamp)> = HashMap::new();
     for item in &items {
@@ -429,4 +476,27 @@ pub async fn server_supercharges(
         level: billing.level_for(items.len()) as u32,
         superchargers,
     }))
+}
+
+/// # What you may do
+///
+/// Your limits right now, from your plan and (when `server` is given and
+/// you're a member) that server's Feather level. Answers while the store
+/// is off too: then it is the free plan, Plus given by staff or with the
+/// Zrzur Staff badge, and levels from given Feathers.
+#[openapi(tag = "Billing")]
+#[get("/entitlements?<server>")]
+pub async fn entitlements(
+    db: &State<Database>,
+    user: User,
+    server: Option<String>,
+) -> Result<Json<v0::Entitlements>> {
+    if let Some(server) = &server {
+        db.fetch_member(server, &user.id)
+            .await
+            .map_err(|_| create_error!(NotFound))?;
+    }
+    Ok(Json(
+        revolt_database::entitlements(db, &user, server.as_deref()).await?,
+    ))
 }

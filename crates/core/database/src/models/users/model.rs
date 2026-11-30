@@ -332,14 +332,37 @@ impl User {
         Ok(user)
     }
 
-    /// Whether Plus is active for this user (and billing is available)
+    /// Whether Plus is active for this user: bought Plus while the store
+    /// is on, Plus given by staff while grants are on
     pub async fn has_plus(&self) -> bool {
         let billing = config().await.features.billing;
+        if billing.staff_plus && self.is_zrzur_staff() {
+            return true;
+        }
         // sandbox or simulated Plus never counts on a live server, and
         // live Plus never on a test server
-        self.plus
-            .as_ref()
-            .is_some_and(|plus| plus.active() && billing.counts(!plus.live))
+        self.plus.as_ref().is_some_and(|plus| {
+            plus.active()
+                && if plus.grant {
+                    // given by staff: works while the store is off
+                    billing.perks_on()
+                } else {
+                    billing.counts(!plus.live)
+                }
+        })
+    }
+
+    /// Whether the account holds the Zrzur Staff badge (shown, or hidden
+    /// by its holder). Founder alone doesn't count.
+    pub fn is_zrzur_staff(&self) -> bool {
+        self.bot.is_none()
+            && (self.badges.unwrap_or_default() as u32 & UserBadges::Staff as u32 != 0
+                || self.plus.as_ref().is_some_and(|plus| plus.staff))
+    }
+
+    /// Plus comes with the Zrzur Staff badge right now (not bought or given)
+    pub async fn staff_plus(&self) -> bool {
+        config().await.features.billing.staff_plus && self.is_zrzur_staff()
     }
 
     /// Whether the account is younger than `new_user_hours`

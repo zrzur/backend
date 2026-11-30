@@ -53,6 +53,15 @@ auto_derived!(
         /// else only counts on test and sandbox servers)
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub live: bool,
+        /// Given by Zrzur staff: no money involved, so it counts in every
+        /// mode while grants are on, the store open or not
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub grant: bool,
+        /// Holds the Zrzur Staff badge (shown or hidden): Plus comes with it
+        /// for free while `staff_plus` is on. Kept in step by
+        /// `sync_user_badges`.
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub staff: bool,
     }
 );
 
@@ -295,6 +304,7 @@ pub type ReconciliationIssue = v0::ReconciliationIssue;
 
 impl From<BillingOrder> for v0::Order {
     fn from(value: BillingOrder) -> Self {
+        let withdraw_until = crate::withdraw_until(&value, epoch_ms(Timestamp::now_utc())).map(from_epoch_ms);
         v0::Order {
             id: value.id,
             product: value.product,
@@ -315,6 +325,7 @@ impl From<BillingOrder> for v0::Order {
             } else {
                 None
             },
+            withdraw_until,
             invoice_url: value.invoice_url,
             receipt_url: value.receipt_url,
         }

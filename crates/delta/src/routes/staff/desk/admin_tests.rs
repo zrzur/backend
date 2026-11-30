@@ -550,7 +550,7 @@ async fn desk_admin_refused_without_permission() {
         // (`desk_staff_rank_follows_the_ladder`)
         .filter(|e| e.key() != "staff.rank")
         .collect();
-    assert_eq!(entries.len(), 13);
+    assert_eq!(entries.len(), 15);
     for entry in entries {
         assert!(entry.irreversible && entry.changes, "{}", entry.key());
         let command = &commands[entry.command()];

@@ -821,6 +821,23 @@ pub async fn feather_granted(db: &Database, user_id: &str, days: i64) {
     send(db, user_id, "feather.granted", &[("days", &days.to_string())]).await;
 }
 
+/// Staff gave feathers, unplaced or on a server
+pub async fn feathers_granted(db: &Database, user_id: &str, count: i64, days: i64, server: Option<&str>) {
+    let (count, days) = (count.to_string(), days.to_string());
+    match server {
+        Some(server) => {
+            send(db, user_id, "feathers.granted_server", &[("count", &count), ("days", &days), ("server", server)]).await
+        }
+        None => send(db, user_id, "feathers.granted", &[("count", &count), ("days", &days)]).await,
+    }
+}
+
+/// Staff ended given Plus (`plus`) or given feathers before their time
+pub async fn grant_ended(db: &Database, user_id: &str, plus: bool, note: &str) {
+    let key = if plus { "plus.grant_ended" } else { "feathers.grant_ended" };
+    send(db, user_id, key, &[("note", note)]).await;
+}
+
 pub async fn refunded(db: &Database, user_id: &str, amount: &str, note: &str) {
     send(db, user_id, "billing.refunded", &[("amount", amount), ("note", note)]).await;
 }

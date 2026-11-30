@@ -259,3 +259,28 @@ pub async fn weekly_discover_browsers() -> u64 {
     let keys: Vec<String> = (0..7).map(browser_day_key).collect();
     redis.pfcount(keys).await.unwrap_or(0)
 }
+
+/// How far the paid top row turns this hour: every place leads the row
+/// equally often, and everyone sees the same order within an hour (no
+/// profiling, nothing personal). `len` places, `now` in milliseconds.
+pub fn top_row_turn(len: usize, now: i64) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (now.max(0) / 3_600_000) as usize % len
+}
+
+#[cfg(test)]
+mod top_row_tests {
+    use super::top_row_turn;
+
+    #[test]
+    fn every_place_leads_in_turn() {
+        assert_eq!(top_row_turn(0, 123), 0);
+        let hour = 3_600_000;
+        let leads: Vec<usize> = (0..8).map(|h| top_row_turn(4, h * hour + 5)).collect();
+        assert_eq!(leads, vec![0, 1, 2, 3, 0, 1, 2, 3]);
+        // the same within an hour
+        assert_eq!(top_row_turn(3, 10 * hour), top_row_turn(3, 10 * hour + hour - 1));
+    }
+}

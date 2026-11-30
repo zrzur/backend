@@ -577,6 +577,48 @@ async fn plus_purchase_is_delivered_exactly_once() {
     assert_eq!(history[0]["fulfilled"], true);
 }
 
+/// The EU withdrawal right: within 14 days the buyer takes a purchase back
+/// themselves, gets the unused share refunded and loses what it bought
+#[rocket::async_test]
+async fn buyer_can_withdraw_within_14_days() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let (_, other_session, _) = harness.new_user().await;
+
+    let (status, checkout) = buy(&harness, &session, json!({ "type": "Plus" })).await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    // not paid yet: nothing to withdraw from
+    let path = format!("/billing/orders/{order_id}/withdraw");
+    let (status, _) = post_json(&harness, &session, &path, json!({})).await;
+    assert_eq!(status, Status::BadRequest);
+
+    mock.pay(&session_id_of(&checkout));
+    assert_eq!(webhook(&harness, "evt_withdraw_1", "checkout.session.completed", &session_id_of(&checkout)).await, Status::Ok);
+    settle(&harness).await;
+    assert!(has_plus(&harness, &user).await);
+    let (_, history) = get_json(&harness, &session, "/billing/orders").await;
+    assert!(history[0]["withdraw_until"].is_string(), "{history}");
+
+    // only the buyer
+    let (status, _) = post_json(&harness, &other_session, &path, json!({})).await;
+    assert_eq!(status, Status::NotFound);
+
+    let (status, order) = post_json(&harness, &session, &path, json!({})).await;
+    assert_eq!(status, Status::Ok, "{order}");
+    let stored = harness.db.fetch_order(&order_id).await.unwrap();
+    assert!(stored.revoked);
+    // almost nothing was used: (nearly) everything comes back
+    assert!(stored.amount_refunded >= 498, "{}", stored.amount_refunded);
+    assert!(!has_plus(&harness, &user).await);
+    assert!(order["withdraw_until"].is_null());
+    let audit = harness.db.fetch_billing_audit(Some(&order_id), None, 50).await.unwrap();
+    assert!(audit.iter().any(|e| e.action == "order.withdrawn" && e.actor_id == user.id));
+    // once is enough
+    let (status, _) = post_json(&harness, &session, &path, json!({})).await;
+    assert_eq!(status, Status::BadRequest);
+}
+
 #[rocket::async_test]
 async fn concurrent_duplicate_webhooks_deliver_once() {
     let (harness, mock) = sandbox(|_| {}).await;
@@ -1223,6 +1265,8 @@ async fn live_ready_never_starts_a_checkout() {
                     until: Some(Timestamp::now_utc() + iso8601_timestamp::Duration::days(30)),
                     hide_badge: false,
                     live: false,
+                    grant: false,
+                    staff: false,
                 }),
                 ..Default::default()
             },

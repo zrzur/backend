@@ -22,6 +22,8 @@ auto_derived!(
         /// Granted by Zrzur staff for a fixed time (recorded in the
         /// billing audit log), does not renew
         Grant,
+        /// Bought for a fixed time (a year), paid once, does not renew
+        Prepaid,
     }
 
     /// State of a subscription at the payment provider
@@ -68,6 +70,9 @@ auto_derived!(
         Plus,
         /// Bought on its own, renews monthly until cancelled
         Purchase,
+        /// Given by Zrzur staff for a fixed time (recorded in the billing
+        /// audit log), does not renew. Counts even while the store is off.
+        Grant,
     }
 
     /// One supercharge owned by a member
@@ -140,6 +145,42 @@ auto_derived!(
         /// The server may claim a custom invite link (zrzur.cc/<name>)
         #[cfg_attr(feature = "serde", serde(default))]
         pub vanity_invite: bool,
+        /// Soundboard sounds the server may keep
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub soundboard_sounds: u32,
+    }
+
+    /// What you may do right now, worked out by the server from your plan
+    /// (free, Plus bought, given or with the Zrzur Staff badge), the
+    /// server's Feather level and your rank: the same numbers every check
+    /// on the server uses
+    pub struct Entitlements {
+        /// You have Plus right now
+        pub plus: bool,
+        /// Where Plus comes from: `purchase`, `gift`, `grant` or `staff`
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub plus_source: Option<String>,
+        pub message_length: u32,
+        /// Attachment size (bytes), raised by the server's level
+        pub attachments: u64,
+        pub bots: u32,
+        /// Largest stream (width, height)
+        pub video_resolution: [u32; 2],
+        /// Stream frame rate
+        pub video_framerate: u32,
+        /// Voice bitrate in the server's calls (bits per second)
+        pub voice_bitrate: u32,
+        /// The server's Feather level (0 without a server or Feathers)
+        pub server_level: u32,
+        /// Emoji slots of the server, when one was asked about
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub server_emoji: Option<u32>,
     }
 
     /// Limits of a plan, for comparing free and Plus
@@ -150,6 +191,15 @@ auto_derived!(
         pub bots: u32,
         pub video_resolution: [u32; 2],
         pub video_framerate: u32,
+        /// Servers a person may be in
+        #[serde(default)]
+        pub servers: u32,
+        /// Reminders waiting at once (0: reminders are off)
+        #[serde(default)]
+        pub reminders: u32,
+        /// Voice clips a person may share a month
+        #[serde(default)]
+        pub voice_clips: u32,
     }
 
     /// How a product is paid for
@@ -180,6 +230,11 @@ auto_derived!(
         /// Whether billing is on (store, perks). Purchases also need
         /// `checkout_available`.
         pub available: bool,
+        /// Perks can apply even though the store may be off: Plus and
+        /// feathers given by Zrzur staff work. Show what someone has; show
+        /// buying only when `available` is true.
+        #[serde(default)]
+        pub perks_available: bool,
         /// Purchases can be started right now. False while live payments
         /// are not open yet: show that instead of a pay button.
         #[serde(default)]
@@ -206,12 +261,18 @@ auto_derived!(
         pub currency: String,
         /// Monthly Plus price in minor units
         pub plus_price: u32,
+        /// A year of Plus, paid once, in minor units (0: not offered)
+        #[serde(default)]
+        pub plus_yearly_price: u32,
         /// Monthly supercharge price in minor units
         pub supercharge_price: u32,
         /// Supercharges included with Plus
         pub plus_free_supercharges: u32,
         /// Emoji slots of a server with no supercharges
         pub free_server_emoji: u32,
+        /// Soundboard sounds of a server with no supercharges
+        #[serde(default)]
+        pub free_soundboard_sounds: u32,
         /// Gift lengths in months
         pub gift_months: Vec<u32>,
         /// Plus members get a role in the official server
@@ -231,6 +292,9 @@ auto_derived!(
         /// Plus badge hidden from others
         pub hide_badge: bool,
         pub supercharges: Vec<Supercharge>,
+        /// Plus comes with your Zrzur Staff badge (free, nothing renews)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub staff: bool,
     }
 
     /// One member supercharging a server
@@ -351,6 +415,9 @@ auto_derived!(
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub promoted: Option<DiscoverPromotedStats>,
         pub promoted_price: u32,
+        /// Top-row lengths on offer with their prices, shortest first
+        #[serde(default)]
+        pub promoted_durations: Vec<PromotionDuration>,
         pub promoted_slots: u32,
         /// Top-row places free right now
         pub promoted_open: u32,
@@ -361,6 +428,13 @@ auto_derived!(
         pub promoted_position: Option<u32>,
         /// Signed-in people who browsed Discover in the last 7 days
         pub weekly_browsers: u64,
+    }
+
+    /// One length of a top-row place and its price
+    pub struct PromotionDuration {
+        pub days: u32,
+        /// Minor units, VAT included
+        pub price: u32,
     }
 
     /// The paid top row of Discover
@@ -398,6 +472,8 @@ auto_derived!(
     pub enum OrderProduct {
         /// The member subscription for yourself, monthly
         Plus,
+        /// A year of Plus for yourself, paid once; nothing renews
+        PlusYear,
         /// The member subscription for someone else, paid once
         PlusGift {
             user: String,
@@ -414,12 +490,21 @@ auto_derived!(
         },
         /// A Discover boost for the promotion length, paid once
         DiscoverBoost { server: String, kind: String },
-        /// A top-row place on Discover for the promotion length, paid once
-        DiscoverPromoted { server: String },
+        /// A top-row place on Discover, paid once, for one of the lengths
+        /// on offer (1, 3 or 7 days; the longest when left out)
+        DiscoverPromoted {
+            server: String,
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            days: Option<u32>,
+        },
         /// A Discover boost for a bot you own, paid once
         BotBoost { bot: String, kind: String },
         /// A place in the bots' top row on Discover, paid once
-        BotPromoted { bot: String },
+        BotPromoted {
+            bot: String,
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            days: Option<u32>,
+        },
     }
 
     /// Where an order is. Allowed moves are in `OrderStatus::can_move_to`.
@@ -493,6 +578,10 @@ auto_derived!(
         /// Receipt page at the provider
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub receipt_url: Option<String>,
+        /// Until when you can withdraw from this purchase (14 days after
+        /// paying; none for renewals or once nothing is left to give back)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub withdraw_until: Option<Timestamp>,
     }
 
     /// Start a purchase
@@ -508,6 +597,11 @@ auto_derived!(
         /// the same order instead of buying twice
         #[cfg_attr(feature = "validator", validate(length(min = 16, max = 64)))]
         pub idempotency_key: String,
+        /// The buyer asked for the service to start now and acknowledged
+        /// that this affects the 14-day withdrawal right (needed for real
+        /// payments; kept in the billing audit log)
+        #[serde(default)]
+        pub start_now_consent: bool,
     }
 
     /// An order and how to pay for it
@@ -627,6 +721,37 @@ auto_derived!(
         pub user: String,
         /// 1 to 366
         pub days: u32,
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
+        pub reason: String,
+    }
+
+    /// Give feathers to someone without payment (staff only, kept in the
+    /// audit log). They come unplaced, or already on `server` when given.
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataGrantFeathers {
+        /// Who gets them (left out: the owner of `server`)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub user: Option<String>,
+        /// Server to put them on (the person must be a member)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub server: Option<String>,
+        /// 1 to 14
+        pub count: u32,
+        /// 1 to 366
+        pub days: u32,
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
+        pub reason: String,
+    }
+
+    /// End something staff gave before its time (kept in the audit log)
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataEndGrant {
+        /// Whose grant
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub user: String,
+        /// Feather grant id; left out, the given Plus ends
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub grant: Option<String>,
         #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
         pub reason: String,
     }

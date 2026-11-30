@@ -14,7 +14,9 @@ use crate::{
 
 /// Supercharge level of a server that counts right now
 pub async fn server_supercharge_level(server: &Server) -> usize {
-    if !config().await.features.billing.available() {
+    // the stored level only counts feathers that count right now
+    // (`counted_supercharges`); with no perks at all it is 0
+    if !config().await.features.billing.perks_on() {
         return 0;
     }
     server
@@ -60,6 +62,57 @@ pub async fn server_supercharge_video(db: &Database, server_id: &str) -> Option<
         .map(|perks| perks.video_resolution)
 }
 
+/// Whether one supercharge counts right now. Bought ones count while the
+/// store is on and only in their own world (sandbox vs live); given ones
+/// while grants are on, until they end; the ones that come with Plus while
+/// their owner's Plus counts (`owner_plus`).
+pub fn supercharge_counts(
+    billing: &revolt_config::FeaturesBilling,
+    item: &Supercharge,
+    owner_plus: bool,
+    now: Timestamp,
+) -> bool {
+    match item.source {
+        SuperchargeSource::Purchase => billing.available() && billing.counts(item.test),
+        SuperchargeSource::Grant => {
+            billing.perks_on() && item.current_period_end.is_some_and(|end| end > now)
+        }
+        SuperchargeSource::Plus => owner_plus,
+    }
+}
+
+/// The supercharges on a server that count right now
+pub async fn counted_supercharges(db: &Database, server_id: &str) -> Result<Vec<Supercharge>> {
+    let billing = config().await.features.billing;
+    if !billing.perks_on() {
+        return Ok(vec![]);
+    }
+    let now = Timestamp::now_utc();
+    let mut plus_of: std::collections::HashMap<String, bool> = Default::default();
+    let mut counted = vec![];
+    for item in db.fetch_supercharges_by_server(server_id).await? {
+        let owner_plus = if item.source == SuperchargeSource::Plus {
+            match plus_of.get(&item.user_id) {
+                Some(plus) => *plus,
+                None => {
+                    let plus = match db.fetch_user(&item.user_id).await {
+                        Ok(user) => user.has_plus().await,
+                        Err(_) => false,
+                    };
+                    plus_of.insert(item.user_id.clone(), plus);
+                    plus
+                }
+            }
+        } else {
+            false
+        };
+        if supercharge_counts(&billing, &item, owner_plus, now) {
+            counted.push(item);
+        }
+    }
+    Ok(counted)
+}
+
 /// Recount a server's supercharges and tell its members if the level changed
 pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<()> {
     let billing = config().await.features.billing;
@@ -68,16 +121,7 @@ pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<(
         return Ok(());
     };
 
-    // only feathers of this server's world count (sandbox vs live)
-    let count = if billing.available() {
-        db.fetch_supercharges_by_server(server_id)
-            .await?
-            .iter()
-            .filter(|item| billing.counts(item.test))
-            .count()
-    } else {
-        0
-    };
+    let count = counted_supercharges(db, server_id).await?.len();
     let next = v0::ServerSupercharge {
         count: count as u32,
         level: billing.level_for(count) as u32,
@@ -169,9 +213,13 @@ pub async fn sync_user_plus(db: &Database, user_id: &str) -> Result<()> {
     let mut plus = user.plus.clone().unwrap_or_default();
     let until = subscription.as_ref().map(|sub| sub.current_period_end);
     let live = subscription.as_ref().is_some_and(|sub| !sub.test);
-    if plus.until != until || plus.live != live {
+    let grant = subscription
+        .as_ref()
+        .is_some_and(|sub| matches!(sub.source, PlusSource::Grant));
+    if plus.until != until || plus.live != live || plus.grant != grant {
         plus.until = until;
         plus.live = live;
+        plus.grant = grant;
         db.update_user(
             user_id,
             &PartialUser {
@@ -316,6 +364,7 @@ pub async fn process_lapsed_billing(db: &Database) -> Result<()> {
             continue;
         }
         if simulated
+            && item.source == SuperchargeSource::Purchase
             && item.provider_subscription_id.is_none()
             && item.test
             && !item.cancel_at_period_end
@@ -344,6 +393,28 @@ pub async fn process_lapsed_billing(db: &Database) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// While the store is off only grants run: end given Plus and given
+/// feathers whose time is over. Everything bought waits untouched until the
+/// store is on again (`process_lapsed_billing` handles it then).
+pub async fn process_lapsed_grants(db: &Database) -> Result<()> {
+    let now = Timestamp::now_utc();
+    for sub in db.fetch_lapsed_plus_subscriptions(now).await? {
+        if matches!(sub.source, PlusSource::Grant) {
+            db.end_plus_subscription(&sub).await?;
+            sync_user_plus(db, &sub.user_id).await?;
+        }
+    }
+    for item in db.fetch_lapsed_supercharges(now).await? {
+        if item.source == SuperchargeSource::Grant {
+            db.delete_supercharge(&item.id).await?;
+            if let Some(server_id) = &item.server_id {
+                sync_server_supercharge(db, server_id).await?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -413,10 +484,17 @@ pub async fn billing_worker(db: Database) {
                     Err(error) => log::error!("billing reconciliation: {error:?}"),
                 }
             }
-        } else if let Err(error) = reconcile_supercharge_levels(&db).await {
-            // levels drop to 0 when billing is switched off; custom links
+        } else {
+            if config().await.features.billing.perks_on() {
+                if let Err(error) = process_lapsed_grants(&db).await {
+                    log::error!("billing grants: {error:?}");
+                }
+            }
+            // with the store off only given feathers count; custom links
             // then follow the member and activity rule, checked daily by crond
-            log::error!("billing reconcile: {error:?}");
+            if let Err(error) = reconcile_supercharge_levels(&db).await {
+                log::error!("billing reconcile: {error:?}");
+            }
         }
         round += 1;
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -435,4 +513,67 @@ pub async fn billing_webhook_worker(db: Database) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
+}
+
+/// Voice bitrate of calls without a Feather level (bits per second)
+pub const BASE_VOICE_BITRATE: u32 = 64_000;
+
+/// What a person may do right now, in a server if one is given: the one
+/// place that combines their plan (free, Plus bought, given or with the
+/// Zrzur Staff badge), the server's Feather level and their rank
+pub async fn entitlements(db: &Database, user: &User, server_id: Option<&str>) -> Result<v0::Entitlements> {
+    let config = config().await;
+    let billing = &config.features.billing;
+    let limits = user.limits().await;
+    let plus = user.has_plus().await;
+    let plus_source = if !plus {
+        None
+    } else if user.staff_plus().await {
+        Some("staff")
+    } else {
+        match db.fetch_plus_subscription(&user.id).await?.map(|sub| sub.source) {
+            Some(PlusSource::Purchase) => Some("purchase"),
+            Some(PlusSource::Gift { .. }) => Some("gift"),
+            Some(PlusSource::Grant) => Some("grant"),
+            Some(PlusSource::Prepaid) => Some("prepaid"),
+            None => None,
+        }
+    };
+
+    let server = match server_id {
+        Some(id) => Some(db.fetch_server(id).await?),
+        None => None,
+    };
+    let level = match &server {
+        Some(server) => server_supercharge_level(server).await,
+        None => 0,
+    };
+    let perks = billing.perks(level);
+    let own_attachments = limits
+        .file_upload_size_limit
+        .get("attachments")
+        .copied()
+        .unwrap_or_default() as u64;
+    let mut video = limits.video_resolution;
+    let mut framerate = limits.video_framerate;
+    if let Some(perks) = perks {
+        if perks.video_resolution[0] * perks.video_resolution[1] > video[0] * video[1] {
+            video = perks.video_resolution;
+        }
+        framerate = framerate.max(perks.video_framerate);
+    }
+    Ok(v0::Entitlements {
+        plus,
+        plus_source: plus_source.map(str::to_string),
+        message_length: limits.message_length as u32,
+        attachments: own_attachments.max(perks.map(|p| p.attachments as u64).unwrap_or_default()),
+        bots: limits.bots as u32,
+        video_resolution: video,
+        video_framerate: framerate,
+        voice_bitrate: perks.map(|p| p.voice_bitrate).unwrap_or(BASE_VOICE_BITRATE),
+        server_level: level as u32,
+        server_emoji: server.as_ref().map(|_| {
+            billing.server_emoji(level, config.features.limits.global.server_emoji) as u32
+        }),
+    })
 }

@@ -168,6 +168,8 @@ pub fn routes() -> Vec<Route> {
         billing::retry_webhook,
         billing::reconcile_now,
         billing::grant,
+        billing::grant_feathers_route,
+        billing::end_grant_route,
         beta::features,
         beta::save,
         beta::members,

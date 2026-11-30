@@ -1158,6 +1158,10 @@ pub struct FeaturesBilling {
     /// Monthly Plus price in minor units (cents)
     #[serde(default)]
     pub plus_price: u32,
+    /// A whole year of Plus, paid once, nothing renews (0: not offered).
+    /// Always below twelve months, so the year is always a saving.
+    #[serde(default)]
+    pub plus_yearly_price: u32,
     /// Monthly price of one supercharge in minor units
     #[serde(default)]
     pub supercharge_price: u32,
@@ -1179,6 +1183,16 @@ pub struct FeaturesBilling {
     /// Most supercharges one member may hold (stops runaway purchases)
     #[serde(default = "default_max_supercharges")]
     pub max_supercharges_per_user: usize,
+    /// Plus and feathers given by staff (no money involved) work even while
+    /// the store is off (`enabled = false`): staff can grant them and they
+    /// count. Off, grants follow the store like everything else.
+    #[serde(default = "default_true_grants")]
+    pub grants: bool,
+    /// Everyone holding the Zrzur Staff badge (`staff`, not Founder) has
+    /// Plus for free, in every mode, and sees the subscription pages while
+    /// the store is closed to everyone else
+    #[serde(default = "default_true_grants")]
+    pub staff_plus: bool,
 
     /// Discover promotion
     #[serde(default)]
@@ -1187,6 +1201,10 @@ pub struct FeaturesBilling {
 
 fn default_max_supercharges() -> usize {
     30
+}
+
+fn default_true_grants() -> bool {
+    true
 }
 
 /// One Discover boost tier
@@ -1222,6 +1240,18 @@ pub struct DiscoverPromotionConfig {
     /// Places in the top row
     #[serde(default)]
     pub promoted_slots: usize,
+    /// Top-row lengths on offer (days and price each). Empty: one length,
+    /// `promotion_days` for `promoted_price`.
+    #[serde(default)]
+    pub top_row: Vec<TopRowOption>,
+}
+
+/// One length of a top-row place
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct TopRowOption {
+    pub days: u32,
+    /// Minor units for these days
+    pub price: u32,
 }
 
 fn default_promotion_days() -> u32 {
@@ -1236,11 +1266,38 @@ impl Default for DiscoverPromotionConfig {
             boosts: vec![],
             promoted_price: 0,
             promoted_slots: 0,
+            top_row: vec![],
         }
     }
 }
 
 impl DiscoverPromotionConfig {
+    /// Top-row lengths on offer, shortest first (priced ones only)
+    pub fn top_row_options(&self) -> Vec<TopRowOption> {
+        let mut options = if self.top_row.is_empty() {
+            vec![TopRowOption {
+                days: self.promotion_days,
+                price: self.promoted_price,
+            }]
+        } else {
+            self.top_row.clone()
+        };
+        options.retain(|option| option.days > 0 && option.price > 0);
+        options.sort_by_key(|option| option.days);
+        options.dedup_by_key(|option| option.days);
+        options
+    }
+
+    /// The top-row length bought: the one asked for if it is on offer, the
+    /// longest when none is asked for
+    pub fn top_row_option(&self, days: Option<u32>) -> Option<TopRowOption> {
+        let options = self.top_row_options();
+        match days {
+            Some(days) => options.into_iter().find(|option| option.days == days),
+            None => options.into_iter().last(),
+        }
+    }
+
     /// Rank of a boost kind (higher is bigger), if it exists
     pub fn boost_rank(&self, kind: &str) -> Option<usize> {
         self.boosts.iter().position(|tier| tier.kind == kind)
@@ -1275,6 +1332,27 @@ impl FeaturesBilling {
 
     pub fn mode(&self) -> BillingMode {
         self.resolved_mode
+    }
+
+    /// The mode as this person sees it: a production server running the
+    /// sandbox shows the store only to its listed testers; to everyone
+    /// else it stays closed, as if billing were off
+    pub fn mode_for(&self, production: bool, user_id: &str) -> BillingMode {
+        if self.resolved_mode == BillingMode::Sandbox
+            && production
+            && !self.provider.sandbox_testers.iter().any(|id| id == user_id)
+        {
+            BillingMode::Disabled
+        } else {
+            self.resolved_mode
+        }
+    }
+
+    /// Whether perks can apply at all: the store is on, or staff grants
+    /// work while it is off (`grants`). Granted items count whenever this
+    /// is true; bought ones only by `counts`.
+    pub fn perks_on(&self) -> bool {
+        self.available() || self.grants
     }
 
     /// Whether something bought with this test flag counts right now:
@@ -1458,7 +1536,12 @@ impl FeaturesBilling {
     /// Emoji slots of a server at this level
     pub fn server_emoji(&self, level: usize, global: usize) -> usize {
         if !self.available() {
-            return global;
+            // store off: a level reached with staff-given feathers still
+            // raises the slots, never lowers them
+            return match self.perks(level) {
+                Some(perks) if self.perks_on() => perks.server_emoji.max(global),
+                _ => global,
+            };
         }
         match self.perks(level) {
             Some(perks) => perks.server_emoji,
@@ -2814,6 +2897,20 @@ mod billing_mode_tests {
         assert_eq!(billing.resolve_mode(&h, true, &legal(true)), BillingMode::Disabled);
         billing.provider.sandbox_testers = vec!["01TESTER".to_string()];
         assert_eq!(billing.resolve_mode(&h, true, &legal(true)), BillingMode::Sandbox);
+    }
+
+    #[test]
+    fn production_sandbox_is_closed_to_everyone_but_its_testers() {
+        let mut billing = stripe("sp2", "sandbox", Some("sk_test_abc"), true);
+        billing.provider.sandbox_testers = vec!["01TESTER".to_string()];
+        billing.resolved_mode = BillingMode::Sandbox;
+        assert_eq!(billing.mode_for(true, "01TESTER"), BillingMode::Sandbox);
+        assert_eq!(billing.mode_for(true, "01SOMEONE"), BillingMode::Disabled);
+        // off production (staging, local) the sandbox is open to all
+        assert_eq!(billing.mode_for(false, "01SOMEONE"), BillingMode::Sandbox);
+        // live mode is never narrowed
+        billing.resolved_mode = BillingMode::LiveEnabled;
+        assert_eq!(billing.mode_for(true, "01SOMEONE"), BillingMode::LiveEnabled);
     }
 
     #[test]

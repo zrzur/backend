@@ -124,7 +124,10 @@ impl AbstractBilling for MongoDb {
             find,
             SUPERCHARGES,
             doc! {
-                "source": to_bson(&SuperchargeSource::Purchase),
+                "source": { "$in": [
+                    to_bson(&SuperchargeSource::Purchase),
+                    to_bson(&SuperchargeSource::Grant),
+                ] },
                 "current_period_end": { "$lte": epoch_ms(now) },
             }
         )
