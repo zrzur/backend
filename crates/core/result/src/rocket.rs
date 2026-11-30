@@ -43,6 +43,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::NotFriends => Status::Forbidden,
             ErrorType::DirectMessagesRestricted => Status::Forbidden,
             ErrorType::GroupInvitesRestricted => Status::Forbidden,
+            ErrorType::FriendRequestsRestricted => Status::Forbidden,
             ErrorType::TooManyPendingFriendRequests { .. } => Status::BadRequest,
 
             ErrorType::UnknownChannel => Status::NotFound,

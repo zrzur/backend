@@ -444,13 +444,14 @@ impl User {
         self.privacy.clone().unwrap_or_default()
     }
 
-    /// This user's privacy settings as enforced. People aged 16 or 17 (and
-    /// anyone below the minimum age) only get direct messages from friends,
-    /// whatever is saved (privacy policy, PR-9); the other settings are
-    /// theirs to choose. Sharing what you do is off until chosen, for
-    /// everyone (legal RP-01); only friends see it for people under 18,
-    /// with no stated age, or whose age cannot be read (RP-02, fails
-    /// closed). Message requests can't be turned off under 18.
+    /// This user's privacy settings as enforced. People under 18, with no
+    /// stated age, or whose age cannot be read (fails closed, GDPR Art. 25,
+    /// DSA Art. 28) only get direct messages from friends and friend
+    /// requests from people they share a server or group with, whatever is
+    /// saved (privacy policy, PR-9); narrower choices stay theirs. Sharing
+    /// what you do is off until chosen, for everyone (legal RP-01); only
+    /// friends see it for the same people (RP-02). Message requests can't
+    /// be turned off for them.
     pub async fn effective_privacy(&self, db: &Database) -> v0::UserPrivacy {
         let mut privacy = self.privacy();
         let band = if self.bot.is_some() {
@@ -458,15 +459,18 @@ impl User {
         } else {
             Some(db.fetch_account(&self.id).await.map(|account| account.age_band()))
         };
-        let young = matches!(
-            band,
-            Some(Ok(v0::AgeBand::Teen | v0::AgeBand::UnderMinimum))
-        );
+        // bots have no age; everyone else counts as young until they
+        // state an age of 18 or more
+        let young = !matches!(band, None | Some(Ok(v0::AgeBand::AdultDeclared)));
         if young {
             privacy.direct_messages = v0::DirectMessagePrivacy::Friends;
             // first messages from people who aren't friends always wait
             // in message requests under 18
             privacy.message_requests_off = false;
+            // no requests from strangers who only know the username
+            if privacy.friend_requests == v0::FriendRequestPrivacy::Everyone {
+                privacy.friend_requests = v0::FriendRequestPrivacy::Mutual;
+            }
         }
         privacy.share_activity = Some(self.bot.is_none() && privacy.share_activity.unwrap_or(false));
         privacy.activity_friends_only = match band {
@@ -489,6 +493,36 @@ impl User {
                 .await
                 .unwrap_or_default(),
             v0::DirectMessagePrivacy::Friends => self.is_friends_with(&by.id),
+        }
+    }
+
+    /// Whether `viewer` falls inside `audience` for this user: always the
+    /// user themselves, friends unless it is `Nobody`, others only for
+    /// `Mutual` (the caller has already checked they may see the profile)
+    pub fn audience_includes(&self, audience: &v0::PrivacyAudience, viewer: &str) -> bool {
+        if self.id == viewer {
+            return true;
+        }
+        match audience {
+            v0::PrivacyAudience::Mutual => true,
+            v0::PrivacyAudience::Friends => self.is_friends_with(viewer),
+            v0::PrivacyAudience::Nobody => false,
+        }
+    }
+
+    /// Check whether `by` may send this user a friend request
+    pub async fn accepts_friend_requests_from(&self, db: &Database, by: &User) -> Result<()> {
+        let allowed = match self.effective_privacy(db).await.friend_requests {
+            v0::FriendRequestPrivacy::Everyone => true,
+            v0::FriendRequestPrivacy::Mutual => {
+                self.shares_server_or_group(db, &by.id).await?
+            }
+            v0::FriendRequestPrivacy::Nobody => false,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(create_error!(FriendRequestsRestricted))
         }
     }
 
@@ -1049,6 +1083,10 @@ impl User {
                 .await
             }
             RelationshipStatus::None => {
+                // the other person decides who may ask (bots never send
+                // requests; a request they sent first is answered above)
+                target.accepts_friend_requests_from(db, self).await?;
+
                 // Get this user's current count of outgoing friend requests
                 let count = self
                     .relations

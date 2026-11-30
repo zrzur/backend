@@ -10,6 +10,15 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Privacy: friend requests, profile, mutuals; no stated age counts as under 18 (owner, 2026-11-30)
+
+- `UserPrivacy` and `DataEditPrivacy` (`GET`/`PATCH /users/@me/privacy`) have three new fields, all additive:
+  - `friend_requests` (`Everyone` default, `Mutual`, `Nobody`): who may send a friend request. `Mutual` means sharing a server or group. A refused request is the new error `FriendRequestsRestricted` (403). Accepting an incoming request is never refused.
+  - `profile` (`Mutual` default, `Friends`, `Nobody`): who sees the profile (`GET /users/{id}/profile`). Anyone else, among those who may see the profile at all, gets an empty profile with every section hidden. The person always sees their own.
+  - `mutuals` (`Mutual` default, `Friends`, `Nobody`): who sees what they have in common (`GET /users/{id}/mutual`). Anyone else gets empty lists.
+- **Changed:** an account with no stated age, or whose age can't be read, now counts as under 18 for direct messages (friends only), message requests (always on) and friend requests (at most `Mutual`), as it already did for activity and personal profile sections (fails closed; GDPR Art. 25, DSA Art. 28). Under 18 a saved `Everyone` for friend requests is answered and enforced as `Mutual`; narrower choices stay theirs.
+- Stored in the existing `privacy` object of `users`: old documents read the defaults, so no migration is needed.
+
 ### Three strikes and linked accounts (owner, 2026-11-28)
 
 - Staff link accounts of one person: `POST /staff/users/{id}/links` with `{ "other_id", "note"? }` (`platform.reports.resolve`, as taking an action). Refused: the same account twice (`InvalidOperation`), a bot on either side (`IsBot`), a link made already in either order (`NoEffect`), unknown accounts (`NotFound`). The platform audit log records `staff.user.link`. Zrzur Desk: `/desk-mod user link user:<id> other:<id> [note]`, and the room action `user-link`. Links are stored in `safety_account_links` (`_id`, `user_ids`, `actor_id`, `created_at`, `note`).

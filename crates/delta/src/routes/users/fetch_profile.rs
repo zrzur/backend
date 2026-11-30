@@ -18,6 +18,8 @@ use rocket::{serde::json::Json, State};
 /// Retrieve a user's profile data.
 ///
 /// Will fail if you do not have permission to access the other user's profile.
+/// Empty when the other user shows their profile to fewer people (their
+/// `profile` privacy setting).
 #[openapi(tag = "User Information")]
 #[get("/<target>/profile")]
 pub async fn profile(
@@ -55,6 +57,21 @@ pub async fn profile(
     calculate_user_permissions(&mut query)
         .await
         .throw_if_lacking_user_permission(UserPermission::ViewProfile)?;
+
+    // kept to fewer people: nothing of the profile, every section hidden
+    if !target.audience_includes(&target.privacy().profile, &user.id) {
+        return Ok(Json(v0::UserProfile {
+            creator: false,
+            content: None,
+            background: None,
+            links: vec![],
+            interests: vec![],
+            sections: Some(vec![]),
+            hidden_sections: vec![],
+            games: None,
+            connections: vec![],
+        }));
+    }
 
     let band = owner_band(db, &target).await;
     let personal = may_see_personal_sections(band, false, target.is_friends_with(&user.id));

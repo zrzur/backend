@@ -250,6 +250,8 @@ pub enum ErrorType {
     DirectMessagesRestricted,
     /// Their privacy settings don't let you add them to a group chat
     GroupInvitesRestricted,
+    /// Their privacy settings don't let you send them a friend request
+    FriendRequestsRestricted,
     TooManyPendingFriendRequests {
         max: usize,
     },

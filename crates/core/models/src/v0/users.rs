@@ -475,6 +475,32 @@ auto_derived!(
         Nobody,
     }
 
+    /// Who may see a part of a user, from widest to narrowest. The widest
+    /// is always limited to people who could see the user's profile at all
+    /// (friends and people sharing a server or group with them).
+    #[derive(Default)]
+    pub enum PrivacyAudience {
+        /// Friends and people sharing a server or group with the user
+        #[default]
+        Mutual,
+        /// Friends only
+        Friends,
+        /// Nobody but the user
+        Nobody,
+    }
+
+    /// Who can send a user a friend request
+    #[derive(Default)]
+    pub enum FriendRequestPrivacy {
+        /// Anyone who knows the username
+        #[default]
+        Everyone,
+        /// People sharing a server or group with the user
+        Mutual,
+        /// Nobody: the user sends requests, others can't
+        Nobody,
+    }
+
     /// A user's privacy settings (only ever sent to the user themselves)
     #[derive(Default)]
     pub struct UserPrivacy {
@@ -506,6 +532,17 @@ auto_derived!(
         /// Always off (requests on) under 18, whatever is saved.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
         pub message_requests_off: bool,
+        /// Who can send a friend request. Under 18 (or with no stated age)
+        /// at most people sharing a server or group, whatever is saved.
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub friend_requests: FriendRequestPrivacy,
+        /// Who sees the profile: about, banner, links, sections, linked
+        /// accounts and games. Others get an empty profile.
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub profile: PrivacyAudience,
+        /// Who sees the friends, servers and groups you have in common
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub mutuals: PrivacyAudience,
     }
 
     /// Change privacy settings; fields left out stay the same
@@ -529,6 +566,15 @@ auto_derived!(
         /// Turn message requests off (ignored under 18)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub message_requests_off: Option<bool>,
+        /// Who can send a friend request (at most `Mutual` under 18)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub friend_requests: Option<FriendRequestPrivacy>,
+        /// Who sees the profile
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub profile: Option<PrivacyAudience>,
+        /// Who sees what you have in common
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub mutuals: Option<PrivacyAudience>,
     }
 
     /// User flag reponse
