@@ -104,6 +104,10 @@ async fn validate_user_permissions() {
             unreachable!()
         }
 
+        async fn get_channel_closed_permissions(&mut self) -> u64 {
+            0
+        }
+
         async fn do_we_own_the_channel(&mut self) -> bool {
             unreachable!()
         }
@@ -222,6 +226,10 @@ async fn validate_group_permissions() {
 
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
             unreachable!()
+        }
+
+        async fn get_channel_closed_permissions(&mut self) -> u64 {
+            0
         }
 
         async fn do_we_own_the_channel(&mut self) -> bool {
@@ -356,6 +364,10 @@ async fn validate_server_permissions() {
             }]
         }
 
+        async fn get_channel_closed_permissions(&mut self) -> u64 {
+            0
+        }
+
         async fn do_we_own_the_channel(&mut self) -> bool {
             unreachable!()
         }
@@ -468,6 +480,10 @@ async fn validate_timed_out_member() {
 
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
             vec![]
+        }
+
+        async fn get_channel_closed_permissions(&mut self) -> u64 {
+            0
         }
 
         async fn do_we_own_the_channel(&mut self) -> bool {
@@ -600,6 +616,10 @@ async fn validate_channel_default_below_server_roles() {
             vec![]
         }
 
+        async fn get_channel_closed_permissions(&mut self) -> u64 {
+            0
+        }
+
         async fn do_we_own_the_channel(&mut self) -> bool {
             unreachable!()
         }
@@ -726,6 +746,10 @@ async fn privileged_accounts_do_not_read_private_conversations() {
 
         async fn get_our_channel_role_overrides(&mut self) -> Vec<Override> {
             vec![]
+        }
+
+        async fn get_channel_closed_permissions(&mut self) -> u64 {
+            0
         }
 
         async fn do_we_own_the_channel(&mut self) -> bool {

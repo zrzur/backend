@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use revolt_database::{
-    is_declared_adult, platform_permissions, safety_now, util::cdn_purge::purge_files_later,
+    is_declared_16_or_over, platform_permissions, safety_now, util::cdn_purge::purge_files_later,
     CommunityItemQuery, CommunityItemStatus, CreatorAction, CreatorPermissionLog, CreatorStanding, Database,
     PlatformPermission, PlatformPermissions, PlatformRole, User,
 };
@@ -45,14 +45,14 @@ async fn target(db: &Database, id: &str) -> Result<User> {
     Ok(user)
 }
 
-/// The creator rank is 18+. The answer names the rule, and the console and
-/// the app turn it into a sentence.
+/// The creator rank is 16+ (was 18+). The answer names the rule, and the
+/// console and the app turn it into a sentence.
 async fn require_adult(db: &Database, user: &User) -> Result<()> {
-    if is_declared_adult(db, user).await {
+    if is_declared_16_or_over(db, user).await {
         return Ok(());
     }
     Err(revolt_result::failed_validation(vec![
-        revolt_result::ValidationProblem::new("user", "adult"),
+        revolt_result::ValidationProblem::new("user", "age16"),
     ]))
 }
 
@@ -163,7 +163,7 @@ pub(crate) async fn creator_list(db: &Database, query: Option<&str>) -> Result<V
 /// can't submit. A suspended creator's designs are hidden from everyone
 /// until they are reinstated; a revoked creator's stay. Suspending needs a
 /// reason, shown to the creator. `grant` and `reinstate` need someone who
-/// declared an age of 18 or over. Needs `cosmetics.manage_creators`; it can't
+/// declared an age of 16 or over. Needs `cosmetics.manage_creators`; it can't
 /// be bought or come from a server.
 #[openapi(tag = "Community")]
 #[post("/creators", data = "<data>")]

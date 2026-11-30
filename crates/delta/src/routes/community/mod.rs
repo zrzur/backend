@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use iso8601_timestamp::Timestamp;
 use revolt_config::config;
 use revolt_database::{
-    community_tags, community_text_blocked, community_transition, creator_is_active, is_declared_adult,
+    community_tags, community_text_blocked, community_transition, creator_is_active, is_declared_16_or_over,
     creator_is_suspended, epoch_ms, erase_community_item, record_platform_audit, AuditOutcome,
     AuditRecord, platform_permissions, util::cdn_purge::purge_files_later, CommunityItem, CommunityItemKind,
     CommunityItemQuery, CommunityItemStatus, CommunityReview, CommunityReviewAction,
@@ -414,8 +414,8 @@ pub(crate) async fn creators_for(
 ) -> Result<Vec<v0::CommunityCreator>> {
     let mut cards = vec![];
     for (user, role) in people(db, ids).await? {
-        // the rank is 18+: it is not shown on anyone who is not a declared adult
-        let verified = is_active(role.as_ref()) && is_declared_adult(db, &user).await;
+        // the rank is 16+: it is not shown on anyone who did not declare it
+        let verified = is_active(role.as_ref()) && is_declared_16_or_over(db, &user).await;
         let open_page = verified && role.is_some_and(|r| r.show_public_name);
         cards.push(user.into_community_creator(verified, open_page));
     }
@@ -596,7 +596,7 @@ async fn public_creators(db: &Database, ids: &[String]) -> Result<HashSet<String
         .map(|r| r.id);
     let mut open = HashSet::new();
     for (user, _) in people(db, named).await? {
-        if is_declared_adult(db, &user).await {
+        if is_declared_16_or_over(db, &user).await {
             open.insert(user.id);
         }
     }

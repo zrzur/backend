@@ -60,6 +60,10 @@ pub enum Expect<'a> {
     /// A button or a submitted form whose custom id starts with this
     /// (`/staff/desk/act`: the review room's `zd:act:`)
     PressPrefix(&'a str),
+    /// Any press of a person on the desk's bot: a command, a button or a
+    /// submitted form (`/staff/desk/notify`: the server action the press
+    /// stood for is already done; the press only proves who asked)
+    AnyPress,
 }
 
 impl Expect<'_> {
@@ -109,6 +113,12 @@ impl Expect<'_> {
                 interaction.kind == InteractionType::ModalSubmit
                     && interaction.custom_id.as_deref() == Some(*id)
             }
+            Expect::AnyPress => matches!(
+                interaction.kind,
+                InteractionType::Command
+                    | InteractionType::Component
+                    | InteractionType::ModalSubmit
+            ),
         }
     }
 }

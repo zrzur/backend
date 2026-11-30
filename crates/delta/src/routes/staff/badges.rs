@@ -73,6 +73,56 @@ pub(super) async fn user_badges_core(
     user_record(db, &actor(staff), id).await
 }
 
+/// Most holders of one badge listed at once (the store's page limit)
+pub(super) const HOLDERS_MAX: usize = 200;
+
+/// One account holding a badge: who and since when, nothing personal
+#[derive(Serialize, Debug)]
+pub struct BadgeHolderRow {
+    pub user_id: String,
+    pub username: Option<String>,
+    pub discriminator: Option<String>,
+    pub granted_at: i64,
+    pub expires_at: Option<i64>,
+}
+
+/// The accounts holding a badge now, newest grant first, for any caller
+/// holding a [`StaffContext`] (Zrzur Desk): the permission that reads
+/// badges in the console. An unknown badge is `NotFound`.
+pub(super) async fn holders_core(
+    db: &Database,
+    staff: &StaffContext,
+    badge: &str,
+) -> Result<Vec<BadgeHolderRow>> {
+    staff.require(db, StaffPermission::UsersRead).await?;
+    let badge = badge.trim();
+    if revolt_database::badge_definition(badge).is_none() {
+        return Err(revolt_result::create_error!(NotFound));
+    }
+    let now = now_ms();
+    let grants: Vec<_> = db
+        .fetch_badge_holders(badge, HOLDERS_MAX)
+        .await?
+        .into_iter()
+        .filter(|g| g.held(now))
+        .collect();
+    let ids: Vec<String> = grants.iter().map(|g| g.user_id.clone()).collect();
+    let users = db.fetch_users(&ids).await.unwrap_or_default();
+    Ok(grants
+        .into_iter()
+        .map(|grant| {
+            let user = users.iter().find(|u| u.id == grant.user_id);
+            BadgeHolderRow {
+                username: user.map(|u| u.username.clone()),
+                discriminator: user.map(|u| u.discriminator.clone()),
+                granted_at: grant.granted_at,
+                expires_at: grant.expires_at,
+                user_id: grant.user_id,
+            }
+        })
+        .collect())
+}
+
 #[derive(Deserialize)]
 pub struct DataBadgeChange {
     pub badge: String,

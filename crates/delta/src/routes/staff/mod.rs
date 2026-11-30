@@ -21,6 +21,7 @@ mod discover;
 mod guard;
 mod metrics;
 mod official;
+mod owner_grant;
 mod platform;
 mod policies;
 mod review;
