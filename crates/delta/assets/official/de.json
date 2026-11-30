@@ -67,6 +67,10 @@
     "title": "ℹ️ Bot-Bestätigung",
     "body": "Wir haben „{name}“ diesmal nicht bestätigt.\n{note}"
   },
+  "bot.changes_requested": {
+    "title": "✏️ Deine Bot-Bestätigung braucht Änderungen",
+    "body": "Das Team hat sich „{name}“ angesehen und bittet um ein paar Änderungen, bevor der Bot bestätigt werden kann:\n{note}\n\nÖffne das Entwicklerportal → deinen Bot → Verifizierung, nimm die Änderungen vor und sende die Anfrage erneut. Es gibt keine Wartezeit."
+  },
   "bot.unverified": {
     "title": "⚠️ Bestätigt-Kennzeichen entfernt",
     "body": "„{name}“ zeigt das Bestätigt-Kennzeichen nicht mehr.\n{note}"

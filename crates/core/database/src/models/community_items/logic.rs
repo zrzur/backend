@@ -49,21 +49,28 @@ pub async fn platform_permissions(
 ) -> revolt_result::Result<PlatformPermissions> {
     let role = db.fetch_platform_role(&user.id).await?;
     let mut perms = PlatformPermissions::resolve(user, role.as_ref());
-    // Whoever is under 18 now, or never said, cannot publish, whatever rank
-    // they hold: every route and the upload server ask here
+    // Whoever never said their age (or is under 16) cannot publish,
+    // whatever rank they hold: every route and the upload server ask here
     if !user.privileged
         && perms.has(PlatformPermission::CosmeticsSubmit)
-        && !is_declared_adult(db, user).await
+        && !is_declared_16_or_over(db, user).await
     {
         perms.0.remove(&PlatformPermission::CosmeticsSubmit);
     }
     Ok(perms)
 }
 
-/// The creator rank is 18+ (owner, 2026-11-06). A declared age is not proof,
-/// and no declared age counts as a minor.
+/// 18 or over by their own statement: for adult content and purchases only.
+/// A declared age is not proof, and no declared age counts as a minor.
 pub async fn is_declared_adult(db: &crate::Database, user: &User) -> bool {
     owner_band(db, user).await == revolt_models::v0::AgeBand::AdultDeclared
+}
+
+/// 16 or over by their own statement: the creator rank and Designs ask for
+/// this (owner, 2026-11-30; was 18 from 2026-11-06). No declared age does
+/// not count.
+pub async fn is_declared_16_or_over(db: &crate::Database, user: &User) -> bool {
+    crate::util::age::meets_feature_age(owner_band(db, user).await)
 }
 
 /// One design goes for good, with every file it ever had. Wearers come off

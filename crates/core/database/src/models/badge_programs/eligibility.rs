@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use revolt_config::ApiBadgePrograms;
-use revolt_models::v0::{AgeBand, BotFlags};
+use revolt_models::v0::BotFlags;
 use revolt_result::{ErrorType, Result};
 use ulid::Ulid;
 
@@ -89,9 +89,10 @@ pub fn days_old(id: &str, now: i64) -> i64 {
     }
 }
 
-/// The lines about the person applying: a person, a confirmed e-mail, 18 or
+/// The lines about the person applying: a person, a confirmed e-mail, 16 or
 /// older by their own statement (legal BV-07: these programmes represent a
-/// server, an entity or a bot)
+/// server, an entity or a bot; owner, 2026-11-30: 16, was 18). The line
+/// keeps its code `adult` so clients and the staff bot keep reading it.
 pub async fn applicant_lines(db: &Database, applicant: &User) -> Result<Vec<EligibilityItem>> {
     let person = applicant.bot.is_none();
     let confirmed = person
@@ -101,7 +102,7 @@ pub async fn applicant_lines(db: &Database, applicant: &User) -> Result<Vec<Elig
             .contains(&applicant.id);
     let adult = person
         && match db.fetch_account(&applicant.id).await {
-            Ok(account) => account.age_band() == AgeBand::AdultDeclared,
+            Ok(account) => crate::util::age::meets_feature_age(account.age_band()),
             Err(error) if matches!(error.error_type, ErrorType::NotFound | ErrorType::UnknownUser) => false,
             Err(error) => return Err(error),
         };

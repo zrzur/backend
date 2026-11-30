@@ -72,7 +72,7 @@ async fn creator(harness: &TestHarness) -> (Session, User) {
         Some(CreatorStanding::Active),
     )
     .await;
-    // the rank is 18+
+    // the rank is 16+
     declare_age(harness, &user, 30).await;
     (session, user)
 }
@@ -1601,7 +1601,7 @@ async fn declare_age(harness: &TestHarness, user: &User, age: i32) {
 fn says_adults_only(error: revolt_result::Error) {
     match error.error_type {
         revolt_result::ErrorType::FailedValidation { fields, .. } => {
-            assert_eq!(fields[0].rule, "adult");
+            assert_eq!(fields[0].rule, "age16");
         }
         other => panic!("refused with {other:?}"),
     }
@@ -1614,10 +1614,11 @@ async fn manager(harness: &TestHarness) -> (Session, User) {
 }
 
 #[rocket::async_test]
-async fn only_a_declared_adult_can_be_given_the_rank() {
+async fn only_someone_who_declared_16_can_be_given_the_rank() {
     let harness = TestHarness::new().await;
+    // under the minimum age of an account (an old or corrected age)
     let (_, _, teen) = harness.new_user().await;
-    declare_age(&harness, &teen, 17).await;
+    declare_age(&harness, &teen, 15).await;
     let (_, _, unknown) = harness.new_user_without_age().await;
     let (admin, _) = manager(&harness).await;
 
@@ -1649,10 +1650,10 @@ async fn only_a_declared_adult_can_be_given_the_rank() {
         assert!(harness.db.fetch_platform_role(&user.id).await.unwrap().is_none());
     }
 
-    // eighteen is enough
-    let (_, _, adult) = harness.new_user().await;
-    declare_age(&harness, &adult, 18).await;
-    change_creator(&harness, &adult, "grant", None).await;
+    // sixteen is enough (owner, 2026-11-30; it was eighteen)
+    let (_, _, sixteen) = harness.new_user().await;
+    declare_age(&harness, &sixteen, 16).await;
+    change_creator(&harness, &sixteen, "grant", None).await;
 }
 
 #[rocket::async_test]
@@ -1664,7 +1665,7 @@ async fn a_minor_who_has_the_rank_cannot_publish() {
     let live = live.unwrap();
     let (_, draft) = create_design(&harness, &session, &user, "Draft", false).await;
     let draft = draft.unwrap();
-    declare_age(&harness, &user, 17).await;
+    declare_age(&harness, &user, 15).await;
 
     assert_eq!(
         create_design(&harness, &session, &user, "New design", true).await.0,
@@ -2010,7 +2011,7 @@ async fn hiding_the_creations_section_hides_them_and_the_rank() {
 }
 
 #[rocket::async_test]
-async fn a_holder_under_18_is_not_shown_as_a_creator() {
+async fn a_holder_under_16_is_not_shown_as_a_creator() {
     let harness = TestHarness::new().await;
     let (session, user) = creator(&harness).await;
     let (_, viewer_session, _) = harness.new_user().await;
@@ -2038,7 +2039,10 @@ async fn a_holder_under_18_is_not_shown_as_a_creator() {
     let card = shown.creators.iter().find(|c| c.id == user.id).unwrap();
     assert!(card.verified && card.open_page);
 
+    // 17 is shown now (owner, 2026-11-30)
     declare_age(&harness, &user, 17).await;
+    assert_eq!(page(viewer_session.token.clone()).await, Status::Ok);
+    declare_age(&harness, &user, 15).await;
     assert_eq!(page(viewer_session.token.clone()).await, Status::NotFound);
     let shown = public_list(&harness, &viewer_session).await;
     assert!(listed(&shown, &id));

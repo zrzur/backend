@@ -838,8 +838,10 @@ fn intent_names(bits: u64, lang: Lang) -> String {
 }
 
 async fn verify_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let decision = required(input, "decision")?;
     let data = DataVerificationDecision {
-        approve: required(input, "decision")? == "approve",
+        approve: decision == "approve",
+        changes: decision == "changes",
         note: optional(input, "note"),
     };
     let request = required(input, "request")?;
@@ -1803,6 +1805,7 @@ const VERIFY_DECISION: DeskOption = DeskOption {
     choices: &[
         choice("approve", "Approve", "قبول", "Annehmen"),
         choice("deny", "Deny", "رفض", "Ablehnen"),
+        choice("changes", "Ask for changes", "طلب تعديلات", "Änderungen anfordern"),
     ],
     ..opt(
         "decision",
@@ -2074,9 +2077,9 @@ pub static ENTRIES: &[DeskCommand] = &[
                 false,
                 300,
                 t(
-                    "Note for the owner (needed to deny)",
-                    "ملاحظة للمالك (لازمة للرفض)",
-                    "Notiz an die Besitzer (zum Ablehnen nötig)",
+                    "Note for the owner (needed to deny or ask for changes)",
+                    "ملاحظة للمالك (لازمة للرفض أو طلب التعديلات)",
+                    "Notiz an die Besitzer (zum Ablehnen oder für Änderungen nötig)",
                 ),
             ),
         ],
