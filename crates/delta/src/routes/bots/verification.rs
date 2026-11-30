@@ -246,7 +246,7 @@ pub(crate) async fn bot_links_changed(db: &Database, bot: &Bot, changed: &[&str]
 ///
 /// Ask Zrzur to verify your bot, and to approve the privileged intents it
 /// needs past 100 servers. Any bot may ask, whatever its number of servers;
-/// you need a confirmed e-mail and to be 18 or older. The bot needs a
+/// you need a confirmed e-mail and to be 16 or older. The bot needs a
 /// privacy policy and terms of service (https): set them on the bot with
 /// `PATCH /bots/{id}`, or send them here and they are saved on the bot.
 /// One open request at a time; after a denial you can apply again a week

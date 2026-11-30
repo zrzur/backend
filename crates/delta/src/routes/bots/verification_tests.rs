@@ -597,3 +597,31 @@ async fn a_request_needs_a_description_on_the_profile() {
     harness.describe_bot(&bot.id).await;
     assert_eq!(apply(&harness, &session, &bot, body).await, Status::Ok);
 }
+
+/// Owner, 2026-11-30: 16 is enough to ask (it was 18)
+#[rocket::async_test]
+async fn a_sixteen_year_old_owner_can_ask() {
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let now = iso8601_timestamp::Timestamp::now_utc();
+    let mut account = harness.db.fetch_account(&owner.id).await.unwrap();
+    // sixteen and a few months
+    account.age = Some(revolt_database::AccountAge::declare((now.year() - 17, u8::from(now.month()))));
+    account.save(&harness.db).await.unwrap();
+    let (bot, _) = harness.new_bot(&owner).await;
+    harness.legitimate_server_for(&bot.id).await;
+
+    let (status, body) = send(
+        &harness,
+        &session,
+        rocket::http::Method::Get,
+        format!("/bots/{}/verification", bot.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+    let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let adult = state["checks"].as_array().unwrap().iter().find(|l| l["code"] == "adult").unwrap().clone();
+    assert_eq!(adult["met"], true, "{state}");
+    pending_request(&harness, &session, &bot).await;
+}
