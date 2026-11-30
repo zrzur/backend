@@ -175,6 +175,8 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     RoomAction { form: &["badge", "reason"], ..act("badge-remove", Some("badge"), "remove", Some("user")) },
     // the owners' own grant of a program badge: one proposes, the other confirms
     RoomAction { form: &["badge", "reason", "days"], ..act("badge-propose-grant", Some("badge"), "propose_grant", Some("user")) },
+    // the leadership gives one at once
+    RoomAction { form: &["badge", "reason", "days"], ..act("badge-give-direct", Some("badge"), "give_direct", Some("user")) },
     act("badge-confirm-grant", Some("badge"), "confirm_grant", Some("request")),
     RoomAction { form: &["reason"], ..act("badge-refuse-grant", Some("badge"), "refuse_grant", Some("request")) },
     act("badge-grants-pending", Some("badge"), "grants_pending", None),
