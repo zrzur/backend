@@ -161,6 +161,21 @@ fn copy_links(request: &mut BotVerification, bot: &Bot) {
     request.support = own(&bot.support_url);
 }
 
+/// People and reviewers read what the bot does on its profile: a request
+/// needs a description there
+async fn needs_description(db: &Database, bot: &Bot) -> Result<()> {
+    let user = db.fetch_user(&bot.id).await?;
+    let described = user
+        .profile
+        .as_ref()
+        .and_then(|p| p.content.as_deref())
+        .is_some_and(|c| !c.trim().is_empty());
+    if !described {
+        return Err(failed_validation(vec![ValidationProblem::new("description", "required")]));
+    }
+    Ok(())
+}
+
 /// The bot's open request (waiting, or sent back for changes), if any
 async fn open_request(db: &Database, bot_id: &str) -> Result<Option<BotVerification>> {
     Ok(db
@@ -291,6 +306,7 @@ pub async fn apply_verification(
     if terms_of_service_url.is_none() && own(&bot.terms_of_service_url).is_none() {
         return Err(failed_validation(vec![ValidationProblem::new("terms_of_service_url", "https")]));
     }
+    needs_description(db, &bot).await?;
     // asking needs the owner, a bot that is not suspended, and an adult with
     // a confirmed e-mail; the bot's servers and age are for the team to weigh
     // (they never block asking)
@@ -406,6 +422,7 @@ pub async fn edit_verification(
         if own(&bot.terms_of_service_url).is_none() {
             return Err(failed_validation(vec![ValidationProblem::new("terms_of_service_url", "https")]));
         }
+        needs_description(db, &bot).await?;
         // back in the queue; the reviewer's note stays for the next look
         request.status = BotVerificationStatus::Pending;
     }

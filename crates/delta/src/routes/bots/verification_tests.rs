@@ -569,3 +569,31 @@ async fn a_verified_bot_asks_again_only_for_new_intents() {
     assert_eq!(status, Status::Ok);
     assert_eq!(latest(&harness, &bot).await.intents, content | members);
 }
+
+#[rocket::async_test]
+async fn a_request_needs_a_description_on_the_profile() {
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (bot, _) = Bot::create(&harness.db, TestHarness::rand_string(), &owner, None).await.unwrap();
+    harness.legitimate_server_for(&bot.id).await;
+    let body = json!({
+        "statement": STATEMENT,
+        "privacy_policy_url": "https://example.org/privacy",
+        "terms_of_service_url": "https://example.org/terms",
+    });
+    let (status, text) = send(
+        &harness,
+        &session,
+        rocket::http::Method::Post,
+        format!("/bots/{}/verification", bot.id),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, Status::BadRequest);
+    let error: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(error["fields"][0]["field"], "description");
+    assert!(harness.db.fetch_bot_verifications_for_bot(&bot.id).await.unwrap().is_empty());
+
+    harness.describe_bot(&bot.id).await;
+    assert_eq!(apply(&harness, &session, &bot, body).await, Status::Ok);
+}
