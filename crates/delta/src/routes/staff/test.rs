@@ -1687,6 +1687,7 @@ async fn grants_work_while_the_store_is_off() {
     assert!(!config.features.billing.available(), "the test config keeps the store off");
     let (_, member_session, target) = harness.new_user().await;
     let (server, _) = harness.new_server(&target).await;
+    revolt_database::Member::create(&harness.db, &server, &target, None).await.unwrap();
     let billing = member(&harness, vec![StaffRole::Billing]).await;
     let support = member(&harness, vec![StaffRole::Support]).await;
     let token = sign_in(&harness, &billing, -1).await;
@@ -1850,6 +1851,7 @@ async fn given_feathers_end_and_bought_ones_wait_while_the_store_is_off() {
     let db = &harness.db;
     let (_, _, owner) = harness.new_user().await;
     let (server, _) = harness.new_server(&owner).await;
+    revolt_database::Member::create(db, &server, &owner, None).await.unwrap();
 
     let id = revolt_database::grant_feathers(db, "staff-test", Some(&owner.id), Some(&server.id), 2, 10, "launch")
         .await
@@ -1910,6 +1912,7 @@ async fn zrzur_staff_badge_comes_with_plus() {
     let (_, session, staff) = harness.new_user().await;
     let (_, other_session, other) = harness.new_user().await;
     let (server, _) = harness.new_server(&staff).await;
+    revolt_database::Member::create(db, &server, &staff, None).await.unwrap();
 
     let get = |session: &Session, path: String| {
         let token = session.token.clone();
