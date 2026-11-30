@@ -145,6 +145,12 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
         (0, 0)
     };
     let capture = &config.features.voice_capture;
+    // (free, Plus); none while voice clips are off
+    let clips = if config.features.voice_clips_enabled {
+        (capture.clips_per_month, capture.clips_per_month_plus)
+    } else {
+        (0, 0)
+    };
 
     let mode = billing.mode();
     // Zrzur Staff see the whole store while it is closed to everyone else
@@ -195,8 +201,8 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
         free_soundboard_sounds: soundboard_limit(0) as u32,
         gift_months: GIFT_MONTHS.to_vec(),
         hq_lounge: !billing.hq_server.is_empty() && !billing.plus_role.is_empty(),
-        free: plan_limits(free, reminders.0, capture.clips_per_month),
-        plus: plan_limits(plus, reminders.1, capture.clips_per_month_plus),
+        free: plan_limits(free, reminders.0, clips.0),
+        plus: plan_limits(plus, reminders.1, clips.1),
         levels: billing
             .levels
             .iter()
