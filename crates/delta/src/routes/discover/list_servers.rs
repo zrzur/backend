@@ -41,7 +41,8 @@ pub async fn list_servers(
     }
 
     let mature = show_mature(db, user.as_ref()).await;
-    let page = ranked_servers(db, Some(&options))
+    let viewer = user.as_ref().map(|user| user.id.as_str());
+    let page = ranked_servers(db, Some(&options), viewer)
         .await?
         .into_iter()
         .filter(|card| mature || !card.nsfw)
@@ -86,7 +87,8 @@ pub async fn fetch_server(
         .fetch_discover_request_by_item_id(DiscoverRequestType::Server, &server.id)
         .await
         .ok();
-    let card = label_card(db, server_card(db, server, request.as_ref()).await).await;
+    let viewer = user.as_ref().map(|user| user.id.as_str());
+    let card = label_card(db, server_card(db, server, request.as_ref()).await, viewer).await;
     Ok(Json(with_online(db, vec![card]).await.remove(0)))
 }
 
@@ -102,9 +104,11 @@ pub async fn promoted(
     user: Option<User>,
 ) -> Result<Json<v0::DiscoverPromotedRow>> {
     let mature = show_mature(db, user.as_ref()).await;
-    let billing = revolt_config::config().await.features.billing;
+    let config = revolt_config::config().await;
+    let billing = config.features.billing;
+    let viewer = user.as_ref().map(|user| user.id.as_str());
     let now = epoch_ms(Timestamp::now_utc());
-    let promotions = active_promotions(db).await?;
+    let promotions = active_promotions(db, viewer).await?;
 
     let mut placed: Vec<_> = promotions
         .values()
@@ -137,7 +141,8 @@ pub async fn promoted(
         servers.push(card);
     }
 
-    let slots = if billing.available() {
+    // no places on sale for people who can't see paid places
+    let slots = if billing.promotions_shown_to(config.production, viewer) {
         billing.discover.promoted_slots
     } else {
         0

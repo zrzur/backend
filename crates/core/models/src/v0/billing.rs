@@ -364,6 +364,14 @@ auto_derived!(
         /// Your place in line, if you're waiting
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub position: Option<u32>,
+        /// When a purchase made now would start (now, or when its turn in
+        /// line comes); none when this tier has no places on sale
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub starts_at: Option<Timestamp>,
+        /// A purchase made now would start later than buyers may wait, so
+        /// it can't be bought right now
+        #[serde(default)]
+        pub too_long: bool,
     }
 
     /// A running boost
@@ -426,6 +434,18 @@ auto_derived!(
         /// Your place in that line, if you're waiting
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub promoted_position: Option<u32>,
+        /// When a top-row purchase made now would start; none when there
+        /// are no top-row places on sale
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub promoted_starts_at: Option<Timestamp>,
+        /// A top-row purchase made now would start later than buyers may
+        /// wait, so it can't be bought right now
+        #[serde(default)]
+        pub promoted_too_long: bool,
+        /// Longest wait in line a buyer can pay for; a paid place still
+        /// waiting this long is refunded in full
+        #[serde(default)]
+        pub max_wait_days: u32,
         /// Signed-in people who browsed Discover in the last 7 days
         pub weekly_browsers: u64,
     }

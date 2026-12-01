@@ -1463,12 +1463,22 @@ pub async fn withdraw_order(db: &Database, user_id: &str, order_id: &str) -> Res
     }
     let remaining = order.amount.saturating_sub(order.amount_refunded);
     let paid_at = order.paid_at.unwrap_or(now);
-    let amount = withdrawal_refund(
-        remaining,
-        service_period_ms(&order.product, &billing),
-        paid_at,
-        now,
-    );
+    // a Discover place still waiting in line hasn't been used at all
+    let waiting = db
+        .fetch_waitlist()
+        .await?
+        .iter()
+        .any(|entry| entry.order_id == order.id);
+    let amount = if waiting {
+        remaining
+    } else {
+        withdrawal_refund(
+            remaining,
+            service_period_ms(&order.product, &billing),
+            paid_at,
+            now,
+        )
+    };
     audit(
         db,
         user_id,
@@ -2235,6 +2245,7 @@ mod tests {
                 promoted_price: 799,
                 promoted_slots: 4,
                 top_row: vec![],
+                max_wait_days: 14,
             },
             ..Default::default()
         }

@@ -24,12 +24,12 @@ pub async fn list_bots(
     options: v0::OptionsDiscoverQuery,
 ) -> Result<Json<Vec<v0::DiscoverBot>>> {
     options.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
-    if let Some(user) = user.filter(|user| user.bot.is_none()) {
+    if let Some(user) = user.as_ref().filter(|user| user.bot.is_none()) {
         note_discover_browser(&user.id).await;
     }
 
     Ok(Json(
-        ranked_bots(db, Some(&options))
+        ranked_bots(db, Some(&options), user.as_ref().map(|user| user.id.as_str()))
             .await?
             .into_iter()
             .skip(options.offset.unwrap_or(0) as usize)
@@ -45,7 +45,7 @@ pub async fn list_bots(
 #[get("/bots/<id>")]
 pub async fn fetch_bot(
     db: &State<Database>,
-    _user: Option<User>,
+    user: Option<User>,
     id: &str,
 ) -> Result<Json<v0::DiscoverBot>> {
     let bot = db.fetch_bot(id).await?;
@@ -59,7 +59,8 @@ pub async fn fetch_bot(
         .await
         .ok();
     let mut card = bot_card(db, &bot, user, request.as_ref()).await;
-    if let Some(promotion) = active_promotions(db).await?.remove(&card.id) {
+    let viewer = user.as_ref().map(|user| user.id.as_str());
+    if let Some(promotion) = active_promotions(db, viewer).await?.remove(&card.id) {
         card.boost = promotion.boost.map(|(kind, _)| kind);
         card.promoted = promotion.promoted.is_some();
     }
@@ -74,11 +75,13 @@ pub async fn fetch_bot(
 #[get("/promoted/bots")]
 pub async fn promoted_bots(
     db: &State<Database>,
-    _user: Option<User>,
+    user: Option<User>,
 ) -> Result<Json<v0::DiscoverPromotedBots>> {
-    let billing = revolt_config::config().await.features.billing;
+    let config = revolt_config::config().await;
+    let billing = config.features.billing;
+    let viewer = user.as_ref().map(|user| user.id.as_str());
     let now = epoch_ms(Timestamp::now_utc());
-    let promotions = active_promotions(db).await?;
+    let promotions = active_promotions(db, viewer).await?;
 
     let mut placed: Vec<_> = promotions
         .values()
@@ -114,7 +117,8 @@ pub async fn promoted_bots(
         bots.push(card);
     }
 
-    let slots = if billing.available() {
+    // no places on sale for people who can't see paid places
+    let slots = if billing.promotions_shown_to(config.production, viewer) {
         billing.discover.promoted_slots
     } else {
         0
