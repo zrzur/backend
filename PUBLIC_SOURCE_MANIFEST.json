@@ -220,7 +220,7 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "5e6fa266e5df625d2b19d1a326a6c2f53968d23b2261f21f3dc5402af3f2f184",
+      "sha256": "e1bf52499e2c96d1ecb3f3efa88a77bbf78f499ac4cddf6ffa08972dc6bb152e",
       "bytes": 264531,
       "category": "product-source-or-build-manifest"
     },
