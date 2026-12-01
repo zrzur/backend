@@ -234,6 +234,10 @@ pub const ROOM_ACTIONS: &[RoomAction] = &[
     act("stats", None, "stats", None),
 ];
 
+/// The form field that gives the id of an action for one thing, when the
+/// button doesn't (`zd:act:<action>:-`)
+pub const TARGET_FIELD: &str = "target";
+
 /// A plain id: letters and digits only
 fn plain_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
@@ -301,6 +305,10 @@ pub fn room_command(
     let mut options = Vec::new();
     match action.id {
         Some(option) => {
+            // `-` on an action for one thing: its id is typed in the same
+            // form (field `target`), so one form asks for everything
+            let typed = form(TARGET_FIELD);
+            let id = if id == "-" { typed.trim() } else { id };
             if !plain_id(id) {
                 return None;
             }
@@ -401,6 +409,30 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), ROOM_ACTIONS.len(), "an action is listed twice");
+    }
+
+    #[test]
+    fn an_id_typed_in_the_form_when_the_button_has_none() {
+        let form = |n: &str| match n {
+            "target" => " 01M7ZF9EZ5BP41T4KY6EJR8D06 ".to_string(),
+            "badge" => "content_creator".to_string(),
+            "reason" => "Known creator".to_string(),
+            "code" => "123456".to_string(),
+            _ => String::new(),
+        };
+        let (entry, options) = room_command("zd:act:badge-give-direct:-", &form).unwrap();
+        assert_eq!(entry.key(), "badge.give_direct");
+        assert_eq!(text(&options, "user").as_deref(), Some("01M7ZF9EZ5BP41T4KY6EJR8D06"));
+        assert_eq!(text(&options, "badge").as_deref(), Some("content_creator"));
+        // the code is never an option of the command
+        assert!(options.iter().all(|o| o.name != "code"));
+        // the button's own id wins over a typed one
+        let (_, options) = room_command("zd:act:badge-give-direct:01ABCDEF", &form).unwrap();
+        assert_eq!(text(&options, "user").as_deref(), Some("01ABCDEF"));
+        // no id anywhere, or not a plain one: refused
+        assert!(room_command("zd:act:badge-give-direct:-", &none).is_none());
+        let odd = |n: &str| if n == "target" { "01AB/../x".to_string() } else { form(n) };
+        assert!(room_command("zd:act:badge-give-direct:-", &odd).is_none());
     }
 
     #[test]
