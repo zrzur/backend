@@ -1034,6 +1034,8 @@ impl Account {
         db.delete_reminders_of(&self.id).await?;
         // badge program applications, their evidence and reviews (legal BV-09)
         crate::erase_applications_of(db, &self.id).await?;
+        // clips and episodes they saved or whose voice is in them
+        crate::erase_voice_captures_of(db, &self.id).await?;
 
         self.email = format!("Deleted User {}", &self.id);
         self.email_normalised = format!("Deleted User {}", &self.id);
@@ -1088,6 +1090,7 @@ impl Account {
         db.delete_linked_accounts(&self.id).await?;
         db.delete_saved_messages_of(&self.id).await?;
         db.delete_reminders_of(&self.id).await?;
+        crate::erase_voice_captures_of(db, &self.id).await?;
         db.remove_account(&self.id).await?;
         if let Err(error) = db.delete_staff_sessions_for_user(&self.id).await {
             log::warn!("Account erase: could not remove the staff sessions: {error:?}");

@@ -566,7 +566,8 @@ pub async fn list_captures(
 ///
 /// Remove a clip or an episode with its message and its file. Whoever
 /// saved it, everyone whose voice is in it, and people with Manage
-/// Messages in the room can.
+/// Messages in the room can. Whoever saved it and the people in it can
+/// even after they left the server or lost access to the room.
 #[openapi(tag = "Voice")]
 #[delete("/<target>/capture/items/<id>")]
 pub async fn delete_capture(
@@ -575,12 +576,12 @@ pub async fn delete_capture(
     target: Reference<'_>,
     id: String,
 ) -> Result<EmptyResponse> {
-    let room = room_of(db, &user, &target).await?;
     let capture = db.fetch_voice_capture(&id).await?;
-    if capture.channel != room.channel.id() || capture.removed {
+    if capture.channel != target.id || capture.removed {
         return Err(create_error!(NotFound));
     }
     if capture.author != user.id && !capture.included.contains(&user.id) {
+        let room = room_of(db, &user, &target).await?;
         room.permissions
             .throw_if_lacking_channel_permission(ChannelPermission::ManageMessages)?;
     }

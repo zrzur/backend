@@ -243,6 +243,7 @@ mod tests {
             "creations.json",
             "linked_accounts.json",
             "badge_applications.json",
+            "voice_captures.json",
         ] {
             assert!(text.contains(name), "{name} missing");
         }

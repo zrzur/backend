@@ -125,6 +125,26 @@ pub async fn remove_voice_capture(db: &Database, capture: &VoiceCapture) -> Resu
     db.remove_voice_capture(&capture.id).await
 }
 
+/// When an account is deleted: every clip and episode they saved or whose
+/// voice is in it goes (its message and file with it), whoever saved it,
+/// and their id is taken off the records that are left for the monthly
+/// count. Works whether or not clips and recordings are switched on.
+pub async fn erase_voice_captures_of(db: &Database, user_id: &str) -> Result<usize> {
+    let mut count = 0;
+    loop {
+        let batch = db.fetch_voice_captures_with_person(user_id, 100).await?;
+        if batch.is_empty() {
+            break;
+        }
+        for capture in &batch {
+            remove_voice_capture(db, capture).await?;
+        }
+        count += batch.len();
+    }
+    db.forget_voice_capture_author(user_id).await?;
+    Ok(count)
+}
+
 /// Remove episodes older than the retention setting. Returns how many went.
 pub async fn sweep_old_voice_episodes(db: &Database) -> Result<usize> {
     let days = revolt_config::config()

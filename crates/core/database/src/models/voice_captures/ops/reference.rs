@@ -97,4 +97,34 @@ impl AbstractVoiceCaptures for ReferenceDb {
         capture.title = None;
         Ok(())
     }
+
+    async fn fetch_voice_captures_with_person(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<VoiceCapture>> {
+        let mut captures: Vec<VoiceCapture> = self
+            .voice_captures
+            .lock()
+            .await
+            .values()
+            .filter(|capture| {
+                !capture.removed
+                    && (capture.author == user_id || capture.included.iter().any(|id| id == user_id))
+            })
+            .cloned()
+            .collect();
+        captures.sort_by(|a, b| a.id.cmp(&b.id));
+        captures.truncate(limit);
+        Ok(captures)
+    }
+
+    async fn forget_voice_capture_author(&self, user_id: &str) -> Result<()> {
+        for capture in self.voice_captures.lock().await.values_mut() {
+            if capture.author == user_id {
+                capture.author.clear();
+            }
+        }
+        Ok(())
+    }
 }
