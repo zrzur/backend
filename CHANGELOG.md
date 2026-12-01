@@ -1,5 +1,9 @@
 # Changelog
 
+## 26.3.5 (2026-12-01)
+
+Voice rooms reach everyone live: joins, leaves and mutes arrive after Ready too, and a room mute reaches the call, temporary rooms included; a bot unmuted in a call rejoins with a fresh pass so its voice comes back. The staff desk takes the code and the person in the same form, and the leadership's Give badge gives a program badge at once: one form, one Confirm. Discover places: no purchase without a free place, a limit on the waiting line, refunds and test places for testers. Rich presence buttons are refused when they lead to scam or phishing sites. Voice capture is erased with the account, deleted after leaving and exported, and needs opt-in. The API root names the official server, imprint and contact pages.
+
 ## 26.3.4 (2026-12-01)
 
 Privacy first: a private account shows people who aren't friends only the id, name and picture on every path (profile, member lists, startup data, message authors), keeps online status and activity for friends, and lets people choose who may send friend requests, see the profile and see what they share; an account with no stated age counts as under 18. Age 16 for everything except 18+ content, purchases from 16. Bots: links and description editable any time, a request can be edited or withdrawn, and a bot may answer a command in its DM. Temporary voice rooms: only the owner controls them, a lock holds against every role, and moderators still get in. A locked room's screen share preview reaches nobody outside it. Zrzur Plus and Feathers are built with the store closed: Zrzur Team badge holders get Plus free, and staff can give Plus or Feathers by hand. Staff ranks on the platform, and leadership gives a badge or the official mark directly. Official messages from Zrzur Safety in the reader's language, and the desk without the database.
