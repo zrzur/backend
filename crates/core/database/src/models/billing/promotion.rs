@@ -12,7 +12,9 @@ use redis_kiss::{
 use revolt_config::config;
 use revolt_result::Result;
 
-use crate::{epoch_ms, Database, DiscoverPromotion, PromotionStat, PROMOTED_KIND};
+use crate::{
+    epoch_ms, Database, DiscoverPromotion, DiscoverWaitlistEntry, PromotionStat, PROMOTED_KIND,
+};
 
 /// What a server has running on Discover
 #[derive(Default, Clone, Debug)]
@@ -23,11 +25,18 @@ pub struct ServerPromotion {
     pub promoted: Option<DiscoverPromotion>,
 }
 
-/// Running promotions by server (empty while billing is unavailable)
-pub async fn active_promotions(db: &Database) -> Result<HashMap<String, ServerPromotion>> {
-    let billing = config().await.features.billing;
+/// Running promotions by server, as `viewer` sees them (`None`: signed
+/// out). Empty while billing is unavailable, and on a production server
+/// running the sandbox for everyone but its testers: test places never
+/// show to the public.
+pub async fn active_promotions(
+    db: &Database,
+    viewer: Option<&str>,
+) -> Result<HashMap<String, ServerPromotion>> {
+    let config = config().await;
+    let billing = config.features.billing;
     let mut map: HashMap<String, ServerPromotion> = HashMap::new();
-    if !billing.available() {
+    if !billing.promotions_shown_to(config.production, viewer) {
         return Ok(map);
     }
 
@@ -144,11 +153,23 @@ pub async fn claim_promotion(
 /// served. Entries for listings that left Discover are dropped (the place
 /// would only show nothing).
 pub async fn process_waitlist(db: &Database) -> Result<()> {
-    if !config().await.features.billing.available() {
+    let billing = config().await.features.billing;
+    if !billing.available() {
         return Ok(());
     }
-    let mut full: Vec<(String, String)> = vec![];
+    let now = epoch_ms(Timestamp::now_utc());
+    // whoever waited longer than promised gets their money back instead
+    let max_wait = billing.discover.max_wait_days as i64 * DAY_MS;
+    let mut kept = vec![];
     for entry in db.fetch_waitlist().await? {
+        if now - entry.created_at >= max_wait && refund_late_entry(db, &entry).await {
+            continue;
+        }
+        kept.push(entry);
+    }
+
+    let mut full: Vec<(String, String)> = vec![];
+    for entry in kept {
         let key = (entry.target_kind.clone(), entry.kind.clone());
         if full.contains(&key) {
             continue;
@@ -172,6 +193,120 @@ pub async fn process_waitlist(db: &Database) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Refund in full a paid place whose turn didn't come within
+/// `max_wait_days`; its line entry goes with it. A refund the provider
+/// refuses is tried again at most once an hour. True when it is done.
+async fn refund_late_entry(db: &Database, entry: &DiscoverWaitlistEntry) -> bool {
+    if let Ok(mut redis) = get_connection().await {
+        let key = format!("discover:late-refund:{}", entry.order_id);
+        let first: Option<String> = redis
+            .set_options(
+                &key,
+                1,
+                SetOptions::default()
+                    .conditional_set(ExistenceCheck::NX)
+                    .with_expiration(SetExpiry::EX(60 * 60)),
+            )
+            .await
+            .unwrap_or(None);
+        if first.is_none() {
+            return false;
+        }
+    }
+    match crate::request_refund(
+        db,
+        &entry.order_id,
+        None,
+        Some(true),
+        "system",
+        "no Discover place within the promised wait",
+    )
+    .await
+    {
+        Ok(_) => {
+            // the refund takes the line entry back; make sure it's gone
+            let _ = db.delete_waitlist_entry(&entry.id).await;
+            true
+        }
+        Err(error) => {
+            log::warn!(
+                "discover waitlist: refund of {} failed: {error:?}",
+                entry.order_id
+            );
+            false
+        }
+    }
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// When a purchase made now would start (milliseconds), first come first
+/// served: `frees_at` is when each place of the tier frees up (`now` or
+/// earlier for a free one) and `line_days` the days bought by everyone
+/// already waiting, in order. `None`: the tier has no places at all.
+pub fn projected_start(frees_at: &[i64], line_days: &[u32], now: i64) -> Option<i64> {
+    if frees_at.is_empty() {
+        return None;
+    }
+    let mut places: Vec<i64> = frees_at.iter().map(|at| (*at).max(now)).collect();
+    for days in line_days {
+        let (index, start) = places
+            .iter()
+            .copied()
+            .enumerate()
+            .min_by_key(|(_, at)| *at)?;
+        places[index] = start + *days as i64 * DAY_MS;
+    }
+    places.into_iter().min()
+}
+
+/// When a purchase of a tier for this server or bot would start if bought
+/// now (milliseconds). Adding time to a place it already holds starts at
+/// once. `None`: the tier has no places on sale.
+pub async fn projected_start_of(
+    db: &Database,
+    target_kind: &str,
+    target_id: &str,
+    kind: &str,
+) -> Result<Option<i64>> {
+    let billing = config().await.features.billing;
+    let now = epoch_ms(Timestamp::now_utc());
+    let capacity = promotion_capacity(kind).await;
+    if capacity == 0 {
+        return Ok(None);
+    }
+    let held: HashMap<String, DiscoverPromotion> = db
+        .fetch_active_promotions(now)
+        .await?
+        .into_iter()
+        .filter(|item| {
+            item.kind == kind && item.target_kind == target_kind && billing.counts(item.test)
+        })
+        .map(|item| (item.id.clone(), item))
+        .collect();
+    if held.values().any(|item| item.server_id == target_id) {
+        return Ok(Some(now));
+    }
+    // only the numbered places are ever handed out (see claim_promotion)
+    let frees_at: Vec<i64> = (0..capacity)
+        .map(|n| {
+            held.get(&crate::promotion_slot_id(target_kind, kind, n))
+                .map(|item| item.ends_at)
+                .unwrap_or(now)
+        })
+        .collect();
+    let line_days: Vec<u32> = db
+        .fetch_waitlist()
+        .await?
+        .into_iter()
+        .filter(|entry| {
+            entry.target_kind == target_kind && entry.kind == kind && billing.counts(entry.test)
+        })
+        .map(|entry| entry.days)
+        .collect();
+    Ok(projected_start(&frees_at, &line_days, now))
 }
 
 /// Where a server or bot stands in line, by tier: (position from 1, people
@@ -207,7 +342,7 @@ pub async fn record_promotion_event(
     user_id: &str,
     stat: PromotionStat,
 ) -> Result<()> {
-    let Some(promoted) = active_promotions(db)
+    let Some(promoted) = active_promotions(db, Some(user_id))
         .await?
         .remove(server_id)
         .and_then(|promotion| promotion.promoted)
@@ -268,6 +403,42 @@ pub fn top_row_turn(len: usize, now: i64) -> usize {
         return 0;
     }
     (now.max(0) / 3_600_000) as usize % len
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::{projected_start, DAY_MS};
+
+    const NOW: i64 = 1_000 * DAY_MS;
+
+    #[test]
+    fn no_places_means_nothing_on_sale() {
+        assert_eq!(projected_start(&[], &[], NOW), None);
+        assert_eq!(projected_start(&[], &[7, 7], NOW), None);
+    }
+
+    #[test]
+    fn a_free_place_starts_now() {
+        assert_eq!(projected_start(&[NOW - 5, NOW + DAY_MS], &[], NOW), Some(NOW));
+    }
+
+    #[test]
+    fn full_places_start_when_the_first_frees_up() {
+        let frees = [NOW + 3 * DAY_MS, NOW + DAY_MS];
+        assert_eq!(projected_start(&frees, &[], NOW), Some(NOW + DAY_MS));
+    }
+
+    #[test]
+    fn everyone_in_line_goes_first() {
+        // 4 free places, 1000 people waiting for 7 days each: 250 rounds
+        let frees = [NOW; 4];
+        let line = vec![7u32; 1000];
+        assert_eq!(projected_start(&frees, &line, NOW), Some(NOW + 250 * 7 * DAY_MS));
+        // 2 places, three waiting for 1, 3 and 7 days
+        let start = projected_start(&[NOW, NOW], &[1, 3, 7], NOW).unwrap();
+        // first place: 1 day then 7 days; second: 3 days -> next at day 3
+        assert_eq!(start, NOW + 3 * DAY_MS);
+    }
 }
 
 #[cfg(test)]

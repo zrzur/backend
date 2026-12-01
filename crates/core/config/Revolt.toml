@@ -1065,6 +1065,10 @@ promotion_days = 7
 promoted_price = 799
 # Places in the top row (servers and bots each have their own)
 promoted_slots = 4
+# Longest wait in line a buyer can pay for (days). A purchase that would
+# start later is refused before paying; a paid one still waiting this long
+# is refunded in full.
+max_wait_days = 14
 
 # Top-row lengths a buyer chooses from (price for those days, VAT
 # included). Without any, the top row is sold for promotion_days at

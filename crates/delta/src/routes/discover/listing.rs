@@ -416,10 +416,12 @@ pub fn apply_boost_guarantees<T>(
 pub async fn ranked_servers(
     db: &Database,
     options: Option<&v0::OptionsDiscoverQuery>,
+    viewer: Option<&str>,
 ) -> Result<Vec<v0::DiscoverServer>> {
-    let billing = revolt_config::config().await.features.billing;
-    let promotions = revolt_database::active_promotions(db).await?;
-    let min_members = if billing.available() {
+    let config = revolt_config::config().await;
+    let billing = config.features.billing;
+    let promotions = revolt_database::active_promotions(db, viewer).await?;
+    let min_members = if billing.promotions_shown_to(config.production, viewer) {
         billing.discover.min_members as i64
     } else {
         0
@@ -491,9 +493,10 @@ pub async fn ranked_servers(
 pub async fn ranked_bots(
     db: &Database,
     options: Option<&v0::OptionsDiscoverQuery>,
+    viewer: Option<&str>,
 ) -> Result<Vec<v0::DiscoverBot>> {
     let billing = revolt_config::config().await.features.billing;
-    let promotions = revolt_database::active_promotions(db).await?;
+    let promotions = revolt_database::active_promotions(db, viewer).await?;
 
     let filter = options.map(Filter::from);
     let mut bots = db.fetch_discoverable_bots(MAX_SCAN).await?;
@@ -554,8 +557,12 @@ pub async fn ranked_bots(
 }
 
 /// Add boost and top-row labels to one card
-pub async fn label_card(db: &Database, mut card: v0::DiscoverServer) -> v0::DiscoverServer {
-    if let Ok(promotions) = revolt_database::active_promotions(db).await {
+pub async fn label_card(
+    db: &Database,
+    mut card: v0::DiscoverServer,
+    viewer: Option<&str>,
+) -> v0::DiscoverServer {
+    if let Ok(promotions) = revolt_database::active_promotions(db, viewer).await {
         if let Some(promotion) = promotions.get(&card.id) {
             card.boost = promotion.boost.as_ref().map(|(kind, _)| kind.clone());
             card.promoted = promotion.promoted.is_some();

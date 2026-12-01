@@ -16,8 +16,8 @@
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, BillingMode, FeaturesBilling};
 use revolt_database::{
-    audit, epoch_ms, fulfil_order, open_checkout, price_of, provider, provider_named,
-    ready_providers, verify_checkout,
+    audit, epoch_ms, fulfil_order, open_checkout, price_of, projected_start_of, provider,
+    provider_named, ready_providers, verify_checkout, PROMOTED_KIND,
     util::{permissions::DatabasePermissionQuery, reference::Reference},
     BillingOrder, Database, OrderChanges, OrderSearch, Priced, RelationshipStatus, Server, User,
 };
@@ -149,18 +149,55 @@ async fn check(
                 }));
             }
         }
-        // a full tier doesn't refuse: the buyer waits in line
-        OrderProduct::DiscoverBoost { server, .. } | OrderProduct::DiscoverPromoted { server, .. } => {
-            let server = managed_server(db, user, server).await?;
-            if !server.discoverable {
-                return Err(create_error!(NotOnDiscover));
-            }
+        // a full tier doesn't refuse: the buyer waits in line, but never
+        // longer than promised, and never for a tier with no places
+        OrderProduct::DiscoverBoost { server, kind } => {
+            on_discover_server(db, user, server).await?;
+            wait_allowed(db, billing, "server", server, kind).await?;
         }
-        OrderProduct::BotBoost { bot, .. } | OrderProduct::BotPromoted { bot, .. } => {
+        OrderProduct::DiscoverPromoted { server, .. } => {
+            on_discover_server(db, user, server).await?;
+            wait_allowed(db, billing, "server", server, PROMOTED_KIND).await?;
+        }
+        OrderProduct::BotBoost { bot, kind } => {
             listed_own_bot(db, user, bot).await?;
+            wait_allowed(db, billing, "bot", bot, kind).await?;
+        }
+        OrderProduct::BotPromoted { bot, .. } => {
+            listed_own_bot(db, user, bot).await?;
+            wait_allowed(db, billing, "bot", bot, PROMOTED_KIND).await?;
         }
     }
     Ok(priced)
+}
+
+/// A server you manage that moderators approved for Discover
+async fn on_discover_server(db: &Database, user: &User, id: &str) -> Result<()> {
+    let server = managed_server(db, user, id).await?;
+    if !server.discoverable {
+        return Err(create_error!(NotOnDiscover));
+    }
+    Ok(())
+}
+
+/// Refuse a Discover place before paying when the tier has no places on
+/// sale, or when the line is so long it would start after `max_wait_days`
+async fn wait_allowed(
+    db: &Database,
+    billing: &FeaturesBilling,
+    target_kind: &str,
+    target_id: &str,
+    kind: &str,
+) -> Result<()> {
+    let Some(starts_at) = projected_start_of(db, target_kind, target_id, kind).await? else {
+        return Err(create_error!(PromotionSlotsFull));
+    };
+    let latest = epoch_ms(Timestamp::now_utc())
+        + billing.discover.max_wait_days as i64 * 86_400_000;
+    if starts_at > latest {
+        return Err(create_error!(PromotionSlotsFull));
+    }
+    Ok(())
 }
 
 /// An order and where to pay it (only for its owner)

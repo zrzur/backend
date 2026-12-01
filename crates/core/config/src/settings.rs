@@ -1244,6 +1244,11 @@ pub struct DiscoverPromotionConfig {
     /// `promotion_days` for `promoted_price`.
     #[serde(default)]
     pub top_row: Vec<TopRowOption>,
+    /// Longest wait in line a buyer can pay for. A purchase that would
+    /// start later is refused before paying, and a paid one still waiting
+    /// this long after paying is refunded in full.
+    #[serde(default = "default_max_wait_days")]
+    pub max_wait_days: u32,
 }
 
 /// One length of a top-row place
@@ -1258,6 +1263,10 @@ fn default_promotion_days() -> u32 {
     7
 }
 
+fn default_max_wait_days() -> u32 {
+    14
+}
+
 impl Default for DiscoverPromotionConfig {
     fn default() -> Self {
         Self {
@@ -1267,6 +1276,7 @@ impl Default for DiscoverPromotionConfig {
             promoted_price: 0,
             promoted_slots: 0,
             top_row: vec![],
+            max_wait_days: default_max_wait_days(),
         }
     }
 }
@@ -1346,6 +1356,14 @@ impl FeaturesBilling {
         } else {
             self.resolved_mode
         }
+    }
+
+    /// Whether paid Discover places show to this person (`None`: signed
+    /// out). A production server running the sandbox shows its test places
+    /// only to the listed testers, like the store; everyone else sees
+    /// Discover as if billing were off.
+    pub fn promotions_shown_to(&self, production: bool, viewer: Option<&str>) -> bool {
+        self.mode_for(production, viewer.unwrap_or_default()).active()
     }
 
     /// Whether perks can apply at all: the store is on, or staff grants
@@ -2911,6 +2929,21 @@ mod billing_mode_tests {
         // live mode is never narrowed
         billing.resolved_mode = BillingMode::LiveEnabled;
         assert_eq!(billing.mode_for(true, "01SOMEONE"), BillingMode::LiveEnabled);
+    }
+
+    #[test]
+    fn production_sandbox_places_show_only_to_its_testers() {
+        let mut billing = stripe("sp3", "sandbox", Some("sk_test_abc"), true);
+        billing.provider.sandbox_testers = vec!["01TESTER".to_string()];
+        billing.resolved_mode = BillingMode::Sandbox;
+        assert!(billing.promotions_shown_to(true, Some("01TESTER")));
+        assert!(!billing.promotions_shown_to(true, Some("01SOMEONE")));
+        assert!(!billing.promotions_shown_to(true, None));
+        assert!(billing.promotions_shown_to(false, None));
+        billing.resolved_mode = BillingMode::LiveEnabled;
+        assert!(billing.promotions_shown_to(true, None));
+        billing.resolved_mode = BillingMode::Disabled;
+        assert!(!billing.promotions_shown_to(true, Some("01TESTER")));
     }
 
     #[test]
