@@ -157,6 +157,12 @@ pub struct LegalLinks {
     pub privacy_policy: String,
     /// Guidelines URL
     pub guidelines: String,
+    /// Invite link of the official server, where people ask the team
+    pub official_server: String,
+    /// Imprint (legal notice) URL
+    pub imprint: String,
+    /// Contact page URL
+    pub contact: String,
 }
 
 /// # Global limits
@@ -366,6 +372,9 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
                 terms_of_service: config.features.legal_links.terms_of_service,
                 privacy_policy: config.features.legal_links.privacy_policy,
                 guidelines: config.features.legal_links.guidelines,
+                official_server: config.features.legal_links.official_server,
+                imprint: config.features.legal_links.imprint,
+                contact: config.features.legal_links.contact,
             },
         },
         ws: config.hosts.events,

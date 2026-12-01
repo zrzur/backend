@@ -14,6 +14,11 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Official server, imprint and contact links in the API root (owner, 2026-12-01)
+
+- `features.legal_links` gains `official_server` (the official server's invite link, for example `https://zrzur.cc/zrzur`), `imprint` and `contact`. `GET /` returns them under `legal_links` beside `terms_of_service`, `privacy_policy` and `guidelines`.
+- All three ship empty and default to empty, so an instance config without them keeps loading. Clients fall back to their own links while a value is empty.
+
 ### Zrzur Desk without the database (owner, 2026-11-29)
 
 - `/desk user owned user:<id>` (room action `user-owned`, `platform.users.read`): the servers a person owns (id, name, members, custom invite link, on Discover) and their bots (id, name, servers, verified, public), paged. No email.
