@@ -1117,6 +1117,12 @@ seen_events_cache_size = 2048
 terms_of_service = ""
 privacy_policy = ""
 guidelines = ""
+# Invite link of the official server, where people ask the team
+# (for example "https://zrzur.cc/zrzur")
+official_server = ""
+# Imprint (legal notice) and contact page
+imprint = ""
+contact = ""
 
 [sentry]
 # Configuration for Sentry error reporting

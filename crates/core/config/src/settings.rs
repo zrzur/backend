@@ -1588,6 +1588,16 @@ pub struct LegalLinks {
     pub privacy_policy: String,
     /// Guidelines URL
     pub guidelines: String,
+    /// The official server's invite link (`https://zrzur.cc/zrzur`):
+    /// where people ask the team, shown in the app's help and footers
+    #[serde(default)]
+    pub official_server: String,
+    /// Imprint (legal notice) URL
+    #[serde(default)]
+    pub imprint: String,
+    /// Contact page URL
+    #[serde(default)]
+    pub contact: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -2810,6 +2820,9 @@ mod billing_mode_tests {
             terms_of_service: value.to_string(),
             privacy_policy: value.to_string(),
             guidelines: String::new(),
+            official_server: String::new(),
+            imprint: String::new(),
+            contact: String::new(),
         }
     }
 
@@ -3560,6 +3573,43 @@ mod release_integrity_tests {
             .unwrap()
             .try_deserialize::<Settings>()
             .unwrap()
+    }
+
+    /// The official server, imprint and contact links ship empty
+    #[test]
+    fn shipped_legal_links_are_empty() {
+        let l = shipped().features.legal_links;
+        assert!(l.official_server.is_empty());
+        assert!(l.imprint.is_empty());
+        assert!(l.contact.is_empty());
+    }
+
+    /// An instance config written before these links existed still loads
+    #[test]
+    fn legal_links_without_the_new_links_still_parse() {
+        let shipped = include_str!("../Revolt.toml");
+        let old = shipped
+            .lines()
+            .filter(|line| {
+                !line.starts_with("official_server =")
+                    && !line.starts_with("imprint =")
+                    && !line.starts_with("contact =")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed: Settings = Config::builder()
+            .add_source(File::from_str(&old, FileFormat::Toml))
+            .add_source(File::from_str(
+                "[features.legal_links]\nterms_of_service = \"https://zrzur.com/legal/terms\"\nprivacy_policy = \"\"\nguidelines = \"\"\n",
+                FileFormat::Toml,
+            ))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap();
+        let l = parsed.features.legal_links;
+        assert_eq!(l.terms_of_service, "https://zrzur.com/legal/terms");
+        assert!(l.official_server.is_empty() && l.imprint.is_empty() && l.contact.is_empty());
     }
 
     /// The privacy policy keeps server audit log entries for 90 days (PR-15)
