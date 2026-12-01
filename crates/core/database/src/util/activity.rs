@@ -432,6 +432,15 @@ pub fn texts_of(activity: &UserActivity) -> String {
     all.join("\n")
 }
 
+/// Refuse an activity whose buttons lead to a known scam or phishing site
+/// (Zrzur Shield, `BlockedLink`), as a message with that link would be
+pub async fn check_button_links(activity: &UserActivity) -> Result<()> {
+    if activity.buttons.is_empty() {
+        return Ok(());
+    }
+    super::link_safety::check_links(activity.buttons.iter().map(|b| b.url.clone()).collect()).await
+}
+
 /// Refuse an activity the platform word list matches
 pub async fn check_words(db: &Database, activity: &UserActivity) -> Result<()> {
     match crate::check_platform_words(db, &texts_of(activity)).await? {
@@ -742,6 +751,7 @@ pub async fn set_from_session(
             let activity = check(input, source, Timestamp::now_utc(), &hosts)?;
             check_words(db, &activity).await?;
             check_blocks(db, &activity).await?;
+            check_button_links(&activity).await?;
             Some(activity)
         }
         None => None,

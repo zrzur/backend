@@ -23,6 +23,9 @@ Fixes from the legal check before `voice_clips` and `voice_recordings` are switc
 - The data export has `voice_captures.json`: the clips and episodes a person saved or is in, with the others in them as ids.
 - crond removes old episodes (`episode_retention_days`) even while recordings are switched off.
 - `features.voice_capture.consent = "opt_out"` is turned back into `opt_in` on a production server, with a warning (`enforce_voice_opt_in`).
+### Rich presence: button links go through Zrzur Shield (owner, 2026-12-01)
+
+- `SetActivity` refuses an activity whose button leads to a known scam or phishing site with `BlockedLink`, as a message with that link would be (`util::activity::check_button_links`). Needed before `rich_presence_steam` is switched on.
 
 ### Official server, imprint and contact links in the API root (owner, 2026-12-01)
 
