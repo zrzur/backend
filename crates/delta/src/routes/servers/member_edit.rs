@@ -329,6 +329,8 @@ pub async fn edit(
         .map(Into::into)
         .collect::<Vec<FieldsMember>>();
 
+    // whether they could talk before this edit (see `bot_voice_back`)
+    let could_publish = member.can_publish;
     let before = member.generate_diff(&partial, &remove);
 
     member.update(db, partial.clone(), remove.clone()).await?;
@@ -428,6 +430,27 @@ pub async fn edit(
             None,
         )
         .await?;
+
+        // A bot unmuted in a call: the voice server took its track down with
+        // the mute and lets it talk again, but a bot never puts its track
+        // back by itself (owner, 2026-12-01: Melzo stayed silent). The same
+        // room again with a fresh pass, as a move: the bot reconnects and
+        // publishes (see the bot docs of `UserMoveVoiceChannel`).
+        if bot_voice_back(target_user.bot.is_some(), could_publish, member.can_publish) {
+            let mut query = perms(db, &target_user).channel(&channel);
+            let permissions = calculate_channel_permissions(&mut query).await;
+            let token = voice_client
+                .create_token(&node, db, &target_user, permissions, &channel)
+                .await?;
+            EventV1::UserMoveVoiceChannel {
+                node: node.clone(),
+                from: channel.id().to_string(),
+                to: channel.id().to_string(),
+                token,
+            }
+            .p(target_user.id.clone())
+            .await;
+        }
     };
 
     if remove.contains(&FieldsMember::VoiceChannel)
@@ -446,6 +469,29 @@ pub async fn edit(
     };
 
     Ok(Json(member.into()))
+}
+
+/// A bot that couldn't talk and now can, while it sits in a call: it is sent
+/// to the same room again (its track came down with the mute)
+fn bot_voice_back(is_bot: bool, could_publish: bool, can_publish: bool) -> bool {
+    is_bot && !could_publish && can_publish
+}
+
+#[cfg(test)]
+mod bot_voice_back_test {
+    use super::bot_voice_back;
+
+    #[test]
+    fn only_a_bot_whose_mute_is_lifted_rejoins() {
+        // unmuted bot: back in the room with a fresh pass
+        assert!(bot_voice_back(true, false, true));
+        // muted, or nothing changed: nothing sent
+        assert!(!bot_voice_back(true, true, false));
+        assert!(!bot_voice_back(true, true, true));
+        assert!(!bot_voice_back(true, false, false));
+        // people put their own track back: never moved
+        assert!(!bot_voice_back(false, false, true));
+    }
 }
 
 #[cfg(test)]

@@ -6088,8 +6088,8 @@
     },
     {
       "path": "crates/delta/src/routes/servers/member_edit.rs",
-      "sha256": "1810b0f547142cfa0a6f5a9a7098f5a6e1135f2d4e0a7d2da961bfaf16da47cb",
-      "bytes": 28467,
+      "sha256": "6804f549b85c7b40985b1f0c76372522722f57fd682199c8120738d1989a8a50",
+      "bytes": 30459,
       "category": "product-source-or-build-manifest"
     },
     {
