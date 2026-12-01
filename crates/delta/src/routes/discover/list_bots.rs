@@ -53,12 +53,14 @@ pub async fn fetch_bot(
         return Err(create_error!(NotFound));
     }
 
-    let user = db.fetch_user(id).await?;
+    // the bot's own account (its name and avatar on the card); `user` stays
+    // the viewer, whose testers' places count
+    let bot_user = db.fetch_user(id).await?;
     let request = db
         .fetch_discover_request_by_item_id(DiscoverRequestType::Bot, id)
         .await
         .ok();
-    let mut card = bot_card(db, &bot, user, request.as_ref()).await;
+    let mut card = bot_card(db, &bot, bot_user, request.as_ref()).await;
     let viewer = user.as_ref().map(|user| user.id.as_str());
     if let Some(promotion) = active_promotions(db, viewer).await?.remove(&card.id) {
         card.boost = promotion.boost.map(|(kind, _)| kind);

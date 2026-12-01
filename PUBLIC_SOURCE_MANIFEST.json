@@ -5524,8 +5524,8 @@
     },
     {
       "path": "crates/delta/src/routes/discover/list_bots.rs",
-      "sha256": "f1290b44b39f4823c6ce3e313bbf6ffbfdf3a6741b8794509169df39d35403cd",
-      "bytes": 5116,
+      "sha256": "18e4a0e218526b1b60a3e6bfefdd2d53a859df2962957f856d6fb39a70c71a70",
+      "bytes": 5248,
       "category": "product-source-or-build-manifest"
     },
     {
