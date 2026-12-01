@@ -202,8 +202,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "530934d2fd42ed035443371beec28868eb81b2eb0c724056a2a95891f765729d",
-      "bytes": 190970,
+      "sha256": "8045340747e420e0d3c414472b8d129c9faadeb38042a2394ed768cb634d1e74",
+      "bytes": 191463,
       "category": "public-documentation"
     },
     {
@@ -280,8 +280,8 @@
     },
     {
       "path": "Revolt.docker.toml.example",
-      "sha256": "f478b1ceef23cf62e1cf16132cb5c44813fa24e7f6e05bbdc61b97009c8f350d",
-      "bytes": 12491,
+      "sha256": "76f98d4a99d6a761132adaf14500744ae84f475267ee8ae3cb2d0599dece741b",
+      "bytes": 12685,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -550,8 +550,8 @@
     },
     {
       "path": "crates/core/config/Revolt.toml",
-      "sha256": "be2a0b269f182bc24d308ed4d00be88fc11d457b5dabcf8f5cb0c718573e18e0",
-      "bytes": 43194,
+      "sha256": "5eecfc706c6b9a3a28a3ee49d21687b9d028c90a0a6a198558bf6cd6eb80cc1d",
+      "bytes": 43388,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -580,8 +580,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "0552524051595c282aecab9bd5be6baa233ac40790f8e9013c567cae6dc3f98e",
-      "bytes": 143179,
+      "sha256": "51efaca99abdf0bb0512128f0ce50dc967ab1b9752818435a552e9cbd7469a44",
+      "bytes": 145112,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5848,8 +5848,8 @@
     },
     {
       "path": "crates/delta/src/routes/root.rs",
-      "sha256": "4cb43740ea272caf6674f9e4ca36eee9ccc911b4518ac685ffd58f41e636eb99",
-      "bytes": 22207,
+      "sha256": "eba8c030d4d0245b7a0c5a309157037fea32147a12672fff9f18532f258c20b3",
+      "bytes": 22622,
       "category": "product-source-or-build-manifest"
     },
     {
