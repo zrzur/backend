@@ -432,8 +432,12 @@ pub async fn act(
     user: User,
     data: Json<DataDeskInteraction>,
 ) -> Result<Json<DeskView>> {
-    let (staff, pressed) =
-        desk_actor(db, &user, &data, Expect::PressPrefix(ACT_PREFIX), PATH_ACT).await?;
+    let checked =
+        super::actor::press(db, &user, &data, Expect::PressPrefix(ACT_PREFIX), PATH_ACT).await?;
+    // a form with the person's code in it: signed in (if they weren't) and
+    // confirmed in one go (owner, 2026-12-01: fill once, confirm once)
+    let code = super::session::code_in_form(db, &checked).await?;
+    let (staff, pressed) = super::actor::context(db, checked).await?;
     let settings = super::settings(&user).await?;
     // the bot's profile, edited from the room's form: done at once, recorded
     if let Some(bot_id) = pressed
@@ -484,6 +488,13 @@ pub async fn act(
         db.keep_interaction_options(&pressed.id, &options).await?;
     }
     let options = registry::resolve_people(db, entry, options).await?;
+    // Give badge with a program badge its record doesn't back: the
+    // leadership's "give now" in the same press, instead of a refusal and a
+    // second form (owner, 2026-12-01). A typed `badge give` still refuses.
+    let entry = match give_now_instead(db, &staff, entry, &options).await? {
+        Some(direct) if direct.offered(&settings) => direct,
+        _ => entry,
+    };
     let input = DeskInput {
         options,
         areas: settings.areas.clone(),
@@ -494,13 +505,56 @@ pub async fn act(
     };
     // a changing command shows its confirmation card; a reading one answers
     if entry.changes {
-        return propose(db, &staff, &settings, &pressed, entry, input)
-            .await
-            .map(Json);
+        let view = propose(db, &staff, &settings, &pressed, entry, input).await?;
+        // the code typed in the form is the card's fresh code: Confirm runs
+        if code {
+            super::session::step_up_after_card(db, &staff).await?;
+        }
+        return Ok(Json(view));
     }
     registry::dispatch(db, &staff, entry, &input)
         .await
         .map(|view| Json(view.finish()))
+}
+
+/// The leadership's "give now" for a Give badge press of a program badge
+/// that its record doesn't back (the plain grant would refuse it as
+/// ineligible). `None`: the press stays Give badge, refusals included.
+async fn give_now_instead(
+    db: &Database,
+    staff: &StaffContext,
+    entry: &DeskCommand,
+    options: &[revolt_models::v0::InteractionDataOption],
+) -> Result<Option<&'static DeskCommand>> {
+    if entry.key() != "badge.give" {
+        return Ok(None);
+    }
+    let text = |name: &str| {
+        options.iter().find(|o| o.name == name).and_then(|o| match &o.value {
+            Some(revolt_models::v0::InteractionOptionValue::String(v)) => Some(v.trim().to_string()),
+            _ => None,
+        })
+    };
+    let (Some(badge), Some(user)) = (text("badge"), text("user")) else {
+        return Ok(None);
+    };
+    let Some(definition) = revolt_database::badge_definition(&badge) else {
+        return Ok(None);
+    };
+    if !revolt_database::owner_grant_badge(definition) || user == staff.user.id {
+        return Ok(None);
+    }
+    // backed by its record: the plain grant gives it
+    if revolt_database::badge_eligibility(db, &user, definition.id)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    if !super::super::ranks::leads(db, staff).await? {
+        return Ok(None);
+    }
+    Ok(registry::find_key("badge.give_direct"))
 }
 
 /// The confirmation card of a pending action, as the bot must show it

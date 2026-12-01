@@ -113,6 +113,12 @@ pub(super) async fn card(
     let run = press(s, who, command, group, name, options).await;
     let (status, view) = s.hand("run", &run).await;
     assert_eq!(status, Status::Ok, "{group} {name}: {view}");
+    shown(s, run.0, view).await
+}
+
+/// The bot shows the card the server answered `run` (a command or a room
+/// press) with, as its first private answer
+pub(super) async fn shown(s: &Stage, run: String, view: Value) -> Card {
     let id = view["buttons"][0]["action_id"]
         .as_str()
         .unwrap()
@@ -124,7 +130,7 @@ pub(super) async fn card(
     };
     let message: EphemeralMessage = serde_json::from_value(json!({
         "_id": ulid::Ulid::new().to_string(),
-        "interaction_id": run.0,
+        "interaction_id": run,
         "author": s.bot.id,
         "channel_id": s.place.id(),
         "content": view["content"],
@@ -138,7 +144,7 @@ pub(super) async fn card(
         s.harness
             .db
             .transition_interaction(
-                &run.0,
+                &run,
                 &[InteractionStatus::Pending],
                 InteractionStatus::Responded,
                 InteractionTransition {
@@ -151,7 +157,7 @@ pub(super) async fn card(
             .unwrap()
     );
     Card {
-        run: run.0,
+        run,
         message: message_id,
         view,
     }

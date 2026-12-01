@@ -39,6 +39,8 @@ mod notify;
 mod notify_tests;
 #[cfg(test)]
 mod owner_grant_tests;
+#[cfg(test)]
+mod one_form_tests;
 mod overview;
 pub(crate) mod registry;
 mod run;

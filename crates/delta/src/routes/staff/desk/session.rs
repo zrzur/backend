@@ -12,9 +12,11 @@ use rocket::{State, serde::json::Json};
 use serde::Serialize;
 use ulid::Ulid;
 
-use super::super::{StepUp, check_code};
+use super::super::{StaffContext, StepUp, check_code};
 pub use super::CODE_FIELD;
-use super::actor::{DataDeskInteraction, Expect, context, desk_actor, field, press, session_alive};
+use super::actor::{
+    DataDeskInteraction, Expect, Press, context, desk_actor, field, press, session_alive,
+};
 
 /// The custom id of the sign-in form
 pub const LOGIN_MODAL: &str = "zd:login";
@@ -84,6 +86,21 @@ pub async fn open(
         return Err(error);
     }
 
+    let staff = open_session(db, &press, ordinary, base).await?;
+    Ok(Json(DeskOpened {
+        expires_at: staff.expires_at,
+    }))
+}
+
+/// A new desk session for the presser, from the ordinary session (sign-in)
+/// they pressed from, once their code was checked; `record` is the sign-in's
+/// audit record. Ends their earlier desk sessions.
+async fn open_session(
+    db: &Database,
+    press: &Press,
+    ordinary: String,
+    base: revolt_database::AuditRecord,
+) -> Result<StaffSession> {
     let now = press.now;
     let staff = StaffSession {
         id: Ulid::new().to_string(),
@@ -132,9 +149,57 @@ pub async fn open(
         }
         Err(error) => log::error!("desk sign-in: could not list earlier sessions: {error:?}"),
     }
-    Ok(Json(DeskOpened {
-        expires_at: staff.expires_at,
-    }))
+    Ok(staff)
+}
+
+/// The code typed in a press's own form (`code`), so one form does it all:
+/// checked like the sign-in's, it opens a desk session when the person has
+/// none from this sign-in. `Ok(true)`: the code was right and is the
+/// person's confirmation for the card this press makes (see
+/// [`step_up_after_card`]). `Ok(false)`: the form had no code, and the press
+/// goes on as before (sign-in and step-up forms when needed).
+pub(super) async fn code_in_form(db: &Database, press: &Press) -> Result<bool> {
+    if press.interaction.kind != revolt_models::v0::InteractionType::ModalSubmit {
+        return Ok(false);
+    }
+    let code = press.field(CODE_FIELD);
+    if code.is_empty() {
+        return Ok(false);
+    }
+    // the sign-in the form was sent from, as for `open`
+    let ordinary = match press.interaction.session_id.clone() {
+        Some(id) if session_alive(db, &id, &press.user.id).await? => id,
+        _ => return Err(create_error!(InvalidSession)),
+    };
+    if let Err(error) = check_code(db, &press.grant, code).await {
+        let mut record = press.record("staff.session.step_up", "desk sign-in");
+        record.summary = Some("desk: second factor wrong (code in the form)".to_string());
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(error);
+    }
+    // signed in already from this sign-in, and not idle: kept as it is
+    let live = db
+        .fetch_desk_session(&press.user.id, &press.settings.bot, press.now)
+        .await?
+        .filter(|s| press.now - s.last_seen_at < STAFF_SESSION_IDLE_MS && s.session_id == ordinary);
+    if live.is_none() {
+        let base = press.record("staff.session.create", "desk sign-in (code in the form)");
+        open_session(db, press, ordinary, base).await?;
+    }
+    Ok(true)
+}
+
+/// The code of the form counts as the fresh code for the card the press
+/// just made: a step-up made after the card, so its Confirm runs at once.
+/// One code, one form, one Confirm.
+pub(super) async fn step_up_after_card(db: &Database, staff: &StaffContext) -> Result<()> {
+    // strictly after the card's own time (see `confirm`)
+    let at = revolt_database::staff_now() + 1;
+    let until = (at + STAFF_STEP_UP_MS).min(staff.session.expires_at);
+    let mut record = staff.record("staff.session.step_up", None);
+    record.summary = Some("desk step-up (code in the form)".to_string());
+    record_platform_audit(db, record, AuditOutcome::Success).await?;
+    db.set_staff_step_up(&staff.session.id, at, until).await
 }
 
 /// # Desk: sign out
