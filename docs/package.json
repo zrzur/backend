@@ -15,9 +15,9 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@docusaurus/core": "3.9.2",
-    "@docusaurus/plugin-client-redirects": "^3.9.2",
-    "@docusaurus/preset-classic": "3.9.2",
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/plugin-client-redirects": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
     "@mdx-js/react": "^3.0.0",
     "@scalar/docusaurus": "^0.7.21",
     "clsx": "^2.0.0",
@@ -26,9 +26,9 @@
     "react-dom": "^19.2.7"
   },
   "devDependencies": {
-    "@docusaurus/module-type-aliases": "3.9.2",
-    "@docusaurus/tsconfig": "3.9.2",
-    "@docusaurus/types": "3.9.2",
+    "@docusaurus/module-type-aliases": "3.10.2",
+    "@docusaurus/tsconfig": "3.10.2",
+    "@docusaurus/types": "3.10.2",
     "typescript": "~5.6.2"
   },
   "browserslist": {
@@ -49,12 +49,18 @@
   "packageManager": "pnpm@10.22.0+sha512.bf049efe995b28f527fd2b41ae0474ce29186f7edcb3bf545087bd61fbbebb2bf75362d1307fda09c2d288e1e499787ac12d4fcb617a974718a6051f2eee741c",
   "overrides": {
     "joi": "17.13.9",
-    "node-forge": "1.4.3"
+    "node-forge": "1.4.3",
+    "serialize-javascript": "^7.1.3",
+    "tinypool": "^2.1.2",
+    "uuid": "^11.1.1"
   },
   "pnpm": {
     "overrides": {
       "joi": "17.13.9",
-      "node-forge": "1.4.3"
+      "node-forge": "1.4.3",
+      "serialize-javascript": "^7.1.3",
+      "tinypool": "^2.1.2",
+      "uuid": "^11.1.1"
     }
   }
 }

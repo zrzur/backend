@@ -27,6 +27,17 @@ updates:
       github-actions:
         patterns: ["*"]
     open-pull-requests-limit: 2
+  # the local docs site (docs/, Docusaurus): nobody updated its lockfile, so
+  # it piled up about 200 alerts by 2026-12 (pnpm only: one lockfile)
+  - package-ecosystem: npm
+    directory: /docs
+    target-branch: beta
+    schedule:
+      interval: weekly
+    groups:
+      docs:
+        patterns: ["*"]
+    open-pull-requests-limit: 1
   - package-ecosystem: docker
     directory: /
     target-branch: beta

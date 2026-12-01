@@ -17,6 +17,8 @@ const config: Config = {
 
   future: {
     v4: true,
+    // v4 turns on the Rspack bundler since 3.10; this unpublished site keeps webpack
+    faster: false,
   },
 
   // Unpublished local site only — not a verified public docs hostname.
