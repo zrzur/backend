@@ -6,18 +6,17 @@ use tokio::time::sleep;
 
 /// Remove recorded episodes older than `features.voice_capture.episode_retention_days`
 /// (their message and file go, the length stays for the count of its month).
-/// Does nothing while recorded rooms are off or the setting is 0.
+/// Runs even while recorded rooms are switched off, so episodes made before
+/// still go on time; does nothing while the setting is 0.
 pub async fn task(db: Database, _: revolt_database::AMQP) -> Result<()> {
     loop {
-        if revolt_config::config().await.features.voice_recordings_enabled {
-            loop {
-                let removed = sweep_old_voice_episodes(&db).await?;
-                if removed > 0 {
-                    log::info!("Removed {removed} old voice episodes.");
-                }
-                if removed < 100 {
-                    break;
-                }
+        loop {
+            let removed = sweep_old_voice_episodes(&db).await?;
+            if removed > 0 {
+                log::info!("Removed {removed} old voice episodes.");
+            }
+            if removed < 100 {
+                break;
             }
         }
 

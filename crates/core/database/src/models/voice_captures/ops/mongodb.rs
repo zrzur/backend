@@ -102,4 +102,32 @@ impl AbstractVoiceCaptures for MongoDb {
             .map(|_| ())
             .map_err(|_| create_database_error!("update_one", COL))
     }
+
+    async fn fetch_voice_captures_with_person(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<VoiceCapture>> {
+        self.find_with_options(
+            COL,
+            doc! {
+                "removed": { "$ne": true },
+                "$or": [ { "author": user_id }, { "included": user_id } ]
+            },
+            FindOptions::builder()
+                .sort(doc! { "_id": 1_i32 })
+                .limit(limit as i64)
+                .build(),
+        )
+        .await
+        .map_err(|_| create_database_error!("find", COL))
+    }
+
+    async fn forget_voice_capture_author(&self, user_id: &str) -> Result<()> {
+        self.col::<VoiceCapture>(COL)
+            .update_many(doc! { "author": user_id }, doc! { "$set": { "author": "" } })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
+    }
 }

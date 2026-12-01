@@ -14,6 +14,16 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Voice clips and recordings: erasure, export, opt-in (owner, 2026-12-01)
+
+Fixes from the legal check before `voice_clips` and `voice_recordings` are switched on (internal/legal, 2026-12-01). Both stay off.
+
+- Account deletion (`Account::mark_deleted`, `erase_completely`) removes every clip and episode the person saved or whose voice is in it, with its message and file, whoever saved it, and takes their id off the records left for the monthly count (`erase_voice_captures_of`).
+- `DELETE /channels/<room>/capture/items/<id>`: whoever saved it and everyone whose voice is in it can delete it even after leaving the server or losing access to the room. Others still need Manage Messages in the room.
+- The data export has `voice_captures.json`: the clips and episodes a person saved or is in, with the others in them as ids.
+- crond removes old episodes (`episode_retention_days`) even while recordings are switched off.
+- `features.voice_capture.consent = "opt_out"` is turned back into `opt_in` on a production server, with a warning (`enforce_voice_opt_in`).
+
 ### Rich presence: button links go through Zrzur Shield (owner, 2026-12-01)
 
 - `SetActivity` refuses an activity whose button leads to a known scam or phishing site with `BlockedLink`, as a message with that link would be (`util::activity::check_button_links`). Needed before `rich_presence_steam` is switched on.

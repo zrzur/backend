@@ -438,6 +438,90 @@ async fn a_clip_is_shared_as_a_message_and_those_in_it_can_delete_it() {
     assert_eq!(status, Status::NotFound);
 }
 
+/// A clip of the owner and the member, shared in the text channel;
+/// returns the record's id and its message id
+async fn clip_of_both(s: &Setup) -> (String, String) {
+    clips_on(s).await;
+    sit_in(&s.room, &s.member.id).await;
+    consent(s, &s.owner_session, true).await;
+    consent(s, &s.member_session, true).await;
+    let clip = audio(&s.harness, &s.owner, 100_000).await;
+    let (status, capture, error) = share(
+        s,
+        &s.owner_session,
+        json!({
+            "file": clip,
+            "duration": 30,
+            "included": [s.owner.id, s.member.id],
+            "share_in": s.text.id(),
+        }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{error:?}");
+    (
+        capture["_id"].as_str().unwrap().to_string(),
+        capture["message"].as_str().unwrap().to_string(),
+    )
+}
+
+#[rocket::async_test]
+async fn someone_whose_voice_is_in_a_clip_can_delete_it_after_leaving_the_server() {
+    features_on().await;
+    let s = setup().await;
+    let (id, message_id) = clip_of_both(&s).await;
+    s.harness
+        .db
+        .soft_delete_member(&revolt_database::MemberCompositeKey {
+            server: s.server.id.clone(),
+            user: s.member.id.clone(),
+        })
+        .await
+        .unwrap();
+
+    // someone outside the server whose voice is not in it gets nothing
+    let (_, stranger_session, _) = s.harness.new_user().await;
+    let item = format!("/items/{id}");
+    let (status, ..) = call(&s.harness, &stranger_session, "DELETE", path(&s, &item), None).await;
+    assert!(status == Status::NotFound || status == Status::Forbidden, "{status}");
+    assert!(!s.harness.db.fetch_voice_capture(&id).await.unwrap().removed);
+
+    // a wrong room in the path is NotFound, even for someone in it
+    let wrong = format!("/channels/{}/capture/items/{id}", s.text.id());
+    let (status, ..) = call(&s.harness, &s.member_session, "DELETE", wrong, None).await;
+    assert_eq!(status, Status::NotFound);
+
+    // the member who left can still remove it: message and record go
+    let (status, ..) = call(&s.harness, &s.member_session, "DELETE", path(&s, &item), None).await;
+    assert_eq!(status, Status::NoContent);
+    assert!(s.harness.db.fetch_message(&message_id).await.is_err());
+    assert!(s.harness.db.fetch_voice_capture(&id).await.unwrap().removed);
+}
+
+#[rocket::async_test]
+async fn a_deleted_account_takes_every_clip_with_its_voice_along() {
+    features_on().await;
+    let s = setup().await;
+    let (id, message_id) = clip_of_both(&s).await;
+
+    // the member's voice is in the owner's clip: it goes with the member
+    let removed = revolt_database::erase_voice_captures_of(&s.harness.db, &s.member.id)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    let record = s.harness.db.fetch_voice_capture(&id).await.unwrap();
+    assert!(record.removed);
+    assert!(record.included.is_empty());
+    assert!(record.file.is_empty());
+    assert!(s.harness.db.fetch_message(&message_id).await.is_err());
+    assert_eq!(record.author, s.owner.id, "the owner's own count stays theirs");
+
+    // the owner's account goes: their id leaves the records too
+    revolt_database::erase_voice_captures_of(&s.harness.db, &s.owner.id)
+        .await
+        .unwrap();
+    assert_eq!(s.harness.db.fetch_voice_capture(&id).await.unwrap().author, "");
+}
+
 #[rocket::async_test]
 async fn a_clip_must_be_the_persons_own_small_audio_file_of_the_right_length() {
     features_on().await;

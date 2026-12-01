@@ -2463,8 +2463,21 @@ pub async fn config_no_cache() -> Settings {
     }
 
     resolve_billing(&mut config);
+    enforce_voice_opt_in(&mut config);
     config.refuse_default_secrets();
     config
+}
+
+/// A production server always asks before a voice is in a clip or an
+/// episode: `consent = "opt_out"` there is turned back into opt-in, with a
+/// warning (consent must be a clear choice, GDPR Art. 4(11) and 7).
+pub fn enforce_voice_opt_in(config: &mut Settings) {
+    if config.production && config.features.voice_capture.consent == VoiceCaptureConsent::OptOut {
+        log::warn!(
+            "features.voice_capture.consent = \"opt_out\" is not allowed in production; using \"opt_in\""
+        );
+        config.features.voice_capture.consent = VoiceCaptureConsent::OptIn;
+    }
 }
 
 /// Work out the billing mode once the rest of the config is known
@@ -3573,6 +3586,21 @@ mod release_integrity_tests {
             .unwrap()
             .try_deserialize::<Settings>()
             .unwrap()
+    }
+
+    /// Production never runs voice capture on opt-out; elsewhere it stays
+    /// as configured
+    #[test]
+    fn production_forces_voice_opt_in() {
+        let mut s = shipped();
+        assert_eq!(s.features.voice_capture.consent, VoiceCaptureConsent::OptIn);
+        s.features.voice_capture.consent = VoiceCaptureConsent::OptOut;
+        s.production = false;
+        enforce_voice_opt_in(&mut s);
+        assert_eq!(s.features.voice_capture.consent, VoiceCaptureConsent::OptOut);
+        s.production = true;
+        enforce_voice_opt_in(&mut s);
+        assert_eq!(s.features.voice_capture.consent, VoiceCaptureConsent::OptIn);
     }
 
     /// The official server, imprint and contact links ship empty

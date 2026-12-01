@@ -43,4 +43,16 @@ pub trait AbstractVoiceCaptures: Sync + Send {
     /// Mark as removed: the file, the message, the name and the list of
     /// people go; the length stays for the count of the month
     async fn remove_voice_capture(&self, id: &str) -> Result<()>;
+
+    /// Clips and episodes this person saved or whose voice is in them, not
+    /// removed yet, oldest first
+    async fn fetch_voice_captures_with_person(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<VoiceCapture>>;
+
+    /// Take a person's id off every record they saved (removed ones
+    /// included), once their account is deleted
+    async fn forget_voice_capture_author(&self, user_id: &str) -> Result<()>;
 }
