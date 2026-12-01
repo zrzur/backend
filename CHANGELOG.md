@@ -1,5 +1,9 @@
 # Changelog
 
+## 26.3.4 (2026-12-01)
+
+Privacy first: a private account shows people who aren't friends only the id, name and picture on every path (profile, member lists, startup data, message authors), keeps online status and activity for friends, and lets people choose who may send friend requests, see the profile and see what they share; an account with no stated age counts as under 18. Age 16 for everything except 18+ content, purchases from 16. Bots: links and description editable any time, a request can be edited or withdrawn, and a bot may answer a command in its DM. Temporary voice rooms: only the owner controls them, a lock holds against every role, and moderators still get in. A locked room's screen share preview reaches nobody outside it. Zrzur Plus and Feathers are built with the store closed: Zrzur Team badge holders get Plus free, and staff can give Plus or Feathers by hand. Staff ranks on the platform, and leadership gives a badge or the official mark directly. Official messages from Zrzur Safety in the reader's language, and the desk without the database.
+
 ## 26.3.3 (2026-11-29)
 
 Calls in DMs end however the last seat goes, rings stop after a restart, and a message request or a block never rings; another device of the same person continues the call. Move Members, the owner and admins may join a full voice channel. Push notifications reach people with a tab open elsewhere, follow their own choices while the app is closed, can be tested from Settings, and wait for an accepted message request. A banned or suspended person is told why at sign-in.
