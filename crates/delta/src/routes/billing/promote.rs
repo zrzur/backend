@@ -11,7 +11,8 @@
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, BillingMode};
 use revolt_database::{
-    active_promotions, epoch_ms, from_epoch_ms, promotion_capacity, taken_places,
+    active_promotions, epoch_ms, from_epoch_ms, projected_start_of, promotion_capacity,
+    taken_places,
     waitlist_positions, weekly_discover_browsers, Database, User, PROMOTED_KIND,
 };
 use revolt_models::v0;
@@ -38,15 +39,17 @@ async fn status_of(
     target: Target,
     mode: BillingMode,
     preview: bool,
+    viewer: &str,
 ) -> Result<v0::DiscoverPromotionStatus> {
     let billing = config().await.features.billing;
     let discover = &billing.discover;
     let now = epoch_ms(Timestamp::now_utc());
+    let latest = now + discover.max_wait_days as i64 * 86_400_000;
 
     let ranked_ids: Vec<String> = if target.kind == "bot" {
-        ranked_bots(db, None).await?.into_iter().map(|card| card.id).collect()
+        ranked_bots(db, None, Some(viewer)).await?.into_iter().map(|card| card.id).collect()
     } else {
-        ranked_servers(db, None).await?.into_iter().map(|card| card.id).collect()
+        ranked_servers(db, None, Some(viewer)).await?.into_iter().map(|card| card.id).collect()
     };
     let rank = ranked_ids
         .iter()
@@ -54,7 +57,7 @@ async fn status_of(
         .map(|index| index as u32 + 1);
     let fallback = ranked_ids.len() as u32 + 1;
 
-    let mine = active_promotions(db)
+    let mine = active_promotions(db, Some(viewer))
         .await?
         .remove(&target.id)
         .unwrap_or_default();
@@ -63,7 +66,10 @@ async fn status_of(
 
     let mut boosts = vec![];
     for tier in &discover.boosts {
+        let starts_at = projected_start_of(db, target.kind, &target.id, &tier.kind).await?;
         boosts.push(v0::DiscoverBoostOffer {
+            starts_at: starts_at.map(from_epoch_ms),
+            too_long: starts_at.is_some_and(|at| at > latest),
             kind: tier.kind.clone(),
             price: tier.price,
             guarantee: tier.guarantee as u32,
@@ -76,7 +82,11 @@ async fn status_of(
     }
 
     let promoted_taken = taken.get(PROMOTED_KIND).copied().unwrap_or_default();
+    let promoted_starts_at = projected_start_of(db, target.kind, &target.id, PROMOTED_KIND).await?;
     Ok(v0::DiscoverPromotionStatus {
+        promoted_starts_at: promoted_starts_at.map(from_epoch_ms),
+        promoted_too_long: promoted_starts_at.is_some_and(|at| at > latest),
+        max_wait_days: discover.max_wait_days,
         target_kind: target.kind.to_string(),
         available: mode.active() || preview,
         checkout_available: mode.checkout_open(),
@@ -159,7 +169,7 @@ pub async fn promotion_status(
     // a sandbox on production is open only to its testers
     let mode = billing.mode_for(config().await.production, &user.id);
     let preview = !mode.active() && user.staff_plus().await;
-    Ok(Json(status_of(db, target, mode, preview).await?))
+    Ok(Json(status_of(db, target, mode, preview, &user.id).await?))
 }
 
 /// # Discover promotion of a bot
@@ -191,5 +201,5 @@ pub async fn bot_promotion_status(
     let config = config().await;
     let mode = config.features.billing.mode_for(config.production, &user.id);
     let preview = !mode.active() && user.staff_plus().await;
-    Ok(Json(status_of(db, target, mode, preview).await?))
+    Ok(Json(status_of(db, target, mode, preview, &user.id).await?))
 }
