@@ -432,6 +432,45 @@ async fn a_viewer_who_blocked_someone_gets_no_activity_events() {
 }
 
 #[tokio::test]
+async fn a_button_to_a_scam_site_is_refused() {
+    let db = database().await;
+    let (session, user) = adult(db).await;
+    // an activity is kept only while its person is online
+    revolt_presence::create_session(&user.id, 0).await;
+    let with_button = |url: &str| v0::DataActivity {
+        name: "Game".into(),
+        buttons: vec![v0::ActivityButton {
+            label: "Free gift".into(),
+            url: url.into(),
+        }],
+        ..Default::default()
+    };
+    // 2discord.ru is on Zrzur Shield's built-in list
+    let refused = activity::set_from_session(
+        db,
+        &user.id,
+        &session.id,
+        ActivitySource::Rpc,
+        Some(with_button("https://2discord.ru/gift")),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(refused.error_type, revolt_result::ErrorType::BlockedLink { .. }));
+    assert!(activity::list(&user.id).await.is_empty(), "nothing was kept");
+
+    activity::set_from_session(
+        db,
+        &user.id,
+        &session.id,
+        ActivitySource::Rpc,
+        Some(with_button("https://zrzur.com/")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(activity::list(&user.id).await[0].buttons.len(), 1);
+}
+
+#[tokio::test]
 async fn a_bot_session_cannot_set_a_person_activity() {
     let db = database().await;
     let (_, user) = adult(db).await;

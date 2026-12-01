@@ -14,6 +14,10 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Rich presence: button links go through Zrzur Shield (owner, 2026-12-01)
+
+- `SetActivity` refuses an activity whose button leads to a known scam or phishing site with `BlockedLink`, as a message with that link would be (`util::activity::check_button_links`). Needed before `rich_presence_steam` is switched on.
+
 ### Official server, imprint and contact links in the API root (owner, 2026-12-01)
 
 - `features.legal_links` gains `official_server` (the official server's invite link, for example `https://zrzur.cc/zrzur`), `imprint` and `contact`. `GET /` returns them under `legal_links` beside `terms_of_service`, `privacy_policy` and `guidelines`.
