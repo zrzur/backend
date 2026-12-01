@@ -353,6 +353,10 @@ impl State {
 
             // fetch voice states for all the channels we can see
             let mut voice_states = Vec::new();
+            // what Ready says about each room, for the catch-up once the
+            // session follows its topics (a room read in error counts as
+            // empty, as clients treat it)
+            let mut snapshot = Vec::new();
 
             for channel in channels.iter().filter(|c| {
                 matches!(
@@ -368,6 +372,15 @@ impl State {
                         // Clients treat a room missing from Ready as empty: make a read failure visible.
                         log::warn!("Ready: could not read the voice state of {}: {error:?}", channel.id());
                     });
+                snapshot.push((
+                    channel.clone(),
+                    voice_state
+                        .as_ref()
+                        .ok()
+                        .and_then(|state| state.as_ref())
+                        .map(|state| state.participants.clone())
+                        .unwrap_or_default(),
+                ));
                 if let Ok(Some(voice_state)) = voice_state {
                     if let Some(server) = channel.server() {
                         let set = voice_state_server_members
@@ -396,6 +409,7 @@ impl State {
                 members.extend(voice_members);
             }
 
+            self.ready_voice = Some(snapshot);
             Some(voice_states)
         } else {
             None
@@ -577,6 +591,30 @@ impl State {
 
     /// Voice states bring their participants into `users` and `members`, so
     /// a bot without the intent must not even look them up
+    /// What happened in the voice rooms between Ready and the moment this
+    /// session followed their topics, as events (once, right after the
+    /// first subscribe). Ready is read and sent before the session listens,
+    /// so a join, leave or mute in that time reached nobody: the person was
+    /// missing from a room until a reload (owner, 2026-12-01).
+    pub async fn voice_catch_up(&mut self) -> Option<EventV1> {
+        let snapshot = self.ready_voice.take()?;
+        let mut events = Vec::new();
+        for (channel, before) in snapshot {
+            match get_channel_voice_state(&UserVoiceChannel::from_channel(&channel)).await {
+                Ok(now) => events.extend(voice_changes(
+                    channel.id(),
+                    &before,
+                    now.map(|state| state.participants).unwrap_or_default(),
+                )),
+                Err(error) => log::warn!(
+                    "voice catch-up: could not read the voice state of {}: {error:?}",
+                    channel.id()
+                ),
+            }
+        }
+        (!events.is_empty()).then_some(EventV1::Bulk { v: events })
+    }
+
     pub fn wants_voice_states(&self, fields: &ReadyPayloadFields) -> bool {
         fields.voice_states && self.cache.has_intent(GatewayIntents::VOICE_STATES)
     }
@@ -681,7 +719,14 @@ impl State {
                             .insert(channel.id().to_string(), channel.clone());
 
                         self.insert_subscription(channel.id().to_string()).await;
+                        let joins = if self.cache.has_intent(GatewayIntents::VOICE_STATES) {
+                            voice_joins(&channel).await
+                        } else {
+                            Vec::new()
+                        };
                         bulk_events.push(EventV1::ChannelCreate(channel.into()));
+                        // the people already inside come with it
+                        bulk_events.extend(joins);
                     }
                 }
             }
@@ -990,7 +1035,21 @@ impl State {
                         }
                         if can_view {
                             queue_add = Some(id.clone());
-                            *event = EventV1::ChannelCreate(channel.clone().into());
+                            // with the people already inside: a room that
+                            // came into sight showed empty until a reload
+                            let joins = if self.cache.has_intent(GatewayIntents::VOICE_STATES) {
+                                voice_joins(channel).await
+                            } else {
+                                Vec::new()
+                            };
+                            let create = EventV1::ChannelCreate(channel.clone().into());
+                            *event = if joins.is_empty() {
+                                create
+                            } else {
+                                EventV1::Bulk {
+                                    v: std::iter::once(create).chain(joins).collect(),
+                                }
+                            };
                         } else {
                             queue_remove = Some(id.clone());
                             *event = EventV1::ChannelDelete { id: id.clone() };
@@ -1518,6 +1577,55 @@ impl State {
             } else {
                 self.remove_subscription(&id).await;
             }
+        }
+    }
+}
+
+/// The events that bring a room from `before` to `now`: a join for each
+/// person who came or whose state changed (a join replaces the person on
+/// clients), a leave for each person who went
+pub fn voice_changes(
+    channel_id: &str,
+    before: &[v0::UserVoiceState],
+    now: Vec<v0::UserVoiceState>,
+) -> Vec<EventV1> {
+    let mut events: Vec<EventV1> = before
+        .iter()
+        .filter(|old| !now.iter().any(|state| state.id == old.id))
+        .map(|old| EventV1::VoiceChannelLeave {
+            id: channel_id.to_string(),
+            user: old.id.clone(),
+        })
+        .collect();
+    for state in now {
+        if !before.contains(&state) {
+            events.push(EventV1::VoiceChannelJoin {
+                id: channel_id.to_string(),
+                state,
+            });
+        }
+    }
+    events
+}
+
+/// A join for each person in a voice room, for a session that just came to
+/// see it (it knows nothing of who is inside)
+pub async fn voice_joins(channel: &Channel) -> Vec<EventV1> {
+    if !matches!(
+        channel,
+        Channel::TextChannel { voice: Some(_), .. } | Channel::Group { .. }
+    ) {
+        return Vec::new();
+    }
+    match get_channel_voice_state(&UserVoiceChannel::from_channel(channel)).await {
+        Ok(Some(state)) => voice_changes(channel.id(), &[], state.participants),
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            log::warn!(
+                "could not read the voice state of {} for a session that now sees it: {error:?}",
+                channel.id()
+            );
+            Vec::new()
         }
     }
 }

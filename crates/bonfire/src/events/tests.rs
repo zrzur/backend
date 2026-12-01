@@ -1986,3 +1986,94 @@ async fn people_get_appearance_from_a_server_topic() {
     let mut event = renamed(OWNER);
     assert!(state.handle_incoming_event_v1(&db, &mut event, SERVER).await);
 }
+
+/// A voice state as the voice server keeps it
+fn seat(id: &str, publishing: bool) -> v0::UserVoiceState {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "joined_at": "2026-12-01T12:00:00Z",
+        "is_receiving": true,
+        "is_publishing": publishing,
+        "screensharing": false,
+        "camera": false,
+    }))
+    .unwrap()
+}
+
+// Owner, 2026-12-01: a person who joined a room was missing for the others
+// until a reload. Ready is read and sent before the session listens, so
+// what happened in between is sent once it does.
+#[test]
+fn voice_catch_up_sends_what_changed_since_ready() {
+    use super::r#impl::voice_changes;
+
+    let before = vec![seat("stays", true), seat("leaves", true), seat("mutes", true)];
+    let now = vec![seat("stays", true), seat("mutes", false), seat("joins", true)];
+    let events = voice_changes(CHANNEL, &before, now);
+
+    let mut left = Vec::new();
+    let mut joined = Vec::new();
+    for event in events {
+        match event {
+            EventV1::VoiceChannelLeave { id, user } => {
+                assert_eq!(id, CHANNEL);
+                left.push(user);
+            }
+            EventV1::VoiceChannelJoin { id, state } => {
+                assert_eq!(id, CHANNEL);
+                joined.push((state.id, state.is_publishing));
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert_eq!(left, vec!["leaves".to_string()]);
+    // a join replaces the person on clients: it carries the new mute too
+    joined.sort();
+    assert_eq!(
+        joined,
+        vec![("joins".to_string(), true), ("mutes".to_string(), false)]
+    );
+}
+
+#[test]
+fn voice_catch_up_is_silent_when_nothing_changed() {
+    use super::r#impl::voice_changes;
+
+    let same = vec![seat("a", true), seat("b", false)];
+    assert!(voice_changes(CHANNEL, &same, same.clone()).is_empty());
+    assert!(voice_changes(CHANNEL, &[], Vec::new()).is_empty());
+}
+
+// Owner, 2026-12-01: a room that came into sight (unhidden, a guest let
+// in, a new role) showed nobody inside until a reload
+#[tokio::test]
+async fn a_room_that_comes_into_sight_comes_with_the_people_inside() {
+    use revolt_database::{
+        iso8601_timestamp::Timestamp,
+        voice::{create_voice_state, delete_voice_state, UserVoiceChannel},
+        VoiceInformation,
+    };
+
+    let mut room = channel(HashMap::new(), None);
+    if let Channel::TextChannel { id, voice, .. } = &mut room {
+        *id = format!("seen-room-{}", std::process::id());
+        *voice = Some(VoiceInformation::default());
+    }
+    let seat = UserVoiceChannel::from_channel(&room);
+    create_voice_state(&seat, "inside", Timestamp::now_utc())
+        .await
+        .unwrap();
+
+    let events = super::r#impl::voice_joins(&room).await;
+    delete_voice_state(&seat, "inside").await.ok();
+
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        EventV1::VoiceChannelJoin { id, state } if id == room.id() && state.id == "inside"
+    ));
+    // a text channel has nobody to tell of
+    assert!(super::r#impl::voice_joins(&channel(HashMap::new(), None))
+        .await
+        .is_empty());
+}

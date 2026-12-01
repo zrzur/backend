@@ -8,6 +8,7 @@ use std::{
 use lru::LruCache;
 use lru_time_cache::{LruCache as LruTimeCache, TimedEntry};
 use revolt_database::{Channel, Member, Server, User};
+use revolt_models::v0;
 use tokio::sync::{Mutex, RwLock};
 
 /// Enumeration representing some change in subscriptions
@@ -93,6 +94,10 @@ pub struct State {
 
     pub subscribed: Arc<RwLock<HashSet<String>>>,
     pub active_servers: Arc<Mutex<LruTimeCache<String, ()>>>,
+
+    /// The voice rooms as Ready told them, until the session follows its
+    /// topics: what changed in between is sent then (see `voice_catch_up`)
+    pub ready_voice: Option<Vec<(Channel, Vec<v0::UserVoiceState>)>>,
 }
 
 impl State {
@@ -117,6 +122,7 @@ impl State {
             session_id,
             private_topic,
             state: SubscriptionStateChange::Reset,
+            ready_voice: None,
         }
     }
 

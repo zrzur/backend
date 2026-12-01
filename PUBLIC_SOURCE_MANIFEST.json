@@ -364,8 +364,8 @@
     },
     {
       "path": "crates/bonfire/src/events/impl.rs",
-      "sha256": "aedfa4db44417b8fadd287b9944c3732e889ac5c740adbd50c862cf2daa0dba4",
-      "bytes": 59385,
+      "sha256": "40c9ba44411d434a00424ff99ef79743c5499f53e36c4ad0060a0d9eb9006da8",
+      "bytes": 63886,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -376,14 +376,14 @@
     },
     {
       "path": "crates/bonfire/src/events/state.rs",
-      "sha256": "1e82bb548ee773d7b37dfbdee7790ce4d54325f71aa53641e14d897670bfc03a",
-      "bytes": 7941,
+      "sha256": "ef87175b9b040137d36ed6f7eb9de89c519f2c643de447a60b49b79499346055",
+      "bytes": 8216,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/bonfire/src/events/tests.rs",
-      "sha256": "e5665e985332b7226604184d283752442de3540885be7b97be28100cc5239460",
-      "bytes": 69826,
+      "sha256": "e532f233daf6eebb40552e920f49ed28daab883516751aaceb74ce7ef6c7af22",
+      "bytes": 72984,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -406,8 +406,8 @@
     },
     {
       "path": "crates/bonfire/src/websocket.rs",
-      "sha256": "31d6f1d1449fafed24f33bb68f6912229a4ef4303c6a005aee0b075956cf745d",
-      "bytes": 88957,
+      "sha256": "d5dd2a7abbe54b7a236126ca06b119928280263d8df0246dc5b9750d96ece896",
+      "bytes": 89618,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3586,8 +3586,8 @@
     },
     {
       "path": "crates/core/database/src/voice/mod.rs",
-      "sha256": "3c0872c94dc1945dd701341ae2d8cde9636603e8c9c2035c3680ede08bf5b065",
-      "bytes": 32643,
+      "sha256": "df21ab727f213121feb9518a298273ff67fedce62dac77c69b5d402df36a9499",
+      "bytes": 33292,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4630,8 +4630,8 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/api.rs",
-      "sha256": "bf159dc0f6bdf2f846ef065241083cd76072ac5339ddc0c950b0f41448faa1a0",
-      "bytes": 26456,
+      "sha256": "5a09a4c3e58989add79f5337c4e93d6dfe00f0fd3ef4d3d8da47f7b20d986604",
+      "bytes": 26666,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5422,8 +5422,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/voice_rooms.rs",
-      "sha256": "118572d923d7984d8da87efadb85b979971ecec2a395e772e0e3871a69d5ec54",
-      "bytes": 54947,
+      "sha256": "04562abe3a171f1b32317fee1a51517f97044017f6b89175a4a7686f2e26ff49",
+      "bytes": 59670,
       "category": "product-source-or-build-manifest"
     },
     {

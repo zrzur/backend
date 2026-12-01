@@ -140,13 +140,16 @@ pub async fn ingress(
             // (owner report 2026-11-09: people in a room not shown to others).
             // Only publish one event when a user is moved from one channel to another.
             if let Some(moved_from) = moved_from {
+                // to both rooms: people who see only the one left kept the
+                // person listed there (the leave from it is not sent)
+                let from = moved_from.id;
                 EventV1::VoiceChannelMove {
                     user: user_id.to_string(),
-                    from: moved_from.id,
+                    from: from.clone(),
                     to: channel_id.to_string(),
                     state: voice_state,
                 }
-                .p(channel_id.to_string())
+                .p_broadcast(vec![from, channel_id.to_string()])
                 .await;
             } else {
                 EventV1::VoiceChannelJoin {

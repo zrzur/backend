@@ -713,18 +713,34 @@ pub async fn sync_voice_permissions(
         return Ok(());
     };
 
+    // every seat is tried: one that fails (someone who left the server, a
+    // seat the voice server no longer knows) must not leave the others with
+    // their old permissions; the first failure is returned at the end
+    let mut first_error = None;
     for user_id in get_voice_channel_members(&user_voice_channel)
         .await?
         .iter()
         .flatten()
     {
-        let user = Reference::from_unchecked(user_id).as_user(db).await?;
-
-        sync_user_voice_permissions(db, voice_client, &node, &user, channel, server, role_id)
-            .await?;
+        let result: Result<()> = async {
+            let user = Reference::from_unchecked(user_id).as_user(db).await?;
+            sync_user_voice_permissions(db, voice_client, &node, &user, channel, server, role_id)
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            log::warn!(
+                "voice permissions of {user_id} in {} not updated: {error:?}",
+                channel.id()
+            );
+            first_error.get_or_insert(error);
+        }
     }
 
-    Ok(())
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 pub async fn sync_user_voice_permissions(
