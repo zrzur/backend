@@ -304,10 +304,10 @@ pub fn send_email(
     match sender.send(&m) {
         Ok(_) => Ok(()),
         Err(error) => {
-            error!(
-                "Failed to send email to {}!\nlettre error: {}",
-                address, error
-            );
+            // the domain is enough to see a failing provider; the full
+            // address is personal data and stays out of the logs
+            let domain = address.rsplit_once('@').map_or("?", |(_, domain)| domain);
+            error!("Failed to send email to an address at {domain}!\nlettre error: {error}");
 
             revolt_config::capture_error(&error);
 

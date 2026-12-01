@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/dependabot.yml",
-      "sha256": "6a09cac36045a218246893c1500e2c963119da2d695f47eeead83716a38c3755",
-      "bytes": 1326,
+      "sha256": "a1cf3f59e7eeec636359fd841d06d99e59f66106e990389b6a5140c5a86755cc",
+      "bytes": 1662,
       "category": "reviewed-build-and-ci"
     },
     {
@@ -3388,8 +3388,8 @@
     },
     {
       "path": "crates/core/database/src/util/email.rs",
-      "sha256": "8f15222d3a2f17c599e5df5fbc2f60fe4146b54723203110bf42bdf05b76a5e4",
-      "bytes": 12538,
+      "sha256": "2ea60e7d108489f63e1bacd387b91da71b31aec6218bed48670accbff15d158d",
+      "bytes": 12724,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7816,26 +7816,20 @@
     },
     {
       "path": "docs/docusaurus.config.ts",
-      "sha256": "7216bd2e72b4ad161942b51732464c605f4fe03390cbd092e3738c317b5d1e35",
-      "bytes": 3159,
-      "category": "public-documentation"
-    },
-    {
-      "path": "docs/package-lock.json",
-      "sha256": "8a3224b31370e9c061061adea4f7abb6d8b68b9c425855dc6adf177d9b88cca1",
-      "bytes": 688211,
+      "sha256": "628efa9707ff3ecf4f95d4536ab27ef06e9fa43dc39937e19d99543cbf72edf3",
+      "bytes": 3264,
       "category": "public-documentation"
     },
     {
       "path": "docs/package.json",
-      "sha256": "7dd1930350684032506aa57e2c7f6783f695c1733e32d5cdf7961c547d145299",
-      "bytes": 1570,
+      "sha256": "37f65341f87dbb9f49818bf02bd26b2b677413bede2c787ea765a2a9a5304480",
+      "bytes": 1755,
       "category": "public-documentation"
     },
     {
       "path": "docs/pnpm-lock.yaml",
-      "sha256": "64d96ead557e1d5ab36547cdd8074607cdc75a77d19a63a18299353d05c081ca",
-      "bytes": 402557,
+      "sha256": "a022ecbddf8aabfd3f521146c2c0cdaefc6e8075a291f5ad3e76f44b13acbf55",
+      "bytes": 428347,
       "category": "public-documentation"
     },
     {
