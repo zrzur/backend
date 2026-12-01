@@ -7,7 +7,8 @@ use revolt_database::{
     voice::{
         channel_older_than, get_voice_channel_members, give_temporary_room,
         remove_temporary_room_if_empty, remove_user_from_voice_channel, revoke_voice_reentry,
-        sync_voice_permissions, temporary_room_owner, UserVoiceChannel, VoiceClient,
+        get_channel_node, sync_user_voice_permissions, sync_voice_permissions,
+        temporary_room_owner, UserVoiceChannel, VoiceClient,
         ROOM_GUEST_PERMISSIONS, ROOM_KICKED_PERMISSIONS, ROOM_MUTED_PERMISSIONS,
         ROOM_OWNER_PERMISSIONS, UNUSED_ROOM_SECS,
     },
@@ -337,6 +338,43 @@ async fn apply_in_call(db: &Database, voice_client: &VoiceClient, channel: &Chan
     }
 }
 
+/// The person a change is about gets it in the call at once, and a failure
+/// is returned. A room mute went through `apply_in_call`, which stopped at
+/// the first seat it could not update (someone who left the server, a seat
+/// the voice server no longer knows) and only logged it: the mute was
+/// stored and shown, but the microphone stayed open (owner, 2026-12-01).
+async fn apply_to_member(
+    db: &Database,
+    voice_client: &VoiceClient,
+    channel: &Channel,
+    server: &Server,
+    member: &str,
+) -> Result<()> {
+    let Some(node) = get_channel_node(channel.id()).await? else {
+        // nobody is in the call: the next join applies it
+        return Ok(());
+    };
+    let user = Reference::from_unchecked(member).as_user(db).await?;
+    let mut result = Ok(());
+    // once more for a passing failure of the voice server
+    for _ in 0..2 {
+        result = sync_user_voice_permissions(
+            db,
+            voice_client,
+            &node,
+            &user,
+            channel,
+            Some(server),
+            None,
+        )
+        .await;
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
 /// # Change a Room
 ///
 /// Locks, hides or hands over a temporary room. Locked: only the people let
@@ -617,7 +655,7 @@ async fn set_room_mute(
             },
         )
         .await?;
-    apply_in_call(db, voice_client, &channel, &server).await;
+    apply_to_member(db, voice_client, &channel, &server, member).await?;
     Ok(Json(channel.into()))
 }
 
@@ -1223,6 +1261,90 @@ mod test {
         let (status, _) = call(&harness, &member_session, Delete, path, None).await;
         assert_eq!(status, Status::Ok);
         assert!(can(&harness, &other, &made, ChannelPermission::Speak).await);
+    }
+
+    /// The person's seat says they are talking
+    async fn talking(seat: &UserVoiceChannel, user_id: &str) {
+        revolt_database::voice::update_voice_state(
+            seat,
+            user_id,
+            &v0::PartialUserVoiceState {
+                is_publishing: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn publishing(seat: &UserVoiceChannel, user_id: &str) -> bool {
+        revolt_database::voice::get_voice_state(seat, user_id)
+            .await
+            .unwrap()
+            .expect("a seat")
+            .is_publishing
+    }
+
+    // Owner, 2026-12-01: the room owner's mute did nothing. It went through
+    // every seat, stopped at the first it could not update, and only logged
+    // that: the mute was shown, the microphone stayed open.
+    #[rocket::async_test]
+    async fn a_room_mute_reaches_the_person_and_a_failure_is_reported() {
+        use rocket::http::Method::Put;
+        let (harness, server, maker, _, _, member_session, member) = setup().await;
+        let made = room(&harness, &member_session, &maker).await;
+        let (_, other) = joined(&harness, &server).await;
+        sit_in(&made, &member.id).await;
+        // a seat left behind by someone the voice server no longer knows
+        sit_in(&made, &crate::util::test::TestHarness::rand_string()).await;
+        let seat = sit_in(&made, &other.id).await;
+        talking(&seat, &other.id).await;
+
+        let path = format!("/channels/{}/room/muted/{}", made.id(), other.id);
+        let (status, body) = call(&harness, &member_session, Put, path, None).await;
+        // the test has no voice server: the call did not take the mute, and
+        // that is said instead of a quiet success
+        assert_ne!(status, Status::Ok, "{body}");
+        // the mute is kept (the next join applies it) and the person's seat
+        // shows them muted, whatever the ghost seat did
+        assert!(!can(&harness, &other, &made, ChannelPermission::Speak).await);
+        assert!(!publishing(&seat, &other.id).await);
+    }
+
+    #[rocket::async_test]
+    async fn a_room_wide_change_does_not_stop_at_a_failing_seat() {
+        let (harness, server, maker, _, _, member_session, _) = setup().await;
+        let made = room(&harness, &member_session, &maker).await;
+        let (_, other) = joined(&harness, &server).await;
+        sit_in(&made, &crate::util::test::TestHarness::rand_string()).await;
+        let seat = sit_in(&made, &other.id).await;
+        talking(&seat, &other.id).await;
+        made.clone()
+            .set_member_permission(
+                &harness.db,
+                &other.id,
+                OverrideField {
+                    a: 0,
+                    d: ChannelPermission::Speak as i64,
+                },
+            )
+            .await
+            .unwrap();
+        let made = harness.db.fetch_channel(made.id()).await.unwrap();
+
+        let nodes = revolt_config::config().await.api.livekit.nodes.clone();
+        let result = revolt_database::voice::sync_voice_permissions(
+            &harness.db,
+            &revolt_database::voice::VoiceClient::new(nodes),
+            &made,
+            Some(&server),
+            None,
+        )
+        .await;
+        // the failures are reported, and every seat was tried: the person
+        // who may no longer speak is shown muted, in any order of seats
+        assert!(result.is_err());
+        assert!(!publishing(&seat, &other.id).await);
     }
 
     #[rocket::async_test]

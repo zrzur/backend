@@ -979,6 +979,20 @@ async fn listen(
                 }
                 break 'out;
             }
+
+            // the voice rooms changed while Ready was on its way: those
+            // events were published before this session listened. Every
+            // topic is followed now, so read the rooms again and send what
+            // changed (later events queue behind it)
+            if let Some(event) = state.voice_catch_up().await {
+                let seq = delivery.buffer.record(&event, Instant::now());
+                if !delivery.send(&event, seq, addr).await {
+                    if !delivery.resumable {
+                        break 'out;
+                    }
+                    delivery.detach(state).await;
+                }
+            }
         }
 
         // a dropped session waits for a resume this long
