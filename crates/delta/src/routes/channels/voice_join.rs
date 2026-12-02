@@ -12,6 +12,7 @@ use revolt_database::{
 use revolt_models::v0;
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{create_error, Result};
+use validator::Validate;
 
 use rocket::{serde::json::Json, State};
 
@@ -31,6 +32,9 @@ pub async fn call(
         return Err(create_error!(LiveKitUnavailable));
     }
 
+    // the list goes to Redis as it is: not unbounded
+    data.validate()
+        .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
     let v0::DataJoinCall {
         node,
         force_disconnect,
