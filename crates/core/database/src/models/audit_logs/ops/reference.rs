@@ -1,3 +1,4 @@
+use iso8601_timestamp::Timestamp;
 use revolt_result::Result;
 
 use crate::{AuditLogEntry, AuditLogQuery, ReferenceDb};
@@ -77,5 +78,15 @@ impl AbstractAuditLogs for ReferenceDb {
         logs.sort_by(|a, b| b.id.cmp(&a.id));
         logs.truncate(query.limit as usize);
         Ok(logs)
+    }
+
+    /// Deletes every entry whose `expires_at` is before `now`
+    async fn delete_expired_audit_logs(&self, now: Timestamp) -> Result<usize> {
+        let mut lock = self.audit_logs.lock().await;
+
+        let before = lock.len();
+        lock.retain(|_, entry| entry.expires_at >= now);
+
+        Ok(before - lock.len())
     }
 }

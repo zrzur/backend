@@ -37,11 +37,16 @@ impl Tenor {
     pub fn new(key: &str) -> Self {
         Self {
             key: Arc::from(key),
-            client: Client::new(),
+            // a hanging upstream must not hold requests (and their slots)
+            client: Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .expect("http client"),
+            // past this many waiting requests the rest are refused, not queued
             coalescion: CoalescionService::from_config(CoalescionServiceConfig {
                 max_concurrent: Some(100),
                 queue_requests: true,
-                max_queue: None,
+                max_queue: Some(100),
             }),
 
             // 1 hour, 1k requests
@@ -88,7 +93,9 @@ impl Tenor {
             TenorError::HttpError
         })?;
 
-        Ok(Arc::new(serde_json::from_str(&text).unwrap()))
+        serde_json::from_str(&text)
+            .map(Arc::new)
+            .map_err(|_| TenorError::HttpError)
     }
 
     pub async fn search(
@@ -127,7 +134,8 @@ impl Tenor {
                 .await
             })
             .await
-            .unwrap();
+            // the queue is full (or the request was dropped)
+            .map_err(|_| TenorError::HttpError)?;
 
         if let Ok(resp) = &*res {
             self.cache.write().await.insert(unique_key, resp.clone());
@@ -163,7 +171,8 @@ impl Tenor {
                 .await
             })
             .await
-            .unwrap();
+            // the queue is full (or the request was dropped)
+            .map_err(|_| TenorError::HttpError)?;
 
         if let Ok(resp) = &*res {
             self.categories
@@ -207,7 +216,8 @@ impl Tenor {
                 .await
             })
             .await
-            .unwrap();
+            // the queue is full (or the request was dropped)
+            .map_err(|_| TenorError::HttpError)?;
 
         if let Ok(resp) = &*res {
             self.featured.write().await.insert(unique_key, resp.clone());

@@ -1167,6 +1167,7 @@ pub async fn edit(
     if before.creator_id != user.id {
         return Err(create_error!(NotFound));
     }
+    effects_open(&before.kind).await?;
     let submit = data.submit.unwrap_or(false);
 
     let name = data.name.as_deref().map(clean_name).transpose()?;
@@ -1283,6 +1284,7 @@ pub async fn submit(db: &State<Database>, user: User, id: &str) -> Result<Json<v
     if before.creator_id != user.id {
         return Err(create_error!(NotFound));
     }
+    effects_open(&before.kind).await?;
 
     let mut after = before.clone();
     let mut new_file = None;

@@ -27,4 +27,7 @@ pub trait AbstractRatelimitEvents: Sync + Send {
         event_type: RatelimitEventType,
         period: Duration,
     ) -> Result<Option<String>>;
+
+    /// Delete every event older than `older_than`, returning how many went
+    async fn delete_ratelimit_events_older_than(&self, older_than: Duration) -> Result<usize>;
 }

@@ -24,19 +24,21 @@ pub async fn __remove_from_set_u32(conn: &mut Conn, key: &str, value: u32) {
 pub async fn __get_set_members_as_string(conn: &mut Conn, key: &str) -> Vec<String> {
     conn.smembers::<_, Vec<String>>(key)
         .await
-        .expect("could not get set members as string")
+        .map_err(|err| log::error!("could not get set members of {key}: {err:?}"))
+        .unwrap_or_default()
 }
 
 /// Get set size
 pub async fn __get_set_size(conn: &mut Conn, id: &str) -> u32 {
     conn.scard::<_, u32>(id)
         .await
-        .expect("could not get set size")
+        .map_err(|err| log::error!("could not get set size of {id}: {err:?}"))
+        .unwrap_or_default()
 }
 
 /// Delete key by id
 pub async fn __delete_key(conn: &mut Conn, id: &str) {
-    conn.del::<_, ()>(id)
-        .await
-        .expect("could not delete key by id");
+    if let Err(err) = conn.del::<_, ()>(id).await {
+        log::error!("could not delete key {id}: {err:?}");
+    }
 }

@@ -99,6 +99,8 @@ pub async fn import(
     data: Json<v0::DataImportServer>,
 ) -> Result<Json<v0::CreateServerLegacyResponse>> {
     let limits = open_to(&user).await?;
+    // not before the e-mail of an account made from an invite link is confirmed
+    revolt_database::Account::assert_confirmed(db, &user.id).await?;
     let data = data.into_inner();
     data.validate()
         .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;

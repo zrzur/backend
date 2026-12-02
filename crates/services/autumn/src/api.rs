@@ -1263,12 +1263,19 @@ async fn fetch_file_mod(
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| create_error!(NotAuthenticated))?;
 
-    if !config
-        .api
-        .security
-        .admin_keys
-        .iter()
-        .any(|tok| tok == token)
+    // compared as SHA-256 digests in constant time, so the time taken says
+    // nothing about how much of a key was right; an empty key matches nothing
+    let given = revolt_database::hash_token(token);
+    if token.is_empty()
+        || !config
+            .api
+            .security
+            .admin_keys
+            .iter()
+            .filter(|key| !key.is_empty())
+            .fold(false, |found, key| {
+                found | revolt_database::same_token_hash(&revolt_database::hash_token(key), &given)
+            })
     {
         return Err(create_error!(NotAuthenticated));
     }

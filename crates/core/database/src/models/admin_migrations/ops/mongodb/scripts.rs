@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 102; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 103; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -83,6 +83,9 @@ const PENDING_CLEAR_BUILTIN_STYLE: i32 = 100; // numbered at the 26.3.1 merge (c
 /// Trust & Safety links between accounts of one person (three strikes).
 /// Index only, no data moves.
 const PENDING_ACCOUNT_LINK_INDEXES: i32 = 101;
+/// Bots are not looked up by `token` (authentication goes by its hash), so
+/// the lookup index on it is only kept up to date for nothing
+const PENDING_DROP_BOT_TOKEN_INDEX: i32 = 102;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -741,7 +744,6 @@ pub async fn create_lookup_indexes(db: &crate::mongodb::Database) {
         (
             "bots",
             vec![
-                doc! { "key": { "token": 1_i32 }, "name": "token" },
                 doc! { "key": { "owner": 1_i32 }, "name": "owner" },
             ],
         ),
@@ -2729,6 +2731,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_safety_account_link_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_DROP_BOT_TOKEN_INDEX {
+        info!("Running migration [revision {PENDING_DROP_BOT_TOKEN_INDEX} / 02-12-2026]: Drop the unused index on bot tokens");
+        drop_bot_token_index(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3433,6 +3440,15 @@ pub async fn index_sessions_by_token_hash(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to index sessions by token hash");
+}
+
+/// Drops the lookup index on `bots.token`, which no query uses. Safe to run
+/// twice: dropping an index that is gone is ignored.
+pub async fn drop_bot_token_index(db: &mongodb::Database) {
+    // an error here only means the index is already gone (or never was)
+    let _ = db
+        .run_command(doc! { "dropIndexes": "bots", "index": "token" })
+        .await;
 }
 
 /// Indexes of "Download my data" and of the lookups it makes. Safe to run

@@ -1,3 +1,4 @@
+use iso8601_timestamp::Timestamp;
 use revolt_result::Result;
 
 use crate::{AuditLogEntry, AuditLogQuery};
@@ -17,4 +18,8 @@ pub trait AbstractAuditLogs: Sync + Send {
         server: &str,
         query: AuditLogQuery,
     ) -> Result<Vec<AuditLogEntry>>;
+
+    /// Deletes every entry whose `expires_at` is before `now`, returning
+    /// how many went
+    async fn delete_expired_audit_logs(&self, now: Timestamp) -> Result<usize>;
 }

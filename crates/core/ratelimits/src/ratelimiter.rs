@@ -188,10 +188,21 @@ impl Ratelimiter {
 
     /// Count one request in a bucket (`window` long) and say whether it may pass
     pub async fn count(key: u64, limit: u32, window: Duration) -> Result<Ratelimiter, Ratelimiter> {
-        let mut conn = get_connection()
-            .await
-            .expect("Failed to get redis connection")
-            .into_inner();
+        // Without Redis nothing can be counted: let the request through
+        // rather than take the whole API down with it
+        let mut conn = match get_connection().await {
+            Ok(conn) => conn.into_inner(),
+            Err(err) => {
+                log::error!("Failed to get redis connection for ratelimiting: {err:?}");
+                return Ok(Ratelimiter {
+                    key,
+                    limit,
+                    remaining: limit.saturating_sub(1),
+                    reset: window.as_millis(),
+                    global: false,
+                });
+            }
+        };
 
         let now = now();
         let mut entry = Entry::from(&mut conn, now, key, window).await;

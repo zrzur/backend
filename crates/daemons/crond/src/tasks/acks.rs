@@ -5,7 +5,7 @@ use lapin::{
     uri::{AMQPAuthority, AMQPQueryString, AMQPUri, AMQPUserInfo},
     ConnectionBuilder, ConnectionProperties, ExchangeKind,
 };
-use log::{debug, info};
+use log::{debug, info, warn};
 use redis_kiss::{get_connection, Conn as RedisConnection};
 use revolt_config::config;
 use revolt_database::{events::rabbit::AckEventPayload, util::acker, Database, AMQP};
@@ -82,6 +82,12 @@ pub async fn task(db: Database, amqp: AMQP) -> Result<()> {
         .await
         .expect("Failed to bind channel");
 
+    // at most this many unacknowledged acks are handed to us at once
+    reader_channel
+        .basic_qos(100, BasicQosOptions::default())
+        .await
+        .expect("Failed to set prefetch");
+
     let mut consumer = reader_channel
         .basic_consume(
             config.rabbit.queues.acks.into(),
@@ -99,11 +105,18 @@ pub async fn task(db: Database, amqp: AMQP) -> Result<()> {
             if let Ok(payload) = payload {
                 debug!("Received ack event: {payload:?}");
 
+                // an ack without a channel can never be processed
+                let Some(channel_id) = payload.channel_id else {
+                    warn!("Ack event without a channel from {}", payload.user_id);
+                    _ = delivery.reject(BasicRejectOptions { requeue: false }).await;
+                    continue;
+                };
+
                 if let Err(e) = process_channel_ack(
                     &db,
                     &amqp,
                     payload.user_id,
-                    payload.channel_id.unwrap(),
+                    channel_id,
                     &mut redis,
                 )
                 .await
@@ -118,6 +131,8 @@ pub async fn task(db: Database, amqp: AMQP) -> Result<()> {
                     format!("Failed to decode ack data: {:?}", delivery.data).as_str(),
                     revolt_config::Level::Error,
                 );
+                // it will never decode: drop it rather than leave it unacked
+                _ = delivery.reject(BasicRejectOptions { requeue: false }).await;
             }
         }
     }
