@@ -76,7 +76,7 @@ impl AbstractAccounts for MongoDb {
             find_one,
             COL,
             doc! {
-                "verification.token": token,
+                "verification.token": crate::hash_one_time_secret(token),
                 "verification.expiry": {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
@@ -92,7 +92,7 @@ impl AbstractAccounts for MongoDb {
             find_one,
             COL,
             doc! {
-                "password_reset.token": token,
+                "password_reset.token": crate::hash_one_time_secret(token),
                 "password_reset.expiry": {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
@@ -108,7 +108,7 @@ impl AbstractAccounts for MongoDb {
             find_one,
             COL,
             doc! {
-                "deletion.token": token,
+                "deletion.token": crate::hash_one_time_secret(token),
                 "deletion.expiry": {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
@@ -172,6 +172,17 @@ impl AbstractAccounts for MongoDb {
             .await
             .map_err(|_| create_database_error!("find_one", COL))
             .map(|_| ())
+    }
+
+    async fn take_recovery_code(&self, id: &str, code_hash: &str) -> Result<bool> {
+        self.col::<Account>(COL)
+            .update_one(
+                doc! { "_id": id, "mfa.recovery_codes": code_hash },
+                doc! { "$pull": { "mfa.recovery_codes": code_hash } },
+            )
+            .await
+            .map(|result| result.modified_count > 0)
+            .map_err(|_| create_database_error!("update_one", COL))
     }
 
     async fn user_has_content(&self, user_id: &str) -> Result<bool> {

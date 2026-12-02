@@ -199,7 +199,7 @@ mod tests {
         account.save(&harness.db).await.unwrap();
 
         let mut ticket = MFATicket::new(account.id.to_string(), true);
-        ticket.last_totp_code = Some("token from earlier".into());
+        ticket.set_issued_totp_code(Some("token from earlier"));
         ticket.save(&harness.db).await.unwrap();
 
         let res = harness

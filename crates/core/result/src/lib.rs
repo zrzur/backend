@@ -395,6 +395,9 @@ pub enum ErrorType {
     MissingPlatformPermission {
         permission: String,
     },
+    /// An admin action needs two-factor authentication (an authenticator
+    /// app) switched on for the account first
+    MfaRequired,
     /// Someone else changed the community design first
     CommunityItemConflict,
     /// The platform word list stopped this text (`category` is the reason)

@@ -603,14 +603,16 @@ impl User {
         }
     }
 
-    /// Whether this person may make (create or import) another server now:
-    /// they own fewer than `owned_servers`, and made fewer than the day's
-    /// and the week's pace (a new account: `new_user_server_creations_per_day`
-    /// a day). The Zrzur team is neither capped nor paced. Call
-    /// [`User::record_server_creation`] once the server is made.
-    pub async fn can_create_server(&self, db: &Database) -> Result<()> {
+    /// Take a place to make (create or import) another server now: they own
+    /// fewer than `owned_servers`, and made fewer than the day's and the
+    /// week's pace (a new account: `new_user_server_creations_per_day` a
+    /// day). The Zrzur team is neither capped nor paced (still counted).
+    /// The creation is counted and checked in one step, so two at once can't
+    /// both take the last place; give the returned claim back with
+    /// [`User::release_server_creation`] if the server is not made after all.
+    pub async fn claim_server_creation(&self, db: &Database) -> Result<String> {
         if crate::has_unlimited_designs(db, self).await? {
-            return Ok(());
+            return self.claim_server_creation_within(db, 0, 0, 0).await;
         }
         let config = config().await;
         let global = &config.features.limits.global;
@@ -619,7 +621,7 @@ impl User {
         } else {
             global.server_creations_per_day
         };
-        self.can_create_server_within(
+        self.claim_server_creation_within(
             db,
             global.owned_servers,
             per_day,
@@ -628,43 +630,47 @@ impl User {
         .await
     }
 
-    /// [`User::can_create_server`] with the numbers given (0: none)
-    pub async fn can_create_server_within(
+    /// [`User::claim_server_creation`] with the numbers given (0: none)
+    pub async fn claim_server_creation_within(
         &self,
         db: &Database,
         owned_servers: usize,
         per_day: usize,
         per_week: usize,
-    ) -> Result<()> {
+    ) -> Result<String> {
         if owned_servers > 0 && db.fetch_owned_servers(&self.id).await?.len() >= owned_servers {
             return Err(create_error!(TooManyOwnedServers { max: owned_servers }));
         }
-        for (max, days, window) in [
-            (per_day, 1u32, crate::PACE_DAY),
-            (per_week, 7, crate::PACE_WEEK),
-        ] {
-            if let Some(resets_at) = RatelimitEvent::pace(
-                db,
-                &self.id,
-                crate::RatelimitEventType::ServerCreation,
-                window,
-                max,
-            )
-            .await?
-            {
-                return Err(create_error!(TooManyServerCreations {
-                    max,
-                    days,
+        let limits = [(crate::PACE_DAY, per_day), (crate::PACE_WEEK, per_week)];
+        match RatelimitEvent::claim(
+            db,
+            &self.id,
+            crate::RatelimitEventType::ServerCreation,
+            &limits,
+        )
+        .await?
+        {
+            crate::RatelimitClaim::Counted(claim) => Ok(claim),
+            crate::RatelimitClaim::Over { index, resets_at } => {
+                Err(create_error!(TooManyServerCreations {
+                    max: limits[index].1,
+                    days: if index == 0 { 1 } else { 7 },
                     resets_at
-                }));
+                }))
             }
         }
-        Ok(())
     }
 
-    /// Count a server this person made towards their pace
-    pub async fn record_server_creation(&self, db: &Database) -> Result<()> {
-        RatelimitEvent::create(db, self.id.clone(), crate::RatelimitEventType::ServerCreation).await
+    /// Give back a place taken with [`User::claim_server_creation`]: the
+    /// server was not made
+    pub async fn release_server_creation(&self, db: &Database, claim: &str) {
+        if let Err(error) = RatelimitEvent::release(db, claim).await {
+            log::warn!(
+                "server creation claim not given back for {}: {:?}",
+                self.id,
+                error.error_type
+            );
+        }
     }
 
     /// Validate a username
@@ -878,24 +884,17 @@ impl User {
             if available_discriminators.contains(&&preferred) {
                 return Ok(preferred);
             } else {
-                if db
-                    .has_ratelimited(
-                        &target_id,
-                        crate::RatelimitEventType::DiscriminatorChange,
-                        Duration::from_secs(60 * 60 * 24),
-                        1,
-                    )
-                    .await?
+                // counted and checked in one step: two at once can't both pass
+                if let crate::RatelimitClaim::Over { .. } = RatelimitEvent::claim(
+                    db,
+                    &target_id,
+                    crate::RatelimitEventType::DiscriminatorChange,
+                    &[(Duration::from_secs(60 * 60 * 24), 1)],
+                )
+                .await?
                 {
                     return Err(create_error!(DiscriminatorChangeRatelimited));
                 }
-
-                RatelimitEvent::create(
-                    db,
-                    target_id,
-                    crate::RatelimitEventType::DiscriminatorChange,
-                )
-                .await?;
             }
         }
 
@@ -999,24 +998,17 @@ impl User {
         let discriminator = User::claim_username(db, &new_username, Some(self)).await?;
 
         if self.username.to_lowercase() != new_username.to_lowercase() {
-            if db
-                .has_ratelimited(
-                    &self.id,
-                    crate::RatelimitEventType::DiscriminatorChange,
-                    Duration::from_secs(60 * 60 * 24),
-                    2,
-                )
-                .await?
+            // counted and checked in one step: two at once can't both pass
+            if let crate::RatelimitClaim::Over { .. } = RatelimitEvent::claim(
+                db,
+                &self.id,
+                crate::RatelimitEventType::DiscriminatorChange,
+                &[(Duration::from_secs(60 * 60 * 24), 2)],
+            )
+            .await?
             {
                 return Err(create_error!(DiscriminatorChangeRatelimited));
             }
-
-            RatelimitEvent::create(
-                db,
-                self.id.clone(),
-                crate::RatelimitEventType::DiscriminatorChange,
-            )
-            .await?;
         }
 
         self.update_held(

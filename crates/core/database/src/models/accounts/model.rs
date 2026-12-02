@@ -38,6 +38,19 @@ pub const NEW_ACCOUNT_HOURS: i64 = 24;
 /// Change it together with the terms (T-6).
 pub const TERMS_VERSION: &str = "2026-11-15";
 
+/// One-time secrets that are e-mailed or shown to the person (the tokens in
+/// verification, password reset and deletion links, and recovery codes) are
+/// stored only in this form: `sha256:` followed by the SHA-256 (hex) of the
+/// secret. A lookup hashes what the client sent, so a stored value is never
+/// a working secret. The prefix tells a hash from a plain value written
+/// before hashing (migration 103 hashes those), so nothing is hashed twice.
+pub const HASHED_SECRET_PREFIX: &str = "sha256:";
+
+/// The stored form of a one-time secret (see [HASHED_SECRET_PREFIX])
+pub fn hash_one_time_secret(secret: &str) -> String {
+    format!("{HASHED_SECRET_PREFIX}{}", crate::hash_token(secret))
+}
+
 auto_derived_partial!(
     /// Account model
     pub struct Account {
@@ -162,7 +175,8 @@ auto_derived!(
     pub enum EmailVerification {
         /// Account is verified
         Verified,
-        /// Pending email verification
+        /// Pending email verification (`token`: the link's token, hashed
+        /// with [hash_one_time_secret])
         Pending { token: String, expiry: Timestamp },
         /// Moving to a new email
         Moving {
@@ -174,7 +188,8 @@ auto_derived!(
 
     /// Password reset information
     pub struct PasswordReset {
-        /// Token required to change password
+        /// Token required to change password, hashed with
+        /// [hash_one_time_secret]
         pub token: String,
         /// Time at which this token expires
         pub expiry: Timestamp,
@@ -183,7 +198,8 @@ auto_derived!(
     /// Account deletion information
     #[serde(tag = "status")]
     pub enum DeletionInfo {
-        /// The user must confirm deletion by email
+        /// The user must confirm deletion by email (`token` hashed with
+        /// [hash_one_time_secret])
         WaitingForVerification { token: String, expiry: Timestamp },
         /// The account is scheduled for deletion
         Scheduled {
@@ -239,7 +255,8 @@ auto_derived!(
         // #[serde(skip_serializing_if = "Option::is_none")]
         // pub security_key_token: Option<String>,
 
-        /// Recovery codes
+        /// Recovery codes, each stored only as its hash
+        /// ([hash_one_time_secret]): the codes are shown once, when made
         #[serde(skip_serializing_if = "Vec::is_empty", default)]
         pub recovery_codes: Vec<String>,
     }
@@ -291,8 +308,9 @@ impl MultiFactorAuthentication {
         }
     }
 
-    // Generate new recovery codes
-    pub fn generate_recovery_codes(&mut self) {
+    /// Generate new recovery codes. Only their hashes are kept; the codes
+    /// are returned to be shown to the person this once.
+    pub fn generate_recovery_codes(&mut self) -> Vec<String> {
         static ALPHABET: [char; 32] = [
             '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'a', 'b', 'c', 'd', 'e', 'f', 'g',
             'h', 'j', 'k', 'm', 'n', 'p', 'q', 'r', 's', 't', 'v', 'w', 'x', 'y', 'z',
@@ -307,7 +325,8 @@ impl MultiFactorAuthentication {
             ));
         }
 
-        self.recovery_codes = codes;
+        self.recovery_codes = codes.iter().map(|code| hash_one_time_secret(code)).collect();
+        codes
     }
 
     // Generate new TOTP secret
@@ -709,7 +728,7 @@ impl Account {
             )?;
 
             self.verification = EmailVerification::Pending {
-                token,
+                token: hash_one_time_secret(&token),
                 expiry: Timestamp::now_utc()
                     .checked_add(Duration::seconds(
                         config.api.smtp.expiry.expire_verification,
@@ -751,7 +770,7 @@ impl Account {
 
             self.verification = EmailVerification::Moving {
                 new_email,
-                token,
+                token: hash_one_time_secret(&token),
                 expiry: Timestamp::now_utc()
                     .checked_add(Duration::seconds(
                         config.api.smtp.expiry.expire_verification,
@@ -797,7 +816,7 @@ impl Account {
             )?;
 
             self.password_reset = Some(PasswordReset {
-                token,
+                token: hash_one_time_secret(&token),
                 expiry: Timestamp::now_utc()
                     .checked_add(Duration::seconds(
                         config.api.smtp.expiry.expire_password_reset,
@@ -835,8 +854,8 @@ impl Account {
                 }),
             )?;
 
-            self.deletion =Some(DeletionInfo::WaitingForVerification {
-                token,
+            self.deletion = Some(DeletionInfo::WaitingForVerification {
+                token: hash_one_time_secret(&token),
                 expiry: Timestamp::now_utc()
                     .checked_add(Duration::seconds(
                         config.api.smtp.expiry.expire_password_reset,
@@ -898,22 +917,18 @@ impl Account {
                 let totp_code = normalise_totp_code(&totp_code);
                 if allowed_methods.contains(&MFAMethod::Totp) {
                     if let Totp::Enabled { .. } = &self.mfa.totp_token {
-                        // Use TOTP code at generation if applicable
-                        if let Some(ref ticket) = ticket {
-                            if ticket.attempts >= 3 {
-                                db.delete_ticket(&ticket.id).await?;
-                                return Err(create_error!(InvalidToken));
-                            }
-                            if let Some(code) = &ticket.last_totp_code {
-                                if normalise_totp_code(code) == totp_code {
-                                    db.delete_ticket(&ticket.id).await?;
-                                    return Ok(());
-                                }
-                            }
+                        if let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.attempts >= 3) {
+                            db.delete_ticket(&ticket.id).await?;
+                            return Err(create_error!(InvalidToken));
                         }
 
-                        // Otherwise read current TOTP token
-                        if self.mfa.totp_token.accepts_code(&totp_code)
+                        // The code of the moment the ticket was made, or one
+                        // the secret accepts now; either works once for the
+                        // account, across tickets and sign-ins
+                        let known = ticket
+                            .as_ref()
+                            .is_some_and(|ticket| ticket.issued_with_totp_code(&totp_code));
+                        if (known || self.mfa.totp_token.accepts_code(&totp_code))
                             && claim_totp_code(&self.id, &totp_code).await
                         {
                             if let Some(ticket) = ticket {
@@ -941,14 +956,32 @@ impl Account {
             }
             v0::MFAResponse::Recovery { recovery_code } => {
                 if allowed_methods.contains(&MFAMethod::Recovery) {
+                    // only hashes are stored: a code still in plain text
+                    // (before migration 103) never matches
+                    let wanted = hash_one_time_secret(&recovery_code.trim().to_lowercase());
                     if let Some(index) = self
                         .mfa
                         .recovery_codes
                         .iter()
-                        .position(|x| x == &recovery_code)
+                        .position(|stored| crate::same_token_hash(stored, &wanted))
                     {
-                        self.mfa.recovery_codes.remove(index);
-                        self.save(db).await
+                        // a sign-in ticket answered with a code is used
+                        // up, as with an authenticator code (a second
+                        // request with it finds it gone, and its code is
+                        // kept)
+                        if let Some(ticket) = ticket {
+                            db.delete_ticket(&ticket.id).await?;
+                        }
+                        // taken out in one step in the database: of two
+                        // requests at once with the same code, one wins
+                        let stored = self.mfa.recovery_codes[index].clone();
+                        let taken = db.take_recovery_code(&self.id, &stored).await?;
+                        self.mfa.recovery_codes.retain(|code| code != &stored);
+                        if taken {
+                            Ok(())
+                        } else {
+                            Err(create_error!(InvalidToken))
+                        }
                     } else {
                         Err(create_error!(InvalidToken))
                     }

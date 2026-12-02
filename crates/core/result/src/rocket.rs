@@ -101,6 +101,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::TooManyCommunityItems { .. } => Status::BadRequest,
             ErrorType::CommunityDailyLimit { .. } => Status::TooManyRequests,
             ErrorType::MissingPlatformPermission { .. } => Status::Forbidden,
+            ErrorType::MfaRequired => Status::Forbidden,
             ErrorType::CommunityItemConflict => Status::Conflict,
             ErrorType::ProfileTextFiltered { .. } => Status::UnprocessableEntity,
             ErrorType::TooManyReports { .. } => Status::TooManyRequests,
@@ -230,10 +231,15 @@ impl<'r> Responder<'r, 'static> for Error {
         let string = serde_json::to_string(&self).unwrap();
 
         // Build and send the request.
-        Response::build()
+        let mut response = Response::build();
+        response
             .sized_body(string.len(), Cursor::new(string))
             .header(ContentType::new("application", "json"))
-            .status(status)
-            .ok()
+            .status(status);
+        // the body has the wait in milliseconds; the header in whole seconds
+        if let ErrorType::RateLimited { retry_after, .. } = &self.error_type {
+            response.raw_header("Retry-After", retry_after.div_ceil(1000).to_string());
+        }
+        response.ok()
     }
 }

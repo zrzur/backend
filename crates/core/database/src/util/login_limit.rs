@@ -13,14 +13,29 @@
 //! - The counts are forgotten [`LOGIN_FAILURE_WINDOW`] seconds after the
 //!   last wrong password, after a right one, and after a password reset.
 //!
+//!
+//! Wrong passwords are also counted per client address (as the rest of the
+//! API sees it: an IPv4 address, or an IPv6 /64), for any e-mail, so trying
+//! many e-mail addresses from one place is slowed down too:
+//!
+//! - [`LOGIN_IP_CAPTCHA_AFTER`] wrong passwords within
+//!   [`LOGIN_IP_CAPTCHA_WINDOW`] seconds of each other: with a captcha
+//!   configured, every sign-in from that address needs a solved captcha.
+//! - [`LOGIN_IP_REFUSE_AFTER`] wrong passwords within an hour (counted from
+//!   the first): no sign-in by password from that address until the hour is
+//!   over (429 with the wait), captcha or not.
+//! - A right password does not clear these counts. An empty or loopback
+//!   address (no client address known) is not counted: it would be everyone.
+//!
 //! Keys hold an HMAC-SHA256 of the address (and network) under
 //! `files.encryption_key`, never the address. Counting is one atomic step
 //! (MULTI: increment and expiry together), and decisions use the count the
 //! increment returned.
 //!
-//! Needs Redis, like the two-factor limit: when it is unreachable the check
-//! is skipped, as a broken cache must not lock people out of their accounts
-//! (the per-address rate limit still applies).
+//! Needs Redis, like the two-factor limit. When it is unreachable a broken
+//! cache must not lock people out of their accounts: with a captcha
+//! configured every sign-in by password needs one, without one the check is
+//! skipped (the per-address rate limit still applies).
 
 use hmac::{Hmac, Mac};
 use redis_kiss::{get_connection, redis};
@@ -35,6 +50,16 @@ pub const LOGIN_FAILURE_WINDOW: u64 = 15 * 60;
 pub const LOGIN_PAUSE_FIRST: u64 = 60;
 /// Longest wait without a captcha, in seconds
 pub const LOGIN_PAUSE_MAX: u64 = 60 * 60;
+/// Wrong passwords from one client address, for any e-mail, after which
+/// its sign-ins need a captcha (when the server has one)
+pub const LOGIN_IP_CAPTCHA_AFTER: i64 = 5;
+/// Seconds those are remembered after the last one
+pub const LOGIN_IP_CAPTCHA_WINDOW: u64 = 15 * 60;
+/// Wrong passwords from one client address within
+/// [`LOGIN_IP_REFUSE_WINDOW`] after which its sign-ins are refused
+pub const LOGIN_IP_REFUSE_AFTER: i64 = 30;
+/// Seconds of the refusal window, counted from its first wrong password
+pub const LOGIN_IP_REFUSE_WINDOW: u64 = 60 * 60;
 
 /// What a sign-in attempt for an address must get past first
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +70,9 @@ pub enum LoginGate {
     Captcha,
     /// Nothing gets through from this network for this many more seconds
     Paused(u64),
+    /// Too many wrong passwords from this client address, for any e-mail:
+    /// refused for this many more seconds (429)
+    Refused(u64),
 }
 
 /// The network a client address counts as: IPv4 (also IPv4 written as
@@ -90,6 +118,49 @@ async fn network_field(network: &str) -> String {
     digest(&format!("net\0{network}")).await
 }
 
+/// Whether wrong passwords from this client address are counted for it.
+/// Not when the address is unknown (empty) or loopback: that is everyone.
+pub fn counts_client_address(ip: &str) -> bool {
+    let ip = ip.trim();
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(address) => !address.is_loopback(),
+        Err(_) => !ip.is_empty(),
+    }
+}
+
+/// Wrong passwords from the client address, any e-mail (the captcha step)
+async fn address_failures_key(ip: &str) -> String {
+    format!("login:ip:{}", digest(&format!("ip\0{}", ip.trim())).await)
+}
+
+/// Wrong passwords from the client address in the hour (the refusal)
+async fn address_hour_key(ip: &str) -> String {
+    format!("login:iph:{}", digest(&format!("ip\0{}", ip.trim())).await)
+}
+
+/// The gate a client address sets, whatever the e-mail, from its counts:
+/// wrong passwords in the last minutes, wrong passwords in the hour and the
+/// seconds left of that hour
+pub fn address_gate(recent: i64, hour: i64, hour_left: i64, captcha: bool) -> LoginGate {
+    if hour >= LOGIN_IP_REFUSE_AFTER {
+        let left = if hour_left > 0 { hour_left as u64 } else { LOGIN_IP_REFUSE_WINDOW };
+        return LoginGate::Refused(left);
+    }
+    if captcha && recent >= LOGIN_IP_CAPTCHA_AFTER {
+        return LoginGate::Captcha;
+    }
+    LoginGate::Open
+}
+
+/// What to do when the counts can't be read: a captcha when there is one
+fn unreadable(captcha: bool) -> LoginGate {
+    if captcha {
+        LoginGate::Captcha
+    } else {
+        LoginGate::Open
+    }
+}
+
 /// The wait after the `count`-th wrong password, without a captcha
 pub fn pause_after(count: i64) -> Option<u64> {
     if count < LOGIN_STEP_UP_AFTER {
@@ -110,19 +181,35 @@ fn now() -> u64 {
 /// the server has a captcha configured.
 pub async fn login_gate(email: &str, ip: &str, captcha: bool) -> LoginGate {
     let Ok(conn) = get_connection().await else {
-        return LoginGate::Open;
+        return unreadable(captcha);
     };
     let mut conn = conn.into_inner();
     let field = network_field(&network_of(ip)).await;
-    let (count, until): (Option<i64>, Option<u64>) = match redis::pipe()
+    let hour_key = address_hour_key(ip).await;
+    let (count, until, recent, hour, hour_left): (
+        Option<i64>,
+        Option<u64>,
+        Option<i64>,
+        Option<i64>,
+        i64,
+    ) = match redis::pipe()
         .get(failures_key(email).await)
         .hget(networks_key(email).await, format!("{field}:until"))
+        .get(address_failures_key(ip).await)
+        .get(&hour_key)
+        .ttl(&hour_key)
         .query_async(&mut conn)
         .await
     {
         Ok(values) => values,
-        Err(_) => return LoginGate::Open,
+        Err(_) => return unreadable(captcha),
     };
+    if counts_client_address(ip) {
+        match address_gate(recent.unwrap_or(0), hour.unwrap_or(0), hour_left, captcha) {
+            LoginGate::Open => {}
+            gate => return gate,
+        }
+    }
     if captcha {
         if count.unwrap_or(0) >= LOGIN_STEP_UP_AFTER {
             return LoginGate::Captcha;
@@ -141,6 +228,29 @@ pub async fn count_login_failure(email: &str, ip: &str, captcha: bool) {
         return;
     };
     let mut conn = conn.into_inner();
+    if counts_client_address(ip) {
+        let recent = address_failures_key(ip).await;
+        let hour = address_hour_key(ip).await;
+        // the hour starts with its first wrong password: SET NX gives the
+        // key its expiry only when it is new, INCR keeps it
+        let _: Result<(), _> = redis::pipe()
+            .atomic()
+            .incr(&recent, 1i64)
+            .ignore()
+            .expire(&recent, LOGIN_IP_CAPTCHA_WINDOW as usize)
+            .ignore()
+            .cmd("SET")
+            .arg(&hour)
+            .arg(0i64)
+            .arg("EX")
+            .arg(LOGIN_IP_REFUSE_WINDOW)
+            .arg("NX")
+            .ignore()
+            .incr(&hour, 1i64)
+            .ignore()
+            .query_async(&mut conn)
+            .await;
+    }
     let failures = failures_key(email).await;
     let networks = networks_key(email).await;
     let field = network_field(&network_of(ip)).await;
@@ -196,6 +306,18 @@ mod tests {
         format!("{name}-{nanos}@example.test")
     }
 
+    /// A /24 of its own for each test (and each run: Redis outlives a run),
+    /// so counts per client address don't add up across tests: "10.a.b."
+    fn fresh_net() -> String {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos()
+            .wrapping_add(NEXT.fetch_add(7919, std::sync::atomic::Ordering::Relaxed));
+        format!("10.{}.{}.", (n >> 8) & 255, n & 255)
+    }
+
     #[test]
     fn the_wait_doubles_from_a_minute_up_to_an_hour() {
         assert_eq!(pause_after(LOGIN_STEP_UP_AFTER - 1), None);
@@ -227,52 +349,125 @@ mod tests {
     #[tokio::test]
     async fn without_a_captcha_the_tenth_wrong_password_pauses_that_network() {
         let email = fresh("pause");
+        let (net, elsewhere) = (fresh_net(), fresh_net());
+        let here = format!("{net}7");
         for _ in 0..LOGIN_STEP_UP_AFTER - 1 {
-            count_login_failure(&email, "203.0.113.7", false).await;
+            count_login_failure(&email, &here, false).await;
         }
-        assert_eq!(login_gate(&email, "203.0.113.7", false).await, LoginGate::Open);
-        count_login_failure(&email, "203.0.113.7", false).await;
+        assert_eq!(login_gate(&email, &here, false).await, LoginGate::Open);
+        count_login_failure(&email, &here, false).await;
         // the same /24 waits
         assert!(matches!(
-            login_gate(&email, "203.0.113.99", false).await,
+            login_gate(&email, &format!("{net}99"), false).await,
             LoginGate::Paused(s) if s > 0 && s <= 60
         ));
         // another network does not
-        assert_eq!(login_gate(&email, "198.51.100.7", false).await, LoginGate::Open);
+        assert_eq!(login_gate(&email, &format!("{elsewhere}7"), false).await, LoginGate::Open);
         clear_login_failures(&email).await;
-        assert_eq!(login_gate(&email, "203.0.113.7", false).await, LoginGate::Open);
+        assert_eq!(login_gate(&email, &here, false).await, LoginGate::Open);
     }
 
     #[tokio::test]
     async fn with_a_captcha_the_address_asks_for_one_everywhere_and_never_pauses() {
         let email = fresh("captcha");
+        let here = format!("{}7", fresh_net());
         for _ in 0..LOGIN_STEP_UP_AFTER + 3 {
-            count_login_failure(&email, "203.0.113.7", true).await;
+            count_login_failure(&email, &here, true).await;
         }
-        assert_eq!(login_gate(&email, "203.0.113.7", true).await, LoginGate::Captcha);
-        assert_eq!(login_gate(&email, "198.51.100.7", true).await, LoginGate::Captcha);
-        // another address is not affected
-        assert_eq!(login_gate(&fresh("other"), "203.0.113.7", true).await, LoginGate::Open);
+        let elsewhere = format!("{}7", fresh_net());
+        assert_eq!(login_gate(&email, &here, true).await, LoginGate::Captcha);
+        assert_eq!(login_gate(&email, &elsewhere, true).await, LoginGate::Captcha);
+        // another e-mail from another client address is not affected
+        assert_eq!(login_gate(&fresh("other"), &elsewhere, true).await, LoginGate::Open);
         clear_login_failures(&email).await;
-        assert_eq!(login_gate(&email, "203.0.113.7", true).await, LoginGate::Open);
+        assert_eq!(login_gate(&email, &elsewhere, true).await, LoginGate::Open);
     }
 
     #[tokio::test]
     async fn counts_from_many_tasks_at_once_are_all_kept() {
         let email = fresh("race");
+        let here = format!("{}7", fresh_net());
         let tasks: Vec<_> = (0..LOGIN_STEP_UP_AFTER)
             .map(|_| {
-                let email = email.clone();
-                tokio::spawn(async move { count_login_failure(&email, "203.0.113.7", false).await })
+                let (email, here) = (email.clone(), here.clone());
+                tokio::spawn(async move { count_login_failure(&email, &here, false).await })
             })
             .collect();
         for task in tasks {
             task.await.unwrap();
         }
         assert!(matches!(
-            login_gate(&email, "203.0.113.7", false).await,
+            login_gate(&email, &here, false).await,
             LoginGate::Paused(_)
         ));
         clear_login_failures(&email).await;
+    }
+
+    #[test]
+    fn unknown_and_loopback_addresses_are_not_counted() {
+        assert!(!counts_client_address(""));
+        assert!(!counts_client_address(" "));
+        assert!(!counts_client_address("127.0.0.1"));
+        assert!(!counts_client_address("::1"));
+        assert!(counts_client_address("203.0.113.7"));
+        assert!(counts_client_address("2001:db8:1:2::/64"));
+    }
+
+    #[test]
+    fn a_client_address_asks_for_a_captcha_then_is_refused() {
+        let below = LOGIN_IP_CAPTCHA_AFTER - 1;
+        assert_eq!(address_gate(below, below, 3000, true), LoginGate::Open);
+        assert_eq!(address_gate(LOGIN_IP_CAPTCHA_AFTER, 6, 3000, true), LoginGate::Captcha);
+        // without a captcha only the refusal is left
+        assert_eq!(address_gate(LOGIN_IP_CAPTCHA_AFTER, 6, 3000, false), LoginGate::Open);
+        for captcha in [true, false] {
+            assert_eq!(
+                address_gate(0, LOGIN_IP_REFUSE_AFTER, 1200, captcha),
+                LoginGate::Refused(1200)
+            );
+        }
+        // a count without an expiry waits the whole window
+        assert_eq!(
+            address_gate(0, LOGIN_IP_REFUSE_AFTER, -1, true),
+            LoginGate::Refused(LOGIN_IP_REFUSE_WINDOW)
+        );
+    }
+
+    #[tokio::test]
+    async fn many_e_mails_from_one_client_address_ask_for_a_captcha() {
+        let here = format!("{}7", fresh_net());
+        for _ in 0..LOGIN_IP_CAPTCHA_AFTER {
+            count_login_failure(&fresh("spray"), &here, true).await;
+        }
+        // a new e-mail from there needs one, the same e-mail from elsewhere not
+        assert_eq!(login_gate(&fresh("next"), &here, true).await, LoginGate::Captcha);
+        let elsewhere = format!("{}7", fresh_net());
+        assert_eq!(login_gate(&fresh("next"), &elsewhere, true).await, LoginGate::Open);
+    }
+
+    #[tokio::test]
+    async fn too_many_wrong_passwords_from_one_client_address_are_refused() {
+        let here = format!("{}7", fresh_net());
+        for _ in 0..LOGIN_IP_REFUSE_AFTER {
+            count_login_failure(&fresh("spray"), &here, false).await;
+        }
+        assert!(matches!(
+            login_gate(&fresh("next"), &here, false).await,
+            LoginGate::Refused(s) if s > 0 && s <= LOGIN_IP_REFUSE_WINDOW
+        ));
+        // a right password elsewhere does not lift it
+        clear_login_failures(&fresh("next")).await;
+        assert!(matches!(
+            login_gate(&fresh("next"), &here, true).await,
+            LoginGate::Refused(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn loopback_is_never_refused() {
+        for _ in 0..LOGIN_IP_REFUSE_AFTER {
+            count_login_failure(&fresh("local"), "127.0.0.1", false).await;
+        }
+        assert_eq!(login_gate(&fresh("next"), "127.0.0.1", false).await, LoginGate::Open);
     }
 }

@@ -661,6 +661,7 @@ auto_derived!(
     }
 
     /// Join a voice channel
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
     pub struct DataJoinCall {
         /// Name of the node to join
         pub node: Option<String>,
@@ -670,7 +671,9 @@ auto_derived!(
         pub force_disconnect: Option<bool>,
         /// Users which should be notified of the call starting
         ///
-        /// Only used when the user is the first one connected.
+        /// Only used when the user is the first one connected. At most 100
+        /// (a group has fewer members).
+        #[cfg_attr(feature = "validator", validate(length(max = 100)))]
         pub recipients: Option<Vec<String>>,
         /// LiveKit participant session this device had before its connection
         /// dropped. The join is refused (`AlreadyConnected`) when another

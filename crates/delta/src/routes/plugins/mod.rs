@@ -159,6 +159,8 @@ async fn require_publisher(db: &Database, user: &User) -> Result<PluginPublisher
     if !account_in_good_standing(user) {
         return Err(create_error!(IsBot));
     }
+    // like bots and uploads: not before the e-mail is confirmed
+    revolt_database::Account::assert_confirmed(db, &user.id).await?;
     let publisher = publisher_of(db, &user.id).await?;
     if publisher.status == PluginPublisherStatus::Suspended {
         return Err(create_error!(MissingPlatformPermission {

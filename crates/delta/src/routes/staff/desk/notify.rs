@@ -8,11 +8,17 @@
 //!   press in Haris HQ that led to it, which passes the desk's own checks
 //!   ([`super::actor::press`]): genuine, single use and recent, in the
 //!   desk's places, by a person holding an active staff grant now. No desk
-//!   session or step-up: the server action itself is already done. The
+//!   session or step-up: the server action itself is already done. Each
+//!   kind belongs to an area ([`may_send`]): `server.*` is Trust & Safety's
+//!   (`platform.reports.resolve`); `team.message`, free text from the
+//!   official Zrzur account, is the owner's and Leadership's alone. Anyone
+//!   else's press is Denied `staff.notify.<kind>` and `NotPrivileged`. The
 //!   staff `reason`, `title` and `text` are cleaned, and the presser and
 //!   the person told are recorded (`staff.notify.<kind>`).
 //! - **Auto mode** (`auto.*`): no press and no free text but the person's
-//!   own removed message, quoted back to them only. `why` is a code of
+//!   own removed message, quoted back to them only (in a code block, at
+//!   most 300 characters, under the platform's own words), so no staff or
+//!   bot words reach the person; there is no presser. `why` is a code of
 //!   [`official::AUTO_WHY`]; the person must be a member of the server, or
 //!   have been removed or banned from it in the last 10 minutes; at most 5
 //!   a person an hour.
@@ -23,9 +29,9 @@
 use std::time::{Duration, SystemTime};
 
 use revolt_database::{
-    AuditLogQuery, AuditOutcome, AuditRecord, Channel, Database, RatelimitEvent,
-    RatelimitEventType, Server, User, record_platform_audit, staff_now,
-    util::team_texts::plain,
+    AuditLogQuery, AuditOutcome, AuditRecord, Channel, Database, RatelimitClaim, RatelimitEvent,
+    RatelimitEventType, Server, StaffGrant, StaffPermission, User, record_platform_audit,
+    staff_now, util::team_texts::plain,
 };
 use revolt_result::{Error, Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -58,6 +64,8 @@ const RECEIVED_AN_HOUR: usize = 20;
 const AUTO_AN_HOUR: usize = 5;
 /// How long after a removal or ban the person may still be told
 const JUST_LEFT: Duration = Duration::from_secs(10 * 60);
+/// The team rank that may speak for Zrzur (`team.message`), with the owner
+const LEADERSHIP: &str = "leadership";
 
 /// What the bot sends. `kind` is the message's key (`server.warn`,
 /// `auto.removed`, `team.message`, ...), `user` the person told, `server`
@@ -103,6 +111,20 @@ fn invalid(what: &str) -> Error {
     create_error!(FailedValidation {
         error: format!("notify: {what}")
     })
+}
+
+/// Whether a press by someone holding `grant` (and the team ranks `ranks`)
+/// may be turned into the notice `kind`: a decision on an official server
+/// needs Trust & Safety's `platform.reports.resolve`; the team's own words
+/// from the official Zrzur account (`team.message`) need the Owner grant or
+/// the Leadership rank.
+pub(super) fn may_send(kind: &str, grant: &StaffGrant, ranks: &[String], now: i64) -> bool {
+    if kind == official::TEAM_MESSAGE {
+        grant.is_owner(now)
+            || (grant.is_active(now) && ranks.iter().any(|rank| rank == LEADERSHIP))
+    } else {
+        grant.effective(now).contains(&StaffPermission::ReportsResolve)
+    }
 }
 
 /// A field the bot sent, trimmed; `None` when absent or empty
@@ -187,11 +209,14 @@ fn timing(data: &DataNotify, now: i64) -> Result<(Option<i64>, Option<i64>)> {
     Ok((seconds, until))
 }
 
-/// `Err(RateLimited)` when `id` already had `max` of `kind` in the last hour
-async fn paced(db: &Database, id: &str, kind: RatelimitEventType, max: usize) -> Result<()> {
-    match RatelimitEvent::pace(db, id, kind, HOUR, max).await? {
-        None => Ok(()),
-        Some(resets_at) => {
+/// Count one `kind` for `id` if it had fewer than `max` in the last hour
+/// (counted and checked in one step, so two at once can't both pass): the
+/// event's id, to give back if the notice is not sent; else
+/// `Err(RateLimited)`
+async fn paced(db: &Database, id: &str, kind: RatelimitEventType, max: usize) -> Result<String> {
+    match RatelimitEvent::claim(db, id, kind, &[(HOUR, max)]).await? {
+        RatelimitClaim::Counted(event) => Ok(event),
+        RatelimitClaim::Over { resets_at, .. } => {
             let wait = resets_at
                 .map(|at| (at - staff_now()).max(0) as u64)
                 .unwrap_or(HOUR.as_millis() as u64);
@@ -271,10 +296,28 @@ async fn press_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<(
     )
     .await?;
     let presser = pressed.interaction.user_id.clone();
+    let kind = data.kind.as_str();
+
+    // the kind's own area: a grant of another area never speaks for it
+    let ranks = if kind == official::TEAM_MESSAGE {
+        db.fetch_staff_ranks(&presser)
+            .await?
+            .map(|ranks| ranks.ranks)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !may_send(kind, &pressed.grant, &ranks, pressed.now) {
+        let record = pressed.record(
+            &format!("staff.notify.{kind}"),
+            &format!("desk: {kind} outside the presser's area"),
+        );
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotPrivileged));
+    }
 
     let target = target(db, &data.user).await?;
     let server = official_server(db, &data.server, true).await?;
-    let kind = data.kind.as_str();
     let mut facts = NoticeFacts {
         server: server.as_ref().map(shown_name),
         reason: given(&data.reason)
@@ -316,14 +359,21 @@ async fn press_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<(
     }
 
     // a press cannot be turned into a flood: per presser, per person
-    paced(db, &presser, RatelimitEventType::OfficialNotice, PRESSER_AN_HOUR).await?;
-    paced(
+    let by_presser = paced(db, &presser, RatelimitEventType::OfficialNotice, PRESSER_AN_HOUR).await?;
+    let to_person = match paced(
         db,
         &target.id,
         RatelimitEventType::OfficialNoticeReceived,
         RECEIVED_AN_HOUR,
     )
-    .await?;
+    .await
+    {
+        Ok(event) => event,
+        Err(error) => {
+            let _ = RatelimitEvent::release(db, &by_presser).await;
+            return Err(error);
+        }
+    };
 
     // recorded before it is sent (the audit fails closed)
     let mut record = pressed.record(
@@ -341,14 +391,12 @@ async fn press_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<(
         facts.reason.clone()
     };
     record.reason = Some(written).filter(|written| !written.is_empty());
-    record_platform_audit(db, record, AuditOutcome::Success).await?;
-    RatelimitEvent::create(db, presser, RatelimitEventType::OfficialNotice).await?;
-    RatelimitEvent::create(
-        db,
-        target.id.clone(),
-        RatelimitEventType::OfficialNoticeReceived,
-    )
-    .await?;
+    if let Err(error) = record_platform_audit(db, record, AuditOutcome::Success).await {
+        // not recorded, not sent: nothing counts
+        let _ = RatelimitEvent::release(db, &by_presser).await;
+        let _ = RatelimitEvent::release(db, &to_person).await;
+        return Err(error);
+    }
 
     official::desk_notice(db, &target.id, kind, &facts).await
 }
@@ -429,7 +477,7 @@ async fn auto_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<()
         }
     }
 
-    paced(db, &target.id, RatelimitEventType::OfficialAutoNotice, AUTO_AN_HOUR).await?;
+    let counted = paced(db, &target.id, RatelimitEventType::OfficialAutoNotice, AUTO_AN_HOUR).await?;
     let record = AuditRecord {
         actor_id: caller.id.clone(),
         action: format!("staff.notify.{kind}"),
@@ -442,13 +490,11 @@ async fn auto_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<()
         )),
         ..Default::default()
     };
-    record_platform_audit(db, record, AuditOutcome::Success).await?;
-    RatelimitEvent::create(
-        db,
-        target.id.clone(),
-        RatelimitEventType::OfficialAutoNotice,
-    )
-    .await?;
+    if let Err(error) = record_platform_audit(db, record, AuditOutcome::Success).await {
+        // not recorded, not sent: nothing counts
+        let _ = RatelimitEvent::release(db, &counted).await;
+        return Err(error);
+    }
 
     official::desk_notice(db, &target.id, kind, &facts).await
 }

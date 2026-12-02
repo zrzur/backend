@@ -47,11 +47,12 @@ impl AbstractAccounts for ReferenceDb {
     /// Find account with active pending email verification
     async fn fetch_account_with_email_verification(&self, token_to_match: &str) -> Result<Account> {
         let accounts = self.accounts.lock().await;
+        let token_to_match = crate::hash_one_time_secret(token_to_match);
         accounts
             .values()
             .find(|account| match &account.verification {
                 EmailVerification::Pending { token, .. }
-                | EmailVerification::Moving { token, .. } => token == token_to_match,
+                | EmailVerification::Moving { token, .. } => *token == token_to_match,
                 _ => false,
             })
             .cloned()
@@ -61,6 +62,7 @@ impl AbstractAccounts for ReferenceDb {
     /// Find account with active password reset
     async fn fetch_account_with_password_reset(&self, token: &str) -> Result<Account> {
         let accounts = self.accounts.lock().await;
+        let token = crate::hash_one_time_secret(token);
         accounts
             .values()
             .find(|account| {
@@ -77,12 +79,13 @@ impl AbstractAccounts for ReferenceDb {
     /// Find account with active deletion token
     async fn fetch_account_with_deletion_token(&self, token_to_match: &str) -> Result<Account> {
         let accounts = self.accounts.lock().await;
+        let token_to_match = crate::hash_one_time_secret(token_to_match);
         accounts
             .values()
             .find(|account| {
                 if let Some(DeletionInfo::WaitingForVerification { token, .. }) = &account.deletion
                 {
-                    token == token_to_match
+                    *token == token_to_match
                 } else {
                     false
                 }
@@ -146,6 +149,16 @@ impl AbstractAccounts for ReferenceDb {
         let mut accounts = self.accounts.lock().await;
         accounts.insert(account.id.to_string(), account.clone());
         Ok(())
+    }
+
+    async fn take_recovery_code(&self, id: &str, code_hash: &str) -> Result<bool> {
+        let mut accounts = self.accounts.lock().await;
+        let Some(account) = accounts.get_mut(id) else {
+            return Ok(false);
+        };
+        let before = account.mfa.recovery_codes.len();
+        account.mfa.recovery_codes.retain(|code| code != code_hash);
+        Ok(account.mfa.recovery_codes.len() < before)
     }
 
     async fn user_has_content(&self, user_id: &str) -> Result<bool> {

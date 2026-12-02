@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 103; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 105; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -86,6 +86,13 @@ const PENDING_ACCOUNT_LINK_INDEXES: i32 = 101;
 /// Bots are not looked up by `token` (authentication goes by its hash), so
 /// the lookup index on it is only kept up to date for nothing
 const PENDING_DROP_BOT_TOKEN_INDEX: i32 = 102;
+/// Recovery codes and the tokens of pending verification, password reset
+/// and deletion links are stored only as hashes (`sha256:` + SHA-256): the
+/// plain ones are hashed in place, so links already sent keep working
+const PENDING_HASH_ACCOUNT_SECRETS: i32 = 103;
+/// MFA tickets keep only a hash of their token: the old ones (five minutes
+/// long) are removed, and the unique index moves from `token` to `token_hash`
+const PENDING_MFA_TICKET_HASHES: i32 = 104;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2736,6 +2743,16 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         drop_bot_token_index(&db.db()).await;
     }
 
+    if revision <= PENDING_HASH_ACCOUNT_SECRETS {
+        info!("Running migration [revision {PENDING_HASH_ACCOUNT_SECRETS} / 02-12-2026]: Recovery codes and e-mail link tokens are stored only as hashes");
+        hash_account_secrets(&db.db()).await;
+    }
+
+    if revision <= PENDING_MFA_TICKET_HASHES {
+        info!("Running migration [revision {PENDING_MFA_TICKET_HASHES} / 02-12-2026]: MFA tickets keep only a hash of their token; the open ones end");
+        index_mfa_tickets_by_token_hash(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3440,6 +3457,114 @@ pub async fn index_sessions_by_token_hash(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to index sessions by token hash");
+}
+
+/// The stored form of a one-time secret: hashed, unless it is already
+/// (never hash a hash)
+fn hashed_secret(secret: &str) -> String {
+    if secret.starts_with(crate::HASHED_SECRET_PREFIX) {
+        secret.to_string()
+    } else {
+        crate::hash_one_time_secret(secret)
+    }
+}
+
+/// The changes that store an account's recovery codes and link tokens
+/// (`verification`, `password_reset`, `deletion`) as hashes; empty when
+/// there is nothing in plain text left
+pub fn account_secret_hashes(account: &Document) -> Document {
+    let mut set = Document::new();
+    if let Ok(codes) = account
+        .get_document("mfa")
+        .and_then(|mfa| mfa.get_array("recovery_codes"))
+    {
+        let plain = codes.iter().any(|code| {
+            code.as_str()
+                .is_some_and(|code| !code.starts_with(crate::HASHED_SECRET_PREFIX))
+        });
+        if plain {
+            let hashed: Vec<Bson> = codes
+                .iter()
+                .filter_map(Bson::as_str)
+                .map(|code| Bson::String(hashed_secret(code)))
+                .collect();
+            set.insert("mfa.recovery_codes", hashed);
+        }
+    }
+    for field in ["verification", "password_reset", "deletion"] {
+        if let Ok(token) = account
+            .get_document(field)
+            .and_then(|value| value.get_str("token"))
+        {
+            if !token.starts_with(crate::HASHED_SECRET_PREFIX) {
+                set.insert(format!("{field}.token"), hashed_secret(token));
+            }
+        }
+    }
+    set
+}
+
+/// Hashes the recovery codes and pending link tokens still stored in plain
+/// text ([account_secret_hashes]); the codes and links people hold keep
+/// working. Safe to run twice: a hashed value is never hashed again.
+pub async fn hash_account_secrets(db: &mongodb::Database) {
+    let accounts = db.collection::<Document>("accounts");
+    let mut cursor = accounts
+        .find(doc! {
+            "$or": [
+                { "mfa.recovery_codes.0": { "$exists": true } },
+                { "verification.token": { "$exists": true } },
+                { "password_reset.token": { "$exists": true } },
+                { "deletion.token": { "$exists": true } },
+            ]
+        })
+        .projection(doc! {
+            "mfa.recovery_codes": 1_i32,
+            "verification.token": 1_i32,
+            "password_reset.token": 1_i32,
+            "deletion.token": 1_i32,
+        })
+        .await
+        .expect("Failed to read accounts");
+    let mut hashed = 0_u64;
+    while let Some(Ok(account)) = cursor.next().await {
+        let Ok(id) = account.get_str("_id") else {
+            continue;
+        };
+        let set = account_secret_hashes(&account);
+        if set.is_empty() {
+            continue;
+        }
+        accounts
+            .update_one(doc! { "_id": id }, doc! { "$set": set })
+            .await
+            .expect("Failed to hash the secrets of an account");
+        hashed += 1;
+    }
+    info!("Hashed the recovery codes or link tokens of {hashed} accounts");
+}
+
+/// MFA tickets keep only `token_hash`. The old tickets hold the token and
+/// live five minutes, so they are removed (whoever was half-way through
+/// signing in starts again); then the unique index on `token`, which would
+/// see every new ticket as `token: null`, makes way for one on `token_hash`.
+/// Safe to run twice: dropping an index that is gone is ignored, and
+/// creating one that exists is a no-op.
+pub async fn index_mfa_tickets_by_token_hash(db: &mongodb::Database) {
+    db.collection::<Document>("mfa_tickets")
+        .delete_many(doc! {})
+        .await
+        .expect("Failed to remove the old MFA tickets");
+    // an error here only means the old index is already gone
+    let _ = db
+        .run_command(doc! { "dropIndexes": "mfa_tickets", "index": "token" })
+        .await;
+    db.run_command(doc! {
+        "createIndexes": "mfa_tickets",
+        "indexes": [{ "key": { "token_hash": 1_i32 }, "name": "token_hash", "unique": true }]
+    })
+    .await
+    .expect("Failed to index MFA tickets by token hash");
 }
 
 /// Drops the lookup index on `bots.token`, which no query uses. Safe to run
@@ -5237,5 +5362,54 @@ mod builtin_style_tests {
         assert_eq!(style("PLAIN").await, Some(doc! { "name_font": "bold" }));
         assert_eq!(style("NONE").await, None);
         db.drop_database().await;
+    }
+}
+
+#[cfg(test)]
+mod account_secret_migration_tests {
+    use super::account_secret_hashes;
+    use crate::mongodb::bson::doc;
+    use crate::{hash_one_time_secret, HASHED_SECRET_PREFIX};
+
+    #[test]
+    fn plain_codes_and_tokens_are_hashed_in_place() {
+        let account = doc! {
+            "_id": "a",
+            "mfa": { "recovery_codes": ["abcde-fghjk", hash_one_time_secret("done")] },
+            "verification": { "status": "Pending", "token": "verify" },
+            "password_reset": { "token": "reset" },
+            "deletion": { "status": "WaitingForVerification", "token": "delete" },
+        };
+        let set = account_secret_hashes(&account);
+        let codes: Vec<&str> = set
+            .get_array("mfa.recovery_codes")
+            .unwrap()
+            .iter()
+            .filter_map(|code| code.as_str())
+            .collect();
+        // the code that was hashed already is kept as it is
+        assert_eq!(
+            codes,
+            vec![
+                hash_one_time_secret("abcde-fghjk").as_str(),
+                hash_one_time_secret("done").as_str()
+            ]
+        );
+        assert_eq!(set.get_str("verification.token").unwrap(), hash_one_time_secret("verify"));
+        assert_eq!(set.get_str("password_reset.token").unwrap(), hash_one_time_secret("reset"));
+        assert_eq!(set.get_str("deletion.token").unwrap(), hash_one_time_secret("delete"));
+        assert!(hash_one_time_secret("x").starts_with(HASHED_SECRET_PREFIX));
+    }
+
+    #[test]
+    fn running_twice_changes_nothing() {
+        let account = doc! {
+            "_id": "a",
+            "mfa": { "recovery_codes": [hash_one_time_secret("a")] },
+            "verification": { "status": "Moving", "new_email": "x@y.z", "token": hash_one_time_secret("v") },
+            "deletion": { "status": "Scheduled", "after": "2026-12-02T00:00:00Z" },
+        };
+        assert!(account_secret_hashes(&account).is_empty());
+        assert!(account_secret_hashes(&doc! { "_id": "b", "verification": { "status": "Verified" } }).is_empty());
     }
 }

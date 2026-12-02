@@ -14,7 +14,9 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use serde::Serialize;
 
-use super::{clean_text, log, may_review, require, safety_permissions, save_case, validate};
+use super::{
+    admin_proof, clean_text, log, may_review, require, safety_permissions, save_case, validate,
+};
 
 fn parse_list<T: serde::de::DeserializeOwned>(value: Option<&str>) -> Result<Vec<T>> {
     value
@@ -134,6 +136,7 @@ pub async fn queue(
     limit: Option<usize>,
 ) -> Result<Json<SafetyCasePage>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     let filter = SafetyQueueFilter {
         status: status.map(str::to_string),
         kind: kind.map(str::to_string),
@@ -221,6 +224,7 @@ pub(crate) async fn queue_as(
 #[get("/admin/reports/<id>")]
 pub async fn case(db: &State<Database>, user: User, id: &str) -> Result<Json<SafetyCaseDetails>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     case_as(db, &user, &perms, id).await.map(Json)
 }
 
@@ -268,6 +272,7 @@ pub async fn set_status(
     data: Json<DataSafetyCaseStatus>,
 ) -> Result<Json<SafetyCase>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     set_status_as(db, &user, &perms, id, data.into_inner()).await.map(Json)
 }
 
@@ -356,6 +361,7 @@ pub async fn edit(
     data: Json<DataSafetyCaseEdit>,
 ) -> Result<Json<SafetyCase>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     edit_as(db, &user, &perms, id, data.into_inner()).await.map(Json)
 }
 
@@ -450,6 +456,7 @@ pub async fn note(
     data: Json<DataSafetyNote>,
 ) -> Result<Json<SafetyCase>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     note_as(db, &user, &perms, id, data.into_inner()).await.map(Json)
 }
 
@@ -481,6 +488,7 @@ pub async fn bulk(
     let data = data.into_inner();
     validate(&data)?;
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     require(&perms, PlatformPermission::SafetyReview)?;
     if let Some(status) = data.status
         && !matches!(
@@ -582,6 +590,7 @@ pub async fn user_history(
     user_id: &str,
 ) -> Result<Json<SafetyUserHistory>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     require(&perms, PlatformPermission::SafetyReview)?;
     user_history_of(db, user_id).await.map(Json)
 }

@@ -414,10 +414,11 @@ pub async fn create_database(db: &MongoDb) {
         "createIndexes": "mfa_tickets",
         "indexes": [
             {
+                // tickets keep only a hash of their token (see scripts.rs, index_mfa_tickets_by_token_hash)
                 "key": {
-                    "token": 1
+                    "token_hash": 1
                 },
-                "name": "token",
+                "name": "token_hash",
                 "unique": true
             }
         ]
