@@ -239,7 +239,7 @@ mod tests {
     use crate::{rocket, util::test::TestHarness};
     use iso8601_timestamp::Timestamp;
     use revolt_config::overwrite_config;
-    use revolt_database::{Channel, EmailVerification, PartialServer, Server, User};
+    use revolt_database::{hash_one_time_secret, Channel, EmailVerification, PartialServer, Server, User};
     use revolt_models::v0::{self, DataCreateInvite, Invite, ResponseCreateAndJoin};
     use rocket::http::{ContentType, Header, Status};
     use rocket::local::asynchronous::LocalResponse;
@@ -528,10 +528,18 @@ mod tests {
         let email = address();
         let (session, user_id, _) = entered(&harness, &email, &code).await;
 
-        let account = harness.db.fetch_account(&user_id).await.unwrap();
-        let EmailVerification::Pending { token: link, .. } = account.verification else {
+        // only a hash of the link's token is stored: give the account one
+        // whose token the test knows
+        let mut account = harness.db.fetch_account(&user_id).await.unwrap();
+        let EmailVerification::Pending { expiry, .. } = account.verification else {
             panic!("not pending")
         };
+        let link = format!("link{}", TestHarness::rand_string());
+        account.verification = EmailVerification::Pending {
+            token: hash_one_time_secret(&link),
+            expiry,
+        };
+        account.save(&harness.db).await.unwrap();
 
         // no log-in before: there is no password to know, and no reset mail
         let response = harness.client.post("/auth/session/login")

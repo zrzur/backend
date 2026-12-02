@@ -90,7 +90,7 @@ pub async fn verify_email(
 #[cfg(test)]
 mod tests {
     use iso8601_timestamp::{Timestamp, Duration};
-    use revolt_database::{EmailVerification, ProvisionalAccount};
+    use revolt_database::{hash_one_time_secret, EmailVerification, ProvisionalAccount};
     use crate::{rocket, util::test::TestHarness};
     use rocket::http::{ContentType, Status};
     use revolt_models::v0;
@@ -102,7 +102,7 @@ mod tests {
         let (mut account, _, _) = harness.new_user().await;
 
         account.verification = EmailVerification::Pending {
-            token: "token".into(),
+            token: hash_one_time_secret("token"),
             expiry: Timestamp::now_utc() + Duration::seconds(100),
         };
 
@@ -126,12 +126,21 @@ mod tests {
             let res = harness.client
                 .post("/auth/session/login")
                 .header(ContentType::JSON)
-                .body(json!({ "mfa_ticket": ticket.token }).to_string())
+                .body(json!({ "mfa_ticket": ticket.token.clone() }).to_string())
                 .dispatch()
                 .await;
 
             assert_eq!(res.status(), Status::Ok);
             assert!(res.into_json::<v0::Session>().await.is_some());
+
+            // The ticket signs in once
+            let res = harness.client
+                .post("/auth/session/login")
+                .header(ContentType::JSON)
+                .body(json!({ "mfa_ticket": ticket.token }).to_string())
+                .dispatch()
+                .await;
+            assert_eq!(res.status(), Status::Unauthorized);
         } else {
             panic!("Expected `ResponseVerify::WithTicket`");
         }
@@ -143,7 +152,7 @@ mod tests {
         let (mut account, session, _) = harness.new_user().await;
 
         account.verification = EmailVerification::Pending {
-            token: "token".into(),
+            token: hash_one_time_secret("token"),
             expiry: Timestamp::now_utc() + Duration::seconds(100),
         };
         account.provisional = Some(ProvisionalAccount {

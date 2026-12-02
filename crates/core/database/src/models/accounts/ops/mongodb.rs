@@ -76,7 +76,7 @@ impl AbstractAccounts for MongoDb {
             find_one,
             COL,
             doc! {
-                "verification.token": token,
+                "verification.token": crate::hash_one_time_secret(token),
                 "verification.expiry": {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
@@ -92,7 +92,7 @@ impl AbstractAccounts for MongoDb {
             find_one,
             COL,
             doc! {
-                "password_reset.token": token,
+                "password_reset.token": crate::hash_one_time_secret(token),
                 "password_reset.expiry": {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
@@ -108,7 +108,7 @@ impl AbstractAccounts for MongoDb {
             find_one,
             COL,
             doc! {
-                "deletion.token": token,
+                "deletion.token": crate::hash_one_time_secret(token),
                 "deletion.expiry": {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
