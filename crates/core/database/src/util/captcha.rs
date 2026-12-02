@@ -32,19 +32,39 @@ fn host_of(url: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// Whether a captcha solved on `hostname` counts here: it must be the host
-/// of one of `hosts` (the app and API URLs). A response without a host name
-/// is accepted, and so is any when no host can be read from the
-/// configuration (nothing to compare with).
+/// The site a configured host belongs to: `app.zrzur.com` -> `zrzur.com`.
+/// A host with two labels or fewer is its own site.
+fn site_of(host: &str) -> &str {
+    if host.parse::<std::net::IpAddr>().is_ok() || host.matches('.').count() < 2 {
+        return host;
+    }
+    host.split_once('.').map_or(host, |(_, rest)| rest)
+}
+
+/// Whether a captcha solved on `hostname` counts here: it must be on the
+/// site of one of `hosts` (the app and API URLs), the site itself or any of
+/// its subdomains (the app, the beta app, the website), or on this machine
+/// (local development). A response without a host name is accepted, and so
+/// is any when no host can be read from the configuration (nothing to
+/// compare with).
 pub fn hostname_allowed(hostname: Option<&str>, hosts: &[&str]) -> bool {
     let Some(hostname) = hostname.map(str::trim).filter(|name| !name.is_empty()) else {
         return true;
     };
+    let hostname = hostname.to_ascii_lowercase();
+    if matches!(hostname.as_str(), "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
     let allowed: Vec<String> = hosts.iter().filter_map(|url| host_of(url)).collect();
     allowed.is_empty()
-        || allowed
-            .iter()
-            .any(|host| host.eq_ignore_ascii_case(hostname))
+        || allowed.iter().any(|host| {
+            let site = site_of(host);
+            hostname == *host
+                || hostname == site
+                || hostname
+                    .strip_suffix(site)
+                    .is_some_and(|sub| sub.ends_with('.'))
+        })
 }
 
 /// Verify a Cloudflare Turnstile token. Without a configured secret the check
@@ -93,10 +113,18 @@ mod tests {
     }
 
     #[test]
+    fn a_captcha_from_the_same_site_counts() {
+        assert!(hostname_allowed(Some("beta.zrzur.com"), &HOSTS));
+        assert!(hostname_allowed(Some("zrzur.com"), &HOSTS));
+        assert!(hostname_allowed(Some("localhost"), &HOSTS));
+    }
+
+    #[test]
     fn a_captcha_from_another_site_does_not() {
         assert!(!hostname_allowed(Some("example.com"), &HOSTS));
-        assert!(!hostname_allowed(Some("zrzur.com"), &HOSTS));
+        assert!(!hostname_allowed(Some("evilzrzur.com"), &HOSTS));
         assert!(!hostname_allowed(Some("app.zrzur.com.example.com"), &HOSTS));
+        assert!(!hostname_allowed(Some("zrzur.com.example.com"), &HOSTS));
     }
 
     #[test]
