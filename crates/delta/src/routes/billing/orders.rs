@@ -93,7 +93,40 @@ pub async fn listed_own_bot(db: &Database, user: &User, id: &str) -> Result<revo
     Ok(bot)
 }
 
-/// Check a purchase is allowed and price it from the catalog
+/// How long an open order with no checkout expiry yet still counts as one
+/// that may be paid (reconciliation cancels a checkout that never opened
+/// after an hour)
+const UNOPENED_ORDER_MS: i64 = 60 * 60_000;
+
+/// This person's orders that may still be paid: open, and their checkout
+/// not expired (an order whose checkout never opened: made in the last
+/// hour). Counted with what they already hold, so orders made one after
+/// the other can't together buy past a limit before any is paid.
+async fn payable_orders(db: &Database, user: &User) -> Result<Vec<BillingOrder>> {
+    let now = epoch_ms(Timestamp::now_utc());
+    Ok(db
+        .search_orders(
+            &OrderSearch {
+                user_id: Some(user.id.clone()),
+                ..Default::default()
+            },
+            50,
+        )
+        .await?
+        .into_iter()
+        .filter(|order| {
+            order.status.is_open()
+                && match order.checkout_expires_at {
+                    Some(expires) => expires > now,
+                    None => order.created_at > now - UNOPENED_ORDER_MS,
+                }
+        })
+        .collect())
+}
+
+/// Check a purchase is allowed and price it from the catalog. Run under
+/// the buyer's order lock ([`create_order`]), so the orders it counts are
+/// all there.
 async fn check(
     db: &Database,
     user: &User,
@@ -115,6 +148,15 @@ async fn check(
         OrderProduct::Plus => {
             if db.fetch_plus_subscription(&user.id).await?.is_some() {
                 // a cancelled one is resumed for free, not bought again
+                return Err(create_error!(InvalidOperation));
+            }
+            // another Plus checkout that may still be paid (a second tab,
+            // or one with another provider): one subscription only
+            if payable_orders(db, user)
+                .await?
+                .iter()
+                .any(|order| order.product == OrderProduct::Plus)
+            {
                 return Err(create_error!(InvalidOperation));
             }
         }
@@ -142,8 +184,15 @@ async fn check(
             db.fetch_member(server, &user.id)
                 .await
                 .map_err(|_| create_error!(NotFound))?;
+            // held, and on the way in orders not paid yet
             let owned = db.fetch_supercharges_by_user(&user.id).await?.len();
-            if owned + priced.quantity as usize > billing.max_supercharges_per_user {
+            let ordered: usize = payable_orders(db, user)
+                .await?
+                .iter()
+                .filter(|order| matches!(order.product, OrderProduct::Supercharge { .. }))
+                .map(|order| order.quantity as usize)
+                .sum();
+            if owned + ordered + priced.quantity as usize > billing.max_supercharges_per_user {
                 return Err(create_error!(TooManySupercharges {
                     max: billing.max_supercharges_per_user
                 }));
@@ -223,6 +272,39 @@ async fn checkout_of(db: &Database, order: BillingOrder) -> Result<v0::OrderChec
         order: order.into(),
         checkout_url,
     })
+}
+
+/// Check a purchase and insert its order (under the buyer's order lock):
+/// `None` if an order with this id is there already
+async fn place_order(
+    db: &Database,
+    user: &User,
+    product: OrderProduct,
+    billing: &FeaturesBilling,
+    id: &str,
+    provider_name: &str,
+    simulated: bool,
+) -> Result<Option<(Priced, BillingOrder)>> {
+    let priced = check(db, user, &product, billing).await?;
+    let mut order = BillingOrder::new(
+        id.to_string(),
+        user.id.clone(),
+        product,
+        priced.amount()?,
+        billing.currency.clone(),
+        provider_name,
+        billing.new_test_flag(),
+    );
+    order.quantity = priced.quantity;
+    order.unit_amount = priced.unit_amount;
+    if simulated {
+        // simulated: waiting for the app to confirm
+        order.status = OrderStatus::Pending;
+    }
+    if !db.insert_order(&order).await? {
+        return Ok(None);
+    }
+    Ok(Some((priced, order)))
 }
 
 /// # Start a purchase
@@ -322,27 +404,16 @@ pub async fn create_order(
     }
     let consent = data.start_now_consent;
 
-    let priced = check(db, &user, &data.product, &billing).await?;
-
-    let mut order = BillingOrder::new(
-        id.clone(),
-        user.id.clone(),
-        data.product,
-        priced.amount()?,
-        billing.currency.clone(),
-        provider_name,
-        billing.new_test_flag(),
-    );
-    order.quantity = priced.quantity;
-    order.unit_amount = priced.unit_amount;
-    if provider.is_none() {
-        // simulated: waiting for the app to confirm
-        order.status = OrderStatus::Pending;
-    }
-    if !db.insert_order(&order).await? {
+    // one order at a time per buyer from the check to the insert: two
+    // parallel orders can't both pass a limit the other would reach
+    let lock = crate::util::redis_lock::take(format!("billing-order:{}", user.id), 10).await?;
+    let simulated = provider.is_none();
+    let made = place_order(db, &user, data.product, &billing, &id, provider_name, simulated).await;
+    crate::util::redis_lock::release(lock).await;
+    let Some((priced, order)) = made? else {
         // a parallel request with the same key won
         return Ok(Json(checkout_of(db, db.fetch_order(&id).await?).await?));
-    }
+    };
     audit(
         db,
         &user.id,
