@@ -553,11 +553,18 @@ mod tests {
         assert!(account.provisional.is_none());
         assert!(matches!(account.verification, EmailVerification::Verified));
 
+        // the session made from the invite link ended with the confirmation:
+        // whoever made it had not proven they own the address
+        let response = harness.client.post(format!("/invites/{other_code}")).header(token(&session)).dispatch().await;
+        assert_eq!(response.status(), Status::Unauthorized);
+
         // the password works, and another server is open now
         let response = harness.client.post("/auth/session/login")
             .json(&json!({ "email": email, "password": "a good long password 42" })).dispatch().await;
         assert_eq!(response.status(), Status::Ok);
-        let response = harness.client.post(format!("/invites/{other_code}")).header(token(&session)).dispatch().await;
+        let login = response.into_json::<Value>().await.unwrap();
+        let fresh = login["token"].as_str().expect("a session token").to_string();
+        let response = harness.client.post(format!("/invites/{other_code}")).header(token(&fresh)).dispatch().await;
         assert_eq!(response.status(), Status::Ok);
     }
 
