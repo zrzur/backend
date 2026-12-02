@@ -46,6 +46,11 @@ pub trait AbstractAccounts: Sync + Send {
 
     async fn bump_lockout_count(&self, id: &str) -> Result<Account>;
 
+    /// Remove one recovery code (`code_hash`, exactly as stored) from the
+    /// account if it is still there: whether this call removed it, so two
+    /// requests at once can never both use the same code
+    async fn take_recovery_code(&self, id: &str, code_hash: &str) -> Result<bool>;
+
     /// Whether the person owns a server or a bot or has sent a message
     /// (stops at the first hit)
     async fn user_has_content(&self, user_id: &str) -> Result<bool>;

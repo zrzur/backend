@@ -1015,6 +1015,35 @@ mod tests {
         assert_eq!(sign_in().dispatch().await.status(), Status::Unauthorized);
     }
 
+    /// A sign-in ticket answered with a recovery code is used up: sending
+    /// it again with another code signs nobody in, and that code is kept
+    #[rocket::async_test]
+    async fn a_ticket_answered_with_a_recovery_code_signs_in_once() {
+        let harness = TestHarness::new().await;
+        let (mut account, _, _) = harness.new_user().await;
+        account.mfa.totp_token = Totp::Enabled {
+            secret: "secret".to_string(),
+        };
+        let codes = account.mfa.generate_recovery_codes();
+        account.save(&harness.db).await.unwrap();
+
+        let ticket = mfa_ticket(&harness, &account.email).await;
+        let send = |code: &str| {
+            harness.client.post("/auth/session/login").json(&json!({
+                "mfa_ticket": ticket.clone(),
+                "mfa_response": { "recovery_code": code }
+            }))
+        };
+        assert_eq!(send(codes[0].as_str()).dispatch().await.status(), Status::Ok);
+        assert_eq!(send(codes[1].as_str()).dispatch().await.status(), Status::Unauthorized);
+        assert_eq!(
+            harness.db.fetch_account(&account.id).await.unwrap().mfa.recovery_codes.len(),
+            codes.len() - 1
+        );
+
+        clear_mfa_failures(&account.id).await;
+    }
+
     /// A time code works once for the account: also the one a ticket was
     /// made with, from a second ticket
     #[rocket::async_test]
