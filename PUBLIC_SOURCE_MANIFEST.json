@@ -4816,8 +4816,8 @@
     },
     {
       "path": "crates/delta/src/routes/account/create_and_join.rs",
-      "sha256": "5fc0e3bd1e8214320c9fea527fcd444f356cf904872d79ac747a8af2e2dd3e6e",
-      "bytes": 25092,
+      "sha256": "72ff03d44794c4ecbcba26237f135231f3ffbc35bd9a15fe6e895d54318884b1",
+      "bytes": 25561,
       "category": "product-source-or-build-manifest"
     },
     {
