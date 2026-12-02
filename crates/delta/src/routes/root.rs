@@ -333,16 +333,18 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
                     .nodes
                     .iter()
                     .filter(|(_, node)| !node.private)
-                    .map(|(name, value)| VoiceNode {
-                        name: name.clone(),
-                        lat: value.lat,
-                        lon: value.lon,
-                        public_url: config
-                            .hosts
-                            .livekit
-                            .get(name)
-                            .expect("Missing corresponding host for voice node")
-                            .clone(),
+                    .filter_map(|(name, value)| {
+                        // a node without a public host cannot be offered
+                        let Some(public_url) = config.hosts.livekit.get(name) else {
+                            log::warn!("Missing corresponding host for voice node {name}");
+                            return None;
+                        };
+                        Some(VoiceNode {
+                            name: name.clone(),
+                            lat: value.lat,
+                            lon: value.lon,
+                            public_url: public_url.clone(),
+                        })
                     })
                     .collect(),
             },

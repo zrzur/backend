@@ -31,6 +31,9 @@ pub async fn create_webhook(
     // A webhook nobody could post through is worse than none
     assert_webhooks_enabled(config().await.features.webhooks_enabled)?;
 
+    // not before the e-mail of an account made from an invite link is confirmed
+    revolt_database::Account::assert_confirmed(db, &user.id).await?;
+
     let data = data.into_inner();
     data.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
 

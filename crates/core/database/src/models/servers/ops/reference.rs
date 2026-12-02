@@ -118,6 +118,10 @@ impl AbstractServers for ReferenceDb {
         self.channel_invites.lock().await.retain(|_, invite| {
             !matches!(invite, crate::Invite::Server { server, .. } if server == id)
         });
+        self.channel_webhooks
+            .lock()
+            .await
+            .retain(|_, webhook| !server.channels.contains(&webhook.channel_id));
         let mut channels = self.channels.lock().await;
         for channel in &server.channels {
             channels.remove(channel);

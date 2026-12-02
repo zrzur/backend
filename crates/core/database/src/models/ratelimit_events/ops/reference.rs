@@ -64,4 +64,15 @@ impl AbstractRatelimitEvents for ReferenceDb {
             .map(|(id, _)| id.clone())
             .min())
     }
+
+    /// Delete every event older than `older_than`, returning how many went
+    async fn delete_ratelimit_events_older_than(&self, older_than: Duration) -> Result<usize> {
+        let mut ratelimit_events = self.ratelimit_events.lock().await;
+        let threshold = Ulid::from_datetime(SystemTime::now() - older_than).to_string();
+
+        let before = ratelimit_events.len();
+        ratelimit_events.retain(|id, _| *id >= threshold);
+
+        Ok(before - ratelimit_events.len())
+    }
 }

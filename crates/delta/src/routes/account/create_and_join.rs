@@ -58,6 +58,11 @@ pub async fn create_and_join(
             feature: "join_by_link".to_string()
         }));
     }
+    // A sign-up through this path carries no account invite, so an
+    // invite-only instance refuses it like `POST /account/create` does
+    if config.api.registration.invite_only {
+        return Err(create_error!(MissingInvite));
+    }
 
     let data = data.into_inner();
 

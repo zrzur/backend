@@ -1,3 +1,4 @@
+use iso8601_timestamp::Timestamp;
 use mongodb::options::FindOptions;
 use revolt_result::Result;
 
@@ -62,5 +63,23 @@ impl AbstractAuditLogs for MongoDb {
         )
         .await
         .map_err(|_| create_database_error!("find", COL))
+    }
+
+    /// Deletes every entry whose `expires_at` is before `now`. The driver
+    /// writes a Timestamp as milliseconds since 1970 (an int64), which the
+    /// `expires_at_ttl` index never acts on (it only expires BSON dates), so
+    /// crond does it.
+    async fn delete_expired_audit_logs(&self, now: Timestamp) -> Result<usize> {
+        let now_ms = now
+            .duration_since(Timestamp::UNIX_EPOCH)
+            .whole_milliseconds() as i64;
+
+        self.col::<AuditLogEntry>(COL)
+            .delete_many(doc! {
+                "expires_at": { "$lt": now_ms }
+            })
+            .await
+            .map_err(|_| create_database_error!("delete_many", COL))
+            .map(|result| result.deleted_count as usize)
     }
 }

@@ -53,6 +53,9 @@ const CLOSE_DISALLOWED_INTENTS: u16 = 4014;
 /// Longest a write to a socket may take; a client that reads nothing must
 /// not hold its session's events
 const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often the server pings an open socket: proxies (Cloudflare closes a
+/// WebSocket after about 100 s without traffic) must not cut quiet ones
+const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Events the Redis subscriber may hold for a session before it reads them.
 /// An update about someone is published once to each server they are in, so
@@ -630,6 +633,19 @@ struct Delivery {
     next_generation: u64,
 }
 
+/// A socket that went away the ordinary way (closed, or dropped by the
+/// client or its network): not worth a warning or a report
+fn is_normal_disconnect(e: &async_tungstenite::tungstenite::Error) -> bool {
+    use async_tungstenite::tungstenite::{error::ProtocolError, Error};
+    match e {
+        Error::AlreadyClosed
+        | Error::ConnectionClosed
+        | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => true,
+        Error::Io(io) => io.kind() == std::io::ErrorKind::ConnectionReset,
+        _ => false,
+    }
+}
+
 /// Send one message, but not for ever
 async fn send_in_time(
     write: &Mutex<WsWriter>,
@@ -643,8 +659,9 @@ async fn send_in_time(
     {
         Ok(Ok(())) => true,
         Ok(Err(e)) => {
-            use async_tungstenite::tungstenite::Error;
-            if !matches!(e, Error::AlreadyClosed | Error::ConnectionClosed) {
+            if is_normal_disconnect(&e) {
+                debug!("{addr:?} went away while sending: {e:?}");
+            } else {
                 let err = format!("Error while sending an event to {addr:?}: {e:?}");
                 warn!("{}", err);
                 sentry::capture_message(&err, Level::Warning);
@@ -1181,6 +1198,7 @@ async fn worker(
     // The check runs on a timer: a client that never pings must not escape it.
     // Only pings count as use, so a silent socket lets its session expire.
     let mut next_check = tokio::time::Instant::now() + check_every;
+    let mut next_ping = tokio::time::Instant::now() + PING_EVERY;
     let mut pinged = false;
     let mut typing = crate::typing::TypingRights::default();
 
@@ -1188,8 +1206,9 @@ async fn worker(
         let t1 = read.try_next().fuse();
         let t2 = kill_signal_r.recv().fuse();
         let t3 = tokio::time::sleep_until(next_check).fuse();
+        let t4 = tokio::time::sleep_until(next_ping).fuse();
 
-        pin_mut!(t1, t2, t3);
+        pin_mut!(t1, t2, t3, t4);
 
         select! {
             _ = t2 => {
@@ -1203,17 +1222,25 @@ async fn worker(
                     return WorkerEnd::SessionOver;
                 }
             },
+            _ = t4 => {
+                next_ping = tokio::time::Instant::now() + PING_EVERY;
+                let ping = async_tungstenite::tungstenite::Message::Ping(Vec::new());
+                if !send_in_time(write, ping, addr).await {
+                    return WorkerEnd::SocketGone;
+                }
+            },
             result = t1 => {
                 let msg = match result {
                     Ok(Some(msg)) => msg,
                     Ok(None) => {
-                        warn!("Received a None message!");
-                        sentry::capture_message("Received a None message!", Level::Warning);
+                        // the client closed the socket
+                        debug!("{addr:?} closed the socket");
                         return WorkerEnd::SocketGone;
                     }
                     Err(e) => {
-                        use async_tungstenite::tungstenite::Error;
-                        if !matches!(e, Error::AlreadyClosed | Error::ConnectionClosed) {
+                        if is_normal_disconnect(&e) {
+                            debug!("{addr:?} went away: {e:?}");
+                        } else {
                             let err = format!("Error while reading an event from {addr:?}: {e:?}");
                             warn!("{}", err);
                             sentry::capture_message(&err, Level::Warning);
@@ -1280,24 +1307,19 @@ async fn worker(
                         {
                             // not an error of the connection: the app keeps
                             // its session and does not send it again
-                            write
-                                .lock()
-                                .await
-                                .send(config.encode(&EventV1::ActivityRefused { source, error }))
-                                .await
-                                .ok();
+                            let refused = config.encode(&EventV1::ActivityRefused { source, error });
+                            if !send_in_time(write, refused, addr).await {
+                                return WorkerEnd::SocketGone;
+                            }
                         }
                     }
                     ClientMessage::Ping { data, responded } => {
                         pinged = true;
 
-                        if responded.is_none() {
-                            write
-                                .lock()
-                                .await
-                                .send(config.encode(&EventV1::Pong { data }))
-                                .await
-                                .ok();
+                        if responded.is_none()
+                            && !send_in_time(write, config.encode(&EventV1::Pong { data }), addr).await
+                        {
+                            return WorkerEnd::SocketGone;
                         }
                     }
                     _ => {}
@@ -1407,6 +1429,32 @@ async fn fetch_user_slowmodes(user_id: &str) -> Option<Vec<v0::ChannelSlowmode>>
     }
 
     Some(slowmodes)
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    use async_tungstenite::tungstenite::{error::ProtocolError, Error};
+
+    use super::is_normal_disconnect;
+
+    /// Clients going away the ordinary way are not warnings
+    #[test]
+    fn ordinary_disconnects_are_not_reported() {
+        assert!(is_normal_disconnect(&Error::ConnectionClosed));
+        assert!(is_normal_disconnect(&Error::AlreadyClosed));
+        assert!(is_normal_disconnect(&Error::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake
+        )));
+        assert!(is_normal_disconnect(&Error::Io(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset
+        ))));
+        assert!(!is_normal_disconnect(&Error::Io(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        ))));
+        assert!(!is_normal_disconnect(&Error::Protocol(
+            ProtocolError::HandshakeIncomplete
+        )));
+    }
 }
 
 #[cfg(test)]

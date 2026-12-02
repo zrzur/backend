@@ -141,7 +141,9 @@ impl<Id: Hash + Clone + Eq> CoalescionService<Id> {
                             if self
                                 .config
                                 .max_queue
-                                .is_some_and(|max_queue| max_queue >= length)
+                                // refuse only once the queue is full (this was inverted: it
+                                // refused every request as soon as max_concurrent was reached)
+                                .is_some_and(|max_queue| length >= max_queue)
                             {
                                 return Err(Error::MaxQueue);
                             };

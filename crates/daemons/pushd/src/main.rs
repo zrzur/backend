@@ -50,6 +50,20 @@ async fn main() {
         .expect("Failed to connect to RabbitMQ"),
     );
 
+    // The consumers never come back after the connection to RabbitMQ is
+    // lost: exit, and the container is restarted (`restart: always`)
+    let watched = connection.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let status = watched.status();
+            if status.errored() || status.closed() {
+                error!("Lost the connection to RabbitMQ; exiting to be restarted");
+                std::process::exit(1);
+            }
+        }
+    });
+
     let mut channels = Vec::new();
 
     // An explainer of how this works:

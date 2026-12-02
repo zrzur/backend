@@ -91,3 +91,6 @@ impl RatelimitEvent {
 pub const PACE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// One week, for paces
 pub const PACE_WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long an event is kept (crond prunes older ones): the longest window
+/// anything counts events in ([`PACE_WEEK`]) and a day to spare
+pub const RATELIMIT_EVENT_RETENTION: Duration = Duration::from_secs(8 * 24 * 60 * 60);

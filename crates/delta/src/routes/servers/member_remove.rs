@@ -1,8 +1,8 @@
 use revolt_database::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
     voice::{
-        get_user_voice_channel_in_server, remove_user_from_voice_channel, UserVoiceChannel,
-        VoiceClient,
+        get_user_voice_channel_in_server, remove_user_from_voice_channel, revoke_voice_reentry,
+        UserVoiceChannel, VoiceClient,
     },
     AuditLogEntryAction, Database, RemovalIntention, User,
 };
@@ -67,6 +67,8 @@ pub async fn kick(
     .await;
 
     if let Some(channel_id) = get_user_voice_channel_in_server(member_id.id, &server.id).await? {
+        // the LiveKit token they hold must not let them back in
+        revoke_voice_reentry(&channel_id, member_id.id).await?;
         remove_user_from_voice_channel(
             voice_client,
             &UserVoiceChannel {

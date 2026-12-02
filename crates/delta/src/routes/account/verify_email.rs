@@ -40,6 +40,10 @@ pub async fn verify_email(
         .fetch_account_with_email_verification(&code)
         .await?;
 
+    // Whoever made a provisional account from an invite link already holds
+    // a session for it, without having proven they own this e-mail address
+    let was_provisional = account.provisional.is_some();
+
     // An account made from an invite link chooses its password here; the
     // link stays good until it does
     if account
@@ -72,6 +76,12 @@ pub async fn verify_email(
     // Mark as verified
     account.verification = EmailVerification::Verified;
 
+    // The real owner of the e-mail address takes the account over: end
+    // every session made before it was confirmed
+    if was_provisional {
+        account.delete_all_sessions(db, None).await?;
+    }
+
     // Save to database
     account.save(db).await?;
     Ok(Json(response))
@@ -80,7 +90,7 @@ pub async fn verify_email(
 #[cfg(test)]
 mod tests {
     use iso8601_timestamp::{Timestamp, Duration};
-    use revolt_database::EmailVerification;
+    use revolt_database::{EmailVerification, ProvisionalAccount};
     use crate::{rocket, util::test::TestHarness};
     use rocket::http::{ContentType, Status};
     use revolt_models::v0;
@@ -125,6 +135,35 @@ mod tests {
         } else {
             panic!("Expected `ResponseVerify::WithTicket`");
         }
+    }
+
+    #[rocket::async_test]
+    async fn provisional_account_sessions_end() {
+        let harness = TestHarness::new().await;
+        let (mut account, session, _) = harness.new_user().await;
+
+        account.verification = EmailVerification::Pending {
+            token: "token".into(),
+            expiry: Timestamp::now_utc() + Duration::seconds(100),
+        };
+        account.provisional = Some(ProvisionalAccount {
+            since: Timestamp::now_utc(),
+            password_unset: true,
+        });
+
+        account.save(&harness.db).await.unwrap();
+
+        let res = harness.client
+            .post("/auth/account/verify/token")
+            .header(ContentType::JSON)
+            .body(json!({ "password": "valid password" }).to_string())
+            .dispatch()
+            .await;
+
+        assert_eq!(res.status(), Status::Ok);
+
+        // The session made before the e-mail was confirmed is gone
+        assert!(harness.db.fetch_session(&session.id).await.is_err());
     }
 
     #[rocket::async_test]

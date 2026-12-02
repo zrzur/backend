@@ -135,9 +135,11 @@ pub async fn filter_online(user_ids: &'_ [String]) -> HashSet<String> {
         let data: Vec<bool> = conn
             .smismember(ONLINE_SET, user_ids)
             .await
-            .expect("this shouldn't happen, please read this code! presence/mod.rs");
+            .map_err(|err| log::error!("could not check who is online: {err:?}"))
+            .unwrap_or_default();
 
-        if data.is_empty() {
+        // an error (or a short answer) counts nobody as online
+        if data.len() != user_ids.len() {
             return set;
         }
 

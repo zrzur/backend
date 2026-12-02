@@ -15,12 +15,33 @@ use tracing_subscriber::prelude::*;
 use crate::implementation::WIDE_LOGGER;
 
 pub struct Telemetry {
-    logger_provider: SdkLoggerProvider,
-    tracer_provider: SdkTracerProvider,
+    logger_provider: Option<SdkLoggerProvider>,
+    tracer_provider: Option<SdkTracerProvider>,
+}
+
+/// Whether there is somewhere to send logs and traces: without an endpoint
+/// the exporters would only fail on every batch
+fn otlp_configured() -> bool {
+    std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_ok_and(|endpoint| !endpoint.trim().is_empty())
 }
 
 impl Telemetry {
     pub fn create(service: &'static str, version: &'static str) -> Telemetry {
+        if !otlp_configured() {
+            let fmt_layer = tracing_subscriber::fmt::layer()
+                .with_thread_names(true)
+                .with_filter(env_filter());
+
+            tracing_subscriber::registry().with(fmt_layer).init();
+            set_panic_hook();
+            debug!("OTEL_EXPORTER_OTLP_ENDPOINT is not set; logging to stdout only");
+
+            return Telemetry {
+                logger_provider: None,
+                tracer_provider: None,
+            };
+        }
+
         let resource = Resource::builder()
             .with_service_name(service)
             .with_attribute(KeyValue::new("service.version", version))
@@ -68,29 +89,34 @@ impl Telemetry {
             .with(fmt_layer)
             .init();
 
-        let default_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let message = info.payload_as_str().unwrap_or_default();
-            let location = info.location();
-
-            tracing::error!(
-                exception.type = "panic",
-                exception.message = message,
-                code.file.path = location.map(|location| location.file()),
-                code.line.number = location.map(|location| location.line()),
-                "panicked: {message}"
-            );
-
-            default_hook(info);
-        }));
+        set_panic_hook();
 
         debug!("hai i'm a log :3 (initialised OTLP successfully)");
 
         Telemetry {
-            logger_provider,
-            tracer_provider,
+            logger_provider: Some(logger_provider),
+            tracer_provider: Some(tracer_provider),
         }
     }
+}
+
+/// Panics are logged (and exported, with OTLP) before the default hook runs
+fn set_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload_as_str().unwrap_or_default();
+        let location = info.location();
+
+        tracing::error!(
+            exception.type = "panic",
+            exception.message = message,
+            code.file.path = location.map(|location| location.file()),
+            code.line.number = location.map(|location| location.line()),
+            "panicked: {message}"
+        );
+
+        default_hook(info);
+    }));
 }
 
 fn env_filter() -> EnvFilter {
@@ -111,11 +137,11 @@ fn export_filter() -> EnvFilter {
 
 impl Drop for Telemetry {
     fn drop(&mut self) {
-        if let Err(e) = self.logger_provider.shutdown() {
+        if let Some(Err(e)) = self.logger_provider.as_ref().map(|p| p.shutdown()) {
             eprintln!("otel logger shutdown failed: {e}");
         }
 
-        if let Err(e) = self.tracer_provider.shutdown() {
+        if let Some(Err(e)) = self.tracer_provider.as_ref().map(|p| p.shutdown()) {
             eprintln!("otel tracer shutdown failed: {e}");
         }
     }

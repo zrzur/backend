@@ -157,6 +157,9 @@ pub async fn authorize(
         }));
     }
 
+    // not before the e-mail of an account made from an invite link is confirmed
+    revolt_database::Account::assert_confirmed(db, &user.id).await?;
+
     // Install first: if it fails nothing was granted
     if request.scopes.iter().any(|s| s == oauth_scopes::BOT_INSTALL) {
         let server_id = data

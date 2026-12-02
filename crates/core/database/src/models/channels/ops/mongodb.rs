@@ -485,7 +485,14 @@ impl MongoDb {
 
         // update many attachments with parent id
 
-        // Delete all webhooks on this channel.
-        crate::AbstractWebhooks::delete_webhooks_for_channel(self, id.as_str().unwrap_or_default()).await
+        // Delete all webhooks on this channel. `id` is a single channel id
+        // or an `$in` of a whole server's channels, so filter with it as is.
+        self.col::<Document>("channel_webhooks")
+            .delete_many(doc! {
+                "channel_id": &id
+            })
+            .await
+            .map_err(|_| create_database_error!("delete_many", "channel_webhooks"))
+            .map(|_| ())
     }
 }
