@@ -1,7 +1,7 @@
 //! Change account email.
 //! PATCH /account/change/email
 use revolt_database::util::email::validate_email;
-use revolt_database::{Account, Database, ValidatedTicket};
+use revolt_database::{Account, Database, Session, ValidatedTicket};
 use revolt_models::v0;
 use rocket::serde::json::Json;
 use rocket::State;
@@ -10,13 +10,15 @@ use revolt_result::{Result, create_error};
 
 /// # Change Email
 ///
-/// Change the associated account email.
+/// Change the associated account email. Every other session of the account
+/// ends; the one asking stays signed in.
 #[openapi(tag = "Account")]
 #[patch("/change/email", data = "<data>")]
 pub async fn change_email(
     db: &State<Database>,
     validated_ticket: Option<ValidatedTicket>,
     mut account: Account,
+    session: Session,
     data: Json<v0::DataChangeEmail>,
 ) -> Result<EmptyResponse> {
     let data = data.into_inner();
@@ -31,8 +33,12 @@ pub async fn change_email(
     account.verify_password(&data.current_password)?;
 
     // Send email verification for new email
+    account.start_email_move(db, data.email).await?;
+
+    // Whoever else is signed in can't follow the account to the new
+    // address; this device stays signed in
     account
-        .start_email_move(db, data.email)
+        .delete_all_sessions(db, Some(session.id))
         .await
         .map(|_| EmptyResponse)
 }
@@ -71,6 +77,36 @@ mod tests {
         let account = harness.db.fetch_account(&account.id).await.unwrap();
 
         assert_eq!(account.email, "validexample@valid.com");
+    }
+
+    #[rocket::async_test]
+    async fn other_sessions_end_and_this_one_stays() {
+        overwrite_config(|config| config.api.smtp.host = "".to_string()).await;
+
+        let harness = TestHarness::new().await;
+        let (account, session, _) = harness.new_user().await;
+        let elsewhere = account
+            .create_session(&harness.db, "elsewhere".to_string())
+            .await
+            .unwrap();
+
+        let res = harness.client
+            .patch("/auth/account/change/email")
+            .header(ContentType::JSON)
+            .header(Header::new("X-Session-Token", session.token.clone()))
+            .body(
+                json!({
+                    "email": format!("moved_{}@valid.com", TestHarness::rand_string().to_lowercase()),
+                    "current_password": "password_insecure"
+                })
+                .to_string(),
+            )
+            .dispatch()
+            .await;
+
+        assert_eq!(res.status(), Status::NoContent);
+        assert!(harness.db.fetch_session(&session.id).await.is_ok());
+        assert!(harness.db.fetch_session(&elsewhere.id).await.is_err());
     }
 
     #[rocket::async_test]
