@@ -86,6 +86,27 @@ pub(crate) async fn may_review(db: &Database, user: &User) -> Result<bool> {
     }))
 }
 
+/// The admin routes of the app need an authenticator app on the account of
+/// anyone holding a Trust & Safety permission (`MfaRequired`); the staff
+/// console and the desk come with their own sign-in by code instead
+pub(crate) async fn admin_proof(
+    db: &Database,
+    user: &User,
+    perms: &PlatformPermissions,
+) -> Result<()> {
+    crate::util::admin_mfa::require_admin_mfa(
+        db,
+        user,
+        perms,
+        &[
+            PlatformPermission::SafetyReview,
+            PlatformPermission::SafetyAction,
+            PlatformPermission::SafetyManage,
+        ],
+    )
+    .await
+}
+
 pub(crate) fn require(perms: &PlatformPermissions, permission: PlatformPermission) -> Result<()> {
     if perms.has(permission) {
         Ok(())

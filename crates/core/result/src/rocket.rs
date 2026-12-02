@@ -101,6 +101,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::TooManyCommunityItems { .. } => Status::BadRequest,
             ErrorType::CommunityDailyLimit { .. } => Status::TooManyRequests,
             ErrorType::MissingPlatformPermission { .. } => Status::Forbidden,
+            ErrorType::MfaRequired => Status::Forbidden,
             ErrorType::CommunityItemConflict => Status::Conflict,
             ErrorType::ProfileTextFiltered { .. } => Status::UnprocessableEntity,
             ErrorType::TooManyReports { .. } => Status::TooManyRequests,

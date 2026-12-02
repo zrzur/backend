@@ -58,6 +58,8 @@ async fn set_role(
         })
         .await
         .unwrap();
+    // the admin routes ask for an authenticator app
+    harness.enable_totp(&user.id).await;
 }
 
 async fn creator(harness: &TestHarness) -> (Session, User) {
@@ -2345,6 +2347,7 @@ async fn staff_erase_designs_in_every_state() {
     // a privileged account (with its staff session) has the permission too
     let (_, owner_session, owner) = harness.new_user().await;
     harness.make_privileged(&owner.id).await;
+    harness.enable_totp(&owner.id).await;
     let live = submit_design(&harness, &session, &user, "Live").await.1.unwrap();
     assert_eq!(erase(&harness, &owner_session, &live.id, Some("Rules")).await, Status::NoContent);
 }
@@ -2501,6 +2504,7 @@ async fn the_owners_ranks_delete_anyones_design() {
     for rank in ["founder", "staff", "platform_moderator"] {
         let (_, holder, holder_user) = harness.new_user().await;
         give_rank(&harness, &holder_user, rank, false, None).await;
+        harness.enable_totp(&holder_user.id).await;
         assert!(may_delete_any(&harness, &holder).await, "{rank}");
         let live = submit_design(&harness, &session, &user, rank).await.1.unwrap();
         assert_eq!(wear(&harness, &wearer_session, &live.id).await, Status::Ok);
@@ -2516,6 +2520,7 @@ async fn the_owners_ranks_delete_anyones_design() {
     // a taken-down design too
     let (_, holder, holder_user) = harness.new_user().await;
     give_rank(&harness, &holder_user, "platform_moderator", false, Some(i64::MAX)).await;
+    harness.enable_totp(&holder_user.id).await;
     let taken = submit_design(&harness, &session, &user, "Taken").await.1.unwrap();
     assert_eq!(act(&harness, &rs, &taken.id, "suspend", Some("reported")).await, Status::Ok);
     assert_eq!(erase(&harness, &holder, &taken.id, Some("Rules")).await, Status::NoContent);

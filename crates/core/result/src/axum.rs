@@ -87,6 +87,7 @@ impl IntoResponse for Error {
             ErrorType::TooManyCommunityItems { .. } => StatusCode::BAD_REQUEST,
             ErrorType::CommunityDailyLimit { .. } => StatusCode::TOO_MANY_REQUESTS,
             ErrorType::MissingPlatformPermission { .. } => StatusCode::FORBIDDEN,
+            ErrorType::MfaRequired => StatusCode::FORBIDDEN,
             ErrorType::CommunityItemConflict => StatusCode::CONFLICT,
             ErrorType::ProfileTextFiltered { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ErrorType::TooManyReports { .. } => StatusCode::TOO_MANY_REQUESTS,

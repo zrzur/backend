@@ -1,3 +1,4 @@
+pub mod admin_mfa;
 pub mod audit_log_reason;
 pub mod catchers;
 pub mod github;

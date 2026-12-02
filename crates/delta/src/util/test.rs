@@ -91,6 +91,16 @@ impl TestHarness {
         (account, session, user)
     }
 
+    /// Switch on an authenticator app (TOTP) for a user's account, as the
+    /// admin routes of the app ask of anyone holding an admin permission
+    pub async fn enable_totp(&self, user_id: &str) {
+        let mut account = self.db.fetch_account(user_id).await.expect("account");
+        account.mfa.totp_token = revolt_database::Totp::Enabled {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+        };
+        account.save(&self.db).await.expect("account saved");
+    }
+
     /// Make a user `privileged` the way it works in production: the flag,
     /// an Owner staff grant, and an open staff session for each of their
     /// current sign-ins (the flag alone counts for nothing)

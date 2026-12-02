@@ -13,6 +13,7 @@ use rocket::{serde::json::Json, Route, State};
 
 use super::{beta_view, no_bots, now_ms, validated};
 use crate::routes::community::{accounts_for, require};
+use crate::util::admin_mfa::require_admin_mfa;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![
@@ -136,7 +137,9 @@ pub async fn access(db: &State<Database>, user: User, feature: &str) -> Result<J
 async fn beta_staff(db: &Database, user: &User) -> Result<()> {
     no_bots(user)?;
     let perms = platform_permissions(db, user).await?;
-    require(&perms, PlatformPermission::BetaManage)
+    require(&perms, PlatformPermission::BetaManage)?;
+    // an admin route of the app: an authenticator app too (`MfaRequired`)
+    require_admin_mfa(db, user, &perms, &[PlatformPermission::BetaManage]).await
 }
 
 fn feature_view(feature: BetaFeature) -> v0::BetaFeature {

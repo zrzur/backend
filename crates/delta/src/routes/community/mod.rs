@@ -226,6 +226,26 @@ fn now_ms() -> i64 {
     epoch_ms(Timestamp::now_utc())
 }
 
+/// An admin route of the app: whoever holds a review or admin permission
+/// of Designs acts with an authenticator app on (`MfaRequired`)
+pub(crate) async fn admin_proof(
+    db: &Database,
+    user: &User,
+    perms: &PlatformPermissions,
+) -> Result<()> {
+    crate::util::admin_mfa::require_admin_mfa(
+        db,
+        user,
+        perms,
+        &[
+            PlatformPermission::CosmeticsReview,
+            PlatformPermission::CosmeticsManageCreators,
+            PlatformPermission::CosmeticsManageAll,
+        ],
+    )
+    .await
+}
+
 pub(crate) fn require(perms: &PlatformPermissions, permission: PlatformPermission) -> Result<()> {
     if perms.has(permission) {
         Ok(())
@@ -833,6 +853,7 @@ pub async fn review_queue(
 ) -> Result<Json<v0::CommunityReviewQueue>> {
     let perms = platform_permissions(db, &user).await?;
     require(&perms, PlatformPermission::CosmeticsReview)?;
+    admin_proof(db, &user, &perms).await?;
 
     let fetch = |statuses: Vec<CommunityItemStatus>, reported: bool, pending_revision: bool| {
         db.fetch_community_items(CommunityItemQuery {
@@ -1331,6 +1352,7 @@ async fn decide(
 ) -> Result<Json<v0::CommunityItem>> {
     let perms = platform_permissions(db, user).await?;
     require(&perms, PlatformPermission::CosmeticsReview)?;
+    admin_proof(db, user, &perms).await?;
     let data = match data {
         Some(data) => validated(data.into_inner())?,
         None => v0::DataCommunityDecision {
@@ -1518,6 +1540,10 @@ pub async fn archive(
             permission: PlatformPermission::CosmeticsManageOwn.name().to_string()
         }));
     }
+    // a takedown by staff
+    if !access.own {
+        admin_proof(db, &user, &perms).await?;
+    }
     // read-only while suspended: nothing changes until a decision is made
     if !perms.has(PlatformPermission::CosmeticsManageAll)
         && creator_is_suspended(db, &user.id).await?
@@ -1669,6 +1695,8 @@ pub async fn erase(
             permission: PlatformPermission::CosmeticsManageAll.name().to_string()
         }));
     }
+    // the right may come from a held rank, not a permission: always asked
+    crate::util::admin_mfa::require_mfa(db, &user).await?;
     let data = validated(data.into_inner())?;
     let reason = clean_description(data.reason).ok_or_else(|| {
         revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("reason", "required")])
@@ -1726,6 +1754,7 @@ pub async fn override_review(
 ) -> Result<Json<v0::CommunityItem>> {
     let perms = platform_permissions(db, &user).await?;
     require(&perms, PlatformPermission::CosmeticsManageAll)?;
+    admin_proof(db, &user, &perms).await?;
     let reason = clean_description(validated(data.into_inner())?.reason).ok_or_else(|| {
         revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("reason", "required")])
     })?;
