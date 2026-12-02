@@ -420,3 +420,26 @@ async fn removed_plugins_leave_the_review_queue() {
     let (status, body) = send(&harness, &rev, "POST", &format!("/plugins/releases/{}/approve", release.id), Some(json!({}))).await;
     assert_eq!(status, Status::BadRequest, "{body}");
 }
+
+/// An account made from an invite link, whose e-mail is not confirmed yet,
+/// publishes nothing (like bots and uploads)
+#[rocket::async_test]
+async fn an_unconfirmed_account_cannot_publish() {
+    let harness = TestHarness::new().await;
+    let (mut account, dev, _) = harness.new_user().await;
+    account.provisional = Some(revolt_database::ProvisionalAccount {
+        since: iso8601_timestamp::Timestamp::now_utc(),
+        password_unset: true,
+    });
+    account.save(&harness.db).await.unwrap();
+    let (status, body) = send(
+        &harness,
+        &dev,
+        "POST",
+        "/plugins",
+        Some(json!({ "id": rand_id("early"), "name": "Early", "category": "appearance" })),
+    )
+    .await;
+    assert_ne!(status, Status::Ok, "{body}");
+    assert!(body.contains("UnverifiedAccount"), "{body}");
+}
