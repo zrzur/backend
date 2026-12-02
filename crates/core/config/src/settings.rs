@@ -1415,8 +1415,9 @@ impl FeaturesBilling {
                     BillingMode::InternalTest
                 } else {
                     if self.test_mode {
-                        log::error!(
-                            "billing: built-in test provider refused outside local development; billing stays off"
+                        log_once(
+                            log::Level::Error,
+                            "billing: built-in test provider refused outside local development; billing stays off",
                         );
                     }
                     BillingMode::Disabled
@@ -1424,15 +1425,19 @@ impl FeaturesBilling {
             }
             Some(_) => {
                 if self.test_mode {
-                    log::error!(
-                        "billing: test_mode is for the built-in provider only; billing stays off"
+                    log_once(
+                        log::Level::Error,
+                        "billing: test_mode is for the built-in provider only; billing stays off",
                     );
                     return BillingMode::Disabled;
                 }
                 // every configured provider is checked on its own: a
                 // half-configured one is left out and never stops the rest
                 let Some(live) = self.ready_environment() else {
-                    log::warn!("billing: no payment provider is ready; billing stays off");
+                    log_once(
+                        log::Level::Warn,
+                        "billing: no payment provider is ready; billing stays off",
+                    );
                     return BillingMode::Disabled;
                 };
                 if live {
@@ -1442,8 +1447,9 @@ impl FeaturesBilling {
                         BillingMode::LiveReady
                     }
                 } else if production && self.provider.sandbox_testers.is_empty() {
-                    log::error!(
-                        "billing: sandbox on a production server needs sandbox_testers; billing stays off"
+                    log_once(
+                        log::Level::Error,
+                        "billing: sandbox on a production server needs sandbox_testers; billing stays off",
                     );
                     BillingMode::Disabled
                 } else {
@@ -1467,15 +1473,25 @@ impl FeaturesBilling {
         for provider in self.all_providers() {
             match provider_ready(provider) {
                 Some(live) if environment.is_none() => environment = Some(live),
-                Some(live) if environment != Some(live) => log::error!(
-                    "billing: {} is in another environment than the first provider; left out",
-                    provider.name
-                ),
+                Some(live) if environment != Some(live) => {
+                    log_once(
+                        log::Level::Error,
+                        format!(
+                            "billing: {} is in another environment than the first provider; left out",
+                            provider.name
+                        ),
+                    );
+                }
                 Some(_) => {}
-                None => log::warn!(
-                    "billing: {} is not fully configured (keys, webhook or environment); left out",
-                    provider.name
-                ),
+                None => {
+                    log_once(
+                        log::Level::Warn,
+                        format!(
+                            "billing: {} is not fully configured (keys, webhook or environment); left out",
+                            provider.name
+                        ),
+                    );
+                }
             }
         }
         environment
@@ -2473,11 +2489,30 @@ pub async fn config_no_cache() -> Settings {
 /// warning (consent must be a clear choice, GDPR Art. 4(11) and 7).
 pub fn enforce_voice_opt_in(config: &mut Settings) {
     if config.production && config.features.voice_capture.consent == VoiceCaptureConsent::OptOut {
-        log::warn!(
-            "features.voice_capture.consent = \"opt_out\" is not allowed in production; using \"opt_in\""
+        log_once(
+            log::Level::Warn,
+            "features.voice_capture.consent = \"opt_out\" is not allowed in production; using \"opt_in\"",
         );
         config.features.voice_capture.consent = VoiceCaptureConsent::OptIn;
     }
+}
+
+/// Settings are built again every 30 seconds in every service (`config()`
+/// is cached for 30 s), so a warning about the settings would be logged
+/// thousands of times a day. Each message is logged once per process; a
+/// different message (the settings changed) is logged again.
+fn log_once(level: log::Level, message: impl Into<String>) -> bool {
+    let message = message.into();
+    static SEEN: LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        LazyLock::new(Default::default);
+    let first = SEEN
+        .lock()
+        .map(|mut seen| seen.insert(message.clone()))
+        .unwrap_or(true);
+    if first {
+        log::log!(level, "{message}");
+    }
+    first
 }
 
 /// Work out the billing mode once the rest of the config is known
@@ -2551,6 +2586,25 @@ mod vanity_level_tests {
         assert_eq!(vanity_level_of(&[level(false), level(true), level(true)]), Some(2));
         assert_eq!(vanity_level_of(&[level(false), level(false)]), None);
         assert_eq!(vanity_level_of(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod log_once_tests {
+    use super::log_once;
+
+    #[test]
+    fn a_settings_warning_is_logged_once_per_message() {
+        let first = "log_once test: provider x is not fully configured";
+        assert!(log_once(log::Level::Warn, first));
+        // the settings are built again every 30 seconds: no new line
+        assert!(!log_once(log::Level::Warn, first));
+        assert!(!log_once(log::Level::Warn, first.to_string()));
+        // a different message (the settings changed) is logged
+        assert!(log_once(
+            log::Level::Warn,
+            format!("log_once test: provider {} is not fully configured", "y")
+        ));
     }
 }
 
