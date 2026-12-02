@@ -21,7 +21,9 @@ use rocket::{serde::json::Json, State};
 use serde::Deserialize;
 use ulid::Ulid;
 
-use super::{clean_text, log, require, safety_permissions, save_case, targets, validate};
+use super::{
+    admin_proof, clean_text, log, require, safety_permissions, save_case, targets, validate,
+};
 use crate::util::official::ReportOutcome;
 use crate::util::on_heap::on_heap;
 use crate::routes::discover::listing::set_discoverable;
@@ -605,6 +607,7 @@ pub async fn take(
     data: Json<DataTakeSafetyAction>,
 ) -> Result<Json<SafetyAction>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     let DataTakeSafetyAction { action, statement } = data.into_inner();
     take_with_statement(db, &user, &perms, id, action, statement).await.map(Json)
 }
@@ -1038,6 +1041,7 @@ pub async fn revoke(
     data: Json<DataSafetyRevoke>,
 ) -> Result<Json<SafetyAction>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     let data = data.into_inner();
     let reason = clean_text(&data.reason);
     let revoked = revoke_as(db, &user, &perms, id, data).await?;

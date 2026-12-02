@@ -19,7 +19,7 @@ use rocket::{serde::json::Json, Route, State};
 use ulid::Ulid;
 use validator::Validate;
 
-use super::{accounts_for, now_ms, require};
+use super::{accounts_for, admin_proof, now_ms, require};
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![list_creators, creator_action, creator_history, set_permissions]
@@ -174,6 +174,7 @@ pub async fn creator_action(
 ) -> Result<Json<v0::CreatorRecord>> {
     let perms = platform_permissions(db, &user).await?;
     require(&perms, PlatformPermission::CosmeticsManageCreators)?;
+    admin_proof(db, &user, &perms).await?;
     creator_change(db, &user.id, data.into_inner()).await.map(Json)
 }
 
@@ -395,6 +396,7 @@ pub async fn set_permissions(
 ) -> Result<Json<v0::CreatorRecord>> {
     let perms = platform_permissions(db, &user).await?;
     require(&perms, PlatformPermission::CosmeticsManageAll)?;
+    admin_proof(db, &user, &perms).await?;
     let data = data.into_inner();
     data.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
     let subject = target(db, &data.user).await?;

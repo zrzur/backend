@@ -29,6 +29,8 @@ async fn role(harness: &TestHarness, user: &User, permissions: Vec<PlatformPermi
         })
         .await
         .unwrap();
+    // the admin routes ask for an authenticator app
+    harness.enable_totp(&user.id).await;
 }
 
 async fn post(
@@ -331,6 +333,43 @@ async fn only_reviewers_reach_the_queue() {
     assert_eq!(status, Status::Ok);
     let page: SafetyCasePage = serde_json::from_str(&body).unwrap();
     assert!(page.cases.iter().any(|c| c.id == receipt.id));
+}
+
+/// A Trust & Safety permission on an ordinary sign-in is not enough: the
+/// account needs an authenticator app, or every admin route answers
+/// `MfaRequired` (the access check still answers, for the dashboard)
+#[rocket::async_test]
+async fn admin_routes_need_an_authenticator_app() {
+    let harness = TestHarness::new().await;
+    let s = scene(&harness).await;
+    let receipt = file(&harness, &s).await;
+
+    let (_, session, reviewer) = harness.new_user().await;
+    role(&harness, &reviewer, vec![PlatformPermission::SafetyReview, PlatformPermission::SafetyAction]).await;
+    let mut account = harness.db.fetch_account(&reviewer.id).await.unwrap();
+    account.mfa.totp_token = revolt_database::Totp::Disabled;
+    account.save(&harness.db).await.unwrap();
+
+    for path in [
+        "/safety/admin/reports".to_string(),
+        format!("/safety/admin/reports/{}", receipt.id),
+        "/safety/admin/appeals".to_string(),
+    ] {
+        let (status, body) = get(&harness, &session, &path).await;
+        assert_eq!(status, Status::Forbidden, "{path}: {body}");
+        assert!(body.contains("MfaRequired"), "{path}: {body}");
+    }
+    let (status, body) = post(&harness, &session, &format!("/safety/admin/reports/{}/actions", receipt.id), warn(1)).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert!(body.contains("MfaRequired"), "{body}");
+    let (status, body) = get(&harness, &session, "/safety/admin/access").await;
+    assert_eq!(status, Status::Ok);
+    assert!(body.contains("\"review\":true"), "{body}");
+
+    // with the app switched on, the same sign-in works
+    harness.enable_totp(&reviewer.id).await;
+    let (status, body) = get(&harness, &session, "/safety/admin/reports").await;
+    assert_eq!(status, Status::Ok, "{body}");
 }
 
 #[rocket::async_test]

@@ -12,7 +12,10 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use ulid::Ulid;
 
-use super::{actions::revoke_action, clean_text, log, require, safety_permissions, save_case, validate, SYSTEM_ACTOR};
+use super::{
+    actions::revoke_action, admin_proof, clean_text, log, require, safety_permissions, save_case,
+    validate, SYSTEM_ACTOR,
+};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -200,6 +203,7 @@ pub async fn queue(
     limit: Option<usize>,
 ) -> Result<Json<Vec<SafetyAppeal>>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     require(&perms, PlatformPermission::SafetyReview)?;
     appeals_of(db, status, before, limit).await.map(Json)
 }
@@ -239,6 +243,7 @@ pub async fn decide(
     data: Json<DataSafetyAppealDecision>,
 ) -> Result<Json<SafetyAppeal>> {
     let perms = safety_permissions(db, &user).await?;
+    admin_proof(db, &user, &perms).await?;
     decide_as(db, &user, &perms, id, data.into_inner()).await.map(Json)
 }
 

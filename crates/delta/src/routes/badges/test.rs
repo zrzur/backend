@@ -34,10 +34,13 @@ async fn set_role(
         })
         .await
         .unwrap();
+    // the admin routes ask for an authenticator app
+    harness.enable_totp(&user.id).await;
 }
 
 async fn make_privileged(harness: &TestHarness, user: &User) {
     harness.make_privileged(&user.id).await;
+    harness.enable_totp(&user.id).await;
 }
 
 async fn staff(harness: &TestHarness, permissions: Vec<PlatformPermission>) -> (Session, User) {

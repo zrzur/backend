@@ -402,6 +402,14 @@ pub async fn review(
 ) -> Result<Json<v0::BugReportReview>> {
     no_bots(&user)?;
     let perms = platform_permissions(db, &user).await?;
+    // a reviewer acts with an authenticator app on (`MfaRequired`)
+    crate::util::admin_mfa::require_admin_mfa(
+        db,
+        &user,
+        &perms,
+        &[PlatformPermission::BugsReview, PlatformPermission::BugsSecurity],
+    )
+    .await?;
     review_as(db, &user, |r| reviews(&perms, r), id, data.into_inner())
         .await
         .map(Json)

@@ -838,6 +838,7 @@ async fn staff_removing_the_original_removes_every_copy() {
         })
         .await
         .unwrap();
+    s.harness.enable_totp(&staff.id).await;
     let case = s.harness.db.fetch_safety_case(&receipt.id).await.unwrap();
     let response = s
         .harness
