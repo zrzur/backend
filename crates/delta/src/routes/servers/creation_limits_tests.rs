@@ -46,10 +46,9 @@ async fn making_servers_is_paced_per_day_then_per_week() {
     let harness = TestHarness::new().await;
     let (_, _, user) = harness.new_user().await;
     for _ in 0..2 {
-        user.can_create_server_within(&harness.db, 0, 2, 5).await.unwrap();
-        user.record_server_creation(&harness.db).await.unwrap();
+        user.claim_server_creation_within(&harness.db, 0, 2, 5).await.unwrap();
     }
-    let error = user.can_create_server_within(&harness.db, 0, 2, 5).await.unwrap_err();
+    let error = user.claim_server_creation_within(&harness.db, 0, 2, 5).await.unwrap_err();
     let ErrorType::TooManyServerCreations { max, days, resets_at } = error.error_type else {
         panic!("wrong error: {:?}", error.error_type);
     };
@@ -57,7 +56,7 @@ async fn making_servers_is_paced_per_day_then_per_week() {
     assert!(resets_at.is_some());
 
     // with room left in the day, the week's pace still holds
-    let error = user.can_create_server_within(&harness.db, 0, 10, 2).await.unwrap_err();
+    let error = user.claim_server_creation_within(&harness.db, 0, 10, 2).await.unwrap_err();
     assert!(
         matches!(error.error_type, ErrorType::TooManyServerCreations { max: 2, days: 7, .. }),
         "{:?}",
@@ -71,11 +70,37 @@ async fn one_person_owns_at_most_the_cap() {
     let (_, _, user) = harness.new_user().await;
     harness.new_server(&user).await;
     harness.new_server(&user).await;
-    user.can_create_server_within(&harness.db, 3, 0, 0).await.unwrap();
-    let error = user.can_create_server_within(&harness.db, 2, 0, 0).await.unwrap_err();
+    user.claim_server_creation_within(&harness.db, 3, 0, 0).await.unwrap();
+    let error = user.claim_server_creation_within(&harness.db, 2, 0, 0).await.unwrap_err();
     assert!(
         matches!(error.error_type, ErrorType::TooManyOwnedServers { max: 2 }),
         "{:?}",
         error.error_type
     );
+}
+
+#[rocket::async_test]
+async fn a_refused_or_given_back_creation_is_not_counted() {
+    let harness = TestHarness::new().await;
+    let (_, _, user) = harness.new_user().await;
+    let claim = user.claim_server_creation_within(&harness.db, 0, 1, 0).await.unwrap();
+    // the place is taken: a second one at once is refused, and not counted
+    user.claim_server_creation_within(&harness.db, 0, 1, 0).await.unwrap_err();
+    // the server was not made after all: the place is free again
+    user.release_server_creation(&harness.db, &claim).await;
+    user.claim_server_creation_within(&harness.db, 0, 1, 0).await.unwrap();
+    user.claim_server_creation_within(&harness.db, 0, 1, 0).await.unwrap_err();
+}
+
+#[rocket::async_test]
+async fn parallel_creations_never_pass_the_pace() {
+    let harness = TestHarness::new().await;
+    let (_, _, user) = harness.new_user().await;
+    let attempts = (0..6).map(|_| user.claim_server_creation_within(&harness.db, 0, 2, 0));
+    let counted = futures::future::join_all(attempts)
+        .await
+        .into_iter()
+        .filter(|result| result.is_ok())
+        .count();
+    assert!(counted <= 2, "{counted} counted");
 }
