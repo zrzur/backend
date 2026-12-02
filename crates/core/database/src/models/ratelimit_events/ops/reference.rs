@@ -65,6 +65,12 @@ impl AbstractRatelimitEvents for ReferenceDb {
             .min())
     }
 
+    /// Delete one event (a claim over its limit, or given back)
+    async fn delete_ratelimit_event(&self, id: &str) -> Result<()> {
+        self.ratelimit_events.lock().await.remove(id);
+        Ok(())
+    }
+
     /// Delete every event older than `older_than`, returning how many went
     async fn delete_ratelimit_events_older_than(&self, older_than: Duration) -> Result<usize> {
         let mut ratelimit_events = self.ratelimit_events.lock().await;

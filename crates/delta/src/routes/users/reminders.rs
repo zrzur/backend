@@ -103,17 +103,18 @@ pub async fn create(
         .await
         .ok_or_else(|| create_error!(NotFound))?;
 
-    let existing = db.fetch_reminders(&user.id).await?;
+    // written first, then counted with the others: two at once can never
+    // both take the last place (one over the limit is taken out again)
+    let reminder = MessageReminder::new(&user.id, &message, data.due_at, now);
+    db.insert_reminder(&reminder).await?;
     let max = reminder_limit(&user).await;
-    let waiting = existing
-        .iter()
-        .filter(|reminder| reminder.delivered_at.is_none())
-        .count();
-    if waiting >= max {
+    if db.count_waiting_reminders(&user.id).await? > max {
+        db.delete_reminder(&user.id, &reminder.id).await?;
         return Err(create_error!(TooManyReminders { max }));
     }
 
     // delivered reminders make room, oldest first
+    let existing = db.fetch_reminders(&user.id).await?;
     let mut delivered: Vec<&MessageReminder> = existing
         .iter()
         .filter(|reminder| reminder.delivered_at.is_some())
@@ -125,8 +126,6 @@ pub async fn create(
         }
     }
 
-    let reminder = MessageReminder::new(&user.id, &message, data.due_at, now);
-    db.insert_reminder(&reminder).await?;
     Ok(Json(reminder.into_model(true)))
 }
 

@@ -166,24 +166,31 @@ impl Bot {
         // give a creation back)
         let config = revolt_config::config().await;
         let global = &config.features.limits.global;
-        if !team {
-            for (max, days, window) in [
-                (global.bot_creations_per_day, 1u32, crate::PACE_DAY),
-                (global.bot_creations_per_week, 7, crate::PACE_WEEK),
-            ] {
-                if let Some(resets_at) =
-                    RatelimitEvent::pace(db, &owner.id, RatelimitEventType::BotCreation, window, max)
-                        .await?
-                {
-                    return Err(create_error!(TooManyBotCreations {
-                        max,
-                        resets_at,
-                        days: (days != 7).then_some(days)
-                    }));
-                }
+        if team {
+            RatelimitEvent::create(db, owner.id.clone(), RatelimitEventType::BotCreation).await?;
+        } else {
+            // counted and checked in one step: two at once can't both take
+            // the last place
+            let limits = [
+                (crate::PACE_DAY, global.bot_creations_per_day),
+                (crate::PACE_WEEK, global.bot_creations_per_week),
+            ];
+            if let crate::RatelimitClaim::Over { index, resets_at } = RatelimitEvent::claim(
+                db,
+                &owner.id,
+                RatelimitEventType::BotCreation,
+                &limits,
+            )
+            .await?
+            {
+                let days = if index == 0 { 1u32 } else { 7 };
+                return Err(create_error!(TooManyBotCreations {
+                    max: limits[index].1,
+                    resets_at,
+                    days: (days != 7).then_some(days)
+                }));
             }
         }
-        RatelimitEvent::create(db, owner.id.clone(), RatelimitEventType::BotCreation).await?;
 
         let id = Ulid::new().to_string();
 

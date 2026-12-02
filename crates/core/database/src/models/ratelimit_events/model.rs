@@ -87,6 +87,73 @@ impl RatelimitEvent {
     }
 }
 
+/// What [`RatelimitEvent::claim`] found
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RatelimitClaim {
+    /// Counted: the event's id, to give it back with
+    /// [`RatelimitEvent::release`] if the action does not happen after all
+    Counted(String),
+    /// The limit `limits[index]` is reached; nothing was counted.
+    /// `resets_at` as in [`RatelimitEvent::pace`].
+    Over {
+        index: usize,
+        resets_at: Option<i64>,
+    },
+}
+
+#[allow(clippy::disallowed_methods)]
+impl RatelimitEvent {
+    /// Count one `event_type` for `target_id` if every `(window, max)` of
+    /// `limits` still has room (`max` 0 is no limit). The event goes in
+    /// first and is counted with the others, then taken out again if that
+    /// makes one too many: two requests at once can never both take the
+    /// last place (at worst both are refused).
+    pub async fn claim(
+        db: &Database,
+        target_id: &str,
+        event_type: RatelimitEventType,
+        limits: &[(Duration, usize)],
+    ) -> Result<RatelimitClaim> {
+        let event = RatelimitEvent {
+            id: Ulid::new().to_string(),
+            target_id: target_id.to_string(),
+            event_type: event_type.clone(),
+        };
+        db.insert_ratelimit_event(&event).await?;
+        for (index, (window, max)) in limits.iter().enumerate() {
+            if *max == 0 {
+                continue;
+            }
+            // this one included: one more than `max` is too many
+            let over = match db
+                .has_ratelimited(target_id, event_type.clone(), *window, max + 1)
+                .await
+            {
+                Ok(over) => over,
+                Err(error) => {
+                    let _ = db.delete_ratelimit_event(&event.id).await;
+                    return Err(error);
+                }
+            };
+            if over {
+                db.delete_ratelimit_event(&event.id).await?;
+                let resets_at = db
+                    .oldest_ratelimit_event(target_id, event_type, *window)
+                    .await?
+                    .and_then(|id| Ulid::from_string(&id).ok())
+                    .map(|id| id.timestamp_ms() as i64 + window.as_millis() as i64);
+                return Ok(RatelimitClaim::Over { index, resets_at });
+            }
+        }
+        Ok(RatelimitClaim::Counted(event.id))
+    }
+
+    /// Give a counted event back: the action it was claimed for failed
+    pub async fn release(db: &Database, id: &str) -> Result<()> {
+        db.delete_ratelimit_event(id).await
+    }
+}
+
 /// One day, for paces
 pub const PACE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// One week, for paces

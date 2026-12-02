@@ -29,7 +29,7 @@
 use std::time::{Duration, SystemTime};
 
 use revolt_database::{
-    AuditLogQuery, AuditOutcome, AuditRecord, Channel, Database, RatelimitEvent,
+    AuditLogQuery, AuditOutcome, AuditRecord, Channel, Database, RatelimitClaim, RatelimitEvent,
     RatelimitEventType, Server, StaffGrant, StaffPermission, User, record_platform_audit,
     staff_now, util::team_texts::plain,
 };
@@ -209,11 +209,14 @@ fn timing(data: &DataNotify, now: i64) -> Result<(Option<i64>, Option<i64>)> {
     Ok((seconds, until))
 }
 
-/// `Err(RateLimited)` when `id` already had `max` of `kind` in the last hour
-async fn paced(db: &Database, id: &str, kind: RatelimitEventType, max: usize) -> Result<()> {
-    match RatelimitEvent::pace(db, id, kind, HOUR, max).await? {
-        None => Ok(()),
-        Some(resets_at) => {
+/// Count one `kind` for `id` if it had fewer than `max` in the last hour
+/// (counted and checked in one step, so two at once can't both pass): the
+/// event's id, to give back if the notice is not sent; else
+/// `Err(RateLimited)`
+async fn paced(db: &Database, id: &str, kind: RatelimitEventType, max: usize) -> Result<String> {
+    match RatelimitEvent::claim(db, id, kind, &[(HOUR, max)]).await? {
+        RatelimitClaim::Counted(event) => Ok(event),
+        RatelimitClaim::Over { resets_at, .. } => {
             let wait = resets_at
                 .map(|at| (at - staff_now()).max(0) as u64)
                 .unwrap_or(HOUR.as_millis() as u64);
@@ -356,14 +359,21 @@ async fn press_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<(
     }
 
     // a press cannot be turned into a flood: per presser, per person
-    paced(db, &presser, RatelimitEventType::OfficialNotice, PRESSER_AN_HOUR).await?;
-    paced(
+    let by_presser = paced(db, &presser, RatelimitEventType::OfficialNotice, PRESSER_AN_HOUR).await?;
+    let to_person = match paced(
         db,
         &target.id,
         RatelimitEventType::OfficialNoticeReceived,
         RECEIVED_AN_HOUR,
     )
-    .await?;
+    .await
+    {
+        Ok(event) => event,
+        Err(error) => {
+            let _ = RatelimitEvent::release(db, &by_presser).await;
+            return Err(error);
+        }
+    };
 
     // recorded before it is sent (the audit fails closed)
     let mut record = pressed.record(
@@ -381,14 +391,12 @@ async fn press_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<(
         facts.reason.clone()
     };
     record.reason = Some(written).filter(|written| !written.is_empty());
-    record_platform_audit(db, record, AuditOutcome::Success).await?;
-    RatelimitEvent::create(db, presser, RatelimitEventType::OfficialNotice).await?;
-    RatelimitEvent::create(
-        db,
-        target.id.clone(),
-        RatelimitEventType::OfficialNoticeReceived,
-    )
-    .await?;
+    if let Err(error) = record_platform_audit(db, record, AuditOutcome::Success).await {
+        // not recorded, not sent: nothing counts
+        let _ = RatelimitEvent::release(db, &by_presser).await;
+        let _ = RatelimitEvent::release(db, &to_person).await;
+        return Err(error);
+    }
 
     official::desk_notice(db, &target.id, kind, &facts).await
 }
@@ -469,7 +477,7 @@ async fn auto_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<()
         }
     }
 
-    paced(db, &target.id, RatelimitEventType::OfficialAutoNotice, AUTO_AN_HOUR).await?;
+    let counted = paced(db, &target.id, RatelimitEventType::OfficialAutoNotice, AUTO_AN_HOUR).await?;
     let record = AuditRecord {
         actor_id: caller.id.clone(),
         action: format!("staff.notify.{kind}"),
@@ -482,13 +490,11 @@ async fn auto_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<()
         )),
         ..Default::default()
     };
-    record_platform_audit(db, record, AuditOutcome::Success).await?;
-    RatelimitEvent::create(
-        db,
-        target.id.clone(),
-        RatelimitEventType::OfficialAutoNotice,
-    )
-    .await?;
+    if let Err(error) = record_platform_audit(db, record, AuditOutcome::Success).await {
+        // not recorded, not sent: nothing counts
+        let _ = RatelimitEvent::release(db, &counted).await;
+        return Err(error);
+    }
 
     official::desk_notice(db, &target.id, kind, &facts).await
 }

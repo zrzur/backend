@@ -30,4 +30,7 @@ pub trait AbstractRatelimitEvents: Sync + Send {
 
     /// Delete every event older than `older_than`, returning how many went
     async fn delete_ratelimit_events_older_than(&self, older_than: Duration) -> Result<usize>;
+
+    /// Delete one event (a claim over its limit, or given back)
+    async fn delete_ratelimit_event(&self, id: &str) -> Result<()>;
 }

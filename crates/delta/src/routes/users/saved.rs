@@ -189,22 +189,22 @@ pub async fn save(
 
     let max = config().await.features.saved_reminders.max_saved;
     let entry = SavedMessage::new(&user.id, &message, now_ms());
-    let existing = db
-        .fetch_saved_messages(&user.id)
-        .await?
-        .into_iter()
-        .fold((0, None), |(count, hit), saved| {
-            let hit = if saved.id == entry.id { Some(saved) } else { hit };
-            (count + 1, hit)
-        });
-    if let (_, Some(saved)) = existing {
+    // written first, then counted with the others: two at once can never
+    // both take the last place (one over the limit is taken out again)
+    if !db.save_message(&entry).await? {
+        // saved before: the first entry stays
+        let saved = db
+            .fetch_saved_messages(&user.id)
+            .await?
+            .into_iter()
+            .find(|saved| saved.id == entry.id)
+            .unwrap_or(entry);
         return Ok(Json(saved.into_model(true)));
     }
-    if existing.0 >= max {
+    if db.count_saved_messages(&user.id).await? > max {
+        db.unsave_message(&user.id, &entry.message_id).await?;
         return Err(create_error!(TooManySavedMessages { max }));
     }
-
-    db.save_message(&entry).await?;
     Ok(Json(entry.into_model(true)))
 }
 
