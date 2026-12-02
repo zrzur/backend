@@ -41,6 +41,13 @@ fn site_of(host: &str) -> &str {
     host.split_once('.').map_or(host, |(_, rest)| rest)
 }
 
+/// Cloudflare's documented Turnstile test secrets (always pass, always
+/// fail, or "token already spent"), used by tests and local development
+fn is_test_secret(secret: &str) -> bool {
+    ["1x0000000000000000000000000000000AA", "2x0000000000000000000000000000000AA", "3x0000000000000000000000000000000AA"]
+        .contains(&secret.trim())
+}
+
 /// Whether a captcha solved on `hostname` counts here: it must be on the
 /// site of one of `hosts` (the app and API URLs), the site itself or any of
 /// its subdomains (the app, the beta app, the website), or on this machine
@@ -92,7 +99,12 @@ pub async fn check_captcha(token: Option<&str>) -> Result<()> {
         .map_err(|_| create_error!(CaptchaFailed))?;
 
     let hosts = [config.hosts.app.as_str(), config.hosts.api.as_str()];
-    if response.success && hostname_allowed(response.hostname.as_deref(), &hosts) {
+    // Cloudflare's published test secrets always answer for "example.com":
+    // there is no host to check with them
+    let test_secret = is_test_secret(&config.api.security.captcha.turnstile_secret);
+    if response.success
+        && (test_secret || hostname_allowed(response.hostname.as_deref(), &hosts))
+    {
         Ok(())
     } else {
         Err(create_error!(CaptchaFailed))
@@ -139,6 +151,12 @@ mod tests {
         let hosts = ["http://127.0.0.1:14701", "http://localhost:14702/api"];
         assert!(hostname_allowed(Some("127.0.0.1"), &hosts));
         assert!(hostname_allowed(Some("localhost"), &hosts));
+    }
+
+    #[test]
+    fn cloudflare_test_secrets_are_known() {
+        assert!(is_test_secret("1x0000000000000000000000000000000AA"));
+        assert!(!is_test_secret("0x4AAAAAAAreal-looking-secret"));
     }
 
     #[test]
