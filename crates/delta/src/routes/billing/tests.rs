@@ -937,6 +937,59 @@ async fn feathers_quantity_renewal_and_failed_renewal() {
         .all(|f| f.cancel_at_period_end));
 }
 
+/// Feathers in orders not paid yet count towards the per-person maximum,
+/// and two orders at once can't both take the last places
+#[rocket::async_test]
+async fn unpaid_feather_orders_count_towards_the_maximum() {
+    let (harness, _mock) = sandbox(|config| {
+        config.features.billing.max_supercharges_per_user = 2;
+    })
+    .await;
+    let (_, session, user) = harness.new_user().await;
+    let (server, _) = harness.new_server(&user).await;
+    Member::create(&harness.db, &server, &user, None).await.unwrap();
+
+    // two at once: at most one is made
+    let (first, second) = futures::join!(
+        buy(&harness, &session, json!({ "type": "Supercharge", "server": server.id, "quantity": 2 })),
+        buy(&harness, &session, json!({ "type": "Supercharge", "server": server.id, "quantity": 1 })),
+    );
+    let made: Vec<&Value> = [&first, &second]
+        .into_iter()
+        .filter(|(status, _)| *status == Status::Ok)
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(made.len(), 1, "{first:?} {second:?}");
+    let refused = if first.0 == Status::Ok { &second } else { &first };
+    assert_eq!(refused.1["type"], "TooManySupercharges", "{refused:?}");
+
+    // one after the other: the open order still counts
+    let quantity = if first.0 == Status::Ok { 1 } else { 2 };
+    let (status, body) = buy(
+        &harness,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "quantity": quantity }),
+    )
+    .await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(body["type"], "TooManySupercharges");
+
+    // once that order is closed unpaid, the places are free again
+    let order_id = made[0]["order"]["_id"].as_str().unwrap().to_string();
+    harness
+        .db
+        .move_order(&order_id, OrderStatus::Cancelled, &Default::default())
+        .await
+        .unwrap();
+    let (status, body) = buy(
+        &harness,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "quantity": 2 }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
+
 #[rocket::async_test]
 async fn plus_cancel_resume_and_provider_end() {
     let (harness, mock) = sandbox(|_| {}).await;
