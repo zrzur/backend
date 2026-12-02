@@ -8,11 +8,17 @@
 //!   press in Haris HQ that led to it, which passes the desk's own checks
 //!   ([`super::actor::press`]): genuine, single use and recent, in the
 //!   desk's places, by a person holding an active staff grant now. No desk
-//!   session or step-up: the server action itself is already done. The
+//!   session or step-up: the server action itself is already done. Each
+//!   kind belongs to an area ([`may_send`]): `server.*` is Trust & Safety's
+//!   (`platform.reports.resolve`); `team.message`, free text from the
+//!   official Zrzur account, is the owner's and Leadership's alone. Anyone
+//!   else's press is Denied `staff.notify.<kind>` and `NotPrivileged`. The
 //!   staff `reason`, `title` and `text` are cleaned, and the presser and
 //!   the person told are recorded (`staff.notify.<kind>`).
 //! - **Auto mode** (`auto.*`): no press and no free text but the person's
-//!   own removed message, quoted back to them only. `why` is a code of
+//!   own removed message, quoted back to them only (in a code block, at
+//!   most 300 characters, under the platform's own words), so no staff or
+//!   bot words reach the person; there is no presser. `why` is a code of
 //!   [`official::AUTO_WHY`]; the person must be a member of the server, or
 //!   have been removed or banned from it in the last 10 minutes; at most 5
 //!   a person an hour.
@@ -24,8 +30,8 @@ use std::time::{Duration, SystemTime};
 
 use revolt_database::{
     AuditLogQuery, AuditOutcome, AuditRecord, Channel, Database, RatelimitEvent,
-    RatelimitEventType, Server, User, record_platform_audit, staff_now,
-    util::team_texts::plain,
+    RatelimitEventType, Server, StaffGrant, StaffPermission, User, record_platform_audit,
+    staff_now, util::team_texts::plain,
 };
 use revolt_result::{Error, Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -58,6 +64,8 @@ const RECEIVED_AN_HOUR: usize = 20;
 const AUTO_AN_HOUR: usize = 5;
 /// How long after a removal or ban the person may still be told
 const JUST_LEFT: Duration = Duration::from_secs(10 * 60);
+/// The team rank that may speak for Zrzur (`team.message`), with the owner
+const LEADERSHIP: &str = "leadership";
 
 /// What the bot sends. `kind` is the message's key (`server.warn`,
 /// `auto.removed`, `team.message`, ...), `user` the person told, `server`
@@ -103,6 +111,20 @@ fn invalid(what: &str) -> Error {
     create_error!(FailedValidation {
         error: format!("notify: {what}")
     })
+}
+
+/// Whether a press by someone holding `grant` (and the team ranks `ranks`)
+/// may be turned into the notice `kind`: a decision on an official server
+/// needs Trust & Safety's `platform.reports.resolve`; the team's own words
+/// from the official Zrzur account (`team.message`) need the Owner grant or
+/// the Leadership rank.
+pub(super) fn may_send(kind: &str, grant: &StaffGrant, ranks: &[String], now: i64) -> bool {
+    if kind == official::TEAM_MESSAGE {
+        grant.is_owner(now)
+            || (grant.is_active(now) && ranks.iter().any(|rank| rank == LEADERSHIP))
+    } else {
+        grant.effective(now).contains(&StaffPermission::ReportsResolve)
+    }
 }
 
 /// A field the bot sent, trimmed; `None` when absent or empty
@@ -271,10 +293,28 @@ async fn press_mode(db: &Database, caller: &User, data: &DataNotify) -> Result<(
     )
     .await?;
     let presser = pressed.interaction.user_id.clone();
+    let kind = data.kind.as_str();
+
+    // the kind's own area: a grant of another area never speaks for it
+    let ranks = if kind == official::TEAM_MESSAGE {
+        db.fetch_staff_ranks(&presser)
+            .await?
+            .map(|ranks| ranks.ranks)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !may_send(kind, &pressed.grant, &ranks, pressed.now) {
+        let record = pressed.record(
+            &format!("staff.notify.{kind}"),
+            &format!("desk: {kind} outside the presser's area"),
+        );
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotPrivileged));
+    }
 
     let target = target(db, &data.user).await?;
     let server = official_server(db, &data.server, true).await?;
-    let kind = data.kind.as_str();
     let mut facts = NoticeFacts {
         server: server.as_ref().map(shown_name),
         reason: given(&data.reason)

@@ -132,7 +132,7 @@ fn room_name(channel: &Channel) -> String {
 async fn a_press_sends_one_message_from_safety_in_the_persons_language() {
     let s = stage().await;
     make_official(&s).await;
-    let staff = s.person(vec![StaffRole::Support]).await;
+    let staff = s.person(vec![StaffRole::TrustSafety]).await;
     let user = someone(&s, Some("de-DE")).await;
 
     let press = pressed(&s, &staff).await;
@@ -180,7 +180,7 @@ async fn a_press_sends_one_message_from_safety_in_the_persons_language() {
 async fn arabic_with_locale_ar() {
     let s = stage().await;
     make_official(&s).await;
-    let staff = s.person(vec![StaffRole::Support]).await;
+    let staff = s.person(vec![StaffRole::TrustSafety]).await;
     let user = someone(&s, Some("ar")).await;
 
     let press = pressed(&s, &staff).await;
@@ -208,7 +208,7 @@ async fn arabic_with_locale_ar() {
 async fn team_message_comes_from_zrzur() {
     let s = stage().await;
     make_official(&s).await;
-    let staff = s.person(vec![StaffRole::Support]).await;
+    let staff = s.person(vec![StaffRole::Owner]).await;
     let user = someone(&s, None).await;
 
     let press = pressed(&s, &staff).await;
@@ -283,7 +283,7 @@ async fn no_press_is_refused_for_server_kinds() {
 #[rocket::async_test]
 async fn a_server_that_is_not_official_is_refused() {
     let s = stage().await;
-    let staff = s.person(vec![StaffRole::Support]).await;
+    let staff = s.person(vec![StaffRole::TrustSafety]).await;
     let user = member(&s, None).await;
 
     let press = pressed(&s, &staff).await;
@@ -382,7 +382,7 @@ async fn auto_mode_is_rate_limited_per_person() {
 async fn the_reason_is_cleaned() {
     let s = stage().await;
     make_official(&s).await;
-    let staff = s.person(vec![StaffRole::Support]).await;
+    let staff = s.person(vec![StaffRole::TrustSafety]).await;
     let user = someone(&s, None).await;
 
     let reason = format!(
@@ -405,4 +405,92 @@ async fn the_reason_is_cleaned() {
     let (status, body) = notify(&s, warn(&press, &user, &s.server_id, "[](https://x.example)")).await;
     assert_eq!(status, Status::BadRequest, "{body}");
     assert_eq!(error_type(&body), "FailedValidation");
+}
+
+/// Each kind belongs to an area: a decision on an official server needs
+/// Trust & Safety, the team's own words the owner or Leadership; any other
+/// grant's press is refused, recorded as Denied and sends nothing
+#[rocket::async_test]
+async fn a_press_outside_the_kinds_area_is_refused() {
+    let s = stage().await;
+    make_official(&s).await;
+    let user = someone(&s, None).await;
+    let team_message = |press: &(String, String)| {
+        json!({
+            "interaction_id": press.0,
+            "token": press.1,
+            "kind": "team.message",
+            "user": user.id,
+            "server": "all",
+            "title": "Hello",
+            "text": "From the team",
+        })
+    };
+
+    // Support may not warn on an official server
+    let support = s.person(vec![StaffRole::Support]).await;
+    let press = pressed(&s, &support).await;
+    let (status, body) = notify(&s, warn(&press, &user, &s.server_id, "Spam")).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "NotPrivileged");
+
+    // Trust & Safety may warn, but not speak for the team
+    let safety = s.person(vec![StaffRole::TrustSafety]).await;
+    let press = pressed(&s, &safety).await;
+    let (status, body) = notify(&s, team_message(&press)).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "NotPrivileged");
+
+    assert!(told(&s, OfficialAccount::Safety, &user).await.is_empty());
+    assert!(told(&s, OfficialAccount::Zrzur, &user).await.is_empty());
+    let records = s
+        .harness
+        .db
+        .fetch_platform_audit(PlatformAuditQuery {
+            actor_id: Some(safety.user.id.clone()),
+            limit: 50,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.action == "staff.notify.team.message"
+                && format!("{:?}", r.outcome) == "Denied")
+    );
+}
+
+/// The rule itself: Leadership's rank speaks for the team, a Trust & Safety
+/// grant does not; a disabled grant never does
+#[test]
+fn may_send_follows_the_area() {
+    use revolt_database::{StaffGrant, staff_now};
+
+    use super::notify::may_send;
+
+    let now = staff_now();
+    let grant = |roles: Vec<StaffRole>| StaffGrant {
+        id: "u".to_string(),
+        roles,
+        disabled: false,
+        expires_at: None,
+        last_totp_step: 0,
+        version: 1,
+        updated_at: now,
+        updated_by: "test".to_string(),
+        active_since: None,
+        activated_by: None,
+    };
+    let leadership = vec!["leadership".to_string()];
+    let safety = grant(vec![StaffRole::TrustSafety]);
+    assert!(may_send("server.warn", &safety, &[], now));
+    assert!(!may_send("team.message", &safety, &[], now));
+    assert!(may_send("team.message", &safety, &leadership, now));
+    assert!(may_send("team.message", &grant(vec![StaffRole::Owner]), &[], now));
+    assert!(!may_send("server.ban", &grant(vec![StaffRole::Support]), &[], now));
+    let mut off = grant(vec![StaffRole::TrustSafety]);
+    off.disabled = true;
+    assert!(!may_send("team.message", &off, &leadership, now));
+    assert!(!may_send("server.warn", &off, &[], now));
 }
