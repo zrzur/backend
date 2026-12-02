@@ -15,7 +15,9 @@ impl AbstractMFATickets for MongoDb {
     ///
     /// Ticket is only valid for 5 minute
     async fn fetch_ticket_by_token(&self, token: &str) -> Result<MFATicket> {
-        let ticket: MFATicket = query!(self, find_one, COL, doc! { "token": token })?
+        // only the hash of a token is stored (see MFATicket::token_hash)
+        let ticket: MFATicket =
+            query!(self, find_one, COL, doc! { "token_hash": crate::hash_token(token) })?
             .ok_or_else(|| create_error!(InvalidToken))?;
 
         if let Ok(ulid) = Ulid::from_string(&ticket.id) {

@@ -49,12 +49,21 @@ pub async fn login(
             // Many wrong passwords for this address: a captcha (when the
             // server has one), or else a wait for the network they came
             // from. Counted per address whether or not an account has it, so
-            // the answer tells nothing about accounts.
+            // the answer tells nothing about accounts. Many wrong passwords
+            // from this client address, for any e-mail: a captcha, and past
+            // a higher count no sign-in from it for a while.
             let captcha_enabled = !config().await.api.security.captcha.turnstile_secret.is_empty();
             match login_gate(&email_normalised, &client.0, captcha_enabled).await {
                 LoginGate::Open => {}
                 LoginGate::Captcha => check_captcha(captcha.as_deref()).await?,
                 LoginGate::Paused(_) => return Err(create_error!(LockedOut)),
+                LoginGate::Refused(seconds) => {
+                    // retry_after is in milliseconds, like every 429
+                    return Err(create_error!(RateLimited {
+                        retry_after: seconds * 1000,
+                        global: false
+                    }));
+                }
             }
 
             // Lookup the email in database
@@ -140,7 +149,11 @@ pub async fn login(
                     return Err(err);
                 }
                 clear_mfa_failures(&account.id).await;
-            } else if !ticket.authorised {
+            } else if ticket.authorised {
+                // The ticket from confirming an e-mail signs in once: a
+                // second sign-in with it finds it gone
+                db.delete_ticket(&ticket.id).await?;
+            } else {
                 return Err(create_error!(InvalidToken));
             }
 
@@ -237,7 +250,7 @@ mod tests {
         events::client::EventV1,
         util::{
             email::normalise_email,
-            login_limit::{clear_login_failures, LOGIN_STEP_UP_AFTER},
+            login_limit::{clear_login_failures, LOGIN_IP_REFUSE_AFTER, LOGIN_STEP_UP_AFTER},
             mfa_limit::clear_mfa_failures,
         },
         Account, EmailVerification, Lockout, MFATicket, Totp,
@@ -415,7 +428,7 @@ mod tests {
         account.save(&harness.db).await.unwrap();
 
         let mut ticket = MFATicket::new(account.id.to_string(), true);
-        ticket.last_totp_code = Some("token from earlier".into());
+        ticket.set_issued_totp_code(Some("token from earlier"));
         ticket.save(&harness.db).await.unwrap();
 
         let res = harness
@@ -937,14 +950,94 @@ mod tests {
                 .body(json!({ "email": account.email.clone(), "password": password }).to_string())
         };
 
+        // wrong passwords are also counted per client address, in Redis,
+        // which outlives a run: a /24 of its own each run
+        let net = format!("10.{}.{}", rand::random::<u8>(), rand::random::<u8>());
         for _ in 0..LOGIN_STEP_UP_AFTER {
-            assert_eq!(from("203.0.113.7", "wrong_password").dispatch().await.status(), Status::Unauthorized);
+            assert_eq!(from(&format!("{net}.7"), "wrong_password").dispatch().await.status(), Status::Unauthorized);
         }
         // the same /24 waits, even with the right password
-        let res = from("203.0.113.200", "password_insecure").dispatch().await;
+        let res = from(&format!("{net}.200"), "password_insecure").dispatch().await;
         assert_eq!(res.status(), Status::Forbidden);
         assert!(matches!(res.into_json::<Error>().await.map(|e| e.error_type), Some(ErrorType::LockedOut)));
         // another network signs in
-        assert_eq!(from("198.51.100.7", "password_insecure").dispatch().await.status(), Status::Ok);
+        let other = format!("198.{}.{}.7", rand::random::<u8>() | 1, rand::random::<u8>());
+        assert_eq!(from(&other, "password_insecure").dispatch().await.status(), Status::Ok);
+    }
+
+    /// Many e-mails tried from one client address: past the limit, no
+    /// sign-in from it for a while (429 with the wait), whatever the e-mail
+    #[rocket::async_test]
+    async fn many_wrong_passwords_from_one_address_are_refused() {
+        let harness = TestHarness::new().await;
+        let (account, _, _) = harness.new_user().await;
+        let ip = format!("10.{}.{}.9", rand::random::<u8>(), rand::random::<u8>());
+        let from = |email: String, password: &str| {
+            let remote: std::net::SocketAddr = format!("{ip}:40000").parse().unwrap();
+            harness
+                .client
+                .post("/auth/session/login")
+                .remote(remote)
+                .header(ContentType::JSON)
+                .body(json!({ "email": email, "password": password }).to_string())
+        };
+
+        for _ in 0..LOGIN_IP_REFUSE_AFTER {
+            let status = from(unknown_address(), "wrong_password").dispatch().await.status();
+            assert_eq!(status, Status::Unauthorized);
+        }
+
+        // even the right password of another account
+        let res = from(account.email.clone(), "password_insecure").dispatch().await;
+        assert_eq!(res.status(), Status::TooManyRequests);
+        assert!(matches!(
+            res.into_json::<Error>().await.map(|e| e.error_type),
+            Some(ErrorType::RateLimited { retry_after, .. }) if retry_after > 0
+        ));
+    }
+
+    /// The ticket from confirming an e-mail signs in once
+    #[rocket::async_test]
+    async fn an_authorised_ticket_signs_in_once() {
+        let harness = TestHarness::new().await;
+        let (account, _, _) = harness.new_user().await;
+        let mut ticket = MFATicket::new(account.id.to_string(), false);
+        ticket.authorised = true;
+        ticket.save(&harness.db).await.unwrap();
+
+        let sign_in = || {
+            harness
+                .client
+                .post("/auth/session/login")
+                .json(&json!({ "mfa_ticket": ticket.token.clone() }))
+        };
+        assert_eq!(sign_in().dispatch().await.status(), Status::Ok);
+        assert_eq!(sign_in().dispatch().await.status(), Status::Unauthorized);
+    }
+
+    /// A time code works once for the account: also the one a ticket was
+    /// made with, from a second ticket
+    #[rocket::async_test]
+    async fn a_ticket_code_works_once() {
+        let harness = TestHarness::new().await;
+        let (mut account, _, _) = harness.new_user().await;
+        account.mfa.totp_token = Totp::Enabled {
+            secret: "secret".to_string(),
+        };
+        account.save(&harness.db).await.unwrap();
+
+        let code = format!("{}", rand::random::<u32>() % 1_000_000);
+        let mut tickets = vec![];
+        for _ in 0..2 {
+            let mut ticket = MFATicket::new(account.id.to_string(), false);
+            ticket.set_issued_totp_code(Some(&code));
+            ticket.save(&harness.db).await.unwrap();
+            tickets.push(ticket.token);
+        }
+
+        assert_eq!(send_code(&harness, &tickets[0], &code).await, Status::Ok);
+        assert_eq!(send_code(&harness, &tickets[1], &code).await, Status::Unauthorized);
+
+        clear_mfa_failures(&account.id).await;
     }
 }

@@ -10,9 +10,10 @@ impl AbstractMFATickets for ReferenceDb {
     /// Find ticket by token
     async fn fetch_ticket_by_token(&self, token: &str) -> Result<MFATicket> {
         let tickets = self.tickets.lock().await;
+        let token_hash = crate::hash_token(token);
         let ticket = tickets
             .values()
-            .find(|ticket| ticket.token == token)
+            .find(|ticket| ticket.token_hash == token_hash)
             .ok_or_else(|| create_error!(InvalidToken))?;
 
         if let Ok(ulid) = Ulid::from_string(&ticket.id) {

@@ -18,6 +18,18 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### Sign-in hardening (owner, 2026-12-02)
+
+- Recovery codes are stored only as hashes (`sha256:` + SHA-256, `hash_one_time_secret`) and compared in constant time; a used code is removed. `PATCH /auth/mfa/recovery` is the only place the codes are shown. `POST /auth/mfa/recovery` can't show them any more: it always answers 400 `FeatureDisabled` (`feature`: `fetch_recovery_codes`) and takes no MFA ticket.
+- The tokens of verification, password reset and deletion links are stored hashed the same way and looked up by hash.
+- MFA tickets keep only `token_hash` (and a hash of the TOTP code they were made with); `last_totp_code` is no longer sent to clients.
+- A TOTP code works once per account, also the one a ticket was made with.
+- The ticket from confirming an e-mail signs in once.
+- Wrong passwords are also counted per client address, for any e-mail: 5 within 15 minutes ask for a captcha (when one is configured), 30 in an hour refuse sign-in by password from that address with 429 `RateLimited` and a `Retry-After` header until the hour is over. With Redis down and a captcha configured, sign-in needs one.
+- Turnstile: 10-second timeout, and a captcha solved on a host other than `hosts.app` / `hosts.api` is refused.
+- Changing the e-mail ends every other session; the current one stays.
+- New migrations `PENDING_HASH_ACCOUNT_SECRETS` (103: hashes recovery codes and pending link tokens in place, links already sent keep working) and `PENDING_MFA_TICKET_HASHES` (104: removes open MFA tickets, moves the unique index from `token` to `token_hash`); `LATEST_REVISION` 105.
+
 ### Voice clips and recordings: erasure, export, opt-in (owner, 2026-12-01)
 
 Fixes from the legal check before `voice_clips` and `voice_recordings` are switched on (internal/legal, 2026-12-01). Both stay off.

@@ -50,7 +50,7 @@ pub async fn password_reset(
 #[cfg(test)]
 mod tests {
     use iso8601_timestamp::{Timestamp, Duration};
-    use revolt_database::PasswordReset;
+    use revolt_database::{hash_one_time_secret, PasswordReset};
     use revolt_models::v0;
     use revolt_result::{ErrorType, Error};
     use crate::{rocket, util::test::TestHarness};
@@ -62,7 +62,7 @@ mod tests {
         let (mut account, session, _) = harness.new_user().await;
 
         account.password_reset = Some(PasswordReset {
-            token: "token".into(),
+            token: hash_one_time_secret("token"),
             expiry: Timestamp::now_utc() + Duration::seconds(100),
         });
         account.save(&harness.db).await.unwrap();
@@ -91,7 +91,7 @@ mod tests {
         let (mut account, session, _) = harness.new_user().await;
 
         account.password_reset = Some(PasswordReset {
-            token: "token".into(),
+            token: hash_one_time_secret("token"),
             expiry: Timestamp::now_utc() + Duration::seconds(100),
         });
 
@@ -190,7 +190,7 @@ mod tests {
 
         let token = format!("reset-{}", TestHarness::rand_string());
         account.password_reset = Some(PasswordReset {
-            token: token.clone(),
+            token: hash_one_time_secret(&token),
             expiry: Timestamp::now_utc() + Duration::seconds(100),
         });
         account.save(&harness.db).await.unwrap();

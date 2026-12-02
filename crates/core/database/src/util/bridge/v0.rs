@@ -2326,7 +2326,8 @@ impl From<crate::MFATicket> for MFATicket {
             token: value.token,
             validated: value.validated,
             authorised: value.authorised,
-            last_totp_code: value.last_totp_code,
+            // only a hash is kept, and it is nothing a client needs
+            last_totp_code: None,
         }
     }
 }

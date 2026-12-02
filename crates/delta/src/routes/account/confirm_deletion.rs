@@ -29,7 +29,7 @@ pub async fn confirm_deletion(
 mod tests {
     use crate::{rocket, util::test::TestHarness};
     use iso8601_timestamp::{Duration, Timestamp};
-    use revolt_database::DeletionInfo;
+    use revolt_database::{hash_one_time_secret, DeletionInfo};
     use revolt_models::v0;
     use rocket::http::Status;
 
@@ -39,7 +39,7 @@ mod tests {
         let (mut account, _, _) = harness.new_user().await;
 
         account.deletion = Some(DeletionInfo::WaitingForVerification {
-            token: "token".to_string(),
+            token: hash_one_time_secret("token"),
             expiry: Timestamp::now_utc() + Duration::seconds(100),
         });
 
