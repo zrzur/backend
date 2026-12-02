@@ -73,122 +73,135 @@ pub async fn make_room(
     revolt_database::util::age::assert_can_view_channel(db, &user, &maker).await?;
     revolt_database::util::verification::assert_can_talk(db, &user, &maker).await?;
 
-    let mut server = db.fetch_server(server_id).await?;
+    // one request at a time per server: the check for the member's own
+    // room and the server's channel list below are read, then written
+    let lock = crate::util::redis_lock::take(format!("voice-room:{server_id}"), 10).await?;
+    let made: Result<(Channel, Option<Server>)> = async {
+        let mut server = db.fetch_server(server_id).await?;
 
-    // one room per member and server: the one they have is handed back.
-    // Rooms nobody joined in time are cleared on the way.
-    let mut mine = None;
-    let mut cleared = false;
-    for channel in db.fetch_channels(&server.channels).await? {
-        match temporary_room_owner(&channel) {
-            Some(owner) if owner == user.id => mine = Some(channel),
-            Some(_) if channel_older_than(&channel, UNUSED_ROOM_SECS) => {
-                cleared |= remove_temporary_room_if_empty(db, &channel).await?;
+        // one room per member and server: the one they have is handed back.
+        // Rooms nobody joined in time are cleared on the way.
+        let mut mine = None;
+        let mut cleared = false;
+        for channel in db.fetch_channels(&server.channels).await? {
+            match temporary_room_owner(&channel) {
+                Some(owner) if owner == user.id => mine = Some(channel),
+                Some(_) if channel_older_than(&channel, UNUSED_ROOM_SECS) => {
+                    cleared |= remove_temporary_room_if_empty(db, &channel).await?;
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    if let Some(room) = mine {
-        return Ok(Json(room.into()));
-    }
-    if cleared {
-        // the channel list and the categories without the cleared rooms
-        server = db.fetch_server(server_id).await?;
-    }
+        if let Some(room) = mine {
+            return Ok((room, None));
+        }
+        if cleared {
+            // the channel list and the categories without the cleared rooms
+            server = db.fetch_server(server_id).await?;
+        }
 
-    let limit = config().await.features.limits.global.server_channels;
-    if server.channels.len() >= limit {
-        return Err(create_error!(TooManyChannels { max: limit }));
-    }
+        let limit = config().await.features.limits.global.server_channels;
+        if server.channels.len() >= limit {
+            return Err(create_error!(TooManyChannels { max: limit }));
+        }
 
-    // named after the member, as the server shows them
-    let nickname = db
-        .fetch_member(&server.id, &user.id)
-        .await
-        .ok()
-        .and_then(|member| member.nickname);
-    let name: String = nickname
-        .or_else(|| user.display_name.clone())
-        .unwrap_or_else(|| user.username.clone());
-    // the room maker's own wording, when it has one
-    let name: String = match &maker_voice.room_name {
-        Some(template) if template.contains("{name}") => template.replace("{name}", &name),
-        Some(template) => format!("{template} {name}"),
-        None => name,
-    }
-    .chars()
-    .take(32)
-    .collect();
+        // named after the member, as the server shows them
+        let nickname = db
+            .fetch_member(&server.id, &user.id)
+            .await
+            .ok()
+            .and_then(|member| member.nickname);
+        let name: String = nickname
+            .or_else(|| user.display_name.clone())
+            .unwrap_or_else(|| user.username.clone());
+        // the room maker's own wording, when it has one
+        let name: String = match &maker_voice.room_name {
+            Some(template) if template.contains("{name}") => template.replace("{name}", &name),
+            Some(template) => format!("{template} {name}"),
+            None => name,
+        }
+        .chars()
+        .take(32)
+        .collect();
 
-    let id = Ulid::new().to_string();
-    let room = Channel::TextChannel {
-        id: id.clone(),
-        server: server.id.clone(),
-        name,
-        description: None,
-        icon: None,
-        last_message_id: None,
-        // the room maker's permissions: its category's when it follows one
-        // (the room lands in the same category), else a copy of its own
-        default_permissions: *default_permissions,
-        role_permissions: role_permissions.clone(),
-        member_permissions: HashMap::from([(
-            user.id.clone(),
-            OverrideField {
-                a: ROOM_OWNER_PERMISSIONS,
-                d: 0,
-            },
-        )]),
-        nsfw: *nsfw,
-        voice: Some(VoiceInformation {
-            max_users: maker_voice.max_users,
-            stage: false,
-            maker: false,
-            temporary: Some(user.id.clone()),
-            locked: false,
-            hidden: false,
-            room_name: None,
-        }),
-        slowmode: None,
-        announcement: false,
-        permissions_synced: *permissions_synced,
-        parent: None,
-        thread: None,
-        forum: None,
-        ticket: None,
-    };
-    db.insert_channel(&room).await?;
+        let id = Ulid::new().to_string();
+        let room = Channel::TextChannel {
+            id: id.clone(),
+            server: server.id.clone(),
+            name,
+            description: None,
+            icon: None,
+            last_message_id: None,
+            // the room maker's permissions: its category's when it follows one
+            // (the room lands in the same category), else a copy of its own
+            default_permissions: *default_permissions,
+            role_permissions: role_permissions.clone(),
+            member_permissions: HashMap::from([(
+                user.id.clone(),
+                OverrideField {
+                    a: ROOM_OWNER_PERMISSIONS,
+                    d: 0,
+                },
+            )]),
+            nsfw: *nsfw,
+            voice: Some(VoiceInformation {
+                max_users: maker_voice.max_users,
+                stage: false,
+                maker: false,
+                temporary: Some(user.id.clone()),
+                locked: false,
+                hidden: false,
+                room_name: None,
+            }),
+            slowmode: None,
+            announcement: false,
+            permissions_synced: *permissions_synced,
+            parent: None,
+            thread: None,
+            forum: None,
+            ticket: None,
+        };
+        db.insert_channel(&room).await?;
 
-    // right after the room maker, in its category when it has one
-    let mut channels = server.channels.clone();
-    let at = channels
-        .iter()
-        .position(|channel| channel == maker_id)
-        .map_or(channels.len(), |at| at + 1);
-    channels.insert(at, id.clone());
-    let categories = server.categories.clone().and_then(|mut categories| {
-        let category = categories
-            .iter_mut()
-            .find(|category| category.channels.contains(maker_id))?;
-        let at = category
-            .channels
+        // right after the room maker, in its category when it has one
+        let mut channels = server.channels.clone();
+        let at = channels
             .iter()
             .position(|channel| channel == maker_id)
-            .map_or(category.channels.len(), |at| at + 1);
-        category.channels.insert(at, id.clone());
-        Some(categories)
-    });
-    server
-        .update(
-            db,
-            PartialServer {
-                channels: Some(channels),
-                categories,
-                ..Default::default()
-            },
-            vec![],
-        )
-        .await?;
+            .map_or(channels.len(), |at| at + 1);
+        channels.insert(at, id.clone());
+        let categories = server.categories.clone().and_then(|mut categories| {
+            let category = categories
+                .iter_mut()
+                .find(|category| category.channels.contains(maker_id))?;
+            let at = category
+                .channels
+                .iter()
+                .position(|channel| channel == maker_id)
+                .map_or(category.channels.len(), |at| at + 1);
+            category.channels.insert(at, id.clone());
+            Some(categories)
+        });
+        server
+            .update(
+                db,
+                PartialServer {
+                    channels: Some(channels),
+                    categories,
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await?;
+        Ok::<_, revolt_result::Error>((room, Some(server)))
+    }
+    .await;
+    crate::util::redis_lock::release(lock).await;
+    let (room, server) = made?;
+    // the member's room already there
+    let Some(server) = server else {
+        return Ok(Json(room.into()));
+    };
 
     EventV1::ChannelCreate(room.clone().into())
         .p(server.id.clone())

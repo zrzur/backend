@@ -56,6 +56,11 @@ impl AbstractRatelimitEvents for MongoDb {
             .map_err(|_| create_database_error!("find_one", COL))
     }
 
+    /// Delete one event (a claim over its limit, or given back)
+    async fn delete_ratelimit_event(&self, id: &str) -> Result<()> {
+        query!(self, delete_one_by_id, COL, id).map(|_| ())
+    }
+
     /// Delete every event older than `older_than`, returning how many went
     async fn delete_ratelimit_events_older_than(&self, older_than: Duration) -> Result<usize> {
         let threshold = Ulid::from_datetime(SystemTime::now() - older_than).to_string();

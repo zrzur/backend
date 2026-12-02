@@ -878,24 +878,17 @@ impl User {
             if available_discriminators.contains(&&preferred) {
                 return Ok(preferred);
             } else {
-                if db
-                    .has_ratelimited(
-                        &target_id,
-                        crate::RatelimitEventType::DiscriminatorChange,
-                        Duration::from_secs(60 * 60 * 24),
-                        1,
-                    )
-                    .await?
+                // counted and checked in one step: two at once can't both pass
+                if let crate::RatelimitClaim::Over { .. } = RatelimitEvent::claim(
+                    db,
+                    &target_id,
+                    crate::RatelimitEventType::DiscriminatorChange,
+                    &[(Duration::from_secs(60 * 60 * 24), 1)],
+                )
+                .await?
                 {
                     return Err(create_error!(DiscriminatorChangeRatelimited));
                 }
-
-                RatelimitEvent::create(
-                    db,
-                    target_id,
-                    crate::RatelimitEventType::DiscriminatorChange,
-                )
-                .await?;
             }
         }
 
@@ -999,24 +992,17 @@ impl User {
         let discriminator = User::claim_username(db, &new_username, Some(self)).await?;
 
         if self.username.to_lowercase() != new_username.to_lowercase() {
-            if db
-                .has_ratelimited(
-                    &self.id,
-                    crate::RatelimitEventType::DiscriminatorChange,
-                    Duration::from_secs(60 * 60 * 24),
-                    2,
-                )
-                .await?
+            // counted and checked in one step: two at once can't both pass
+            if let crate::RatelimitClaim::Over { .. } = RatelimitEvent::claim(
+                db,
+                &self.id,
+                crate::RatelimitEventType::DiscriminatorChange,
+                &[(Duration::from_secs(60 * 60 * 24), 2)],
+            )
+            .await?
             {
                 return Err(create_error!(DiscriminatorChangeRatelimited));
             }
-
-            RatelimitEvent::create(
-                db,
-                self.id.clone(),
-                crate::RatelimitEventType::DiscriminatorChange,
-            )
-            .await?;
         }
 
         self.update_held(
