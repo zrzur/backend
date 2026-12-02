@@ -1,9 +1,17 @@
-use reqwest::Client;
+use reqwest::{Client, Url};
 use revolt_config::config;
 use revolt_result::Result;
-use std::sync::LazyLock;
+use std::{sync::LazyLock, time::Duration};
 
-static CLIENT: LazyLock<Client> = LazyLock::new(Client::new);
+/// A captcha check that hangs must not hold a sign-in forever
+const SITEVERIFY_TIMEOUT: Duration = Duration::from_secs(10);
+
+static CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .timeout(SITEVERIFY_TIMEOUT)
+        .build()
+        .unwrap_or_else(|_| Client::new())
+});
 
 /// Cloudflare Turnstile's server-side check
 const SITEVERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -11,6 +19,32 @@ const SITEVERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/sit
 #[derive(Serialize, Deserialize)]
 struct CaptchaResponse {
     success: bool,
+    /// The host name of the page the captcha was solved on
+    #[serde(default)]
+    hostname: Option<String>,
+}
+
+/// The host name of a configured URL (`hosts.app`, `hosts.api`), lowercase
+fn host_of(url: &str) -> Option<String> {
+    Url::parse(url.trim())
+        .ok()?
+        .host_str()
+        .map(str::to_ascii_lowercase)
+}
+
+/// Whether a captcha solved on `hostname` counts here: it must be the host
+/// of one of `hosts` (the app and API URLs). A response without a host name
+/// is accepted, and so is any when no host can be read from the
+/// configuration (nothing to compare with).
+pub fn hostname_allowed(hostname: Option<&str>, hosts: &[&str]) -> bool {
+    let Some(hostname) = hostname.map(str::trim).filter(|name| !name.is_empty()) else {
+        return true;
+    };
+    let allowed: Vec<String> = hosts.iter().filter_map(|url| host_of(url)).collect();
+    allowed.is_empty()
+        || allowed
+            .iter()
+            .any(|host| host.eq_ignore_ascii_case(hostname))
 }
 
 /// Verify a Cloudflare Turnstile token. Without a configured secret the check
@@ -37,9 +71,55 @@ pub async fn check_captcha(token: Option<&str>) -> Result<()> {
         .await
         .map_err(|_| create_error!(CaptchaFailed))?;
 
-    if response.success {
+    let hosts = [config.hosts.app.as_str(), config.hosts.api.as_str()];
+    if response.success && hostname_allowed(response.hostname.as_deref(), &hosts) {
         Ok(())
     } else {
         Err(create_error!(CaptchaFailed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOSTS: [&str; 2] = ["https://app.zrzur.com", "https://api.zrzur.com/"];
+
+    #[test]
+    fn a_captcha_from_the_app_or_api_counts() {
+        assert!(hostname_allowed(Some("app.zrzur.com"), &HOSTS));
+        assert!(hostname_allowed(Some("API.zrzur.com"), &HOSTS));
+        assert!(hostname_allowed(Some(" app.zrzur.com "), &HOSTS));
+    }
+
+    #[test]
+    fn a_captcha_from_another_site_does_not() {
+        assert!(!hostname_allowed(Some("example.com"), &HOSTS));
+        assert!(!hostname_allowed(Some("zrzur.com"), &HOSTS));
+        assert!(!hostname_allowed(Some("app.zrzur.com.example.com"), &HOSTS));
+    }
+
+    #[test]
+    fn without_a_host_name_or_hosts_there_is_nothing_to_compare() {
+        assert!(hostname_allowed(None, &HOSTS));
+        assert!(hostname_allowed(Some(""), &HOSTS));
+        assert!(hostname_allowed(Some("example.com"), &["", "not a url"]));
+    }
+
+    #[test]
+    fn ports_and_paths_do_not_matter() {
+        let hosts = ["http://127.0.0.1:14701", "http://localhost:14702/api"];
+        assert!(hostname_allowed(Some("127.0.0.1"), &hosts));
+        assert!(hostname_allowed(Some("localhost"), &hosts));
+    }
+
+    #[test]
+    fn the_response_may_leave_out_the_host_name() {
+        let response: CaptchaResponse = serde_json::from_str(r#"{"success":true}"#).unwrap();
+        assert!(response.success && response.hostname.is_none());
+        let response: CaptchaResponse =
+            serde_json::from_str(r#"{"success":true,"hostname":"app.zrzur.com","action":""}"#)
+                .unwrap();
+        assert_eq!(response.hostname.as_deref(), Some("app.zrzur.com"));
     }
 }
