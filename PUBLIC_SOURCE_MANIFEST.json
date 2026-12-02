@@ -526,8 +526,8 @@
     },
     {
       "path": "crates/core/coalesced/src/service.rs",
-      "sha256": "e8399f4ebf5e1373f27855969358040357064a9118837f2c4ba7e7017d1d4101",
-      "bytes": 7042,
+      "sha256": "2db97685ccf76ae2e57779980b708d2bdae5c0fce4d85ec26b7830245f2865e5",
+      "bytes": 7231,
       "category": "product-source-or-build-manifest"
     },
     {
