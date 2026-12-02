@@ -580,8 +580,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "21fbce6cfeae84c918f0974d9725d3cf62371b0259fb481a1f650843bb97bec1",
-      "bytes": 146383,
+      "sha256": "3009c78777f57bc567ee5a84de6c9b36dc6e8688f99f06a337d7d6cacc23854d",
+      "bytes": 148306,
       "category": "product-source-or-build-manifest"
     },
     {
