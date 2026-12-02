@@ -3364,8 +3364,8 @@
     },
     {
       "path": "crates/core/database/src/util/captcha.rs",
-      "sha256": "9fe7dfc0e328ff1e920154fe18cb1842ebfab3e178d0219dc1d433651b9aee7a",
-      "bytes": 5442,
+      "sha256": "941d9944060520282dd8a70cc8478dfb85ded2468d255a852ae98d4c9ec3cf53",
+      "bytes": 6224,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4276,8 +4276,8 @@
     },
     {
       "path": "crates/core/result/error-codes.txt",
-      "sha256": "179148f71d68c54d1a3c9a5a9508a9c4eae46116cf8d5f166b7f7340936e8f09",
-      "bytes": 3338,
+      "sha256": "271bffc1a7a57099a04454dafe4cdc497fcc1bbb54c13950ec5f0a16226f6980",
+      "bytes": 3350,
       "category": "product-source-or-build-manifest"
     },
     {
