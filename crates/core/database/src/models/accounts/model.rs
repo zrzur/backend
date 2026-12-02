@@ -965,8 +965,23 @@ impl Account {
                         .iter()
                         .position(|stored| crate::same_token_hash(stored, &wanted))
                     {
-                        self.mfa.recovery_codes.remove(index);
-                        self.save(db).await
+                        // a sign-in ticket answered with a code is used
+                        // up, as with an authenticator code (a second
+                        // request with it finds it gone, and its code is
+                        // kept)
+                        if let Some(ticket) = ticket {
+                            db.delete_ticket(&ticket.id).await?;
+                        }
+                        // taken out in one step in the database: of two
+                        // requests at once with the same code, one wins
+                        let stored = self.mfa.recovery_codes[index].clone();
+                        let taken = db.take_recovery_code(&self.id, &stored).await?;
+                        self.mfa.recovery_codes.retain(|code| code != &stored);
+                        if taken {
+                            Ok(())
+                        } else {
+                            Err(create_error!(InvalidToken))
+                        }
                     } else {
                         Err(create_error!(InvalidToken))
                     }

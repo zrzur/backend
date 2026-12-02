@@ -87,4 +87,37 @@ mod tests {
 
         clear_mfa_failures(&account.id).await;
     }
+
+    /// Two requests at once with the same code: one is let through
+    #[rocket::async_test]
+    async fn a_code_used_twice_at_once_works_once() {
+        let harness = TestHarness::new().await;
+        let (mut account, session, _) = harness.new_user().await;
+        account.mfa.totp_token = Totp::Enabled {
+            secret: "secret".to_string(),
+        };
+        let codes = account.mfa.generate_recovery_codes();
+        account.save(&harness.db).await.unwrap();
+
+        let use_code = || {
+            harness.client
+                .put("/auth/mfa/ticket")
+                .header(Header::new("X-Session-Token", session.token.clone()))
+                .header(ContentType::JSON)
+                .body(json!({ "recovery_code": codes[0].clone() }).to_string())
+                .dispatch()
+        };
+        let (first, second) = futures::join!(use_code(), use_code());
+        let passed = [first.status(), second.status()]
+            .into_iter()
+            .filter(|status| *status == Status::Ok)
+            .count();
+        assert_eq!(passed, 1);
+        assert_eq!(
+            harness.db.fetch_account(&account.id).await.unwrap().mfa.recovery_codes.len(),
+            codes.len() - 1
+        );
+
+        clear_mfa_failures(&account.id).await;
+    }
 }

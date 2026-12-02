@@ -151,6 +151,16 @@ impl AbstractAccounts for ReferenceDb {
         Ok(())
     }
 
+    async fn take_recovery_code(&self, id: &str, code_hash: &str) -> Result<bool> {
+        let mut accounts = self.accounts.lock().await;
+        let Some(account) = accounts.get_mut(id) else {
+            return Ok(false);
+        };
+        let before = account.mfa.recovery_codes.len();
+        account.mfa.recovery_codes.retain(|code| code != code_hash);
+        Ok(account.mfa.recovery_codes.len() < before)
+    }
+
     async fn user_has_content(&self, user_id: &str) -> Result<bool> {
         Ok(self.servers.lock().await.values().any(|s| s.owner == user_id)
             || self.bots.lock().await.values().any(|b| b.owner == user_id)

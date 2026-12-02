@@ -174,6 +174,17 @@ impl AbstractAccounts for MongoDb {
             .map(|_| ())
     }
 
+    async fn take_recovery_code(&self, id: &str, code_hash: &str) -> Result<bool> {
+        self.col::<Account>(COL)
+            .update_one(
+                doc! { "_id": id, "mfa.recovery_codes": code_hash },
+                doc! { "$pull": { "mfa.recovery_codes": code_hash } },
+            )
+            .await
+            .map(|result| result.modified_count > 0)
+            .map_err(|_| create_database_error!("update_one", COL))
+    }
+
     async fn user_has_content(&self, user_id: &str) -> Result<bool> {
         for (col, filter) in [
             ("servers", doc! { "owner": user_id }),
