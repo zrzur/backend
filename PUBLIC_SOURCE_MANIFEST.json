@@ -2494,8 +2494,8 @@
     },
     {
       "path": "crates/core/database/src/models/platform_staff/model.rs",
-      "sha256": "1c026d90e3987f513b6db83de514d34311d964aae6dff8d4a1b7b08c9b15d3d0",
-      "bytes": 15381,
+      "sha256": "356d7f1f6c5637da87340348a7cc798557f0b825bef26c49d5846674a3f23e2e",
+      "bytes": 15722,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6616,8 +6616,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/mod.rs",
-      "sha256": "7320046be2e7145ea61cf21d216e2b74eca66098007f7824e465a2b00343bb74",
-      "bytes": 30094,
+      "sha256": "8392ec9392883c420ac0067854f4a483a908888185a95714012e3aeea6daae56",
+      "bytes": 30111,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6700,8 +6700,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/test.rs",
-      "sha256": "51d86e2cf503d926a0259b77b4cfe2e3515ad4c1ba77210e4ca57c4c91d62e82",
-      "bytes": 169820,
+      "sha256": "c716d4af531b1ec36703bafcdf4a43f93c12aed8328996c79cf41a3f9eb512c8",
+      "bytes": 170050,
       "category": "product-source-or-build-manifest"
     },
     {
