@@ -54,6 +54,25 @@ const RESERVED_PARTS: &[&str] = &[
 /// The brand inside a word (myzrzur, zrzurfans)
 const BRAND_FRAGMENTS: &[&str] = &["zrzur", "zarzour", "zarzur", "zarzoor", "zrzour", "zrzoor"];
 
+/// Parts a verified bot's support server may use beside its own name
+/// ("valk-support"), never alone and never with another kept word
+const BOT_SUPPORT_PARTS: &[&str] = &["support", "helpdesk"];
+
+/// [`is_reserved`] for the link of a verified bot's official server: the
+/// same, except that "support" and "helpdesk" may sit beside a name that is
+/// free itself ("valk-support" yes; "support", "zrzur-support",
+/// "staff-helpdesk" no)
+pub fn is_reserved_for_bot_link(code: &str) -> bool {
+    let rest: Vec<&str> = code
+        .split('-')
+        .filter(|part| !BOT_SUPPORT_PARTS.contains(part))
+        .collect();
+    if rest.is_empty() || rest.len() == code.split('-').count() {
+        return is_reserved(code);
+    }
+    RESERVED.contains(&code) || is_reserved(&rest.join("-"))
+}
+
 /// Whether a lowercase, already-validated link name is kept for Zrzur
 pub fn is_reserved(code: &str) -> bool {
     RESERVED.contains(&code)
@@ -63,7 +82,17 @@ pub fn is_reserved(code: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_reserved;
+    use super::{is_reserved, is_reserved_for_bot_link};
+
+    #[test]
+    fn a_bots_support_server_may_say_support_beside_its_name() {
+        assert!(!is_reserved_for_bot_link("valk-support"));
+        assert!(!is_reserved_for_bot_link("liro-helpdesk"));
+        assert!(!is_reserved_for_bot_link("valk"));
+        for name in ["support", "helpdesk", "support-helpdesk", "zrzur-support", "staff-support", "valk-admin", "zrzur"] {
+            assert!(is_reserved_for_bot_link(name), "{name}");
+        }
+    }
 
     #[test]
     fn project_words_are_kept() {
