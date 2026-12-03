@@ -2536,8 +2536,8 @@
     },
     {
       "path": "crates/core/database/src/models/platform_staff/ops/mongodb.rs",
-      "sha256": "d5010006fd3c309df90343fc7cb35219cd65e366f0a9ecf69e8e5db80df61485",
-      "bytes": 25786,
+      "sha256": "9010f6691002d7f5edcedfad79ebea5e9583922bf86ba45d7cfa9a9339a1caef",
+      "bytes": 25796,
       "category": "product-source-or-build-manifest"
     },
     {
