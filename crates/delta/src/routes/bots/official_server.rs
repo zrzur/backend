@@ -11,7 +11,9 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 
-use crate::routes::servers::vanity::{is_official, normalise_vanity, store_vanity};
+use crate::routes::servers::vanity::{
+    is_official, normalise_bot_link, normalise_vanity, store_vanity,
+};
 
 /// # Link Official Server
 ///
@@ -62,7 +64,7 @@ pub async fn set_official_server(
                 // the name the owner picked: taken or not allowed is said as
                 // such, nothing else is tried in its place
                 Some(code) => {
-                    let code = normalise_vanity(code, is_official(&server))?;
+                    let code = normalise_bot_link(code, is_official(&server))?;
                     store_vanity(
                         db,
                         &mut server,
@@ -561,6 +563,9 @@ mod tests {
         assert_eq!(status, Status::Conflict, "{body}");
         assert_eq!(body["type"], "VanityTaken");
         let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "zrzur").await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        assert_eq!(body["type"], "VanityReserved");
+        let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "support").await;
         assert_eq!(status, Status::BadRequest, "{body}");
         assert_eq!(body["type"], "VanityReserved");
         let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "a b").await;
