@@ -47,13 +47,6 @@ pub async fn claim(
     }
 
     let code = normalise_vanity(&data.code, is_official(&server))?;
-    // a link held only through a verified bot is named after the bot: the
-    // landing channel may change here, the name may not
-    if check.via == Some(v0::VanityPath::VerifiedBot)
-        && server.vanity_invite.as_ref().map(|v| v.code.as_str()) != Some(code.as_str())
-    {
-        return Err(create_error!(VanityReserved));
-    }
     let channel = revolt_database::landing_channel(db, &server, data.channel.as_deref()).await?;
     let vanity = store_vanity(db, &mut server, code, channel, &user.id, check.via).await?;
     Ok(Json(vanity))

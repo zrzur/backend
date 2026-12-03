@@ -1,11 +1,11 @@
 //! A verified bot's official server (owner rule of 2026-12-03): once the bot
-//! is verified, its owner links it to its official server, which gets the
-//! custom invite link named after the bot (zrzur.cc/<bot name>). The link is
-//! held by way of `VanityPath::VerifiedBot` and follows the usual rule: when
-//! the bot stops being verified or leaves, the owner is told and the name is
-//! released after the notice period.
+//! is verified, its owner links it to its official server and picks the
+//! server's custom invite link (zrzur.cc/<name>; the bot's name is offered).
+//! The link is held by way of `VanityPath::VerifiedBot` and follows the
+//! usual rule: when the bot stops being verified or leaves, the owner is
+//! told and the name is released after the notice period.
 
-use revolt_database::{util::reference::Reference, Bot, Database, FieldsBot, PartialBot, User};
+use revolt_database::{util::reference::Reference, Database, FieldsBot, PartialBot, User};
 use revolt_models::v0;
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -58,14 +58,32 @@ pub async fn set_official_server(
         Some(own) => own,
         None => {
             let channel = revolt_database::landing_channel(db, &server, None).await?;
-            claim_bot_link(
-                db,
-                &mut server,
-                &link_names(&bot_user.username, &bot_user.discriminator, &bot.id),
-                channel,
-                &user.id,
-            )
-            .await?
+            match data.code.as_deref().map(str::trim).filter(|code| !code.is_empty()) {
+                // the name the owner picked: taken or not allowed is said as
+                // such, nothing else is tried in its place
+                Some(code) => {
+                    let code = normalise_vanity(code, is_official(&server))?;
+                    store_vanity(
+                        db,
+                        &mut server,
+                        code,
+                        channel,
+                        &user.id,
+                        Some(v0::VanityPath::VerifiedBot),
+                    )
+                    .await?
+                }
+                None => {
+                    claim_bot_link(
+                        db,
+                        &mut server,
+                        &link_names(&bot_user.username, &bot_user.discriminator, &bot.id),
+                        channel,
+                        &user.id,
+                    )
+                    .await?
+                }
+            }
         }
     };
 
@@ -110,45 +128,6 @@ pub async fn remove_official_server(
         revolt_database::release_official_server_link(db, &server_id).await?;
     }
     Ok(EmptyResponse)
-}
-
-/// A renamed bot's official server follows the new name. Best effort: a
-/// name that is taken or not allowed keeps the old link, and the rename
-/// goes through either way.
-pub(crate) async fn follow_bot_name(db: &Database, bot: &Bot, username: &str) {
-    if !bot.is_verified() {
-        return;
-    }
-    let Some(server_id) = bot.official_server.as_deref() else {
-        return;
-    };
-    let Ok(mut server) = db.fetch_server(server_id).await else {
-        return;
-    };
-    let Some(vanity) = server.vanity_invite.clone() else {
-        return;
-    };
-    if vanity.via != Some(v0::VanityPath::VerifiedBot) || keeps_own_link(&server) {
-        return;
-    }
-    let discriminator = match db.fetch_user(&bot.id).await {
-        Ok(user) => user.discriminator,
-        Err(_) => return,
-    };
-    let names = link_names(username, &discriminator, &bot.id);
-    // already named after the bot (its name or a fallback of it): keep it
-    if names.contains(&vanity.code) {
-        return;
-    }
-    let creator = server.owner.clone();
-    if let Err(error) = claim_bot_link(db, &mut server, &names, vanity.channel, &creator).await
-    {
-        log::warn!(
-            "official server link of bot {} kept its old name: {:?}",
-            bot.id,
-            error.error_type
-        );
-    }
 }
 
 /// An official or partner server keeps the link it has
@@ -530,34 +509,65 @@ mod tests {
         assert_eq!(fetch_invite(&h, "valk-bot").await, Status::Ok);
     }
 
-    #[rocket::async_test]
-    async fn the_server_cannot_rename_a_link_held_through_its_bot() {
-        let h = TestHarness::new().await;
-        let (_, session, owner) = h.new_user().await;
-        let (bot, bot_user) = verified_bot(&h, &owner, "Melzo").await;
-        let server = owned_server(&h, &owner).await;
-        join(&h, &server, &bot_user).await;
-        let (status, body) = link(&h, &session.token, &bot.id, &server.id).await;
-        assert_eq!(status, Status::Ok, "{body}");
-
-        // another name is refused, the bot's own name is fine
-        let status = claim_server_link(&h, &session.token, &server.id, "another-name").await;
-        assert_eq!(status, Status::BadRequest);
-        assert_eq!(fetch_invite(&h, "another-name").await, Status::NotFound);
-        let status = claim_server_link(&h, &session.token, &server.id, "melzo").await;
-        assert_eq!(status, Status::Ok);
-        assert_eq!(fetch_invite(&h, "melzo").await, Status::Ok);
-    }
-
-    async fn claim_server_link(h: &TestHarness, token: &str, server: &str, code: &str) -> Status {
-        h.client
-            .put(format!("/servers/{server}/vanity"))
+    async fn link_named(h: &TestHarness, token: &str, bot: &str, server: &str, code: &str) -> (Status, serde_json::Value) {
+        let response = h
+            .client
+            .put(format!("/bots/{bot}/official_server"))
             .header(ContentType::JSON)
             .header(Header::new("x-session-token", token.to_string()))
-            .body(json!({ "code": code }).to_string())
+            .body(json!({ "server": server, "code": code }).to_string())
             .dispatch()
+            .await;
+        let status = response.status();
+        (status, response.into_json().await.unwrap_or_default())
+    }
+
+    #[rocket::async_test]
+    async fn the_owner_picks_the_name_and_can_change_it() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (bot, bot_user) = verified_bot(&h, &owner, "Valk").await;
+        let server = owned_server(&h, &owner).await;
+        join(&h, &server, &bot_user).await;
+
+        let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "Valk-Support").await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(body["code"], "valk-support");
+        assert_eq!(fetch_invite(&h, "valk-support").await, Status::Ok);
+
+        // a new name replaces the old one, which is free again
+        let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "valk-help").await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(fetch_invite(&h, "valk-help").await, Status::Ok);
+        assert_eq!(fetch_invite(&h, "valk-support").await, Status::NotFound);
+    }
+
+    #[rocket::async_test]
+    async fn a_picked_name_that_is_taken_or_not_allowed_is_refused() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (_, _, stranger) = h.new_user().await;
+        let mut other = owned_server(&h, &stranger).await;
+        let channel = other.channels[0].clone();
+        store_vanity(&h.db, &mut other, "taken-name".into(), channel, &stranger.id, None)
             .await
-            .status()
+            .unwrap();
+
+        let (bot, bot_user) = verified_bot(&h, &owner, "Liro").await;
+        let server = owned_server(&h, &owner).await;
+        join(&h, &server, &bot_user).await;
+
+        let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "taken-name").await;
+        assert_eq!(status, Status::Conflict, "{body}");
+        assert_eq!(body["type"], "VanityTaken");
+        let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "zrzur").await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        assert_eq!(body["type"], "VanityReserved");
+        let (status, body) = link_named(&h, &session.token, &bot.id, &server.id, "a b").await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        // nothing was linked, and the other server keeps its link
+        assert_eq!(h.db.fetch_bot(&bot.id).await.unwrap().official_server, None);
+        assert_eq!(fetch_invite(&h, "taken-name").await, Status::Ok);
     }
 
     #[rocket::async_test]
@@ -598,32 +608,6 @@ mod tests {
         let check = revolt_database::vanity_eligibility(&h.db, &server, true).await.unwrap();
         assert!(!check.eligible);
         assert_ne!(check.via, Some(v0::VanityPath::VerifiedBot));
-    }
-
-    #[rocket::async_test]
-    async fn a_renamed_bot_takes_its_link_along() {
-        let h = TestHarness::new().await;
-        let (_, session, owner) = h.new_user().await;
-        let (bot, bot_user) = verified_bot(&h, &owner, "Valk").await;
-        let server = owned_server(&h, &owner).await;
-        join(&h, &server, &bot_user).await;
-        let (status, _) = link(&h, &session.token, &bot.id, &server.id).await;
-        assert_eq!(status, Status::Ok);
-
-        let status = h
-            .client
-            .patch(format!("/bots/{}", bot.id))
-            .header(ContentType::JSON)
-            .header(Header::new("x-session-token", session.token.clone()))
-            .body(json!({ "name": "Valk Two" }).to_string())
-            .dispatch()
-            .await
-            .status();
-        assert_eq!(status, Status::Ok);
-        let stored = h.db.fetch_server(&server.id).await.unwrap().vanity_invite.unwrap();
-        assert_eq!(stored.code, "valk-two");
-        assert_eq!(fetch_invite(&h, "valk-two").await, Status::Ok);
-        assert_eq!(fetch_invite(&h, "valk").await, Status::NotFound);
     }
 
     #[rocket::async_test]

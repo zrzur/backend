@@ -142,8 +142,6 @@ pub async fn edit_bot(
         if renamed {
             user.announce_appearance(db);
         }
-        // the link of its official server follows the new name
-        crate::routes::bots::official_server::follow_bot_name(db, &bot, &user.username).await;
     }
 
     if data.public.is_none()

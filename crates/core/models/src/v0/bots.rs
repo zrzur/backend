@@ -255,6 +255,14 @@ auto_derived!(
     pub struct DataBotOfficialServer {
         /// Server id: the bot is in it and the caller owns it
         pub server: String,
+        /// The link name the owner picks (zrzur.cc/<code>): 3 to 32 of
+        /// a-z, 0-9 and "-". Left out, the bot's name is used (or its name
+        /// with its number when that is taken).
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub code: Option<String>,
     }
 
     /// Where a bot receives its interactions over HTTP
