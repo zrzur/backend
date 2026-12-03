@@ -644,11 +644,25 @@ impl AbstractPlatformStaff for MongoDb {
         } else {
             doc! { "_id": 1 }
         };
-        let mut cursor = self
+        // the username and address indexes are case-blind: the same
+        // collation lets the filter use them (and matches in any case)
+        let by_username = filter.is_some_and(|(path, _)| {
+            matches!((collection, path), ("users", "username") | ("accounts", "email_normalised"))
+        });
+        let mut find = self
             .col::<Document>(collection)
             .find(query)
             .sort(sort)
-            .limit(limit as i64)
+            .limit(limit as i64);
+        if by_username {
+            find = find.collation(
+                mongodb::options::Collation::builder()
+                    .locale("en")
+                    .strength(mongodb::options::CollationStrength::Secondary)
+                    .build(),
+            );
+        }
+        let mut cursor = find
             .await
             .map_err(|_| create_database_error!("find", "data"))?;
         let mut out = Vec::new();
