@@ -649,8 +649,8 @@ impl AbstractPlatformStaff for MongoDb {
         let by_username = filter.is_some_and(|(path, _)| {
             matches!((collection, path), ("users", "username") | ("accounts", "email_normalised"))
         });
-        let mut find = self
-            .col::<Document>(collection)
+        let col = self.col::<Document>(collection);
+        let mut find = col
             .find(query)
             .sort(sort)
             .limit(limit as i64);
