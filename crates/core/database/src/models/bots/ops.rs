@@ -26,6 +26,9 @@ pub trait AbstractBots: Sync + Send {
     /// Ids of the bots Trust & Safety verified
     async fn fetch_verified_bot_ids(&self) -> Result<Vec<String>>;
 
+    /// Bots that have this server as their official server
+    async fn fetch_bots_by_official_server(&self, server_id: &str) -> Result<Vec<Bot>>;
+
     /// Get the number of bots owned by a user
     async fn get_number_of_bots_by_user(&self, user_id: &str) -> Result<usize>;
 

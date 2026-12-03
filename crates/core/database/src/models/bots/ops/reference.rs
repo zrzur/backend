@@ -68,6 +68,16 @@ impl AbstractBots for ReferenceDb {
         Ok(bots.values().filter(|bot| bot.is_verified()).map(|bot| bot.id.clone()).collect())
     }
 
+    /// Bots that have this server as their official server
+    async fn fetch_bots_by_official_server(&self, server_id: &str) -> Result<Vec<Bot>> {
+        let bots = self.bots.lock().await;
+        Ok(bots
+            .values()
+            .filter(|bot| bot.official_server.as_deref() == Some(server_id))
+            .cloned()
+            .collect())
+    }
+
     /// Get the number of bots owned by a user
     async fn get_number_of_bots_by_user(&self, user_id: &str) -> Result<usize> {
         let bots = self.bots.lock().await;

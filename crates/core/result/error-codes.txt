@@ -24,6 +24,8 @@ BlockedByShield
 BlockedLink
 BotIsPrivate
 BotNeedsVerification
+BotNotInServer
+BotNotVerified
 CannotDeleteMessage
 CannotEditMessage
 CannotGiveMissingPermissions
@@ -111,6 +113,7 @@ NotOwner
 NotPinned
 NotPrivileged
 OfficialAccount
+OfficialServerTaken
 OperationFailed
 PayloadTooLarge
 PluginsDisabled

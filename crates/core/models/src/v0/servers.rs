@@ -478,6 +478,9 @@ auto_derived!(
         Community,
         /// The Wings level that unlocks it (only while billing is on)
         Wings,
+        /// The official server of a verified bot, linked by the bot's owner;
+        /// the link is named after the bot
+        VerifiedBot,
     }
 
     /// What a server lacks for a custom invite link

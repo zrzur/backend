@@ -534,6 +534,12 @@ pub enum ErrorType {
     OfficialAccount,
     /// An unverified bot is already in as many servers as it may be
     BotNeedsVerification,
+    /// Only a verified bot may link an official server
+    BotNotVerified,
+    /// The bot has to be a member of the server it links as its official one
+    BotNotInServer,
+    /// Another bot already has this server as its official server
+    OfficialServerTaken,
     /// The server's verification level asks for more before talking:
     /// `email` (verify your email), `account_age` or `member_age`
     /// (wait `wait_seconds`)

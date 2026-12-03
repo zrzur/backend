@@ -115,6 +115,11 @@ auto_derived!(
             serde(skip_serializing_if = "crate::if_false", default)
         )]
         pub show_creator: bool,
+
+        /// The bot's official server, linked by its owner once the bot is
+        /// verified (`PUT /bots/{id}/official_server`)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub official_server: Option<String>,
     }
 
     /// Optional fields on bot object
@@ -126,6 +131,9 @@ auto_derived!(
         TermsOfServiceURL,
         WebsiteURL,
         SupportURL,
+        /// Unlinks the official server (same as
+        /// `DELETE /bots/{id}/official_server`)
+        OfficialServer,
     }
 
     /// Flags that may be attributed to a bot
@@ -211,6 +219,14 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub server_count: Option<i64>,
+        /// The custom invite link of the bot's official server (the code
+        /// after zrzur.cc/), while the bot is verified and the link is
+        /// the one named after it
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub official_server_invite: Option<String>,
     }
 
     /// The person who made a public bot, shown only when the owner chose so
@@ -233,6 +249,12 @@ auto_derived!(
             serde(skip_serializing_if = "String::is_empty", default)
         )]
         pub avatar: String,
+    }
+
+    /// The server a verified bot links as its official one
+    pub struct DataBotOfficialServer {
+        /// Server id: the bot is in it and the caller owns it
+        pub server: String,
     }
 
     /// Where a bot receives its interactions over HTTP

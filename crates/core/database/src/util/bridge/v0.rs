@@ -14,6 +14,8 @@ impl crate::Bot {
             verified,
             creator: None,
             server_count: None,
+            // filled in by `official_server_invite` where it is shown
+            official_server_invite: None,
             id: self.id,
             username: user.username,
             avatar: user.avatar.map(|x| x.id).unwrap_or_default(),
@@ -59,6 +61,7 @@ impl From<crate::Bot> for Bot {
             interactions_endpoint: value.interactions_endpoint,
             interactions_secret_version: value.interactions_secret_version,
             show_creator: value.show_creator,
+            official_server: value.official_server,
         }
     }
 }
@@ -73,6 +76,7 @@ impl From<FieldsBot> for crate::FieldsBot {
             FieldsBot::TermsOfServiceURL => crate::FieldsBot::TermsOfServiceURL,
             FieldsBot::WebsiteURL => crate::FieldsBot::WebsiteURL,
             FieldsBot::SupportURL => crate::FieldsBot::SupportURL,
+            FieldsBot::OfficialServer => crate::FieldsBot::OfficialServer,
         }
     }
 }
@@ -87,6 +91,7 @@ impl From<crate::FieldsBot> for FieldsBot {
             crate::FieldsBot::TermsOfServiceURL => FieldsBot::TermsOfServiceURL,
             crate::FieldsBot::WebsiteURL => FieldsBot::WebsiteURL,
             crate::FieldsBot::SupportURL => FieldsBot::SupportURL,
+            crate::FieldsBot::OfficialServer => FieldsBot::OfficialServer,
         }
     }
 }

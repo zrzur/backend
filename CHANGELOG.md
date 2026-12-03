@@ -18,6 +18,14 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 
 ## Unreleased
 
+### A verified bot's official server (owner, 2026-12-03)
+
+- `PUT /bots/{bot_id}/official_server` (`{"server": "<id>"}`) links a verified bot to its official server; the server gets the custom invite link named after the bot (zrzur.cc/<bot name>, `via`: `VerifiedBot`), replacing any link it had. Only the bot's owner, who must own the server, with the bot verified (`BotNotVerified`, 403) and in the server (`BotNotInServer`, 400); one bot per server (`OfficialServerTaken`, 409). Answers the server's `ServerVanityInvite`.
+- `DELETE /bots/{bot_id}/official_server` (or `"remove": ["OfficialServer"]` on `PATCH /bots/{bot_id}`) unlinks it and frees the link named after the bot; deleting the bot does too. Renaming the bot renames the link when the new name is free.
+- The owner's bot object has `official_server`; the public bot has `official_server_invite` (the code) while the bot is verified.
+- A server stays eligible for its link while its bot is verified and in it; after that the usual notice period applies, then the name is released.
+- Migration 105: index on `bots.official_server`.
+
 ### Sign-in hardening (owner, 2026-12-02)
 
 - Recovery codes are stored only as hashes (`sha256:` + SHA-256, `hash_one_time_secret`) and compared in constant time; a used code is removed. `PATCH /auth/mfa/recovery` is the only place the codes are shown. `POST /auth/mfa/recovery` can't show them any more: it always answers 400 `FeatureDisabled` (`feature`: `fetch_recovery_codes`) and takes no MFA ticket.

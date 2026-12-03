@@ -142,6 +142,8 @@ pub async fn edit_bot(
         if renamed {
             user.announce_appearance(db);
         }
+        // the link of its official server follows the new name
+        crate::routes::bots::official_server::follow_bot_name(db, &bot, &user.username).await;
     }
 
     if data.public.is_none()
@@ -190,6 +192,12 @@ pub async fn edit_bot(
         ..Default::default()
     };
 
+    // unlinking the official server frees the link named after the bot
+    let unlinked_server = bot
+        .official_server
+        .clone()
+        .filter(|_| remove.contains(&v0::FieldsBot::OfficialServer));
+
     bot.update(
         db,
         partial,
@@ -199,6 +207,9 @@ pub async fn edit_bot(
             .collect(),
     )
     .await?;
+    if let Some(server_id) = unlinked_server {
+        revolt_database::release_official_server_link(db, &server_id).await?;
+    }
     // who may read its commands follows the public flag
     crate::util::public_commands::forget(&bot.id);
     if renamed_verified {
