@@ -6658,8 +6658,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/review.rs",
-      "sha256": "8548e1c78f95a5e889e97ba8a69822a33db4281179dbaf797f57b6080dd1b563",
-      "bytes": 20206,
+      "sha256": "30c7bc9aa9affe3e0591ae533c00814ba9c9f259bf222b644997a2f5ec645c53",
+      "bytes": 20441,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6736,8 +6736,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/test_rank_rules.rs",
-      "sha256": "c4059802327df824965f97e961078b717beb9d5bdf2f0dadf8ec1d85e4cf792b",
-      "bytes": 11580,
+      "sha256": "6285734001ec4fbcb0c2847971bb26e69667972538dffe92c188044ccf8670d9",
+      "bytes": 12638,
       "category": "product-source-or-build-manifest"
     },
     {
