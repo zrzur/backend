@@ -6454,8 +6454,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/admin.rs",
-      "sha256": "f165af1facb9f811f1d3a719a90b0771b45782a0ae26a573f0efbbe58a23fff9",
-      "bytes": 67307,
+      "sha256": "5afc794a3f1b8983056620bcf885c6e67adebcfdd1cc857b649b31b0d5133a0c",
+      "bytes": 66206,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6652,8 +6652,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/ranks.rs",
-      "sha256": "05dcf39dd495b56b838db2c5631a173f85ae3f813312b1f81b9a13e0b8a29e23",
-      "bytes": 18121,
+      "sha256": "22db13eeab8482ec3334f740faa785c6b2189b43606657c8db8fc01ea300e16d",
+      "bytes": 18385,
       "category": "product-source-or-build-manifest"
     },
     {
