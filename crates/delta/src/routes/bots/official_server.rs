@@ -333,6 +333,36 @@ mod tests {
     }
 
     #[rocket::async_test]
+    async fn the_server_cannot_rename_a_link_held_through_its_bot() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (bot, bot_user) = verified_bot(&h, &owner, "Melzo").await;
+        let server = owned_server(&h, &owner).await;
+        join(&h, &server, &bot_user).await;
+        let (status, body) = link(&h, &session.token, &bot.id, &server.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+
+        // another name is refused, the bot's own name is fine
+        let status = claim_server_link(&h, &session.token, &server.id, "another-name").await;
+        assert_eq!(status, Status::BadRequest);
+        assert_eq!(fetch_invite(&h, "another-name").await, Status::NotFound);
+        let status = claim_server_link(&h, &session.token, &server.id, "melzo").await;
+        assert_eq!(status, Status::Ok);
+        assert_eq!(fetch_invite(&h, "melzo").await, Status::Ok);
+    }
+
+    async fn claim_server_link(h: &TestHarness, token: &str, server: &str, code: &str) -> Status {
+        h.client
+            .put(format!("/servers/{server}/vanity"))
+            .header(ContentType::JSON)
+            .header(Header::new("x-session-token", token.to_string()))
+            .body(json!({ "code": code }).to_string())
+            .dispatch()
+            .await
+            .status()
+    }
+
+    #[rocket::async_test]
     async fn unlinking_frees_the_name() {
         let h = TestHarness::new().await;
         let (_, session, owner) = h.new_user().await;
