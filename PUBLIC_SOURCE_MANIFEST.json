@@ -2518,8 +2518,8 @@
     },
     {
       "path": "crates/core/database/src/models/platform_staff/ranks.rs",
-      "sha256": "67bac785312879738fe14210a240473aab43db96d74c02c99fcd7fcd3ccc606a",
-      "bytes": 28004,
+      "sha256": "3577e8d49052114926e5533a4dda0e4b9a8165872f3d7accaa0a23340a1853b1",
+      "bytes": 35266,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4774,8 +4774,8 @@
     },
     {
       "path": "crates/delta/src/bin/zrzur-staff.rs",
-      "sha256": "f40d91a65a55d59a363d71b8074d6a83cec8ecf65c35acae03c6eabc5e7352bd",
-      "bytes": 22134,
+      "sha256": "d4342c7bc53e3b15d2590780cb404b8583e8a9dbddcf81b301fd6628f43eb518",
+      "bytes": 30381,
       "category": "product-source-or-build-manifest"
     },
     {
