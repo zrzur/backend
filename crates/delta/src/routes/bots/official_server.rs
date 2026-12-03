@@ -52,17 +52,22 @@ pub async fn set_official_server(
     }
 
     let bot_user = db.fetch_user(&bot.id).await?;
-    let code = normalise_vanity(&bot_vanity_slug(&bot_user.username), is_official(&server))?;
-    let channel = revolt_database::landing_channel(db, &server, None).await?;
-    let vanity = store_vanity(
-        db,
-        &mut server,
-        code,
-        channel,
-        &user.id,
-        Some(v0::VanityPath::VerifiedBot),
-    )
-    .await?;
+    let vanity = match server.vanity_invite.clone().filter(|_| keeps_own_link(&server)) {
+        // an official or partner server keeps its own link (zrzur.cc/zrzur
+        // is never renamed after a bot); the bot's button uses it
+        Some(own) => own,
+        None => {
+            let channel = revolt_database::landing_channel(db, &server, None).await?;
+            claim_bot_link(
+                db,
+                &mut server,
+                &link_names(&bot_user.username, &bot_user.discriminator, &bot.id),
+                channel,
+                &user.id,
+            )
+            .await?
+        }
+    };
 
     let previous = bot.official_server.clone();
     if previous.as_deref() != Some(server.id.as_str()) {
@@ -123,25 +128,20 @@ pub(crate) async fn follow_bot_name(db: &Database, bot: &Bot, username: &str) {
     let Some(vanity) = server.vanity_invite.clone() else {
         return;
     };
-    if vanity.via != Some(v0::VanityPath::VerifiedBot) {
+    if vanity.via != Some(v0::VanityPath::VerifiedBot) || keeps_own_link(&server) {
         return;
     }
-    let Ok(code) = normalise_vanity(&bot_vanity_slug(username), is_official(&server)) else {
-        return;
+    let discriminator = match db.fetch_user(&bot.id).await {
+        Ok(user) => user.discriminator,
+        Err(_) => return,
     };
-    if code == vanity.code {
+    let names = link_names(username, &discriminator, &bot.id);
+    // already named after the bot (its name or a fallback of it): keep it
+    if names.contains(&vanity.code) {
         return;
     }
     let creator = server.owner.clone();
-    if let Err(error) = store_vanity(
-        db,
-        &mut server,
-        code,
-        vanity.channel,
-        &creator,
-        Some(v0::VanityPath::VerifiedBot),
-    )
-    .await
+    if let Err(error) = claim_bot_link(db, &mut server, &names, vanity.channel, &creator).await
     {
         log::warn!(
             "official server link of bot {} kept its old name: {:?}",
@@ -149,6 +149,84 @@ pub(crate) async fn follow_bot_name(db: &Database, bot: &Bot, username: &str) {
             error.error_type
         );
     }
+}
+
+/// An official or partner server keeps the link it has
+fn keeps_own_link(server: &revolt_database::Server) -> bool {
+    revolt_database::server_is_official(server) || revolt_database::server_is_partner(server)
+}
+
+/// The names a bot's official server link is tried under, in order:
+/// the bot's name ("valk"), then its name with its number ("valk-5678",
+/// unique because name and number together are), and for a name with no
+/// Latin letters or digits "bot-5678" then "bot-<end of its id>". Each fits
+/// the 32 characters a link may have.
+pub fn link_names(username: &str, discriminator: &str, bot_id: &str) -> Vec<String> {
+    let base = bot_vanity_slug(username);
+    let number: String = discriminator.chars().filter(char::is_ascii_digit).collect();
+    let tail = bot_id
+        .chars()
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let with = |name: &str, suffix: &str| {
+        let room = 32usize.saturating_sub(suffix.len() + 1);
+        let cut: String = name.chars().take(room).collect();
+        format!("{}-{suffix}", cut.trim_end_matches('-'))
+    };
+    let mut names = Vec::new();
+    if !base.is_empty() {
+        names.push(base.chars().take(32).collect::<String>().trim_end_matches('-').to_string());
+        if !number.is_empty() {
+            names.push(with(&base, &number));
+        }
+    } else if !number.is_empty() {
+        names.push(format!("bot-{number}"));
+    }
+    names.push(with("bot", &tail));
+    names.dedup();
+    names
+}
+
+/// Give the server the first of `names` that is allowed and free (a name
+/// another server holds is never taken from it). The server's own current
+/// link, if it is one of them, is kept as it is. `VanityTaken` when none is
+/// left, `VanityReserved` when none is allowed at all.
+async fn claim_bot_link(
+    db: &Database,
+    server: &mut revolt_database::Server,
+    names: &[String],
+    channel: String,
+    creator: &str,
+) -> Result<v0::ServerVanityInvite> {
+    let official = is_official(server);
+    let mut refusal = create_error!(VanityReserved);
+    for name in names {
+        let Ok(code) = normalise_vanity(name, official) else {
+            continue;
+        };
+        match store_vanity(
+            db,
+            server,
+            code,
+            channel.clone(),
+            creator,
+            Some(v0::VanityPath::VerifiedBot),
+        )
+        .await
+        {
+            Ok(vanity) => return Ok(vanity),
+            Err(error) if matches!(error.error_type, revolt_result::ErrorType::VanityTaken) => {
+                refusal = error;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(refusal)
 }
 
 /// The link name for a bot: its username in lowercase ASCII, every run of
@@ -172,9 +250,9 @@ pub fn bot_vanity_slug(username: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::bot_vanity_slug;
-    use crate::{rocket, util::test::TestHarness};
-    use revolt_database::{Bot, Member, PartialBot, Server, User};
+    use super::{bot_vanity_slug, link_names};
+    use crate::{rocket, routes::servers::vanity::store_vanity, util::test::TestHarness};
+    use revolt_database::{Bot, Member, PartialBot, PartialServer, Server, User};
     use revolt_models::v0;
     use rocket::http::{ContentType, Header, Status};
 
@@ -187,6 +265,126 @@ mod tests {
         assert_eq!(bot_vanity_slug("Liro.2--x"), "liro-2-x");
         assert_eq!(bot_vanity_slug("بوت"), "");
         assert_eq!(bot_vanity_slug("Zrzur بوت 7"), "zrzur-7");
+    }
+
+    #[test]
+    fn names_tried_for_a_bot_link() {
+        assert_eq!(
+            link_names("Valk", "5678", "01M7YRG8BYPP7QTVNC5WGR23T5"),
+            vec!["valk", "valk-5678", "bot-5wgr23t5"]
+        );
+        // no Latin letters or digits in the name
+        assert_eq!(
+            link_names("زرزور", "0042", "01M7YRG8BYPP7QTVNC5WGR23T5"),
+            vec!["bot-0042", "bot-5wgr23t5"]
+        );
+        // every name fits the 32 characters of a link
+        let long = "a".repeat(40);
+        for name in link_names(&long, "1234", "01M7YRG8BYPP7QTVNC5WGR23T5") {
+            assert!(name.len() <= 32, "{name}");
+            assert!(!name.ends_with('-') && !name.starts_with('-'), "{name}");
+        }
+        assert_eq!(link_names(&long, "1234", "X")[1], format!("{}-1234", "a".repeat(27)));
+    }
+
+    #[rocket::async_test]
+    async fn two_verified_bots_with_one_name_get_different_links() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (first, first_user) = verified_bot(&h, &owner, "Valk").await;
+        let (second, second_user) = verified_bot(&h, &owner, "Valk").await;
+        let one = owned_server(&h, &owner).await;
+        let two = owned_server(&h, &owner).await;
+        join(&h, &one, &first_user).await;
+        join(&h, &two, &second_user).await;
+
+        let (status, body) = link(&h, &session.token, &first.id, &one.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(body["code"], "valk");
+        let (status, body) = link(&h, &session.token, &second.id, &two.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(body["code"], format!("valk-{}", second_user.discriminator));
+        // the first keeps its link
+        assert_eq!(fetch_invite(&h, "valk").await, Status::Ok);
+    }
+
+    #[rocket::async_test]
+    async fn a_name_another_server_holds_is_never_taken() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (_, _, stranger) = h.new_user().await;
+        let mut other = owned_server(&h, &stranger).await;
+        let channel = other.channels[0].clone();
+        store_vanity(&h.db, &mut other, "liro".into(), channel, &stranger.id, None)
+            .await
+            .unwrap();
+
+        let (bot, bot_user) = verified_bot(&h, &owner, "Liro").await;
+        let server = owned_server(&h, &owner).await;
+        join(&h, &server, &bot_user).await;
+        let (status, body) = link(&h, &session.token, &bot.id, &server.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(body["code"], format!("liro-{}", bot_user.discriminator));
+        let kept = h.db.fetch_server(&other.id).await.unwrap().vanity_invite.unwrap();
+        assert_eq!(kept.code, "liro");
+    }
+
+    #[rocket::async_test]
+    async fn an_official_server_keeps_its_own_link() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (bot, bot_user) = verified_bot(&h, &owner, "Haris").await;
+        let mut server = owned_server(&h, &owner).await;
+        server
+            .update(
+                &h.db,
+                PartialServer {
+                    flags: Some(revolt_database::SERVER_FLAG_OFFICIAL),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let channel = server.channels[0].clone();
+        store_vanity(
+            &h.db,
+            &mut server,
+            "lounge".into(),
+            channel,
+            &owner.id,
+            Some(v0::VanityPath::Official),
+        )
+        .await
+        .unwrap();
+        join(&h, &server, &bot_user).await;
+
+        let (status, body) = link(&h, &session.token, &bot.id, &server.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(body["code"], "lounge");
+        let stored = h.db.fetch_server(&server.id).await.unwrap().vanity_invite.unwrap();
+        assert_eq!(stored.code, "lounge");
+        assert_eq!(stored.via, Some(v0::VanityPath::Official));
+        let bot = h.db.fetch_bot(&bot.id).await.unwrap();
+        assert_eq!(
+            revolt_database::official_server_invite(&h.db, &bot).await.as_deref(),
+            Some("lounge")
+        );
+    }
+
+    #[rocket::async_test]
+    async fn deleting_the_server_unlinks_the_bot() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (bot, bot_user) = verified_bot(&h, &owner, "Melzo").await;
+        let server = owned_server(&h, &owner).await;
+        join(&h, &server, &bot_user).await;
+        let (status, body) = link(&h, &session.token, &bot.id, &server.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+
+        h.db.fetch_server(&server.id).await.unwrap().delete(&h.db).await.unwrap();
+        assert_eq!(h.db.fetch_bot(&bot.id).await.unwrap().official_server, None);
+        assert_eq!(fetch_invite(&h, "melzo").await, Status::NotFound);
     }
 
     async fn set_bot_flags(h: &TestHarness, bot: &Bot, flags: i32) {

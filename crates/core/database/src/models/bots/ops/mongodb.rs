@@ -1,3 +1,4 @@
+use bson::Document;
 use mongodb::options::FindOptions;
 use revolt_result::Result;
 
@@ -87,6 +88,18 @@ impl AbstractBots for MongoDb {
                 "official_server": server_id
             }
         )
+    }
+
+    /// Forget `server_id` as the official server of every bot (it was deleted)
+    async fn clear_official_server(&self, server_id: &str) -> Result<()> {
+        self.col::<Document>(COL)
+            .update_many(
+                doc! { "official_server": server_id },
+                doc! { "$unset": { "official_server": 1_i32 } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
     }
 
     /// Get the number of bots owned by a user

@@ -78,6 +78,17 @@ impl AbstractBots for ReferenceDb {
             .collect())
     }
 
+    /// Forget `server_id` as the official server of every bot (it was deleted)
+    async fn clear_official_server(&self, server_id: &str) -> Result<()> {
+        let mut bots = self.bots.lock().await;
+        for bot in bots.values_mut() {
+            if bot.official_server.as_deref() == Some(server_id) {
+                bot.official_server = None;
+            }
+        }
+        Ok(())
+    }
+
     /// Get the number of bots owned by a user
     async fn get_number_of_bots_by_user(&self, user_id: &str) -> Result<usize> {
         let bots = self.bots.lock().await;

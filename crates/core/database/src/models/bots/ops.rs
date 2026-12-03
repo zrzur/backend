@@ -29,6 +29,9 @@ pub trait AbstractBots: Sync + Send {
     /// Bots that have this server as their official server
     async fn fetch_bots_by_official_server(&self, server_id: &str) -> Result<Vec<Bot>>;
 
+    /// Forget `server_id` as the official server of every bot (it was deleted)
+    async fn clear_official_server(&self, server_id: &str) -> Result<()>;
+
     /// Get the number of bots owned by a user
     async fn get_number_of_bots_by_user(&self, user_id: &str) -> Result<usize>;
 

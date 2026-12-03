@@ -239,15 +239,18 @@ pub async fn official_server_bot(db: &Database, server_id: &str) -> Result<Optio
 }
 
 /// The custom link of a bot's official server (the code after zrzur.cc/),
-/// while the bot is verified and the server holds the link named after it
+/// while the bot is verified and the server holds the link named after it.
+/// An official or partner server keeps its own link (zrzur.cc/zrzur is never
+/// renamed after a bot), and that link is the bot's.
 pub async fn official_server_invite(db: &Database, bot: &Bot) -> Option<String> {
     if !bot.is_verified() {
         return None;
     }
     let server = db.fetch_server(bot.official_server.as_deref()?).await.ok()?;
+    let keeps_own = server_is_official(&server) || server_is_partner(&server);
     server
         .vanity_invite
-        .filter(|vanity| vanity.via == Some(VanityPath::VerifiedBot))
+        .filter(|vanity| keeps_own || vanity.via == Some(VanityPath::VerifiedBot))
         .map(|vanity| vanity.code)
 }
 
