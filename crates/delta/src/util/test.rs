@@ -67,6 +67,7 @@ impl TestHarness {
         // the gate open to all; the gate's own tests close it again.
         let open_gate = revolt_database::StaffPanelGate {
             open_level: revolt_database::PANEL_GATE_MAX_LEVEL,
+            each_change_needs_code: false,
             version: 1,
             updated_by: "test".to_string(),
             ..revolt_database::StaffPanelGate::closed()

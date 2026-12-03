@@ -179,6 +179,17 @@ impl AbstractPlatformStaff for MongoDb {
             .map_err(|_| create_database_error!("update_one", SESSIONS))
     }
 
+    async fn consume_staff_step_up(&self, id: &str, now: i64) -> Result<bool> {
+        self.col::<StaffSession>(SESSIONS)
+            .update_one(
+                doc! { "_id": id, "step_up_until": { "$gt": now } },
+                doc! { "$unset": { "step_up_until": 1 } },
+            )
+            .await
+            .map(|result| result.modified_count == 1)
+            .map_err(|_| create_database_error!("update_one", SESSIONS))
+    }
+
     async fn revoke_staff_session(&self, id: &str, at: i64) -> Result<()> {
         self.col::<StaffSession>(SESSIONS)
             .update_one(

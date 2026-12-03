@@ -4,7 +4,7 @@
 
 use super::*;
 use revolt_database::{StaffPanelGate, StaffRanks, PANEL_GATE_MAX_LEVEL};
-use rocket::http::Method::Put;
+use rocket::http::Method::{Delete, Post, Put};
 
 /// Set the gate as the owner would, past the API
 async fn set_gate(harness: &TestHarness, level: u8, departments: &[&str]) {
@@ -214,4 +214,62 @@ async fn the_gate_is_checked_before_the_code() {
     }
     set_gate(&harness, PANEL_GATE_MAX_LEVEL, &[]).await;
     sign_in(&harness, &support, 0).await;
+}
+
+#[rocket::async_test]
+async fn every_change_needs_a_code_of_its_own() {
+    let harness = TestHarness::new().await;
+    // as in production: a code for every change
+    set_gate(&harness, PANEL_GATE_MAX_LEVEL, &[]).await;
+    let ts = member(&harness, vec![StaffRole::TrustSafety]).await;
+    let token = sign_in(&harness, &ts, -1).await;
+    let word = |pattern: &str| json!({ "pattern": pattern, "category": "Spam", "allow": false, "reason": "Spam wave" });
+
+    // reads need nothing more
+    assert_eq!(get(&harness, &ts, &token, "/staff/me").await.0, Status::Ok);
+    let check = json!({ "text": "hello" });
+    assert_eq!(send(&harness, &ts, &token, Post, "/staff/words/check", check).await.0, Status::Ok);
+
+    // a change without a code
+    let (status, body) = send(&harness, &ts, &token, Post, "/staff/words", word("spamword")).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(body["type"], "NotElevated");
+    assert!(has(&audit_actions(&harness).await, "staff.step_up.missing", "Denied"));
+
+    // one code, one change
+    step_up(&harness, &ts, &token).await;
+    let (status, body) = send(&harness, &ts, &token, Post, "/staff/words", word("spamword")).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = send(&harness, &ts, &token, Post, "/staff/words", word("otherword")).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(body["type"], "NotElevated");
+
+    // signing out needs no code
+    assert_eq!(send(&harness, &ts, &token, Delete, "/staff/session", json!({})).await.0, Status::Ok);
+}
+
+#[rocket::async_test]
+async fn a_session_lasts_ten_minutes_at_most() {
+    let harness = TestHarness::new().await;
+    let owner = member(&harness, vec![StaffRole::Owner]).await;
+    let (status, body) = open(&harness, &owner.session, &code(0)).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let left = body["expires_at"].as_i64().unwrap() - staff_now();
+    assert!(left <= 10 * 60 * 1000 && left > 9 * 60 * 1000, "{left}");
+    assert!(body["idle_timeout_ms"].as_i64().unwrap() <= 10 * 60 * 1000);
+}
+
+#[test]
+fn what_counts_as_a_change() {
+    use super::super::guard::is_change;
+    use rocket::http::Method;
+    assert!(!is_change(Method::Get, "/staff/users"));
+    assert!(!is_change(Method::Delete, "/staff/session"));
+    assert!(!is_change(Method::Post, "/staff/session/step-up"));
+    assert!(!is_change(Method::Post, "/staff/words/check"));
+    assert!(is_change(Method::Post, "/staff/words"));
+    assert!(is_change(Method::Delete, "/staff/words/abc"));
+    assert!(is_change(Method::Put, "/staff/panel-gate"));
+    assert!(is_change(Method::Patch, "/staff/safety/cases/x"));
+    assert!(is_change(Method::Post, "/staff/members/x/revoke-sessions"));
 }

@@ -21,6 +21,7 @@ impl StaffPanelGate {
             id: PANEL_GATE_ID.to_string(),
             open_level: 0,
             departments: vec![],
+            each_change_needs_code: true,
             version: 0,
             updated_at: 0,
             updated_by: String::new(),

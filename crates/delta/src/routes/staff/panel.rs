@@ -220,6 +220,11 @@ pub async fn set_gate(
         id: PANEL_GATE_ID.to_string(),
         open_level: data.open_level,
         departments: departments.clone(),
+        // not the API's to turn off
+        each_change_needs_code: current
+            .as_ref()
+            .map(|g| g.each_change_needs_code)
+            .unwrap_or(true),
         version: data.version + 1,
         updated_at: staff.now,
         updated_by: staff.user.id.clone(),

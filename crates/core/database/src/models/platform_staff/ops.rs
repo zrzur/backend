@@ -64,6 +64,10 @@ pub trait AbstractPlatformStaff: Sync + Send {
     async fn touch_staff_session(&self, id: &str, at: i64) -> Result<()>;
     /// A step-up made `at`, valid until `until`
     async fn set_staff_step_up(&self, id: &str, at: i64, until: i64) -> Result<()>;
+    /// Use up the session's step-up: only if it is still valid at `now`.
+    /// Returns false when there was none to use (atomic: two requests
+    /// can't both use one code).
+    async fn consume_staff_step_up(&self, id: &str, now: i64) -> Result<bool>;
     async fn revoke_staff_session(&self, id: &str, at: i64) -> Result<()>;
     /// Revoke every open staff session of a user; returns how many
     async fn revoke_staff_sessions_for_user(&self, user_id: &str, at: i64) -> Result<usize>;

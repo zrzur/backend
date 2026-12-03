@@ -296,6 +296,12 @@ auto_derived!(
         /// empty lets every department in. Leadership is never filtered.
         #[serde(default)]
         pub departments: Vec<String>,
+        /// Every change made in the console (any request but a read)
+        /// needs a fresh code of its own: a step-up is used up by the one
+        /// change it allows. On unless the row says otherwise; the API
+        /// never turns it off (test databases do, for older tests).
+        #[serde(default = "default_true")]
+        pub each_change_needs_code: bool,
         /// Bumped on every change, for optimistic concurrency
         #[serde(default)]
         pub version: i64,
@@ -323,10 +329,11 @@ pub const STAFF_DB_COLLECTIONS: [&str; 14] = [
     "platform_audit",
 ];
 
-/// Hard end of a staff session (8 hours)
-pub const STAFF_SESSION_MAX_MS: i64 = 8 * 60 * 60 * 1000;
-/// A staff session ends after this much inactivity (30 minutes)
-pub const STAFF_SESSION_IDLE_MS: i64 = 30 * 60 * 1000;
+/// Hard end of a staff session (10 minutes, the owner's rule: after that a
+/// new sign-in with a fresh code, whatever the activity)
+pub const STAFF_SESSION_MAX_MS: i64 = 10 * 60 * 1000;
+/// A staff session ends after this much inactivity (the whole session)
+pub const STAFF_SESSION_IDLE_MS: i64 = STAFF_SESSION_MAX_MS;
 /// How long a step-up (fresh TOTP) lasts (5 minutes)
 pub const STAFF_STEP_UP_MS: i64 = 5 * 60 * 1000;
 /// Break-glass grants from the command line last 24 hours
@@ -336,3 +343,7 @@ pub const STAFF_ACTOR_CLI: &str = "system:cli";
 /// Hash before the first audit record
 pub const AUDIT_GENESIS_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn default_true() -> bool {
+    true
+}

@@ -128,6 +128,17 @@ impl AbstractPlatformStaff for ReferenceDb {
         Ok(())
     }
 
+    async fn consume_staff_step_up(&self, id: &str, now: i64) -> Result<bool> {
+        let mut store = self.platform_staff.lock().await;
+        match store.sessions.get_mut(id) {
+            Some(session) if session.step_up_until.is_some_and(|until| now < until) => {
+                session.step_up_until = None;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     async fn revoke_staff_session(&self, id: &str, at: i64) -> Result<()> {
         if let Some(s) = self.platform_staff.lock().await.sessions.get_mut(id) {
             s.revoked_at.get_or_insert(at);
