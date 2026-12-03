@@ -406,8 +406,8 @@
     },
     {
       "path": "crates/bonfire/src/websocket.rs",
-      "sha256": "434cc0482d1b6a2ab7be93c9c965c50a45884dbd9f7b58a216657df6f38beb0f",
-      "bytes": 91603,
+      "sha256": "6e13753df7b4c78cf723f232929ac86c88d40182b26ed52a74a0dc80a008c67d",
+      "bytes": 92975,
       "category": "product-source-or-build-manifest"
     },
     {
