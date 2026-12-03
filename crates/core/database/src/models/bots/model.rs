@@ -78,6 +78,12 @@ auto_derived_partial!(
         /// The owner chose to show who made the bot on its public page
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub show_creator: bool,
+
+        /// The bot's official server, linked by its owner once the bot is
+        /// verified; the server gets the custom invite link named after the
+        /// bot (`VanityPath::VerifiedBot`)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub official_server: Option<String>,
     },
     "PartialBot"
 );
@@ -95,6 +101,7 @@ auto_derived!(
         TermsOfServiceURL,
         WebsiteURL,
         SupportURL,
+        OfficialServer,
     }
 );
 
@@ -121,6 +128,7 @@ impl Default for Bot {
             interactions_endpoint: Default::default(),
             interactions_secret_version: Default::default(),
             show_creator: Default::default(),
+            official_server: Default::default(),
         }
     }
 }
@@ -250,6 +258,7 @@ impl Bot {
             FieldsBot::TermsOfServiceURL => self.terms_of_service_url = String::new(),
             FieldsBot::WebsiteURL => self.website_url = String::new(),
             FieldsBot::SupportURL => self.support_url = String::new(),
+            FieldsBot::OfficialServer => self.official_server = None,
         }
     }
 
@@ -304,6 +313,9 @@ impl Bot {
 
             server.cleanup_managed_bot_role(db, &self.id).await?;
         }
+
+        // its official server's custom link goes with it
+        crate::release_bot_official_server(db, self).await?;
 
         let user = db.fetch_user(&self.id).await?;
         // group DMs it was added to

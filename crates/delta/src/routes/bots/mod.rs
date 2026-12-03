@@ -11,6 +11,7 @@ mod fetch_public;
 mod fetch_public_commands;
 mod interactions_endpoint;
 mod invite;
+pub(crate) mod official_server;
 mod token_reset;
 pub(crate) mod verification;
 
@@ -36,6 +37,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         verification::apply_verification,
         verification::edit_verification,
         verification::withdraw_verification,
+        official_server::set_official_server,
+        official_server::remove_official_server,
     ]
 }
 

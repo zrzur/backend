@@ -17,7 +17,7 @@ mod join_requests;
 mod on_join;
 mod lobby_answer;
 mod tickets;
-mod vanity;
+pub(crate) mod vanity;
 mod vanity_reserved;
 mod member_edit;
 mod member_experimental_query;

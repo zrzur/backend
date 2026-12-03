@@ -717,6 +717,8 @@ impl Server {
                 }
             }
         }
+        // a bot that had it as its official server is unlinked
+        db.clear_official_server(&self.id).await?;
         db.unplace_supercharges_from_server(&self.id).await?;
         // its paid Discover places go to whoever waits next
         db.delete_promotions_for_target(&self.id).await?;

@@ -14,6 +14,11 @@
 //! that held the link by its Wings level keeps the older timeline: the link
 //! works for 7 days, then pauses; the name stays reserved for 90 days.
 //! Meeting the rule again clears the mark.
+//!
+//! A verified bot's official server (owner rule of 2026-12-03): once a bot is
+//! verified, its owner links it to its official server, which gets the link
+//! named after the bot (`VanityPath::VerifiedBot`) for as long as the bot is
+//! verified and in the server.
 
 use std::{
     collections::HashMap,
@@ -29,8 +34,8 @@ use revolt_result::{create_error, Result};
 use ulid::Ulid;
 
 use crate::{
-    server_supercharge_level, Channel, Database, FieldsServer, Invite, MessageActivity, PartialServer, Server,
-    AMQP,
+    server_supercharge_level, Bot, Channel, Database, FieldsServer, Invite, MessageActivity, PartialServer,
+    Server, AMQP,
 };
 
 /// Server flag bits (`Server::flags`)
@@ -193,6 +198,12 @@ pub async fn vanity_eligibility(db: &Database, server: &Server, fresh: bool) -> 
         return Ok(out);
     }
 
+    if official_server_bot(db, &server.id).await?.is_some() {
+        out.eligible = true;
+        out.via = Some(VanityPath::VerifiedBot);
+        return Ok(out);
+    }
+
     out.members = db.fetch_member_count(&server.id).await?;
     let activity = server_activity(db, server, fresh).await?;
     out.messages = activity.messages;
@@ -214,6 +225,62 @@ pub async fn vanity_eligibility(db: &Database, server: &Server, fresh: bool) -> 
         });
     }
     Ok(out)
+}
+
+/// The bot whose official server this is, while it is still verified and
+/// still a member of the server
+pub async fn official_server_bot(db: &Database, server_id: &str) -> Result<Option<Bot>> {
+    for bot in db.fetch_bots_by_official_server(server_id).await? {
+        if bot.is_verified() && db.fetch_member(server_id, &bot.id).await.is_ok() {
+            return Ok(Some(bot));
+        }
+    }
+    Ok(None)
+}
+
+/// The custom link of a bot's official server (the code after zrzur.cc/),
+/// while the bot is verified and the server holds the link named after it.
+/// An official or partner server keeps its own link (zrzur.cc/zrzur is never
+/// renamed after a bot), and that link is the bot's.
+pub async fn official_server_invite(db: &Database, bot: &Bot) -> Option<String> {
+    if !bot.is_verified() {
+        return None;
+    }
+    let server = db.fetch_server(bot.official_server.as_deref()?).await.ok()?;
+    let keeps_own = server_is_official(&server) || server_is_partner(&server);
+    server
+        .vanity_invite
+        .filter(|vanity| keeps_own || vanity.via == Some(VanityPath::VerifiedBot))
+        .map(|vanity| vanity.code)
+}
+
+/// A bot no longer has `server_id` as its official server: the server's
+/// custom link goes if it is the one named after the bot (a link the server
+/// holds some other way stays). A server that is gone has nothing to free.
+pub async fn release_official_server_link(db: &Database, server_id: &str) -> Result<()> {
+    let mut server = match db.fetch_server(server_id).await {
+        Ok(server) => server,
+        Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotFound) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let Some(vanity) = server.vanity_invite.clone() else {
+        return Ok(());
+    };
+    if vanity.via != Some(VanityPath::VerifiedBot) {
+        return Ok(());
+    }
+    db.delete_invite(&vanity.code).await.ok();
+    server
+        .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
+        .await
+}
+
+/// [`release_official_server_link`] for the bot's official server, if it has one
+pub async fn release_bot_official_server(db: &Database, bot: &Bot) -> Result<()> {
+    match bot.official_server.as_deref() {
+        Some(server_id) => release_official_server_link(db, server_id).await,
+        None => Ok(()),
+    }
 }
 
 /// The error a claim gets when the server does not meet the rule
@@ -538,7 +605,13 @@ mod tests {
     fn rule_links_work_30_days_then_are_released() {
         let now = Timestamp::now_utc();
         let ago = |days: i64| Some(now - Duration::days(days));
-        for via in [None, Some(VanityPath::Community), Some(VanityPath::Official), Some(VanityPath::Partner)] {
+        for via in [
+            None,
+            Some(VanityPath::Community),
+            Some(VanityPath::Official),
+            Some(VanityPath::Partner),
+            Some(VanityPath::VerifiedBot),
+        ] {
             assert_eq!(
                 vanity_state_with(ago(29), via, 30, now),
                 VanityState::Grace { ends: now - Duration::days(29) + Duration::days(30) },

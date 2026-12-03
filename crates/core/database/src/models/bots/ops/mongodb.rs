@@ -1,3 +1,4 @@
+use bson::Document;
 use mongodb::options::FindOptions;
 use revolt_result::Result;
 
@@ -77,6 +78,30 @@ impl AbstractBots for MongoDb {
             .collect())
     }
 
+    /// Bots that have this server as their official server
+    async fn fetch_bots_by_official_server(&self, server_id: &str) -> Result<Vec<Bot>> {
+        query!(
+            self,
+            find,
+            COL,
+            doc! {
+                "official_server": server_id
+            }
+        )
+    }
+
+    /// Forget `server_id` as the official server of every bot (it was deleted)
+    async fn clear_official_server(&self, server_id: &str) -> Result<()> {
+        self.col::<Document>(COL)
+            .update_many(
+                doc! { "official_server": server_id },
+                doc! { "$unset": { "official_server": 1_i32 } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
+    }
+
     /// Get the number of bots owned by a user
     async fn get_number_of_bots_by_user(&self, user_id: &str) -> Result<usize> {
         query!(
@@ -124,6 +149,7 @@ impl IntoDocumentPath for FieldsBot {
             FieldsBot::TermsOfServiceURL => Some("terms_of_service_url"),
             FieldsBot::WebsiteURL => Some("website_url"),
             FieldsBot::SupportURL => Some("support_url"),
+            FieldsBot::OfficialServer => Some("official_server"),
             FieldsBot::Token => None,
         }
     }

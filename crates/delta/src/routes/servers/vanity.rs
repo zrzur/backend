@@ -48,6 +48,23 @@ pub async fn claim(
 
     let code = normalise_vanity(&data.code, is_official(&server))?;
     let channel = revolt_database::landing_channel(db, &server, data.channel.as_deref()).await?;
+    let vanity = store_vanity(db, &mut server, code, channel, &user.id, check.via).await?;
+    Ok(Json(vanity))
+}
+
+/// Give the server the custom link `code` (already normalised), landing in
+/// `channel`, held by way of `via`. Another server holding the name gets
+/// `VanityTaken`; the server's previous link, if it had another name, is
+/// freed. Shared by the server's own claim and a verified bot's official
+/// server.
+pub async fn store_vanity(
+    db: &Database,
+    server: &mut Server,
+    code: String,
+    channel: String,
+    creator: &str,
+    via: Option<v0::VanityPath>,
+) -> Result<v0::ServerVanityInvite> {
     let previous = server.vanity_invite.clone();
     let same_name = previous.as_ref().is_some_and(|p| p.code == code);
 
@@ -58,7 +75,7 @@ pub async fn claim(
     db.insert_invite(&Invite::Server {
         code: code.clone(),
         server: server.id.clone(),
-        creator: user.id.clone(),
+        creator: creator.to_string(),
         channel: channel.clone(),
         max_uses: None,
         uses: 0,
@@ -79,7 +96,7 @@ pub async fn claim(
             .map(|p| p.claimed_at)
             .unwrap_or_else(Timestamp::now_utc),
         below_level_since: None,
-        via: check.via,
+        via,
         notice_sent_at: None,
     };
     server
@@ -92,7 +109,7 @@ pub async fn claim(
             vec![],
         )
         .await?;
-    Ok(Json(vanity))
+    Ok(vanity)
 }
 
 /// # Remove Custom Invite Link
@@ -118,7 +135,7 @@ pub async fn remove(
 /// The server is run by the Zrzur team (flag bit 1). No route sets it: the
 /// admin console can give the verified and partner marks only, so only the
 /// project itself can make a server official.
-fn is_official(server: &Server) -> bool {
+pub fn is_official(server: &Server) -> bool {
     revolt_database::server_is_official(server)
 }
 

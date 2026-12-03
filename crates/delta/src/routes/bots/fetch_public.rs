@@ -40,10 +40,13 @@ pub async fn fetch_public_bot(
         None
     };
     let server_count = db.fetch_server_count(&bot.id).await.ok().map(|n| n as i64);
+    // a verified bot's official server, by the link named after it
+    let official_server_invite = revolt_database::official_server_invite(db, &bot).await;
 
     let mut public = bot.into_public_bot(bot_user);
     public.creator = creator;
     public.server_count = server_count;
+    public.official_server_invite = official_server_invite;
     Ok(Json(public))
 }
 
