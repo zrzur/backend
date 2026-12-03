@@ -20,6 +20,10 @@ use rocket::{
 
 pub const STAFF_HEADER: &str = "x-staff-session";
 
+/// The name an Owner-only refusal gives (`MissingPlatformPermission`): no
+/// permission anyone can be given, it names the Owner role
+pub const OWNER_ONLY: &str = "platform.owner";
+
 /// Only write `last_seen_at` once a minute
 pub(crate) const TOUCH_EVERY_MS: i64 = 60 * 1000;
 
@@ -265,6 +269,41 @@ impl StaffContext {
         // (`require` already recorded the listed ones), so one refusal is
         // recorded exactly once.
         let mut record = self.record("staff.step_up.missing", Some(permission));
+        record.summary = Some(self.path.clone());
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        Err(create_error!(NotElevated))
+    }
+
+    /// Is the caller an Owner: the Owner role on an active grant, or the
+    /// configured founder (the same test the panel gate uses)
+    pub async fn is_owner(&self) -> bool {
+        let config = config().await;
+        self.grant.is_owner(self.now) || config.api.users.founder() == Some(self.user.id.as_str())
+    }
+
+    /// Refuse (and record the attempt) unless the caller is an Owner or the
+    /// founder; anyone else gets `MissingPlatformPermission`
+    pub async fn require_owner(&self, db: &Database) -> Result<()> {
+        if self.is_owner().await {
+            return Ok(());
+        }
+        let mut record = self.record("staff.access.denied", None);
+        record.summary = Some(format!("{}: owners only", self.path));
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        Err(create_error!(MissingPlatformPermission {
+            permission: OWNER_ONLY.to_string()
+        }))
+    }
+
+    /// [`Self::require_owner`], plus a fresh TOTP (step-up), for an
+    /// Owner-only change; a missing one is recorded as
+    /// `staff.step_up.missing` and answered `NotElevated`
+    pub async fn require_owner_step_up(&self, db: &Database) -> Result<()> {
+        self.require_owner(db).await?;
+        if self.stepped_up() {
+            return Ok(());
+        }
+        let mut record = self.record("staff.step_up.missing", None);
         record.summary = Some(self.path.clone());
         record_platform_audit(db, record, AuditOutcome::Denied).await?;
         Err(create_error!(NotElevated))

@@ -11,7 +11,7 @@ use crate::{
         email::{email_templates, normalise_email, send_email},
         password::hash_password,
     },
-    Database, MFATicket, Session,
+    record_email, Database, MFATicket, Session,
 };
 use crate::util::mfa_limit::claim_totp_code;
 use revolt_models::v0;
@@ -717,7 +717,7 @@ impl Account {
             let token = nanoid!(32);
             let url = format!("{}{}", templates.verify.url, token);
 
-            send_email(
+            let sent = send_email(
                 &config.api.smtp,
                 self.email.clone(),
                 &templates.verify,
@@ -725,7 +725,9 @@ impl Account {
                     "email": self.email.clone(),
                     "url": url
                 }),
-            )?;
+            );
+            record_email(db, "verify", Some(&self.id), &self.email, &templates.verify.title, &sent).await;
+            sent?;
 
             self.verification = EmailVerification::Pending {
                 token: hash_one_time_secret(&token),
@@ -758,7 +760,7 @@ impl Account {
             let token = nanoid!(32);
             let url = format!("{}{}", templates.verify.url, token);
 
-            send_email(
+            let sent = send_email(
                 &config.api.smtp,
                 new_email.clone(),
                 &templates.verify,
@@ -766,7 +768,9 @@ impl Account {
                     "email": self.email.clone(),
                     "url": url
                 }),
-            )?;
+            );
+            record_email(db, "verify", Some(&self.id), &new_email, &templates.verify.title, &sent).await;
+            sent?;
 
             self.verification = EmailVerification::Moving {
                 new_email,
@@ -805,7 +809,7 @@ impl Account {
             let token = nanoid!(32);
             let url = format!("{}{}", template.url, token);
 
-            send_email(
+            let sent = send_email(
                 &config.api.smtp,
                 self.email.clone(),
                 template,
@@ -813,7 +817,10 @@ impl Account {
                     "email": self.email.clone(),
                     "url": url
                 }),
-            )?;
+            );
+            let kind = if existing_account { "reset_existing" } else { "reset" };
+            record_email(db, kind, Some(&self.id), &self.email, &template.title, &sent).await;
+            sent?;
 
             self.password_reset = Some(PasswordReset {
                 token: hash_one_time_secret(&token),
@@ -842,7 +849,7 @@ impl Account {
             let token = nanoid!(32);
             let url = format!("{}{}", templates.deletion.url, token);
 
-            send_email(
+            let sent = send_email(
                 &config.api.smtp,
                 self.email.clone(),
                 &templates.deletion,
@@ -852,7 +859,9 @@ impl Account {
                     "grace_days": ACCOUNT_DELETION_GRACE_DAYS,
                     "contact": ACCOUNT_CONTACT_EMAIL
                 }),
-            )?;
+            );
+            record_email(db, "deletion", Some(&self.id), &self.email, &templates.deletion.title, &sent).await;
+            sent?;
 
             self.deletion = Some(DeletionInfo::WaitingForVerification {
                 token: hash_one_time_secret(&token),

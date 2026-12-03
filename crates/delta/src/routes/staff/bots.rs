@@ -9,15 +9,18 @@
 //! - `platform.servers.restrict`: take the mark away
 //! - `platform.servers.restrict`, step-up and the Owner role: delete a bot
 //!   (never an official one; see `deletion.rs`)
+//! - Owner only, + a fresh step-up: edit a bot's profile, links and
+//!   listing
 //!
 //! Every change is written to the platform audit log first.
 
 use revolt_database::{
-    AuditOutcome, BotInformation, BotVerification, BotVerificationStatus, Database, PartialBot,
-    PartialUser, StaffPermission, record_platform_audit,
+    AuditOutcome, BotInformation, BotVerification, BotVerificationStatus, Database, FieldsBot,
+    FieldsUser, PartialBot, PartialUser, StaffPermission, record_platform_audit,
 };
 use revolt_models::v0::{
-    BotFlags, DataSafetyAction, SafetyAction, SafetyActionKind, SafetyCategory, SafetyTargetKind,
+    BotFlags, DataSafetyAction, GatewayIntents, SafetyAction, SafetyActionKind, SafetyCategory,
+    SafetyTargetKind,
 };
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -86,6 +89,13 @@ fn view(r: BotVerification) -> VerificationView {
     }
 }
 
+/// One of a bot's global commands
+#[derive(Serialize)]
+pub struct BotCommandView {
+    pub name: String,
+    pub description: String,
+}
+
 #[derive(Serialize)]
 pub struct BotDetail {
     #[serde(flatten)]
@@ -95,7 +105,35 @@ pub struct BotDetail {
     pub terms_of_service_url: Option<String>,
     pub privacy_policy_url: Option<String>,
     pub verifications: Vec<VerificationView>,
+    /// The bot user's display name
+    pub display_name: Option<String>,
+    /// File id of the profile picture
+    pub avatar: Option<String>,
+    /// File id of the profile background
+    pub banner: Option<String>,
+    /// The bot user's profile text
+    pub description: Option<String>,
+    pub website_url: Option<String>,
+    pub support_url: Option<String>,
+    /// Checked HTTPS address that receives the bot's interactions
+    pub interactions_endpoint: Option<String>,
+    pub default_permissions: Option<i64>,
+    /// Privileged intents the owner enabled
+    pub privileged_intents: i64,
+    /// Privileged intents Trust & Safety approved
+    pub approved_intents: i64,
+    pub analytics: bool,
+    pub show_creator: bool,
+    /// From the id
+    pub created_at: Option<i64>,
+    /// The bot's global commands (200 at most)
+    pub commands: Vec<BotCommandView>,
+    /// Safety cases about the bot or its user
+    pub reports_about: usize,
 }
+
+/// Most commands a bot's page lists
+const COMMANDS_MAX: usize = 200;
 
 async fn rows(db: &Database, bots: Vec<revolt_database::Bot>) -> Result<Vec<BotRow>> {
     let mut ids: Vec<String> = bots.iter().map(|b| b.id.clone()).collect();
@@ -181,7 +219,62 @@ pub(super) async fn detail_core(
     id: &str,
 ) -> Result<BotDetail> {
     staff.require(db, StaffPermission::UsersRead).await?;
+    bot_detail(db, id).await
+}
+
+/// Safety cases about a bot: as a bot, as a user account and as an
+/// application, each case once
+pub(super) async fn bot_reports_about(db: &Database, id: &str) -> usize {
+    let mut ids = std::collections::BTreeSet::new();
+    for kind in [
+        SafetyTargetKind::Bot,
+        SafetyTargetKind::User,
+        SafetyTargetKind::Application,
+    ] {
+        if let Ok(cases) = db.fetch_safety_cases_for_target(kind, id, 100).await {
+            ids.extend(cases.into_iter().map(|c| c.id));
+        }
+    }
+    ids.len()
+}
+
+/// A bot's page, without a permission check (the caller checks)
+pub(super) async fn bot_detail(db: &Database, id: &str) -> Result<BotDetail> {
     let bot = db.fetch_bot(id).await?;
+    let bot_user = db.fetch_user(&bot.id).await.ok();
+    let profile = bot_user.as_ref().and_then(|u| u.profile.clone());
+    let commands = db
+        .fetch_application_commands(&bot.id, None)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .take(COMMANDS_MAX)
+        .map(|c| BotCommandView {
+            name: c.name,
+            description: c.description,
+        })
+        .collect();
+    let reports_about = bot_reports_about(db, &bot.id).await;
+    let some_text = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    let display_name = bot_user.as_ref().and_then(|u| u.display_name.clone());
+    let avatar = bot_user
+        .as_ref()
+        .and_then(|u| u.avatar.as_ref().map(|a| a.id.clone()));
+    let banner = profile
+        .as_ref()
+        .and_then(|p| p.background.as_ref().map(|b| b.id.clone()));
+    let description = profile.and_then(|p| p.content);
+    let website_url = some_text(&bot.website_url);
+    let support_url = some_text(&bot.support_url);
+    let interactions_endpoint = bot.interactions_endpoint.clone();
+    let default_permissions = bot.default_permissions;
+    let privileged_intents = bot.privileged_intents;
+    let approved_intents = bot.approved_intents;
+    let analytics = bot.analytics;
+    let show_creator = bot.show_creator;
+    let created_at = ulid::Ulid::from_string(&bot.id)
+        .ok()
+        .map(|u| u.timestamp_ms() as i64);
     let servers = db.fetch_server_count(&bot.id).await.unwrap_or(0);
     let verifications = db
         .fetch_bot_verifications_for_bot(&bot.id)
@@ -206,7 +299,231 @@ pub(super) async fn detail_core(
         terms_of_service_url: terms,
         privacy_policy_url: privacy,
         verifications,
+        display_name,
+        avatar,
+        banner,
+        description,
+        website_url,
+        support_url,
+        interactions_endpoint,
+        default_permissions,
+        privileged_intents,
+        approved_intents,
+        analytics,
+        show_creator,
+        created_at,
+        commands,
+        reports_about,
     })
+}
+
+/// An Owner's edit of a bot: only the fields given change; an empty text
+/// clears a link, the display name or the description
+#[derive(Deserialize)]
+pub struct DataEditBot {
+    pub reason: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub website_url: Option<String>,
+    pub support_url: Option<String>,
+    pub terms_of_service_url: Option<String>,
+    pub privacy_policy_url: Option<String>,
+    pub public: Option<bool>,
+    pub discoverable: Option<bool>,
+    /// Must be privileged intent bits only
+    pub approved_intents: Option<i64>,
+}
+
+/// Longest link on a bot
+const BOT_LINK_MAX: usize = 256;
+/// Longest display name of a bot
+const BOT_DISPLAY_NAME_MAX: usize = 32;
+/// Longest profile text of a bot
+const BOT_DESCRIPTION_MAX: usize = 2000;
+
+/// A text field of the edit: `None` leaves it, `Some(None)` clears it,
+/// `Some(Some(text))` sets it (trimmed, `max` characters at most)
+fn edit_text(value: Option<&str>, max: usize, field: &str) -> Result<Option<Option<String>>> {
+    let Some(value) = value.map(str::trim) else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(Some(None));
+    }
+    if value.chars().count() > max || value.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(revolt_result::failed_validation(vec![
+            revolt_result::ValidationProblem::length(field, 1, max),
+        ]));
+    }
+    Ok(Some(Some(value.to_string())))
+}
+
+/// A link of the edit: like [`edit_text`], and an `https://` address
+fn edit_link(value: Option<&str>, field: &str) -> Result<Option<Option<String>>> {
+    match edit_text(value, BOT_LINK_MAX, field)? {
+        Some(Some(link)) => Ok(Some(Some(crate::routes::bots::verification::required_link(
+            &link, field,
+        )?))),
+        other => Ok(other),
+    }
+}
+
+/// # Edit a bot (Owner only)
+///
+/// Its display name and profile text, its links, whether it is public or
+/// discoverable, and the privileged intents Trust & Safety approved.
+#[post("/bots/<id>/edit", data = "<data>")]
+pub async fn edit(
+    db: &State<Database>,
+    staff: StaffContext,
+    id: &str,
+    data: Json<DataEditBot>,
+) -> Result<Json<BotDetail>> {
+    edit_core(db, &staff, id, data.into_inner()).await.map(Json)
+}
+
+/// See [`edit`]
+pub(super) async fn edit_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+    data: DataEditBot,
+) -> Result<BotDetail> {
+    staff.require_owner_step_up(db).await?;
+    let why = reason(&data.reason)?;
+    let display_name = edit_text(data.display_name.as_deref(), BOT_DISPLAY_NAME_MAX, "display_name")?;
+    if display_name
+        .as_ref()
+        .is_some_and(|d| d.as_ref().is_some_and(|d| d.contains('\n')))
+    {
+        return Err(revolt_result::failed_validation(vec![
+            revolt_result::ValidationProblem::new("display_name", "one line"),
+        ]));
+    }
+    let description = edit_text(data.description.as_deref(), BOT_DESCRIPTION_MAX, "description")?;
+    let website_url = edit_link(data.website_url.as_deref(), "website_url")?;
+    let support_url = edit_link(data.support_url.as_deref(), "support_url")?;
+    let terms_of_service_url = edit_link(data.terms_of_service_url.as_deref(), "terms_of_service_url")?;
+    let privacy_policy_url = edit_link(data.privacy_policy_url.as_deref(), "privacy_policy_url")?;
+    if data
+        .approved_intents
+        .is_some_and(|i| i < 0 || (i as u64) & !GatewayIntents::PRIVILEGED != 0)
+    {
+        return Err(revolt_result::failed_validation(vec![
+            revolt_result::ValidationProblem::new("approved_intents", "privileged"),
+        ]));
+    }
+
+    let mut bot = db.fetch_bot(id).await?;
+    let mut user = db.fetch_user(&bot.id).await?;
+    let profile = user.profile.clone().unwrap_or_default();
+
+    // what really changes
+    let mut changed: Vec<&str> = vec![];
+    let mut partial = PartialBot::default();
+    let mut remove_bot = vec![];
+    for (name, value, current, field) in [
+        ("website_url", &website_url, &bot.website_url, FieldsBot::WebsiteURL),
+        ("support_url", &support_url, &bot.support_url, FieldsBot::SupportURL),
+        (
+            "terms_of_service_url",
+            &terms_of_service_url,
+            &bot.terms_of_service_url,
+            FieldsBot::TermsOfServiceURL,
+        ),
+        (
+            "privacy_policy_url",
+            &privacy_policy_url,
+            &bot.privacy_policy_url,
+            FieldsBot::PrivacyPolicyURL,
+        ),
+    ] {
+        match value {
+            Some(Some(link)) if link != current => {
+                changed.push(name);
+                let link = Some(link.clone());
+                match field {
+                    FieldsBot::WebsiteURL => partial.website_url = link,
+                    FieldsBot::SupportURL => partial.support_url = link,
+                    FieldsBot::TermsOfServiceURL => partial.terms_of_service_url = link,
+                    _ => partial.privacy_policy_url = link,
+                }
+            }
+            Some(None) if !current.is_empty() => {
+                changed.push(name);
+                remove_bot.push(field);
+            }
+            _ => {}
+        }
+    }
+    if let Some(public) = data.public.filter(|p| *p != bot.public) {
+        changed.push("public");
+        partial.public = Some(public);
+    }
+    if let Some(discoverable) = data.discoverable.filter(|d| *d != bot.discoverable) {
+        changed.push("discoverable");
+        partial.discoverable = Some(discoverable);
+    }
+    if let Some(intents) = data.approved_intents.filter(|i| *i != bot.approved_intents) {
+        changed.push("approved_intents");
+        partial.approved_intents = Some(intents);
+    }
+
+    let mut user_partial = PartialUser::default();
+    let mut remove_user = vec![];
+    match &display_name {
+        Some(Some(name)) if user.display_name.as_ref() != Some(name) => {
+            changed.push("display_name");
+            user_partial.display_name = Some(name.clone());
+        }
+        Some(None) if user.display_name.is_some() => {
+            changed.push("display_name");
+            remove_user.push(FieldsUser::DisplayName);
+        }
+        _ => {}
+    }
+    match &description {
+        Some(Some(text)) if profile.content.as_ref() != Some(text) => {
+            changed.push("description");
+            let mut profile = profile.clone();
+            profile.content = Some(text.clone());
+            user_partial.profile = Some(profile);
+        }
+        Some(None) if profile.content.is_some() => {
+            changed.push("description");
+            remove_user.push(FieldsUser::ProfileContent);
+        }
+        _ => {}
+    }
+    if changed.is_empty() {
+        return Err(create_error!(FailedValidation {
+            error: "nothing would change".to_string()
+        }));
+    }
+
+    let mut record = staff.record("staff.bot.edit", None);
+    record.target_kind = Some("bot".to_string());
+    record.target_id = Some(bot.id.clone());
+    record.reason = Some(why);
+    record.summary = Some(changed.join(", "));
+    let public_changed = partial.public.is_some();
+    let bot_changes = partial != PartialBot::default() || !remove_bot.is_empty();
+    let user_changes = user_partial != PartialUser::default() || !remove_user.is_empty();
+    audited(db, record, async {
+        if bot_changes {
+            bot.update(db, partial, remove_bot).await?;
+        }
+        if user_changes {
+            user.update(db, user_partial, remove_user).await?;
+        }
+        Ok(())
+    })
+    .await?;
+    if public_changed {
+        // who may read its commands follows the public flag
+        crate::util::public_commands::forget(&bot.id);
+    }
+    bot_detail(db, &bot.id).await
 }
 
 #[derive(Deserialize)]

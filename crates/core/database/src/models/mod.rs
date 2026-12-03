@@ -30,6 +30,7 @@ mod official_mark_requests;
 mod badge_programs;
 mod platform_notices;
 mod support_tickets;
+mod email_log;
 mod team_applications;
 mod team_volunteers;
 mod plugins;
@@ -83,6 +84,7 @@ pub use official_mark_requests::*;
 pub use badge_programs::*;
 pub use platform_notices::*;
 pub use support_tickets::*;
+pub use email_log::*;
 pub use team_applications::*;
 pub use team_volunteers::*;
 pub use plugins::*;
@@ -159,6 +161,7 @@ pub trait AbstractDatabase:
     + badge_programs::AbstractBadgePrograms
     + platform_notices::AbstractPlatformNotice
     + support_tickets::AbstractSupportTicket
+    + email_log::AbstractEmailLog
     + team_applications::AbstractTeamApplications
     + team_volunteers::AbstractTeamVolunteers
     + linked_accounts::AbstractLinkedAccounts

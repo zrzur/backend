@@ -18,6 +18,7 @@ mod creators;
 mod deletion;
 mod desk;
 mod discover;
+mod emails;
 mod guard;
 mod metrics;
 mod official;
@@ -81,8 +82,10 @@ pub fn routes() -> Vec<Route> {
         platform::users,
         platform::user,
         platform::revoke_user_sessions,
+        platform::edit_user,
         platform::servers,
         platform::server,
+        platform::edit_server,
         platform::health,
         safety::cases,
         safety::case,
@@ -97,6 +100,7 @@ pub fn routes() -> Vec<Route> {
         safety::user_action,
         safety::link_accounts,
         discover::requests,
+        discover::detail,
         discover::decide,
         badges::badge_catalogue,
         badges::user_badges,
@@ -118,6 +122,7 @@ pub fn routes() -> Vec<Route> {
         badge_applications::creator_figures,
         bots::list,
         bots::detail,
+        bots::edit,
         bots::disable,
         bots::verifications,
         bots::decide_verification,
@@ -154,9 +159,17 @@ pub fn routes() -> Vec<Route> {
         policies::publish,
         policies::withdraw,
         support::tickets,
+        support::counts,
         support::ticket,
         support::reply,
         support::change,
+        support::replies,
+        support::create_reply,
+        support::update_reply,
+        support::delete_reply,
+        emails::templates,
+        emails::email_log,
+        emails::status,
         support::notices,
         support::send,
         support::withdraw,

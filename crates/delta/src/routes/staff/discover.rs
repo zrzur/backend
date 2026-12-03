@@ -3,7 +3,8 @@
 //! logic as `/discover/requests` (which stays limited to `privileged`
 //! accounts), reached through a staff session:
 //!
-//! - `platform.servers.read`: see the queue
+//! - `platform.servers.read`: see the queue, and one request with the
+//!   server or bot it is about
 //! - `platform.servers.restrict`: approve, deny, remove, feature
 //!
 //! Every decision is written to the platform audit log first.
@@ -11,11 +12,16 @@
 use revolt_database::{
     AuditOutcome, Database, DiscoverRequestType, StaffPermission, record_platform_audit,
 };
-use revolt_models::v0::{DataDiscoverDecision, DiscoverDecision, DiscoverQueueEntry};
+use revolt_models::v0::{
+    DataDiscoverDecision, DiscoverDecision, DiscoverQueueEntry, DiscoverRequest, SafetyTargetKind,
+};
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
+use serde::Serialize;
 
 use super::StaffContext;
+use super::bots::{BotDetail, bot_detail};
+use super::platform::{ChannelSummary, ordered_channels};
 use crate::routes::discover::{decide::decide_request, queue::queue_entries};
 
 /// # Discover queue
@@ -37,6 +43,138 @@ pub(super) async fn requests_core(
 ) -> Result<Vec<DiscoverQueueEntry>> {
     staff.require(db, StaffPermission::ServersRead).await?;
     queue_entries(db).await
+}
+
+/// A category of a server and the ids of its channels
+#[derive(Serialize)]
+pub struct DiscoverCategory {
+    pub id: String,
+    pub title: String,
+    pub channels: Vec<String>,
+}
+
+/// The server a Discover request is about
+#[derive(Serialize)]
+pub struct DiscoverServer {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// File id of the icon
+    pub icon: Option<String>,
+    /// File id of the banner
+    pub banner: Option<String>,
+    pub owner_id: String,
+    pub owner_name: Option<String>,
+    pub members: usize,
+    /// From the id
+    pub created_at: Option<i64>,
+    pub nsfw: bool,
+    pub flags: i32,
+    pub discoverable: bool,
+    pub channels: Vec<ChannelSummary>,
+    pub categories: Vec<DiscoverCategory>,
+}
+
+/// One Discover request with what it is about
+#[derive(Serialize)]
+pub struct DiscoverRequestDetail {
+    pub request: DiscoverRequest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<DiscoverServer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotDetail>,
+    /// Safety cases about the server or bot
+    pub reports_about: usize,
+}
+
+/// # One Discover request
+///
+/// The request (the open one, or the latest for that server or bot) with
+/// the server or bot it is about.
+#[get("/discover/requests/<kind>/<id>")]
+pub async fn detail(
+    db: &State<Database>,
+    staff: StaffContext,
+    kind: &str,
+    id: &str,
+) -> Result<Json<DiscoverRequestDetail>> {
+    detail_core(db, &staff, kind, id).await.map(Json)
+}
+
+/// See [`detail`]
+pub(super) async fn detail_core(
+    db: &Database,
+    staff: &StaffContext,
+    kind: &str,
+    id: &str,
+) -> Result<DiscoverRequestDetail> {
+    staff.require(db, StaffPermission::ServersRead).await?;
+    let request_type = match kind {
+        "server" => DiscoverRequestType::Server,
+        "bot" => DiscoverRequestType::Bot,
+        _ => return Err(create_error!(InvalidOperation)),
+    };
+    let request: DiscoverRequest = db
+        .fetch_discover_request_by_item_id(request_type, id)
+        .await?
+        .into();
+    if kind == "bot" {
+        let bot = bot_detail(db, id).await?;
+        return Ok(DiscoverRequestDetail {
+            request,
+            server: None,
+            reports_about: bot.reports_about,
+            bot: Some(bot),
+        });
+    }
+    let server = db.fetch_server(id).await?;
+    let owner_name = db
+        .fetch_user(&server.owner)
+        .await
+        .ok()
+        .map(|u| revolt_models::v0::user_handle(&u.username, &u.discriminator));
+    let channels = db
+        .fetch_channels(&server.channels)
+        .await
+        .unwrap_or_default();
+    let reports_about = db
+        .fetch_safety_cases_for_target(SafetyTargetKind::Server, &server.id, 100)
+        .await
+        .map(|c| c.len())
+        .unwrap_or(0);
+    Ok(DiscoverRequestDetail {
+        request,
+        bot: None,
+        reports_about,
+        server: Some(DiscoverServer {
+            members: db.fetch_member_count(&server.id).await.unwrap_or(0),
+            created_at: ulid::Ulid::from_string(&server.id)
+                .ok()
+                .map(|u| u.timestamp_ms() as i64),
+            channels: ordered_channels(&server, &channels),
+            categories: server
+                .categories
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| DiscoverCategory {
+                    id: c.id,
+                    title: c.title,
+                    channels: c.channels,
+                })
+                .collect(),
+            icon: server.icon.as_ref().map(|f| f.id.clone()),
+            banner: server.banner.as_ref().map(|f| f.id.clone()),
+            owner_name,
+            owner_id: server.owner.clone(),
+            nsfw: server.nsfw,
+            flags: server.flags.unwrap_or(0),
+            discoverable: server.discoverable,
+            description: server.description.clone(),
+            name: server.name.clone(),
+            id: server.id.clone(),
+        }),
+    })
 }
 
 /// # Decide a Discover request

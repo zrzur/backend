@@ -1,5 +1,7 @@
 //! Platform statistics, user and server directories, and system health for
-//! the admin console. Read-only, except ending a user's sessions. Counts
+//! the admin console. Read-only, except ending a user's sessions and the
+//! Owners' edits of an account's profile or a server (Owner only, a fresh
+//! step-up and a reason, written to the audit log first). Counts
 //! use the `_id` index (ULID ids carry their creation time) or estimated
 //! collection sizes, never a scan of messages.
 
@@ -8,8 +10,8 @@ use std::time::Instant;
 
 use redis_kiss::{AsyncCommands, get_connection};
 use revolt_database::{
-    AuditOutcome, Channel, Database, Server, StaffCounted, StaffDbStats, StaffPermission, User,
-    record_platform_audit, staff_now,
+    AuditOutcome, Channel, Database, FieldsServer, FieldsUser, PartialServer, PartialUser, Server,
+    StaffCounted, StaffDbStats, StaffPermission, User, record_platform_audit, staff_now,
 };
 use revolt_models::v0::{SafetyTargetKind, UserFlags};
 use revolt_result::{Result, create_error};
@@ -331,6 +333,11 @@ pub async fn user(db: &State<Database>, staff: StaffContext, id: &str) -> Result
 /// (the console route and Zrzur Desk): the same checks and records
 pub(super) async fn user_core(db: &Database, staff: &StaffContext, id: &str) -> Result<UserDetail> {
     staff.require(db, StaffPermission::UsersRead).await?;
+    user_view(db, staff, id).await
+}
+
+/// A user's page, without the read permission check (the caller checks)
+async fn user_view(db: &Database, staff: &StaffContext, id: &str) -> Result<UserDetail> {
     let user = db.fetch_user(id).await?;
     let mut row = user_row(&user);
     let account = if user.bot.is_none() {
@@ -800,6 +807,76 @@ pub struct ServerDetail {
     pub flags: i32,
     /// Marked 18+
     pub nsfw: bool,
+    /// File id of the icon
+    pub icon: Option<String>,
+    /// File id of the banner
+    pub banner: Option<String>,
+    /// Listed on Discover
+    pub discoverable: bool,
+    /// The server's channels, in its order ([CHANNEL_LIST_MAX] at most)
+    pub channel_list: Vec<ChannelSummary>,
+}
+
+/// Most channels a server's page lists
+pub(super) const CHANNEL_LIST_MAX: usize = 500;
+
+/// A server channel as a list shows it
+#[derive(Serialize)]
+pub struct ChannelSummary {
+    pub id: String,
+    pub name: String,
+    /// `Text`, `Voice`, `Announcement`, `Forum`, `Thread` or `Ticket`
+    pub kind: &'static str,
+    /// Marked 18+
+    pub nsfw: bool,
+}
+
+/// A server channel for a list; `None` for anything that is no server
+/// channel
+pub(super) fn channel_summary(channel: &Channel) -> Option<ChannelSummary> {
+    let Channel::TextChannel {
+        id,
+        name,
+        nsfw,
+        announcement,
+        thread,
+        forum,
+        ticket,
+        ..
+    } = channel
+    else {
+        return None;
+    };
+    let kind = if thread.is_some() {
+        "Thread"
+    } else if forum.is_some() {
+        "Forum"
+    } else if ticket.is_some() {
+        "Ticket"
+    } else if channel.voice().is_some() {
+        "Voice"
+    } else if *announcement {
+        "Announcement"
+    } else {
+        "Text"
+    };
+    Some(ChannelSummary {
+        id: id.clone(),
+        name: name.clone(),
+        kind,
+        nsfw: *nsfw,
+    })
+}
+
+/// The channels in the server's order (the order of `server.channels`)
+pub(super) fn ordered_channels(server: &Server, channels: &[Channel]) -> Vec<ChannelSummary> {
+    server
+        .channels
+        .iter()
+        .filter_map(|id| channels.iter().find(|c| c.id() == id))
+        .filter_map(channel_summary)
+        .take(CHANNEL_LIST_MAX)
+        .collect()
 }
 
 fn channel_kind(channel: &Channel) -> &'static str {
@@ -830,6 +907,11 @@ pub(super) async fn server_core(
     id: &str,
 ) -> Result<ServerDetail> {
     staff.require(db, StaffPermission::ServersRead).await?;
+    server_view(db, id).await
+}
+
+/// A server's page, without the read permission check (the caller checks)
+async fn server_view(db: &Database, id: &str) -> Result<ServerDetail> {
     let server = db.fetch_server(id).await?;
     let owners = db
         .fetch_users(std::slice::from_ref(&server.owner))
@@ -860,8 +942,232 @@ pub(super) async fn server_core(
         description: server.description.clone(),
         flags: server.flags.unwrap_or(0),
         nsfw: server.nsfw,
+        icon: server.icon.as_ref().map(|f| f.id.clone()),
+        banner: server.banner.as_ref().map(|f| f.id.clone()),
+        discoverable: server.discoverable,
+        channel_list: ordered_channels(&server, &channels),
         server: server_row(&server, &owners),
     })
+}
+
+/// An Owner's edit of a server: only the fields given change
+#[derive(serde::Deserialize)]
+pub struct DataEditServer {
+    pub reason: String,
+    /// 1 to 32 characters
+    pub name: Option<String>,
+    /// 1024 characters at most; empty clears it
+    pub description: Option<String>,
+    #[serde(default)]
+    pub clear_icon: bool,
+    #[serde(default)]
+    pub clear_banner: bool,
+}
+
+/// Longest server name and description an Owner's edit sets
+const SERVER_NAME_MAX: usize = 32;
+const SERVER_DESCRIPTION_MAX: usize = 1024;
+
+/// # Edit a server (Owner only)
+///
+/// Its name and description, or take its icon or banner away. Members see
+/// the change at once. The files stay stored (Trust & Safety may need them).
+#[post("/servers/<id>/edit", data = "<data>")]
+pub async fn edit_server(
+    db: &State<Database>,
+    staff: StaffContext,
+    id: &str,
+    data: Json<DataEditServer>,
+) -> Result<Json<ServerDetail>> {
+    edit_server_core(db, &staff, id, data.into_inner())
+        .await
+        .map(Json)
+}
+
+/// See [`edit_server`]
+pub(super) async fn edit_server_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+    data: DataEditServer,
+) -> Result<ServerDetail> {
+    staff.require_owner_step_up(db).await?;
+    let why = reason(&data.reason)?;
+    let name = match data.name.as_deref().map(str::trim) {
+        Some(name)
+            if name.is_empty()
+                || name.chars().count() > SERVER_NAME_MAX
+                || name.chars().any(char::is_control) =>
+        {
+            return Err(revolt_result::failed_validation(vec![
+                revolt_result::ValidationProblem::length("name", 1, SERVER_NAME_MAX),
+            ]));
+        }
+        other => other.map(str::to_string),
+    };
+    let description = match data.description.as_deref().map(str::trim) {
+        Some(text) if text.chars().count() > SERVER_DESCRIPTION_MAX => {
+            return Err(revolt_result::failed_validation(vec![
+                revolt_result::ValidationProblem::length("description", 0, SERVER_DESCRIPTION_MAX),
+            ]));
+        }
+        other => other.map(str::to_string),
+    };
+    let mut server = db.fetch_server(id).await?;
+    let mut changed: Vec<String> = vec![];
+    let mut partial = PartialServer::default();
+    let mut remove = vec![];
+    if let Some(name) = name.filter(|n| n != &server.name) {
+        changed.push(format!("name {} -> {name}", server.name));
+        partial.name = Some(name);
+    }
+    match description {
+        Some(text) if text.is_empty() => {
+            if server.description.is_some() {
+                changed.push("description cleared".to_string());
+                remove.push(FieldsServer::Description);
+            }
+        }
+        Some(text) if server.description.as_ref() != Some(&text) => {
+            changed.push("description".to_string());
+            partial.description = Some(text);
+        }
+        _ => {}
+    }
+    if data.clear_icon && server.icon.is_some() {
+        changed.push("icon cleared".to_string());
+        remove.push(FieldsServer::Icon);
+    }
+    if data.clear_banner && server.banner.is_some() {
+        changed.push("banner cleared".to_string());
+        remove.push(FieldsServer::Banner);
+    }
+    if changed.is_empty() {
+        return Err(refused("nothing would change"));
+    }
+    let mut record = staff.record("staff.server.edit", None);
+    record.target_kind = Some("server".to_string());
+    record.target_id = Some(server.id.clone());
+    record.reason = Some(why);
+    record.summary = Some(changed.join("; ").chars().take(300).collect());
+    audited(db, record, server.update(db, partial, remove)).await?;
+    server_view(db, &server.id).await
+}
+
+/// An Owner's edit of an account's profile: only the fields given change
+#[derive(serde::Deserialize)]
+pub struct DataEditUser {
+    pub reason: String,
+    /// Empty removes it
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub clear_avatar: bool,
+    #[serde(default)]
+    pub clear_banner: bool,
+    #[serde(default)]
+    pub clear_profile_text: bool,
+}
+
+/// # Edit an account's profile (Owner only)
+///
+/// Set or remove the display name, take the profile picture, banner or
+/// profile text away. An Owner's or the founder's account only by
+/// themselves. The files stay stored (Trust & Safety may need them).
+#[post("/users/<id>/edit", data = "<data>")]
+pub async fn edit_user(
+    db: &State<Database>,
+    staff: StaffContext,
+    id: &str,
+    data: Json<DataEditUser>,
+) -> Result<Json<UserDetail>> {
+    edit_user_core(db, &staff, id, data.into_inner())
+        .await
+        .map(Json)
+}
+
+/// See [`edit_user`]
+pub(super) async fn edit_user_core(
+    db: &Database,
+    staff: &StaffContext,
+    id: &str,
+    data: DataEditUser,
+) -> Result<UserDetail> {
+    staff.require_owner_step_up(db).await?;
+    let why = reason(&data.reason)?;
+    let mut user = db.fetch_user(id).await?;
+    if user.id != staff.user.id {
+        let founder = revolt_config::config().await.api.users.founder() == Some(user.id.as_str());
+        let owner = db
+            .fetch_staff_grant(&user.id)
+            .await?
+            .is_some_and(|grant| grant.is_owner(staff.now));
+        if founder || owner {
+            let mut record = staff.record("staff.user.edit", None);
+            record.target_kind = Some("user".to_string());
+            record.target_id = Some(user.id.clone());
+            record.summary = Some("an owner's account".to_string());
+            record_platform_audit(db, record, AuditOutcome::Denied).await?;
+            return Err(create_error!(NotPrivileged));
+        }
+    }
+    let display_name = match data.display_name.as_deref().map(str::trim) {
+        Some("") => Some(None),
+        Some(display) => {
+            let length = display.chars().count();
+            if !(2..=32).contains(&length) || !revolt_models::v0::RE_DISPLAY_NAME.is_match(display) {
+                return Err(refused("the display name is 2 to 32 characters, on one line"));
+            }
+            // nobody else may look like Zrzur
+            if revolt_database::passes_for_official(display)
+                && !user.official
+                && user.display_name.as_deref() != Some(display)
+            {
+                return Err(create_error!(InvalidUsername));
+            }
+            Some(Some(display.to_string()))
+        }
+        None => None,
+    };
+    let mut changed: Vec<String> = vec![];
+    let mut partial = PartialUser::default();
+    let mut remove = vec![];
+    match display_name {
+        Some(Some(display)) if user.display_name.as_ref() != Some(&display) => {
+            changed.push(format!(
+                "display_name {} -> {display}",
+                user.display_name.as_deref().unwrap_or("-")
+            ));
+            partial.display_name = Some(display);
+        }
+        Some(None) if user.display_name.is_some() => {
+            changed.push("display_name removed".to_string());
+            remove.push(FieldsUser::DisplayName);
+        }
+        _ => {}
+    }
+    let profile = user.profile.clone().unwrap_or_default();
+    if data.clear_avatar && user.avatar.is_some() {
+        changed.push("avatar cleared".to_string());
+        remove.push(FieldsUser::Avatar);
+    }
+    if data.clear_banner && profile.background.is_some() {
+        changed.push("banner cleared".to_string());
+        remove.push(FieldsUser::ProfileBackground);
+    }
+    if data.clear_profile_text && profile.content.is_some() {
+        changed.push("profile text cleared".to_string());
+        remove.push(FieldsUser::ProfileContent);
+    }
+    if changed.is_empty() {
+        return Err(refused("nothing would change"));
+    }
+    let mut record = staff.record("staff.user.edit", None);
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(user.id.clone());
+    record.reason = Some(why);
+    record.summary = Some(changed.join("; ").chars().take(300).collect());
+    audited(db, record, user.update(db, partial, remove)).await?;
+    user_view(db, staff, &user.id).await
 }
 
 /// A server's AutoMod rules, as its moderators set them

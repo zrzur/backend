@@ -49,6 +49,19 @@ pub struct Template {
     pub url: String,
 }
 
+impl Template {
+    /// The text and HTML a person would get, with `variables` filled in
+    pub fn render(&self, variables: &handlebars::JsonValue) -> Result<(String, Option<String>)> {
+        let text = render_template(&self.text, variables)?;
+        let html = self
+            .html
+            .as_deref()
+            .map(|html| render_template(html, variables))
+            .transpose()?;
+        Ok((text, html))
+    }
+}
+
 /// Email templates
 #[derive(Clone)]
 pub struct Templates {

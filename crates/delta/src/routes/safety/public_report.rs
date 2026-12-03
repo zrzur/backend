@@ -485,8 +485,9 @@ pub async fn create_public(
         && guard.may_mail(&email, now)
     {
         let reference = case.reference.clone();
+        let db = db.inner().clone();
         tokio::spawn(async move {
-            crate::util::official::public_report_receipt(&email, &language, &reference).await;
+            crate::util::official::public_report_receipt(&db, &email, &language, &reference).await;
         });
     }
     Ok(Json(receipt(&case, false)))

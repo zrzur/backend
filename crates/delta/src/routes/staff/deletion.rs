@@ -710,7 +710,7 @@ async fn tell(
     .is_ok();
     let (mail, _) = reachable(db, email).await;
     let email = if mail {
-        Some(send_mail(email, language, &title, &body).await)
+        Some(send_mail(db, &user.id, email, language, &title, &body).await)
     } else {
         None
     };
@@ -727,7 +727,7 @@ fn day(ms: i64) -> String {
 }
 
 /// The e-mail, sent now; gives whether the mail server took it
-async fn send_mail(to: &str, language: &str, subject: &str, body: &str) -> bool {
+async fn send_mail(db: &Database, user_id: &str, to: &str, language: &str, subject: &str, body: &str) -> bool {
     use revolt_database::util::email::{email_templates, send_email};
     let smtp = revolt_config::config().await.api.smtp;
     let mut template = email_templates().await.statement;
@@ -740,11 +740,14 @@ async fn send_mail(to: &str, language: &str, subject: &str, body: &str) -> bool 
         "body": body.replace("**", ""),
         "dir": if language == "ar" { "rtl" } else { "ltr" },
     });
-    let to = to.to_string();
-    matches!(
-        tokio::task::spawn_blocking(move || send_email(&smtp, to, &template, variables)).await,
-        Ok(Ok(()))
-    )
+    let title = template.title.clone();
+    let address = to.to_string();
+    let sent = match tokio::task::spawn_blocking(move || send_email(&smtp, address, &template, variables)).await {
+        Ok(sent) => sent,
+        Err(_) => Err(create_error!(InternalError)),
+    };
+    revolt_database::record_email(db, "statement", Some(user_id), to, &title, &sent).await;
+    sent.is_ok()
 }
 
 fn millis(at: &iso8601_timestamp::Timestamp) -> i64 {

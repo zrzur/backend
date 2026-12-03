@@ -10,6 +10,31 @@ auto_derived!(
         Closed,
     }
 
+    /// How urgent a ticket is, set by the support team
+    #[derive(Copy, Default)]
+    pub enum SupportTicketPriority {
+        Low,
+        #[default]
+        Normal,
+        High,
+        Urgent,
+    }
+
+    /// One step in a ticket's history: who took it, changed its priority or
+    /// category, closed or reopened it
+    pub struct SupportTicketEvent {
+        /// `assigned`, `unassigned`, `priority`, `category`, `closed` or
+        /// `reopened`
+        pub kind: String,
+        /// Who did it (a staff member's id)
+        pub by: String,
+        /// The new assignee id, priority or category
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub value: Option<String>,
+        /// Milliseconds since the epoch
+        pub at: i64,
+    }
+
     /// One message in a ticket
     pub struct SupportTicketMessage {
         pub id: String,
@@ -47,8 +72,66 @@ auto_derived!(
         pub updated_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub closed_at: Option<i64>,
+        /// Set by the support team; `Normal` for tickets from before
+        #[serde(default)]
+        pub priority: SupportTicketPriority,
+        /// The ticket's history, oldest first ([SUPPORT_EVENTS_MAX] at most)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub events: Vec<SupportTicketEvent>,
+    }
+
+    /// A saved answer the support team can paste into a reply
+    /// (`support_replies`)
+    pub struct SupportReply {
+        #[serde(rename = "_id")]
+        pub id: String,
+        pub title: String,
+        pub body: String,
+        /// The staff member who wrote it
+        pub created_by: String,
+        /// Milliseconds since the epoch
+        pub updated_at: i64,
     }
 );
+
+impl SupportTicketPriority {
+    /// The name the API and the database use
+    pub fn name(self) -> &'static str {
+        match self {
+            SupportTicketPriority::Low => "Low",
+            SupportTicketPriority::Normal => "Normal",
+            SupportTicketPriority::High => "High",
+            SupportTicketPriority::Urgent => "Urgent",
+        }
+    }
+
+    /// The priority with this name, if any
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Low" => Some(SupportTicketPriority::Low),
+            "Normal" => Some(SupportTicketPriority::Normal),
+            "High" => Some(SupportTicketPriority::High),
+            "Urgent" => Some(SupportTicketPriority::Urgent),
+            _ => None,
+        }
+    }
+}
+
+impl SupportTicket {
+    /// Add a step to the history, keeping the newest [SUPPORT_EVENTS_MAX]
+    pub fn push_event(&mut self, kind: &str, by: &str, value: Option<String>, at: i64) {
+        self.events.push(SupportTicketEvent {
+            kind: kind.to_string(),
+            by: by.to_string(),
+            value,
+            at,
+        });
+        if self.events.len() > SUPPORT_EVENTS_MAX {
+            let extra = self.events.len() - SUPPORT_EVENTS_MAX;
+            self.events.drain(..extra);
+        }
+    }
+}
 
 pub const SUPPORT_CATEGORIES: [&str; 6] = ["account", "billing", "safety", "bug", "feature", "other"];
 /// Most open tickets one person may have
@@ -57,6 +140,11 @@ pub const SUPPORT_OPEN_MAX: usize = 3;
 pub const SUPPORT_MESSAGES_MAX: usize = 100;
 pub const SUPPORT_SUBJECT_MAX: usize = 120;
 pub const SUPPORT_BODY_MAX: usize = 4000;
+/// Most history steps kept on one ticket
+pub const SUPPORT_EVENTS_MAX: usize = 200;
+/// Most saved replies
+pub const SUPPORT_REPLIES_MAX: usize = 100;
+pub const SUPPORT_REPLY_TITLE_MAX: usize = 80;
 /// A closed ticket can be reopened for this long
 pub const SUPPORT_REOPEN_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// A closed ticket is deleted this long after it was closed: 12 months, the
@@ -82,6 +170,8 @@ mod tests {
             created_at: 0,
             updated_at: closed_at.unwrap_or_default(),
             closed_at,
+            priority: SupportTicketPriority::Normal,
+            events: vec![],
         }
     }
 

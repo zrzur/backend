@@ -799,7 +799,15 @@ async fn ticket_list_view(
     input: &DeskInput,
 ) -> Result<DeskView> {
     let status = input.text("status");
-    let list = support::tickets_core(db, staff, status.as_deref(), None, None, None, None).await?;
+    let list = support::tickets_core(
+        db,
+        staff,
+        support::TicketFilter {
+            status: status.as_deref(),
+            ..Default::default()
+        },
+    )
+    .await?;
     Ok(paged(
         DeskView::new(w::T_TICKETS.get(input.lang)),
         &items(json(&list)),

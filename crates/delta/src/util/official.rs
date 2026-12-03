@@ -524,7 +524,17 @@ pub fn action_message(language: &str, action: &SafetyAction, out_of_court: Optio
 
 /// Send a plain message by e-mail in the person's language. Best effort,
 /// like the private message: the decision is already saved.
-pub async fn email_in_language(to: &str, language: &str, subject: &str, body: &str) {
+///
+/// Every attempt is written to the e-mail log as a `statement`, with the
+/// account if there is one, a masked address and the subject.
+pub async fn email_in_language(
+    db: &Database,
+    user_id: Option<&str>,
+    to: &str,
+    language: &str,
+    subject: &str,
+    body: &str,
+) {
     use revolt_database::util::email::{email_templates, send_email, validate_email};
     let smtp = revolt_config::config().await.api.smtp;
     if smtp.host.is_empty() || validate_email(to).is_err() {
@@ -547,9 +557,15 @@ pub async fn email_in_language(to: &str, language: &str, subject: &str, body: &s
         "body": body,
         "dir": if language == "ar" { "rtl" } else { "ltr" },
     });
-    let to = to.to_string();
-    let result = tokio::task::spawn_blocking(move || send_email(&smtp, to, &template, variables)).await;
-    if !matches!(result, Ok(Ok(()))) {
+    let title = template.title.clone();
+    let address = to.to_string();
+    let result = tokio::task::spawn_blocking(move || send_email(&smtp, address, &template, variables)).await;
+    let sent = match result {
+        Ok(sent) => sent,
+        Err(_) => Err(revolt_result::create_error!(InternalError)),
+    };
+    revolt_database::record_email(db, "statement", user_id, to, &title, &sent).await;
+    if sent.is_err() {
         log::warn!("e-mail notice not sent");
     }
 }
@@ -571,7 +587,7 @@ pub async fn action_taken(db: &Database, user_id: &str, action: &SafetyAction) {
                 .split_once("\n\n")
                 .map(|(_, rest)| rest.to_string())
                 .unwrap_or_default();
-            email_in_language(&account.email, language, &subject, &body).await;
+            email_in_language(db, Some(user_id), &account.email, language, &subject, &body).await;
         }
     }
 }
@@ -684,7 +700,7 @@ pub async fn report_outcome(db: &Database, case: &SafetyCase, outcome: ReportOut
         if let Some(email) = &public.email {
             let language = language_of(Some(&public.language));
             let (subject, body) = reporter_notice(language, &case.reference, &outcome, note, true);
-            email_in_language(email, language, &subject, &body).await;
+            email_in_language(db, None, email, language, &subject, &body).await;
         }
         return;
     }
@@ -699,11 +715,11 @@ pub async fn report_outcome(db: &Database, case: &SafetyCase, outcome: ReportOut
 
 /// Receipt for a report without an account: the reference only, never text
 /// the caller wrote (the address could belong to someone else)
-pub async fn public_report_receipt(email: &str, language: &str, reference: &str) {
+pub async fn public_report_receipt(db: &Database, email: &str, language: &str, reference: &str) {
     let language = language_of(Some(language));
     let t = text(language, "public_report.receipt");
     let vars = [("reference", reference.to_string()), ("contact", contact_email())];
-    email_in_language(email, language, &fill(&t.title, &vars), &fill(&t.body, &vars)).await;
+    email_in_language(db, None, email, language, &fill(&t.title, &vars), &fill(&t.body, &vars)).await;
 }
 
 /// A decision was reversed: the person is told with its reference

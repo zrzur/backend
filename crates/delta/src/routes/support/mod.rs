@@ -277,6 +277,8 @@ pub async fn open_ticket(db: &State<Database>, user: User, data: Json<DataOpenTi
         created_at: now,
         updated_at: now,
         closed_at: None,
+        priority: Default::default(),
+        events: vec![],
     };
     db.insert_support_ticket(&ticket).await?;
     revolt_database::util::staff_inbox::announce(
