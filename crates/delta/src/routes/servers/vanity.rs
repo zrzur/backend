@@ -142,6 +142,16 @@ pub fn is_official(server: &Server) -> bool {
 /// Lowercase a requested name and check it against the rules. The names
 /// kept for Zrzur (zrzur.cc/zrzur) are kept for its official server: it may
 /// take them, nobody else can.
+/// [`normalise_vanity`] for the link of a verified bot's official server,
+/// which may say "support" beside the bot's name ("valk-support")
+pub fn normalise_bot_link(code: &str, official: bool) -> Result<String> {
+    match normalise_vanity(code, true) {
+        Ok(code) if official || !super::vanity_reserved::is_reserved_for_bot_link(&code) => Ok(code),
+        Ok(_) => Err(create_error!(VanityReserved)),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn normalise_vanity(code: &str, official: bool) -> Result<String> {
     let code = code.trim().to_ascii_lowercase();
     let valid = (3..=32).contains(&code.len())
