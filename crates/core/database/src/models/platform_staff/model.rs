@@ -386,6 +386,11 @@ pub const STAFF_SESSION_MAX_MS: i64 = 10 * 60 * 1000;
 pub const STAFF_SESSION_IDLE_MS: i64 = STAFF_SESSION_MAX_MS;
 /// How long a step-up (fresh TOTP) lasts (5 minutes)
 pub const STAFF_STEP_UP_MS: i64 = 5 * 60 * 1000;
+/// How long a step-up of the admin panel waits for its one change. The panel
+/// sends the change right after the code, and the guard uses the step-up up
+/// on that change, so a minute is plenty; a step-up whose change never
+/// arrived (a lost connection) must not stay usable for long.
+pub const STAFF_PANEL_STEP_UP_MS: i64 = 60 * 1000;
 /// Break-glass grants from the command line last 24 hours
 pub const STAFF_BREAK_GLASS_MS: i64 = 24 * 60 * 60 * 1000;
 /// Actor id used for changes made from the command line

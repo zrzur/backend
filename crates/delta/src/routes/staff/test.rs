@@ -431,7 +431,8 @@ async fn staff_changes_follow_the_rules() {
     .await;
     assert_eq!(status, Status::Forbidden);
     assert_eq!(body["type"], "NotElevated");
-    let (status, _) = send(
+    let before = staff_now();
+    let (status, stepped) = send(
         &harness,
         &owner,
         &token,
@@ -441,6 +442,9 @@ async fn staff_changes_follow_the_rules() {
     )
     .await;
     assert_eq!(status, Status::Ok);
+    // a step-up waits for its one change a minute at most
+    let until = stepped["step_up_until"].as_i64().unwrap();
+    assert!(until > before && until <= staff_now() + 60_000, "{stepped}");
 
     // grant Support
     let (status, body) = send(

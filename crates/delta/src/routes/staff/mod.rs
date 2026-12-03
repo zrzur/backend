@@ -48,7 +48,7 @@ pub use metrics::Metrics;
 
 use revolt_database::{
     AuditOutcome, AuditRecord, Database, PlatformAuditEntry, PlatformAuditQuery,
-    STAFF_SESSION_IDLE_MS, STAFF_SESSION_MAX_MS, STAFF_STEP_UP_MS, Session, StaffGrant,
+    STAFF_PANEL_STEP_UP_MS, STAFF_SESSION_IDLE_MS, STAFF_SESSION_MAX_MS, Session, StaffGrant,
     StaffPermission, StaffRole, StaffSession, StaffSessionKind, Totp, User, check_staff_change,
     new_staff_token, record_platform_audit, staff_now, staff_token_hash, verify_audit_chain,
     verify_staff_totp,
@@ -505,7 +505,7 @@ async fn close_session(db: &State<Database>, staff: StaffContext) -> Result<()> 
 
 /// # Step up
 ///
-/// A fresh TOTP code unlocks high-risk actions for five minutes.
+/// A fresh TOTP code unlocks the next change, for one minute at most.
 #[post("/session/step-up", data = "<data>")]
 async fn step_up(
     db: &State<Database>,
@@ -518,7 +518,7 @@ async fn step_up(
         record_platform_audit(db, record, AuditOutcome::Denied).await?;
         return Err(error);
     }
-    let until = (staff.now + STAFF_STEP_UP_MS).min(staff.session.expires_at);
+    let until = (staff.now + STAFF_PANEL_STEP_UP_MS).min(staff.session.expires_at);
     record_platform_audit(
         db,
         staff.record("staff.session.step_up", None),
