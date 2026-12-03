@@ -202,6 +202,28 @@ async fn identity_checks_are_for_the_owner_and_leadership() {
 /// reviewer is refused on Discover, a Discover reviewer decides it; both
 /// tries are in the audit log
 #[rocket::async_test]
+async fn a_design_reviewer_reads_the_designs_queue_and_nothing_else() {
+    let harness = TestHarness::new().await;
+    let get = rocket::http::Method::Get;
+
+    let designs = member(&harness, vec![StaffRole::DesignReviewer]).await;
+    let token = sign_in(&harness, &designs, 0).await;
+    let (status, body) = send(&harness, &designs, &token, get, "/staff/designs/review", json!(null)).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body["pending"].is_array());
+    // the reports stay closed to them
+    let (status, _) = send(&harness, &designs, &token, get, "/staff/safety/cases", json!(null)).await;
+    assert_eq!(status, Status::Forbidden);
+
+    // a bot reviewer reads neither
+    let bots = member(&harness, vec![StaffRole::BotReviewer]).await;
+    let token = sign_in(&harness, &bots, 0).await;
+    let (status, body) = send(&harness, &bots, &token, get, "/staff/designs/review", json!(null)).await;
+    assert_eq!(status, Status::Forbidden);
+    assert_eq!(body["permission"], "platform.reports.read");
+}
+
+#[rocket::async_test]
 async fn a_design_reviewer_cannot_decide_discover() {
     let harness = TestHarness::new().await;
     let (_, owner_session, owner) = harness.new_user().await;
