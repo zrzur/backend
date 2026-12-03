@@ -498,7 +498,11 @@ mod tests {
         assert_eq!(ladder.len(), TEAM_RANKS.len());
         let lead = ladder.iter().find(|r| r.key == "leadership").unwrap();
         assert!(lead.roles.contains(&"trust_safety") && !lead.roles.contains(&"owner"));
+        // the community moderator acts on reports only (no suspensions)
         let moderator = ladder.iter().find(|r| r.key == "moderator").unwrap();
-        assert!(moderator.roles.is_empty());
+        assert_eq!(moderator.roles, vec!["moderator"]);
+        // a translator has no power on the platform
+        let translator = ladder.iter().find(|r| r.key == "translator").unwrap();
+        assert!(translator.roles.is_empty());
     }
 }
