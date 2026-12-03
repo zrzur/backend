@@ -68,6 +68,9 @@ const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// per session: measured with that person and 60 sessions, 3,930 KiB per
 /// session at 512 against 7,216 KiB at 2048 (2026-11-23).
 const SUBSCRIBER_QUEUE: usize = 512;
+/// Longest the reader waits for the session's first subscribe before it
+/// reads the socket anyway
+const LISTEN_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Longest the missed events of a resume may take to send
 const REPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Refused resumes one socket may try before it is closed
@@ -307,6 +310,7 @@ async fn client_with_limits(
                         db,
                         auth_session_id,
                         check_every,
+                        None,
                     )
                     .await;
                     handle.control.send(end.control(generation)).await.ok();
@@ -456,6 +460,11 @@ async fn client_with_limits(
         // listener ends the reader when the session ends
         let (control_s, control_r) = async_channel::unbounded();
         let (kill_worker_s, kill_worker_r) = async_channel::bounded(1);
+        // closed once the listener follows every topic: what the client
+        // sends right after Ready (its activity, as the desktop app does)
+        // is acted on only then, or its own update was published before
+        // anyone listened and never came back
+        let (listening_s, listening_r) = async_channel::bounded::<()>(1);
 
         let registration = gateway_session_id.as_ref().map(|id| {
             resume::register(
@@ -488,6 +497,7 @@ async fn client_with_limits(
             limits,
             gateway_session_id,
             registration,
+            listening_s,
         );
 
         // Read from WebSocket stream.
@@ -505,6 +515,7 @@ async fn client_with_limits(
                 db,
                 session_id_for_worker,
                 check_every,
+                Some(listening_r),
             )
             .await;
             control_s.send(end.control(0)).await.ok();
@@ -860,6 +871,7 @@ async fn listener(
     limits: ResumeLimits,
     gateway_session_id: Option<String>,
     registration: Option<resume::Registration>,
+    listening: async_channel::Sender<()>,
 ) {
     let resumable = gateway_session_id.is_some();
     let mut delivery = Delivery {
@@ -881,7 +893,7 @@ async fn listener(
     // Create presence session; the first one tells the others we are online
     delivery.come_online(state, false).await;
 
-    listen(db, state, addr, topic_signal_r, control_r, &mut delivery).await;
+    listen(db, state, addr, topic_signal_r, control_r, &mut delivery, listening).await;
 
     // the session is over: no resume, and its reader stops
     drop(delivery._registration.take());
@@ -899,7 +911,11 @@ async fn listen(
     topic_signal_r: async_channel::Receiver<()>,
     control_r: async_channel::Receiver<Control>,
     delivery: &mut Delivery,
+    listening: async_channel::Sender<()>,
 ) {
+    // dropped (and so closed) once every topic is followed, or when this
+    // ends first: the reader waits on it before it acts on anything
+    let mut listening = Some(listening);
     let stoat_config = revolt_config::config().await;
     let url = stoat_config
         .database
@@ -1010,6 +1026,7 @@ async fn listen(
                     delivery.detach(state).await;
                 }
             }
+            drop(listening.take());
         }
 
         // a dropped session waits for a resume this long
@@ -1194,7 +1211,17 @@ async fn worker(
     db: &Database,
     session_id: String,
     check_every: std::time::Duration,
+    listening: Option<async_channel::Receiver<()>>,
 ) -> WorkerEnd {
+    // nothing the client sends is acted on before the session listens: the
+    // channel closes once it does (or once the listener has ended). The
+    // messages wait in the socket meanwhile.
+    if let Some(listening) = listening {
+        let wait = async {
+            while listening.recv().await.is_ok() {}
+        };
+        let _ = tokio::time::timeout(LISTEN_WAIT, wait).await;
+    }
     // The check runs on a timer: a client that never pings must not escape it.
     // Only pings count as use, so a silent socket lets its session expire.
     let mut next_check = tokio::time::Instant::now() + check_every;
