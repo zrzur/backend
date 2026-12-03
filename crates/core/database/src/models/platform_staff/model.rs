@@ -28,6 +28,28 @@ auto_derived!(
         /// listings, designs. Can't punish anyone or delete anything.
         #[serde(rename = "reviewer")]
         Reviewer,
+        /// Narrow roles of the department ladder (plan step 2b): each one
+        /// works in its own part of Zrzur only. Designs alone.
+        #[serde(rename = "design_reviewer")]
+        DesignReviewer,
+        /// Bot verification and bot profiles alone
+        #[serde(rename = "bot_reviewer")]
+        BotReviewer,
+        /// Discover listings alone
+        #[serde(rename = "discover_reviewer")]
+        DiscoverReviewer,
+        /// Reports: read and decide; a suspension needs Senior Moderator
+        #[serde(rename = "moderator")]
+        Moderator,
+        /// Moderator, plus suspending accounts and restricting servers
+        #[serde(rename = "senior_moderator")]
+        SeniorModerator,
+        /// Reads reports to learn; decides nothing
+        #[serde(rename = "trial_moderator")]
+        TrialModerator,
+        /// Reads tickets to learn; answers nothing
+        #[serde(rename = "trial_support")]
+        TrialSupport,
     }
 
     /// A platform administration permission. Server roles, server
@@ -95,9 +117,20 @@ auto_derived!(
         /// The volunteer team: list, notes, identity, confirm, away, remove
         #[serde(rename = "platform.team.manage")]
         TeamManage,
-        /// Decide on bot verification, Discover listings and designs
+        /// Decide on bot verification, Discover listings and designs: the
+        /// first, wide review power. Roles that hold it hold the three
+        /// narrow ones below too; routes check the narrow ones.
         #[serde(rename = "platform.reviews.decide")]
         ReviewsDecide,
+        /// Decide designs (and plugins) only
+        #[serde(rename = "platform.reviews.designs")]
+        ReviewsDesigns,
+        /// Decide bot verification and edit bot profiles only
+        #[serde(rename = "platform.reviews.bots")]
+        ReviewsBots,
+        /// Decide Discover listings only
+        #[serde(rename = "platform.reviews.discover")]
+        ReviewsDiscover,
     }
 
     /// Staff roles of one user (`platform_staff`)

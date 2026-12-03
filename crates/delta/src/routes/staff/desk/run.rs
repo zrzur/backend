@@ -311,7 +311,7 @@ async fn edit_bot_profile(
     extras: BotEditExtras<'_>,
 ) -> Result<DeskView> {
     staff
-        .require_protective(db, revolt_database::StaffPermission::ReviewsDecide)
+        .require_protective(db, revolt_database::StaffPermission::ReviewsBots)
         .await?;
     if bot_id.is_empty() || bot_id.len() > 64 || !bot_id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(create_error!(InvalidOperation));
@@ -377,7 +377,7 @@ async fn edit_bot_profile(
     }
     let mut record = staff.record(
         "staff.bot.profile.edit",
-        Some(revolt_database::StaffPermission::ReviewsDecide),
+        Some(revolt_database::StaffPermission::ReviewsBots),
     );
     record.target_kind = Some("bot".to_string());
     record.target_id = Some(bot.id.clone());

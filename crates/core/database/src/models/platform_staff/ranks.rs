@@ -131,9 +131,11 @@ const fn retired(
 ///
 /// Every department has the same steps: trial (5), member (4), senior (3),
 /// head (2); all heads answer to Leadership (1), Leadership to the owner.
-/// New ranks carry no staff role until their own narrow permissions exist
-/// (plan step 2b): a role is a wide set of powers, and a reviewer of
-/// designs must not decide Discover by way of it.
+/// Each department's ranks carry that department's narrow roles only
+/// (plan step 2b): a reviewer of designs can't decide Discover or bots, a
+/// moderator can't suspend (a senior can), a trial reads and decides
+/// nothing. Ranks with no platform work yet (community, translation, trial
+/// reviewers) carry no role; their powers come with their sections.
 pub const TEAM_RANKS: &[TeamRank] = &[
     // full authority without approvals, the Owner role and billing aside
     appointed(
@@ -151,22 +153,22 @@ pub const TEAM_RANKS: &[TeamRank] = &[
         ],
     ),
     // heads
-    appointed("team_lead", "Team Lead", 2, &["team"], &[]),
+    appointed("team_lead", "Team Lead", 2, &["team"], &[R::Auditor]),
     appointed("head_trust_safety", "Head of Trust & Safety", 2, &["safety"], &[R::TrustSafety]),
     appointed("head_support", "Head of Support", 2, &["support"], &[R::Support]),
-    appointed("designs_lead", "Designs Lead", 2, &["designs"], &[R::Reviewer]),
-    appointed("developers_lead", "Developers Lead", 2, &["developers"], &[R::Reviewer]),
-    appointed("discover_lead", "Discover Lead", 2, &["discover"], &[R::Reviewer]),
+    appointed("designs_lead", "Designs Lead", 2, &["designs"], &[R::DesignReviewer]),
+    appointed("developers_lead", "Developers Lead", 2, &["developers"], &[R::BotReviewer]),
+    appointed("discover_lead", "Discover Lead", 2, &["discover"], &[R::DiscoverReviewer]),
     appointed("community_lead", "Community Lead", 2, &["community"], &[]),
     appointed("translation_lead", "Translation Lead", 2, &["translation"], &[]),
     frozen("billing_lead", "Billing Lead", 2, &["billing"], &[R::Billing]),
     // seniors
-    appointed("senior_moderator", "Senior Moderator", 3, &["safety"], &[]),
+    appointed("senior_moderator", "Senior Moderator", 3, &["safety"], &[R::SeniorModerator]),
     // badges stay with Leadership: Support's roles, not Senior Support's
     appointed("senior_support", "Senior Support", 3, &["support"], &[R::Support]),
-    appointed("senior_design_reviewer", "Senior Design Reviewer", 3, &["designs"], &[]),
-    appointed("senior_bot_reviewer", "Senior Bot Reviewer", 3, &["developers"], &[]),
-    appointed("senior_discover_reviewer", "Senior Discover Reviewer", 3, &["discover"], &[]),
+    appointed("senior_design_reviewer", "Senior Design Reviewer", 3, &["designs"], &[R::DesignReviewer]),
+    appointed("senior_bot_reviewer", "Senior Bot Reviewer", 3, &["developers"], &[R::BotReviewer]),
+    appointed("senior_discover_reviewer", "Senior Discover Reviewer", 3, &["discover"], &[R::DiscoverReviewer]),
     appointed("senior_community", "Senior Community Manager", 3, &["community"], &[]),
     appointed("senior_translator", "Senior Translator", 3, &["translation"], &[]),
     frozen("senior_billing", "Senior Billing", 3, &["billing"], &[R::Billing]),
@@ -178,11 +180,11 @@ pub const TEAM_RANKS: &[TeamRank] = &[
         &[R::Reviewer],
     ),
     // members
-    open_adult("moderator", "Moderator", 4, &["safety"], &[]),
+    open_adult("moderator", "Moderator", 4, &["safety"], &[R::Moderator]),
     open("support", "Support Agent", 4, &["support"], &[R::Support]),
-    open("design_reviewer", "Design Reviewer", 4, &["designs"], &[]),
-    open("bot_reviewer", "Bot Reviewer", 4, &["developers"], &[]),
-    open("discover_reviewer", "Discover Reviewer", 4, &["discover"], &[]),
+    open("design_reviewer", "Design Reviewer", 4, &["designs"], &[R::DesignReviewer]),
+    open("bot_reviewer", "Bot Reviewer", 4, &["developers"], &[R::BotReviewer]),
+    open("discover_reviewer", "Discover Reviewer", 4, &["discover"], &[R::DiscoverReviewer]),
     appointed("community_writer", "Community Writer", 4, &["community"], &[]),
     open("translator", "Translator", 4, &["translation"], &[]),
     frozen("billing", "Billing Agent", 4, &["billing"], &[R::Billing]),
@@ -195,8 +197,8 @@ pub const TEAM_RANKS: &[TeamRank] = &[
         &[R::Reviewer],
     ),
     // trial
-    open_adult("trial_moderator", "Trial Moderator", 5, &["safety"], &[]),
-    open("trial_helper", "Trial Helper", 5, &["support"], &[]),
+    open_adult("trial_moderator", "Trial Moderator", 5, &["safety"], &[R::TrialModerator]),
+    open("trial_helper", "Trial Helper", 5, &["support"], &[R::TrialSupport]),
     open("trial_design_reviewer", "Trial Design Reviewer", 5, &["designs"], &[]),
     open("trial_bot_reviewer", "Trial Bot Reviewer", 5, &["developers"], &[]),
     open("trial_discover_reviewer", "Trial Discover Reviewer", 5, &["discover"], &[]),
@@ -576,6 +578,135 @@ mod tests {
         assert_eq!(
             check_rank_change(&change(&lead, &perms, &[], &unknown, &[], &[])),
             Err(RankChangeDenied::UnknownRank)
+        );
+    }
+
+    fn powers(key: &str) -> BTreeSet<StaffPermission> {
+        staff_role_permissions(team_rank(key).unwrap().roles)
+    }
+
+    use StaffPermission as P;
+
+    #[test]
+    fn each_department_reviews_its_own_part_only() {
+        let reviews = [P::ReviewsDesigns, P::ReviewsBots, P::ReviewsDiscover];
+        for (dept, own) in [
+            ("designs", P::ReviewsDesigns),
+            ("developers", P::ReviewsBots),
+            ("discover", P::ReviewsDiscover),
+        ] {
+            for rank in TEAM_RANKS.iter().filter(|r| r.depts == [dept] && r.level <= 4) {
+                let p = powers(rank.key);
+                assert!(p.contains(&own), "{} can't review its part", rank.key);
+                for other in reviews.iter().filter(|r| **r != own) {
+                    assert!(!p.contains(other), "{} reviews {}", rank.key, other.name());
+                }
+                for wide in [
+                    P::ReviewsDecide,
+                    P::ReportsResolve,
+                    P::UsersSuspend,
+                    P::UsersPiiRead,
+                    P::ServersRestrict,
+                ] {
+                    assert!(!p.contains(&wide), "{} has {}", rank.key, wide.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_moderator_decides_reports_and_only_a_senior_suspends() {
+        let moderator = powers("moderator");
+        assert!(moderator.contains(&P::ReportsResolve));
+        assert!(!moderator.contains(&P::UsersSuspend));
+        assert!(!moderator.contains(&P::ServersRestrict));
+        let senior = powers("senior_moderator");
+        assert!(senior.contains(&P::UsersSuspend) && senior.contains(&P::ServersRestrict));
+        assert!(!senior.contains(&P::UsersPiiRead));
+    }
+
+    #[test]
+    fn a_trial_reads_and_decides_nothing() {
+        let deciding = [
+            P::ReviewsDecide,
+            P::ReviewsDesigns,
+            P::ReviewsBots,
+            P::ReviewsDiscover,
+            P::ReportsResolve,
+            P::SupportManage,
+            P::UsersSuspend,
+            P::UsersPiiRead,
+            P::ServersRestrict,
+        ];
+        for rank in TEAM_RANKS.iter().filter(|r| r.level == 5) {
+            let p = powers(rank.key);
+            for d in deciding {
+                assert!(!p.contains(&d), "{} has {}", rank.key, d.name());
+            }
+        }
+        assert!(powers("trial_moderator").contains(&P::ReportsRead));
+        assert!(powers("trial_helper").contains(&P::SupportRead));
+    }
+
+    #[test]
+    fn open_ranks_never_reach_personal_data_or_management() {
+        for rank in TEAM_RANKS.iter().filter(|r| r.class == RankClass::Open) {
+            let p = powers(rank.key);
+            for d in [
+                P::UsersPiiRead,
+                P::StaffManage,
+                P::SettingsManage,
+                P::BillingRead,
+                P::BillingManage,
+                P::SecurityRead,
+                P::AuditRead,
+                P::TeamManage,
+                P::UsersDeleteRequest,
+                P::ServersDeleteRequest,
+            ] {
+                assert!(!p.contains(&d), "open rank {} has {}", rank.key, d.name());
+            }
+        }
+    }
+
+    /// Nobody gives more than they hold: the head of each department holds
+    /// every power of the ranks below it there (billing is given by nobody)
+    #[test]
+    fn each_head_holds_what_their_department_gives() {
+        for head in TEAM_RANKS.iter().filter(|r| r.level == 2 && r.assignable) {
+            let mine = powers(head.key);
+            for rank in TEAM_RANKS
+                .iter()
+                .filter(|r| r.assignable && r.level > 2 && r.depts == head.depts)
+            {
+                assert!(manages_rank(false, &keys(&[head.key]), rank.key));
+                for p in powers(rank.key) {
+                    assert!(mine.contains(&p), "{} gives {} beyond itself", head.key, p.name());
+                }
+            }
+        }
+        // and Leadership holds every power of every rank it may give
+        let lead = powers("leadership");
+        for rank in TEAM_RANKS.iter().filter(|r| r.assignable && r.level > 1) {
+            for p in powers(rank.key) {
+                assert!(lead.contains(&p), "leadership lacks {} of {}", p.name(), rank.key);
+            }
+        }
+    }
+
+    #[test]
+    fn a_design_reviewer_cannot_hand_out_bot_powers() {
+        let held = keys(&["designs_lead"]);
+        let perms = powers("designs_lead");
+        let after = keys(&["bot_reviewer"]);
+        assert_eq!(
+            check_rank_change(&change(&held, &perms, &[], &after, &[], &[StaffRole::BotReviewer])),
+            Err(RankChangeDenied::NotTheirRank)
+        );
+        let after = keys(&["design_reviewer"]);
+        assert_eq!(
+            check_rank_change(&change(&held, &perms, &[], &after, &[], &[StaffRole::DesignReviewer])),
+            Ok(())
         );
     }
 

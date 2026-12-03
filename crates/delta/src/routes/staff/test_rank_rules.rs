@@ -197,3 +197,66 @@ async fn identity_checks_are_for_the_owner_and_leadership() {
     step_up(&harness, &owner, &owner_token).await;
     assert_eq!(check_identity(&harness, &owner, &owner_token, &owner.user.id).await.0, Status::Forbidden);
 }
+
+/// Each department decides its own part only (plan step 2b): a design
+/// reviewer is refused on Discover, a Discover reviewer decides it; both
+/// tries are in the audit log
+#[rocket::async_test]
+async fn a_design_reviewer_cannot_decide_discover() {
+    let harness = TestHarness::new().await;
+    let (_, owner_session, owner) = harness.new_user().await;
+    let (server, _) = harness.new_server(&owner).await;
+    let res = harness
+        .client
+        .put(format!("/servers/{}/discover", server.id))
+        .header(rocket::http::Header::new("x-session-token", owner_session.token.clone()))
+        .header(rocket::http::ContentType::JSON)
+        .body(r##"{"tags":["Gaming"],"category":"gaming","language":"ar"}"##)
+        .dispatch()
+        .await;
+    assert_eq!(res.status(), Status::Ok);
+    drop(res);
+    let path = format!("/staff/discover/requests/server/{}", server.id);
+
+    let designs = member(&harness, vec![StaffRole::DesignReviewer]).await;
+    let token = sign_in(&harness, &designs, 0).await;
+    let (status, body) = send(&harness, &designs, &token, Post, &path, json!({ "decision": "Approve" })).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(body["permission"], "platform.reviews.discover");
+    assert!(!harness.db.fetch_server(&server.id).await.unwrap().discoverable);
+
+    // a bot reviewer neither
+    let bots = member(&harness, vec![StaffRole::BotReviewer]).await;
+    let token = sign_in(&harness, &bots, 0).await;
+    let (status, _) = send(&harness, &bots, &token, Post, &path, json!({ "decision": "Approve" })).await;
+    assert_eq!(status, Status::Forbidden);
+
+    let discover = member(&harness, vec![StaffRole::DiscoverReviewer]).await;
+    let token = sign_in(&harness, &discover, 0).await;
+    let (status, body) = send(
+        &harness,
+        &discover,
+        &token,
+        Post,
+        &path,
+        json!({ "decision": "Approve", "reason": "Welcome" }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(harness.db.fetch_server(&server.id).await.unwrap().discoverable);
+
+    let actions = audit_actions(&harness).await;
+    assert!(actions.iter().any(|(a, o)| a == "staff.discover.decide" && o == "Success"));
+    assert!(actions.iter().any(|(a, o)| a == "staff.access.denied" && o == "Denied"));
+}
+
+/// The ladder hands out the narrow roles: a Design Reviewer rank gives the
+/// design role and nothing of Discover or bots
+#[test]
+fn department_ranks_give_department_roles() {
+    let roles = rank_roles(&["design_reviewer".to_string()]);
+    assert_eq!(roles, vec![StaffRole::DesignReviewer]);
+    let roles = rank_roles(&["moderator".to_string(), "trial_helper".to_string()]);
+    assert!(roles.contains(&StaffRole::Moderator) && roles.contains(&StaffRole::TrialSupport));
+    assert!(!roles.contains(&StaffRole::SeniorModerator));
+}

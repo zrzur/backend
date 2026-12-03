@@ -5,7 +5,7 @@
 //! - `platform.users.read`: list bots and see one
 //! - `platform.reports.resolve`: disable a bot
 //! - `platform.servers.read`: see the verification queue
-//! - `platform.reviews.decide`: verify or deny a request
+//! - `platform.reviews.bots`: verify or deny a request
 //! - `platform.servers.restrict`: take the mark away
 //! - `platform.servers.restrict`, step-up and the Owner role: delete a bot
 //!   (never an official one; see `deletion.rs`)
@@ -492,7 +492,7 @@ pub(super) async fn decide_verification_core(
     id: &str,
     data: DataVerificationDecision,
 ) -> Result<VerificationView> {
-    staff.require(db, StaffPermission::ReviewsDecide).await?;
+    staff.require(db, StaffPermission::ReviewsBots).await?;
     if data.approve && data.changes {
         return Err(create_error!(InvalidOperation));
     }

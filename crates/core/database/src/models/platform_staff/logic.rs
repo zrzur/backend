@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::{PlatformAuditEntry, StaffGrant, StaffPermission, StaffRole, AUDIT_GENESIS_HASH};
 
 impl StaffRole {
-    pub const ALL: [StaffRole; 10] = [
+    pub const ALL: [StaffRole; 17] = [
         StaffRole::Owner,
         StaffRole::Security,
         StaffRole::Operations,
@@ -20,6 +20,13 @@ impl StaffRole {
         StaffRole::Analyst,
         StaffRole::Auditor,
         StaffRole::Reviewer,
+        StaffRole::DesignReviewer,
+        StaffRole::BotReviewer,
+        StaffRole::DiscoverReviewer,
+        StaffRole::Moderator,
+        StaffRole::SeniorModerator,
+        StaffRole::TrialModerator,
+        StaffRole::TrialSupport,
     ];
 
     /// What a role allows. This table is the permission matrix.
@@ -65,6 +72,9 @@ impl StaffRole {
                 SupportRead,
                 CreatorsManage,
                 ReviewsDecide,
+                ReviewsDesigns,
+                ReviewsBots,
+                ReviewsDiscover,
             ],
             StaffRole::SeniorSupport => &[
                 DashboardRead,
@@ -89,7 +99,30 @@ impl StaffRole {
             ],
             StaffRole::Analyst => &[DashboardRead, AnalyticsRead],
             StaffRole::Auditor => &[DashboardRead, AuditRead, StaffRead],
-            StaffRole::Reviewer => &[DashboardRead, UsersRead, ServersRead, ReviewsDecide],
+            StaffRole::Reviewer => &[
+                DashboardRead,
+                UsersRead,
+                ServersRead,
+                ReviewsDecide,
+                ReviewsDesigns,
+                ReviewsBots,
+                ReviewsDiscover,
+            ],
+            StaffRole::DesignReviewer => &[DashboardRead, UsersRead, ReviewsDesigns],
+            StaffRole::BotReviewer => &[DashboardRead, UsersRead, ServersRead, ReviewsBots],
+            StaffRole::DiscoverReviewer => &[DashboardRead, ServersRead, ReviewsDiscover],
+            StaffRole::Moderator => &[DashboardRead, UsersRead, ServersRead, ReportsRead, ReportsResolve],
+            StaffRole::SeniorModerator => &[
+                DashboardRead,
+                UsersRead,
+                UsersSuspend,
+                ServersRead,
+                ServersRestrict,
+                ReportsRead,
+                ReportsResolve,
+            ],
+            StaffRole::TrialModerator => &[DashboardRead, ReportsRead],
+            StaffRole::TrialSupport => &[DashboardRead, SupportRead],
         }
     }
 
@@ -105,6 +138,13 @@ impl StaffRole {
             StaffRole::Analyst => "analyst",
             StaffRole::Auditor => "auditor",
             StaffRole::Reviewer => "reviewer",
+            StaffRole::DesignReviewer => "design_reviewer",
+            StaffRole::BotReviewer => "bot_reviewer",
+            StaffRole::DiscoverReviewer => "discover_reviewer",
+            StaffRole::Moderator => "moderator",
+            StaffRole::SeniorModerator => "senior_moderator",
+            StaffRole::TrialModerator => "trial_moderator",
+            StaffRole::TrialSupport => "trial_support",
         }
     }
 
@@ -114,7 +154,7 @@ impl StaffRole {
 }
 
 impl StaffPermission {
-    pub const ALL: [StaffPermission; 30] = [
+    pub const ALL: [StaffPermission; 33] = [
         StaffPermission::DashboardRead,
         StaffPermission::AnalyticsRead,
         StaffPermission::UsersRead,
@@ -145,6 +185,9 @@ impl StaffPermission {
         StaffPermission::OfficialManage,
         StaffPermission::TeamManage,
         StaffPermission::ReviewsDecide,
+        StaffPermission::ReviewsDesigns,
+        StaffPermission::ReviewsBots,
+        StaffPermission::ReviewsDiscover,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -180,6 +223,9 @@ impl StaffPermission {
             OfficialManage => "platform.official.manage",
             TeamManage => "platform.team.manage",
             ReviewsDecide => "platform.reviews.decide",
+            ReviewsDesigns => "platform.reviews.designs",
+            ReviewsBots => "platform.reviews.bots",
+            ReviewsDiscover => "platform.reviews.discover",
         }
     }
 
@@ -465,6 +511,37 @@ mod tests {
             assert!(!reviewer.contains(&p), "reviewer must not have {}", p.name());
         }
         assert!(staff_role_permissions(&[R::TrustSafety]).contains(&P::ReviewsDecide));
+    }
+
+    /// Routes check the narrow review powers; every role that had the wide
+    /// one before keeps all three, so nobody loses work in the change
+    #[test]
+    fn the_wide_review_power_carries_the_narrow_ones() {
+        for role in StaffRole::ALL {
+            let p = staff_role_permissions(&[role]);
+            if p.contains(&P::ReviewsDecide) {
+                for narrow in [P::ReviewsDesigns, P::ReviewsBots, P::ReviewsDiscover] {
+                    assert!(p.contains(&narrow), "{} lacks {}", role.name(), narrow.name());
+                }
+            }
+        }
+        // the narrow roles hold one each and never the wide one
+        for (role, own) in [
+            (R::DesignReviewer, P::ReviewsDesigns),
+            (R::BotReviewer, P::ReviewsBots),
+            (R::DiscoverReviewer, P::ReviewsDiscover),
+        ] {
+            let p = staff_role_permissions(&[role]);
+            assert!(p.contains(&own));
+            assert!(!p.contains(&P::ReviewsDecide), "{}", role.name());
+            let reviews = [P::ReviewsDesigns, P::ReviewsBots, P::ReviewsDiscover];
+            assert_eq!(p.iter().filter(|x| reviews.contains(x)).count(), 1, "{}", role.name());
+        }
+        // only the owner manages staff, the new roles included
+        for role in [R::Moderator, R::SeniorModerator, R::TrialModerator, R::TrialSupport] {
+            let p = staff_role_permissions(&[role]);
+            assert!(!p.contains(&P::StaffManage) && !p.contains(&P::UsersPiiRead), "{}", role.name());
+        }
     }
 
     #[test]
