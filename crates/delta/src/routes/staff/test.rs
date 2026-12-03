@@ -604,6 +604,10 @@ async fn platform_data_is_real_and_private() {
     let s_token = sign_in(&harness, &support, 0).await;
     let (_, detail) = get(&harness, &support, &s_token, &format!("/staff/users/{}", someone.id)).await;
     assert!(detail.get("email").is_none(), "{detail}");
+    assert_eq!(detail["staff"], json!(false), "an ordinary account");
+    // a staff member's account says so, so the panel hides the sanctions
+    let (_, detail) = get(&harness, &support, &s_token, &format!("/staff/users/{}", support.user.id)).await;
+    assert_eq!(detail["staff"], json!(true), "{detail}");
     let (_, list) = get(&harness, &support, &s_token, "/staff/users?limit=500").await;
     let list = list.as_array().unwrap();
     assert!(list.len() <= 100);

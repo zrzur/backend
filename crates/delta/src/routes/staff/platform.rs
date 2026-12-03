@@ -316,6 +316,9 @@ pub struct UserDetail {
     pub account: Option<UserAccountState>,
     pub reports_about: usize,
     pub suspended_until: Option<String>,
+    /// Holds an active staff grant: protected like a privileged account, so
+    /// no sanction can be taken against them here (the panel hides those)
+    pub staff: bool,
 }
 
 /// # One user
@@ -365,6 +368,12 @@ pub(super) async fn user_core(db: &Database, staff: &StaffContext, id: &str) -> 
             .map(|c| c.len())
             .unwrap_or(0),
         suspended_until: user.suspended_until.map(|t| t.format().to_string()),
+        staff: db
+            .fetch_staff_grant(&user.id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|grant| grant.is_active(staff.now)),
         user: row,
     })
 }
