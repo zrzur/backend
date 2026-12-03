@@ -30,6 +30,12 @@
 //!   zrzur-staff end-appointment <user-id> staff|platform_moderator --as <owner-id>
 //!       --second <staff-id> <reason...>     (takes the badge away)
 //!   zrzur-staff appointments    (read only: records, and holders without one)
+//!   zrzur-staff migrate-ranks [--apply --as <owner-id> <reason...>]
+//!       moves holders of the first ladder's ranks to the department
+//!       ladder (plan step 3). Without `--apply` it only prints the list.
+//!       With it: the owner's TOTP code, then per person the audit record
+//!       first, the ranks, the grant's roles, and their staff sessions end.
+//!       The move never widens anyone's powers.
 //!
 //! The official bot mark changes only here. Founder changes nowhere: it
 //! follows `[api.users] founder_id` in Revolt.toml.
@@ -39,16 +45,17 @@
 //! TOTP switched on. Every change is written to the platform audit log.
 
 use revolt_database::{
-    appoint_staff, appointment_gaps, create_system_bot, end_staff_appointment, end_staff_badge_with_grant, is_system_bot_name,
+    appoint_staff, appointment_gaps, create_system_bot, plan_rank_move, roles_after_ranks, end_staff_appointment, end_staff_badge_with_grant, is_system_bot_name,
     mutate_badge, record_platform_audit, set_official_bot, staff_now, verify_audit_chain,
     verify_staff_totp, AuditOutcome, AuditRecord, BadgeActor, BadgeChange, BadgeMutation,
-    BadgeOutcome, BadgePath, Database, DatabaseInfo, StaffGrant, StaffRole, Totp, STAFF_ACTOR_CLI,
+    BadgeOutcome, BadgePath, Database, DatabaseInfo, MoveNote, StaffGrant, StaffRanks, StaffRole, Totp,
+    STAFF_ACTOR_CLI,
     STAFF_BREAK_GLASS_MS,
 };
 
 fn usage() -> ! {
     eprintln!(
-        "usage: zrzur-staff list | grant-owner <user-id> <reason> | break-glass <user-id> <reason> | revoke <user-id> <reason> | verify-audit | system-bot <owner-user-id> <name> <reason> | official-bot <bot-id> <reason> | official-bot-off <bot-id> <reason> | delete-owned <user-id> [--dry-run] <reason> | badge grant|revoke <user-id> <badge> --as <staff-id> <reason> | appoint <user-id> staff|platform_moderator --as <owner-id> --second <staff-id> [--training-acknowledged] <reason> | end-appointment <user-id> staff|platform_moderator --as <owner-id> --second <staff-id> <reason> | appointments"
+        "usage: zrzur-staff list | grant-owner <user-id> <reason> | break-glass <user-id> <reason> | revoke <user-id> <reason> | verify-audit | system-bot <owner-user-id> <name> <reason> | official-bot <bot-id> <reason> | official-bot-off <bot-id> <reason> | delete-owned <user-id> [--dry-run] <reason> | badge grant|revoke <user-id> <badge> --as <staff-id> <reason> | appoint <user-id> staff|platform_moderator --as <owner-id> --second <staff-id> [--training-acknowledged] <reason> | end-appointment <user-id> staff|platform_moderator --as <owner-id> --second <staff-id> <reason> | appointments | migrate-ranks [--apply --as <owner-id> <reason>]"
     );
     std::process::exit(2)
 }
@@ -416,6 +423,187 @@ async fn appointment_command(db: &Database, end: bool, mut rest: Vec<String>) {
     println!("{user}: {role} {what}");
 }
 
+fn note_text(note: &MoveNote) -> String {
+    match note {
+        MoveNote::LosesSuspend => "was Trust & Safety: now Moderator, can no longer suspend (Senior Moderator is appointed)".into(),
+        MoveNote::SeniorWaitsForIdentity => "was Senior Reviewer: member reviewer until an identity check".into(),
+        MoveNote::NotAdult => "account not 18+: Trust & Safety ends, no moderation rank".into(),
+        MoveNote::ChooseDepartment => "old Trial taken away: choose a department's trial rank by hand".into(),
+        MoveNote::AppointedWithoutIdentity(key) => format!("holds appointed {key} without an identity check: kept, check or take it"),
+        MoveNote::TooManyRanks => "more than the most ranks one person may hold: the rest left out".into(),
+    }
+}
+
+fn names(roles: &[StaffRole]) -> String {
+    if roles.is_empty() {
+        return "none".into();
+    }
+    roles.iter().map(|r| r.name()).collect::<Vec<_>>().join(",")
+}
+
+/// `migrate-ranks`: the list by default; `--apply` moves everyone on it
+async fn migrate_ranks(db: &Database, mut rest: Vec<String>) {
+    let apply = take_switch(&mut rest, "--apply");
+    let operator = take_flag(&mut rest, "--as");
+    let reason = rest.join(" ");
+    if apply {
+        let Some(operator) = operator.as_deref() else {
+            fail("say who acts: --as <owner-user-id>")
+        };
+        if reason.trim().len() < 3 {
+            fail("give a reason (at least 3 characters)");
+        }
+        let grant = db
+            .fetch_staff_grant(operator)
+            .await
+            .unwrap_or_else(|e| fail(format!("{e:?}")));
+        if !grant.is_some_and(|g| g.is_owner(staff_now())) {
+            fail("only an owner moves the ranks");
+        }
+        confirm_totp(db, operator, "staff.cli.rank_migrate").await;
+    }
+    let actor = operator.unwrap_or_else(|| STAFF_ACTOR_CLI.to_string());
+    let rows = db
+        .fetch_all_staff_ranks()
+        .await
+        .unwrap_or_else(|e| fail(format!("{e:?}")));
+    let mut planned = 0;
+    let mut moved = 0;
+    for stored in rows {
+        let account = db.fetch_account(&stored.id).await.ok();
+        let adult = account
+            .as_ref()
+            .is_some_and(|a| a.age_band() == revolt_models::v0::AgeBand::AdultDeclared);
+        let totp = account
+            .as_ref()
+            .is_some_and(|a| matches!(a.mfa.totp_token, Totp::Enabled { .. }));
+        let Some(plan) = plan_rank_move(&stored.ranks, stored.identity_checked.is_some(), adult) else {
+            continue;
+        };
+        planned += 1;
+        let username = db
+            .fetch_user(&stored.id)
+            .await
+            .map(|u| u.username)
+            .unwrap_or_else(|_| "?".into());
+        let grant = db
+            .fetch_staff_grant(&stored.id)
+            .await
+            .unwrap_or_else(|e| fail(format!("{e:?}")));
+        let roles_before = grant.as_ref().map(|g| g.roles.clone()).unwrap_or_default();
+        let roles_after = roles_after_ranks(&roles_before, &stored.ranks, &plan.after);
+        let join = |list: &[String]| if list.is_empty() { "none".to_string() } else { list.join(",") };
+        println!(
+            "{} ({username}): ranks {} -> {}; roles {} -> {}",
+            stored.id,
+            join(&stored.ranks),
+            join(&plan.after),
+            names(&roles_before),
+            names(&roles_after)
+        );
+        for note in &plan.notes {
+            println!("    note: {}", note_text(note));
+        }
+        if !apply || plan.after == stored.ranks {
+            continue;
+        }
+        if !roles_after.is_empty() && roles_after != roles_before && !totp {
+            println!("    skipped: no two-factor on the account, so no platform power can be given");
+            continue;
+        }
+        if grant.as_ref().is_some_and(|g| g.disabled) && roles_after != roles_before {
+            println!("    skipped: the staff access is disabled; switch it on in the console first");
+            continue;
+        }
+        let now = staff_now();
+        // the record first: no change without it
+        record_platform_audit(
+            db,
+            AuditRecord {
+                actor_id: actor.clone(),
+                action: "staff.cli.rank_migrate".into(),
+                target_kind: Some("user".into()),
+                target_id: Some(stored.id.clone()),
+                reason: Some(reason.clone()),
+                summary: Some(format!(
+                    "ranks {} -> {}; roles {} -> {}",
+                    join(&stored.ranks),
+                    join(&plan.after),
+                    names(&roles_before),
+                    names(&roles_after)
+                )),
+                ..Default::default()
+            },
+            AuditOutcome::Success,
+        )
+        .await
+        .unwrap_or_else(|e| fail(format!("audit log write failed, nothing changed for {}: {e:?}", stored.id)));
+        let next = StaffRanks {
+            id: stored.id.clone(),
+            ranks: plan.after.clone(),
+            version: stored.version + 1,
+            updated_at: now,
+            updated_by: actor.clone(),
+            since: if plan.after.is_empty() { None } else { stored.since.or(Some(now)) },
+            identity_checked: stored.identity_checked.clone(),
+        };
+        if !db
+            .save_staff_ranks(&next, Some(stored.version))
+            .await
+            .unwrap_or_else(|e| fail(format!("{e:?}")))
+        {
+            println!("    skipped: the ranks changed meanwhile; run the command again");
+            continue;
+        }
+        if roles_after != roles_before {
+            let expected = grant.as_ref().map(|g| g.version);
+            let mut new_grant = StaffGrant {
+                id: stored.id.clone(),
+                roles: roles_after.clone(),
+                disabled: false,
+                expires_at: grant.as_ref().and_then(|g| g.expires_at),
+                last_totp_step: grant.as_ref().map(|g| g.last_totp_step).unwrap_or(0),
+                version: expected.unwrap_or(0) + 1,
+                updated_at: now,
+                updated_by: actor.clone(),
+                active_since: None,
+                activated_by: None,
+            };
+            new_grant.carry_activation(grant.as_ref(), now, &actor);
+            if !db
+                .save_staff_grant(&new_grant, expected)
+                .await
+                .unwrap_or_else(|e| fail(format!("{e:?}")))
+            {
+                // put the ranks back: ranks and roles move together
+                let mut back = stored.clone();
+                back.version = next.version + 1;
+                let _ = db.save_staff_ranks(&back, Some(next.version)).await;
+                println!("    skipped: the grant changed meanwhile; ranks put back, run the command again");
+                continue;
+            }
+            let ended = db.revoke_staff_sessions_for_user(&stored.id, now).await.unwrap_or(0);
+            let badge = if roles_after.is_empty() {
+                end_staff_badge_with_grant(db, &actor, &stored.id, &reason).await.map(|_| ())
+            } else {
+                Ok(())
+            };
+            if let Err(e) = badge {
+                fail(format!("{}: no power left, but the Staff badge could not be ended: {e:?}", stored.id));
+            }
+            println!("    moved; {ended} staff session(s) ended");
+        } else {
+            println!("    moved");
+        }
+        moved += 1;
+    }
+    if apply {
+        println!("{moved} of {planned} moved");
+    } else {
+        println!("{planned} to move. Nothing changed: this was the list only (add --apply --as <owner-id> <reason> to move them)");
+    }
+}
+
 #[rocket::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -501,6 +689,7 @@ async fn main() {
         ("badge", Some(_)) => badge_command(&db, args[1..].to_vec()).await,
         ("appoint", Some(_)) => appointment_command(&db, false, args[1..].to_vec()).await,
         ("end-appointment", Some(_)) => appointment_command(&db, true, args[1..].to_vec()).await,
+        ("migrate-ranks", _) => migrate_ranks(&db, args[1..].to_vec()).await,
         ("appointments", _) => {
             let appointments = db
                 .fetch_staff_appointments()

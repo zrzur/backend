@@ -325,6 +325,95 @@ pub fn roles_after_ranks(current: &[StaffRole], before: &[String], after: &[Stri
     out.into_iter().collect()
 }
 
+/// Something the owner should know about one person's move to the new
+/// ladder (plan step 3): the move never widens what anyone may do, so
+/// these are where it narrows or needs a decision
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveNote {
+    /// Was Trust & Safety (could suspend); now Moderator, who can't.
+    /// Senior Moderator is appointed: give it in the panel if right.
+    LosesSuspend,
+    /// Was Senior Reviewer; without an identity check they become the
+    /// member reviewers. The senior ranks come after the check.
+    SeniorWaitsForIdentity,
+    /// Moderation needs an adult account: Trust & Safety ends here
+    NotAdult,
+    /// Was the old Trial (every part): taken away, a department's trial
+    /// rank is chosen by hand
+    ChooseDepartment,
+    /// Holds this appointed rank without an identity check (given before
+    /// the rules): kept, but should be checked or taken
+    AppointedWithoutIdentity(String),
+    /// More than `MAX_RANKS` after the move: the rest were left out
+    TooManyRanks,
+}
+
+/// One person's move from the first ladder to the department ladder
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankMove {
+    pub after: Vec<String>,
+    pub notes: Vec<MoveNote>,
+}
+
+/// Where someone holding `before` lands on the department ladder. Ranks
+/// of the new ladder stay as they are; only the retired ones move, each
+/// to the narrow ranks that do the same work. `None`: nothing to move or
+/// to say. Pure, so the dry run, the command and the tests agree.
+pub fn plan_rank_move(before: &[String], identity_checked: bool, adult: bool) -> Option<RankMove> {
+    let mut after: Vec<String> = Vec::new();
+    let mut notes = Vec::new();
+    fn add(key: &str, after: &mut Vec<String>) {
+        if !after.iter().any(|k| k == key) {
+            after.push(key.to_string());
+        }
+    }
+    for key in before {
+        match key.as_str() {
+            "reviewer" => {
+                for k in ["design_reviewer", "bot_reviewer", "discover_reviewer"] {
+                    add(k, &mut after);
+                }
+            }
+            "senior_reviewer" if identity_checked && adult => {
+                for k in ["senior_design_reviewer", "senior_bot_reviewer", "senior_discover_reviewer"] {
+                    add(k, &mut after);
+                }
+            }
+            "senior_reviewer" => {
+                for k in ["design_reviewer", "bot_reviewer", "discover_reviewer"] {
+                    add(k, &mut after);
+                }
+                notes.push(MoveNote::SeniorWaitsForIdentity);
+            }
+            "trust_safety" if adult => {
+                add("moderator", &mut after);
+                notes.push(MoveNote::LosesSuspend);
+            }
+            "trust_safety" => notes.push(MoveNote::NotAdult),
+            "trial" => notes.push(MoveNote::ChooseDepartment),
+            other => match team_rank(other) {
+                Some(rank) => {
+                    if rank.class == RankClass::Appointed && rank.assignable && !identity_checked {
+                        notes.push(MoveNote::AppointedWithoutIdentity(rank.key.to_string()));
+                    }
+                    add(rank.key, &mut after);
+                }
+                // unknown keys are dropped: they give nothing already
+                None => {}
+            },
+        }
+    }
+    after.sort_by_key(|key| TEAM_RANKS.iter().position(|r| r.key == key.as_str()).unwrap_or(usize::MAX));
+    if after.len() > MAX_RANKS {
+        after.truncate(MAX_RANKS);
+        notes.push(MoveNote::TooManyRanks);
+    }
+    if after == before && notes.is_empty() {
+        return None;
+    }
+    Some(RankMove { after, notes })
+}
+
 /// Why a rank change was refused
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RankChangeDenied {
@@ -708,6 +797,72 @@ mod tests {
             check_rank_change(&change(&held, &perms, &[], &after, &[], &[StaffRole::DesignReviewer])),
             Ok(())
         );
+    }
+
+    #[test]
+    fn the_move_keeps_new_ranks_and_moves_the_retired_ones() {
+        // nothing retired, nothing to say
+        assert_eq!(plan_rank_move(&keys(&["support"]), false, false), None);
+        assert_eq!(plan_rank_move(&[], false, false), None);
+        // the old Reviewer becomes the three narrow reviewers
+        let m = plan_rank_move(&keys(&["reviewer"]), false, false).unwrap();
+        assert_eq!(m.after, keys(&["design_reviewer", "bot_reviewer", "discover_reviewer"]));
+        assert!(m.notes.is_empty());
+        // Senior Reviewer: the seniors after an identity check only
+        let m = plan_rank_move(&keys(&["senior_reviewer"]), true, true).unwrap();
+        assert_eq!(
+            m.after,
+            keys(&["senior_design_reviewer", "senior_bot_reviewer", "senior_discover_reviewer"])
+        );
+        let m = plan_rank_move(&keys(&["senior_reviewer"]), false, true).unwrap();
+        assert_eq!(m.after, keys(&["design_reviewer", "bot_reviewer", "discover_reviewer"]));
+        assert_eq!(m.notes, vec![MoveNote::SeniorWaitsForIdentity]);
+        // Trust & Safety: Moderator for adults, nothing for others
+        let m = plan_rank_move(&keys(&["trust_safety"]), false, true).unwrap();
+        assert_eq!(m.after, keys(&["moderator"]));
+        assert_eq!(m.notes, vec![MoveNote::LosesSuspend]);
+        let m = plan_rank_move(&keys(&["trust_safety"]), false, false).unwrap();
+        assert!(m.after.is_empty());
+        assert_eq!(m.notes, vec![MoveNote::NotAdult]);
+        // the old Trial is taken; a department is chosen by hand
+        let m = plan_rank_move(&keys(&["trial", "support"]), false, false).unwrap();
+        assert_eq!(m.after, keys(&["support"]));
+        assert_eq!(m.notes, vec![MoveNote::ChooseDepartment]);
+        // an appointed rank held without a check is kept and flagged
+        let m = plan_rank_move(&keys(&["head_support"]), false, true).unwrap();
+        assert_eq!(m.after, keys(&["head_support"]));
+        assert_eq!(m.notes, vec![MoveNote::AppointedWithoutIdentity("head_support".into())]);
+        assert_eq!(plan_rank_move(&keys(&["head_support"]), true, true), None);
+        // unknown keys go, and nothing lands twice
+        let m = plan_rank_move(&keys(&["emperor", "reviewer", "senior_reviewer"]), false, true).unwrap();
+        assert_eq!(m.after, keys(&["design_reviewer", "bot_reviewer", "discover_reviewer"]));
+    }
+
+    /// The move never widens what anyone may do: the powers after are a
+    /// subset of the powers of the ranks before (the wide review power
+    /// aside, which no route checks any more)
+    #[test]
+    fn the_move_never_widens_powers() {
+        let cases: [&[&str]; 6] = [
+            &["reviewer"],
+            &["senior_reviewer"],
+            &["trust_safety"],
+            &["trial"],
+            &["reviewer", "trust_safety", "support"],
+            &["senior_reviewer", "trial", "translator"],
+        ];
+        for before in cases {
+            for (checked, adult) in [(false, false), (true, true), (false, true)] {
+                let before = keys(before);
+                let Some(m) = plan_rank_move(&before, checked, adult) else { continue };
+                let old = staff_role_permissions(&rank_roles(&before));
+                let new = staff_role_permissions(&rank_roles(&m.after));
+                for p in new {
+                    assert!(old.contains(&p), "{before:?} -> {:?} gains {}", m.after, p.name());
+                }
+                assert!(m.after.iter().all(|k| team_rank(k).is_some_and(|r| r.assignable)));
+            }
+        }
     }
 
     #[test]
