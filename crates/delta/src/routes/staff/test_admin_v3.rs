@@ -95,6 +95,16 @@ async fn service_health_names_services_and_never_an_address() {
         assert!(ids.contains(&id), "{id}: {health}");
     }
     assert!(health["api"]["version"].is_string());
+    // the host's temperatures: a number or null, and a list of at most 16
+    if health["host"].is_object() {
+        let host = &health["host"];
+        assert!(host["temperature_c"].is_null() || host["temperature_c"].is_number(), "{host}");
+        let sensors = host["temperatures"].as_array().unwrap();
+        assert!(sensors.len() <= 16);
+        for sensor in sensors {
+            assert!(sensor["label"].is_string() && sensor["celsius"].is_number(), "{sensor}");
+        }
+    }
     let text = health.to_string();
     assert!(!text.contains("://"), "no address: {text}");
     assert!(!text.contains("localhost"), "no host: {text}");
@@ -291,6 +301,8 @@ async fn a_servers_members_roles_and_channels() {
     let (_, _, server_owner) = harness.new_user().await;
     let (_, _, newcomer) = harness.new_user().await;
     let (server, channels) = harness.new_server(&server_owner).await;
+    // the test server is made without its owner as a member
+    revolt_database::Member::create(&harness.db, &server, &server_owner, None).await.unwrap();
     let role = harness.new_role(&server, 1, None).await;
     let support = member(&harness, vec![StaffRole::Support]).await;
     let support_token = sign_in(&harness, &support, 0).await;
@@ -607,4 +619,52 @@ async fn the_data_browser_hides_secrets_and_is_for_owners() {
         .find(|e| e.action == "staff.data.edit" && e.summary.as_deref().is_some_and(|s| s.contains("\"Fixed\"") && s.starts_with("display_name:")))
         .expect("before and after are recorded");
     assert_eq!(edit_record.target_id.as_deref(), Some(person.id.as_str()));
+}
+
+#[rocket::async_test]
+async fn owners_create_a_server_for_an_account() {
+    let harness = TestHarness::new().await;
+    let (_, _, person) = harness.new_user().await;
+    let owner = member(&harness, vec![StaffRole::Owner]).await;
+    let token = sign_in(&harness, &owner, 0).await;
+    let senior = member(&harness, vec![StaffRole::SeniorModerator]).await;
+    let senior_token = sign_in(&harness, &senior, 0).await;
+    let body = |name: &str, to: &str| json!({ "name": name, "owner": to, "reason": "A community asked for it", "description": "Hello" });
+
+    // Owners only, and a fresh step-up
+    step_up(&harness, &senior, &senior_token).await;
+    let (status, refused) = send(&harness, &senior, &senior_token, Post, "/staff/servers/create", body("Made", person.id.as_str())).await;
+    assert_eq!(status, Status::Forbidden, "{refused}");
+    assert_eq!(refused["type"], "MissingPlatformPermission");
+    let (status, refused) = send(&harness, &owner, &token, Post, "/staff/servers/create", body("Made", person.id.as_str())).await;
+    assert_eq!(status, Status::Forbidden, "{refused}");
+    assert_eq!(refused["type"], "NotElevated");
+    step_up(&harness, &owner, &token).await;
+
+    // bad fields and an unknown owner
+    let (status, _) = send(&harness, &owner, &token, Post, "/staff/servers/create", body("", person.id.as_str())).await;
+    assert_eq!(status, Status::BadRequest);
+    let (status, _) = send(&harness, &owner, &token, Post, "/staff/servers/create", body("x".repeat(33).as_str(), person.id.as_str())).await;
+    assert_eq!(status, Status::BadRequest);
+    let (status, _) = send(&harness, &owner, &token, Post, "/staff/servers/create", json!({ "name": "Made", "owner": person.id, "reason": "no" })).await;
+    assert_eq!(status, Status::BadRequest);
+    let (status, _) = send(&harness, &owner, &token, Post, "/staff/servers/create", json!({ "name": "Made", "owner": person.id, "reason": "Asked", "description": "d".repeat(1025) })).await;
+    assert_eq!(status, Status::BadRequest);
+    let (status, _) = send(&harness, &owner, &token, Post, "/staff/servers/create", body("Made", ulid::Ulid::new().to_string().as_str())).await;
+    assert_eq!(status, Status::NotFound);
+
+    // made like any server: the owner is its first member, with the default channel
+    let (status, made) = send(&harness, &owner, &token, Post, "/staff/servers/create", body("Made", person.id.as_str())).await;
+    assert_eq!(status, Status::Ok, "{made}");
+    assert_eq!(made["name"], "Made");
+    assert_eq!(made["owner"], json!(person.id));
+    let id = made["id"].as_str().unwrap();
+    let server = harness.db.fetch_server(id).await.unwrap();
+    assert_eq!(server.owner, person.id);
+    assert_eq!(server.description.as_deref(), Some("Hello"));
+    assert!(!server.channels.is_empty());
+    assert!(harness.db.fetch_member(id, &person.id).await.is_ok());
+
+    let actions = audit_actions(&harness).await;
+    assert!(has_record(&actions, "staff.server.create", "Success"));
 }

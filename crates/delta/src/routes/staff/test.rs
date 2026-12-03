@@ -2379,12 +2379,16 @@ async fn server_actions_follow_staff_roles() {
     let (status, _) = send(&harness, &ts, &ts_token, Post, &path, json!({ "action": "mark_nsfw", "reason": "Adult content" })).await;
     assert_eq!(status, Status::Ok);
     assert!(harness.db.fetch_server(&server.id).await.unwrap().nsfw);
-    // handing a server over is for the owner, and only to a member
+    // handing a server over is for the owner; someone outside the server
+    // joins it on the way (admin panel v3)
     let (status, _) = send(&harness, &ts, &ts_token, Post, &path, json!({ "action": "transfer", "to": ts.user.id, "reason": "Owner lost access" })).await;
     assert_eq!(status, Status::Forbidden);
     step_up(&harness, &owner, &token).await;
-    let (status, _) = send(&harness, &owner, &token, Post, &path, json!({ "action": "transfer", "to": ts.user.id, "reason": "Owner lost access" })).await;
+    let (status, _) = send(&harness, &owner, &token, Post, &path, json!({ "action": "transfer", "to": ulid::Ulid::new().to_string(), "reason": "Owner lost access" })).await;
     assert_eq!(status, Status::NotFound);
+    let (status, body) = send(&harness, &owner, &token, Post, &path, json!({ "action": "transfer", "to": ts.user.id, "reason": "Owner lost access" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(harness.db.fetch_member(&server.id, &ts.user.id).await.is_ok());
     let (status, _) = send(&harness, &owner, &token, Post, &path, json!({ "action": "explode", "reason": "Not an action" })).await;
     assert_eq!(status, Status::BadRequest);
     assert!(audit_actions(&harness).await.iter().any(|(a, o)| a == "staff.server.action" && o == "Success"));
