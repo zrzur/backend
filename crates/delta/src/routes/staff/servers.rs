@@ -84,14 +84,16 @@ pub(super) async fn act_core(
     staff
         .require_step_up(db, StaffPermission::ServersRestrict)
         .await?;
-    if transfer && !staff.grant.is_owner(staff.now) {
-        return Err(create_error!(NotPrivileged));
+    if transfer {
+        staff.require_owner(db).await?;
     }
     let why = reason(&data.reason)?;
     let mut server = db.fetch_server(id).await?;
     let mut partial = PartialServer::default();
     let flags = server.flags.unwrap_or_default();
     let mut summary = data.action.clone();
+    // transfer: the new owner, when they are not a member yet
+    let mut new_member: Option<revolt_database::User> = None;
     // Verified Server and Partner come only from an approved application
     // (Badge applications), with its checks, reasons and two-person rules
     if matches!(data.action.as_str(), "verify" | "partner") {
@@ -152,10 +154,23 @@ pub(super) async fn act_core(
             if user.bot.is_some() {
                 return Err(create_error!(IsBot));
             }
-            // only someone already in the server
-            db.fetch_member(&server.id, to).await?;
+            // someone who isn't in the server joins it with the transfer;
+            // someone banned from it can't own it
+            if db.fetch_member(&server.id, to).await.is_err() {
+                if db.fetch_ban(&server.id, to).await.is_ok() {
+                    return Err(create_error!(FailedValidation {
+                        error: "this account is banned from the server: lift the ban first".to_string()
+                    }));
+                }
+                new_member = Some(user);
+            }
             partial.owner = Some(to.to_string());
-            summary = format!("transfer {} -> {}", server.owner, to);
+            summary = format!(
+                "transfer {} -> {}{}",
+                server.owner,
+                to,
+                if new_member.is_some() { " (joins the server)" } else { "" }
+            );
         }
         _ => return Err(create_error!(InvalidOperation)),
     }
@@ -169,8 +184,18 @@ pub(super) async fn act_core(
     record.summary = Some(summary);
     record_platform_audit(db, record.clone(), AuditOutcome::Success).await?;
     let previous_owner = server.owner.clone();
+    let joined = match &new_member {
+        Some(user) => revolt_database::Member::create(db, &server, user, None)
+            .await
+            .map(|_| ()),
+        None => Ok(()),
+    };
     // flags 0 means no mark in the app
-    if let Err(error) = server.update(db, partial, vec![]).await {
+    let changed = match joined {
+        Ok(()) => server.update(db, partial, vec![]).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = changed {
         let mut failed = record;
         failed.summary = Some(
             format!("{:?}", error.error_type)

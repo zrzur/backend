@@ -332,6 +332,12 @@ pub struct DataEditBot {
     pub discoverable: Option<bool>,
     /// Must be privileged intent bits only
     pub approved_intents: Option<i64>,
+    /// A new profile picture: the id of the caller's own unused upload
+    /// (tag `avatars`)
+    pub avatar: Option<String>,
+    /// A new profile banner: the id of the caller's own unused upload (tag
+    /// `backgrounds`)
+    pub banner: Option<String>,
 }
 
 /// Longest link on a bot
@@ -482,6 +488,8 @@ pub(super) async fn edit_core(
         }
         _ => {}
     }
+    let avatar = super::platform::picture_id(data.avatar.as_deref());
+    let banner = super::platform::picture_id(data.banner.as_deref());
     match &description {
         Some(Some(text)) if profile.content.as_ref() != Some(text) => {
             changed.push("description");
@@ -491,9 +499,24 @@ pub(super) async fn edit_core(
         }
         Some(None) if profile.content.is_some() => {
             changed.push("description");
-            remove_user.push(FieldsUser::ProfileContent);
+            if banner.is_some() {
+                // the whole profile is written with the banner, without it
+                let mut profile = profile.clone();
+                profile.content = None;
+                user_partial.profile = Some(profile);
+            } else {
+                remove_user.push(FieldsUser::ProfileContent);
+            }
         }
         _ => {}
+    }
+    if let Some(avatar) = &avatar {
+        super::platform::check_staff_upload(db, staff, "avatars", "avatar", avatar).await?;
+        changed.push("avatar replaced");
+    }
+    if let Some(banner) = &banner {
+        super::platform::check_staff_upload(db, staff, "backgrounds", "banner", banner).await?;
+        changed.push("banner replaced");
     }
     if changed.is_empty() {
         return Err(create_error!(FailedValidation {
@@ -508,10 +531,26 @@ pub(super) async fn edit_core(
     record.summary = Some(changed.join(", "));
     let public_changed = partial.public.is_some();
     let bot_changes = partial != PartialBot::default() || !remove_bot.is_empty();
-    let user_changes = user_partial != PartialUser::default() || !remove_user.is_empty();
+    let user_changes = user_partial != PartialUser::default()
+        || !remove_user.is_empty()
+        || avatar.is_some()
+        || banner.is_some();
+    let uploader = staff.user.id.clone();
     audited(db, record, async {
         if bot_changes {
             bot.update(db, partial, remove_bot).await?;
+        }
+        // the files are claimed for the bot's account with the change; the
+        // old ones stay stored
+        if let Some(avatar) = &avatar {
+            user_partial.avatar =
+                Some(revolt_database::File::use_user_avatar(db, avatar, &user.id, &uploader).await?);
+        }
+        if let Some(banner) = &banner {
+            let mut profile = user_partial.profile.clone().unwrap_or_else(|| profile.clone());
+            profile.background =
+                Some(revolt_database::File::use_background(db, banner, &user.id, &uploader).await?);
+            user_partial.profile = Some(profile);
         }
         if user_changes {
             user.update(db, user_partial, remove_user).await?;

@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use redis_kiss::{AsyncCommands, get_connection};
 use revolt_database::{
-    AuditOutcome, Channel, Database, FieldsServer, FieldsUser, PartialServer, PartialUser, Server,
+    AuditOutcome, Channel, Database, FieldsServer, FieldsUser, File, PartialServer, PartialUser, Server,
     StaffCounted, StaffDbStats, StaffPermission, User, record_platform_audit, staff_now,
 };
 use revolt_models::v0::{SafetyTargetKind, UserFlags};
@@ -27,6 +27,11 @@ static STARTED_AT: OnceLock<i64> = OnceLock::new();
 /// Remember when the API started (called when routes are mounted)
 pub fn mark_started() {
     STARTED_AT.get_or_init(staff_now);
+}
+
+/// When the API started, if known
+pub(super) fn started_at() -> Option<i64> {
+    STARTED_AT.get().copied()
 }
 
 const HOUR: i64 = 60 * 60 * 1000;
@@ -72,7 +77,7 @@ async fn count_since(db: &Database, what: StaffCounted, since: i64) -> Result<u6
 }
 
 /// Distinct users with at least one live connection (Redis `online` set)
-async fn online_users() -> Option<u64> {
+pub(super) async fn online_users() -> Option<u64> {
     let conn = get_connection().await.ok()?;
     let mut conn = conn.into_inner();
     conn.scard::<_, u64>("online").await.ok()
@@ -108,6 +113,60 @@ pub struct PlatformStats {
     pub messages_last_24h: u64,
     /// Only for staff who may read reports
     pub open_reports: Option<u64>,
+    /// All bots (estimated)
+    pub bots_total: u64,
+    /// Voice rooms open now, summed over every LiveKit node; `None` when no
+    /// node answers
+    pub voice_rooms: Option<VoiceNow>,
+}
+
+/// Voice rooms and the people in them, over every LiveKit node
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VoiceNow {
+    pub rooms: u64,
+    pub participants: u64,
+}
+
+/// How long one LiveKit node may take to answer
+pub(super) const VOICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Each configured LiveKit node's rooms now (`None` for a node that did
+/// not answer in time), by node name, asked in parallel. Only the node's
+/// name leaves this function: never its address, key or an error text.
+pub(super) async fn voice_per_node() -> Vec<(String, Option<VoiceNow>, u64)> {
+    let client = revolt_database::voice::VoiceClient::from_revolt_config().await;
+    let mut names: Vec<&String> = client.rooms.keys().collect();
+    names.sort();
+    let asks = names.into_iter().map(|name| {
+        let room = &client.rooms[name];
+        async move {
+            let start = Instant::now();
+            let answer = tokio::time::timeout(VOICE_TIMEOUT, room.client.list_rooms(Vec::new())).await;
+            let ms = start.elapsed().as_millis() as u64;
+            let now = match answer {
+                Ok(Ok(rooms)) => Some(VoiceNow {
+                    rooms: rooms.len() as u64,
+                    participants: rooms.iter().map(|r| r.num_participants as u64).sum(),
+                }),
+                _ => None,
+            };
+            (name.clone(), now, ms)
+        }
+    });
+    futures::future::join_all(asks).await
+}
+
+/// The sum over every node that answered; `None` when none did
+pub(super) async fn voice_now() -> Option<VoiceNow> {
+    let nodes = voice_per_node().await;
+    let answered: Vec<VoiceNow> = nodes.into_iter().filter_map(|(_, now, _)| now).collect();
+    if answered.is_empty() {
+        return None;
+    }
+    Some(VoiceNow {
+        rooms: answered.iter().map(|v| v.rooms).sum(),
+        participants: answered.iter().map(|v| v.participants).sum(),
+    })
 }
 
 async fn window(db: &Database, what: StaffCounted, now: i64) -> Result<CountWindow> {
@@ -150,6 +209,8 @@ pub(crate) async fn stats_core(db: &Database, staff: &StaffContext) -> Result<Pl
         } else {
             None
         },
+        bots_total: db.staff_count(StaffCounted::Bots, None, None).await?,
+        voice_rooms: voice_now().await,
     })
 }
 
@@ -192,6 +253,101 @@ pub async fn daily(
             day: utc_date(start / DAY),
             start,
             count,
+        });
+    }
+    Ok(Json(out))
+}
+
+/// Day number (since 1970-01-01) of a UTC date (proleptic Gregorian)
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    // Howard Hinnant's days_from_civil
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Year and month of a day number
+fn year_month(days: i64) -> (i64, i64) {
+    let date = utc_date(days);
+    let y = date[..date.len() - 6].parse().unwrap_or(1970);
+    let m = date[date.len() - 5..date.len() - 3].parse().unwrap_or(1);
+    (y, m)
+}
+
+/// The month `back` months before `(y, m)`
+fn months_back(y: i64, m: i64, back: i64) -> (i64, i64) {
+    let index = y * 12 + (m - 1) - back;
+    (index.div_euclid(12), index.rem_euclid(12) + 1)
+}
+
+#[cfg(test)]
+mod month_test {
+    #[test]
+    fn months() {
+        assert_eq!(super::days_from_civil(1970, 1, 1), 0);
+        assert_eq!(super::days_from_civil(2025, 10, 31), 20_392);
+        assert_eq!(super::days_from_civil(2000, 2, 29), 11_016);
+        assert_eq!(super::year_month(20_392), (2025, 10));
+        assert_eq!(super::months_back(2026, 1, 1), (2025, 12));
+        assert_eq!(super::months_back(2026, 11, 23), (2024, 12));
+    }
+}
+
+#[derive(Serialize)]
+pub struct MonthCount {
+    /// UTC month, `YYYY-MM`
+    pub month: String,
+    /// The month's first moment, in seconds
+    pub start: i64,
+    pub users: u64,
+    pub servers: u64,
+    pub messages: u64,
+    pub bots: u64,
+}
+
+/// # What was created each UTC month
+///
+/// Oldest month first; the current month counts up to now. `months` is 1
+/// to 24 (12 when absent).
+#[get("/stats/monthly?<months>")]
+pub async fn monthly(
+    db: &State<Database>,
+    staff: StaffContext,
+    months: Option<u32>,
+) -> Result<Json<Vec<MonthCount>>> {
+    staff.require(db, StaffPermission::AnalyticsRead).await?;
+    let months = months.unwrap_or(12).clamp(1, 24) as i64;
+    let (year, month) = year_month(staff_now().div_euclid(DAY));
+    let mut out = Vec::with_capacity(months as usize);
+    for back in (0..months).rev() {
+        let (y, m) = months_back(year, month, back);
+        let (ny, nm) = months_back(y, m, -1);
+        let start = days_from_civil(y, m, 1) * DAY;
+        let end = days_from_civil(ny, nm, 1) * DAY;
+        let (from, to) = (ulid_at(start), ulid_at(end));
+        let mut counts = [0u64; 4];
+        for (i, what) in [
+            StaffCounted::Users,
+            StaffCounted::Servers,
+            StaffCounted::Messages,
+            StaffCounted::Bots,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            counts[i] = db.staff_count(what, Some(&from), Some(&to)).await?;
+        }
+        out.push(MonthCount {
+            month: format!("{y:04}-{m:02}"),
+            start: start / 1000,
+            users: counts[0],
+            servers: counts[1],
+            messages: counts[2],
+            bots: counts[3],
         });
     }
     Ok(Json(out))
@@ -559,6 +715,36 @@ fn refused(error: &str) -> revolt_result::Error {
     create_error!(FailedValidation {
         error: error.to_string()
     })
+}
+
+/// A picture a staff member uploaded for an edit: it exists with `tag`,
+/// the caller uploaded it, and nothing uses it yet. Checked before the
+/// record; claimed with the change.
+pub(super) async fn check_staff_upload(
+    db: &Database,
+    staff: &StaffContext,
+    tag: &str,
+    field: &str,
+    id: &str,
+) -> Result<()> {
+    let file = db
+        .fetch_attachment(tag, id)
+        .await
+        .map_err(|_| refused(&format!("{field}: no {tag} upload with this id")))?;
+    if file.uploader_id.as_deref() != Some(staff.user.id.as_str())
+        || file.used_for.is_some()
+        || file.deleted == Some(true)
+    {
+        return Err(refused(&format!(
+            "{field}: the file must be your own upload and not used yet"
+        )));
+    }
+    Ok(())
+}
+
+/// A picture id of an edit, trimmed; empty counts as absent
+pub(super) fn picture_id(value: Option<&str>) -> Option<String> {
+    value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
 }
 
 /// What renaming `user` to the given names changes, checked with the rules
@@ -962,6 +1148,10 @@ pub struct DataEditServer {
     pub clear_icon: bool,
     #[serde(default)]
     pub clear_banner: bool,
+    /// A new icon: the id of the caller's own unused upload (tag `icons`)
+    pub icon: Option<String>,
+    /// A new banner: the id of the caller's own unused upload (tag `banners`)
+    pub banner: Option<String>,
 }
 
 /// Longest server name and description an Owner's edit sets
@@ -1042,6 +1232,19 @@ pub(super) async fn edit_server_core(
         changed.push("banner cleared".to_string());
         remove.push(FieldsServer::Banner);
     }
+    let icon = picture_id(data.icon.as_deref());
+    let banner = picture_id(data.banner.as_deref());
+    if (icon.is_some() && data.clear_icon) || (banner.is_some() && data.clear_banner) {
+        return Err(refused("give a new picture or clear it, not both"));
+    }
+    if let Some(icon) = &icon {
+        check_staff_upload(db, staff, "icons", "icon", icon).await?;
+        changed.push("icon replaced".to_string());
+    }
+    if let Some(banner) = &banner {
+        check_staff_upload(db, staff, "banners", "banner", banner).await?;
+        changed.push("banner replaced".to_string());
+    }
     if changed.is_empty() {
         return Err(refused("nothing would change"));
     }
@@ -1050,8 +1253,21 @@ pub(super) async fn edit_server_core(
     record.target_id = Some(server.id.clone());
     record.reason = Some(why);
     record.summary = Some(changed.join("; ").chars().take(300).collect());
-    audited(db, record, server.update(db, partial, remove)).await?;
-    server_view(db, &server.id).await
+    let server_id = server.id.clone();
+    let uploader = staff.user.id.clone();
+    audited(db, record, async {
+        // the files are claimed for the server with the change; the old
+        // ones stay stored
+        if let Some(icon) = &icon {
+            partial.icon = Some(File::use_server_icon(db, icon, &server_id, &uploader).await?);
+        }
+        if let Some(banner) = &banner {
+            partial.banner = Some(File::use_server_banner(db, banner, &server_id, &uploader).await?);
+        }
+        server.update(db, partial, remove).await
+    })
+    .await?;
+    server_view(db, &server_id).await
 }
 
 /// An Owner's edit of an account's profile: only the fields given change
@@ -1066,7 +1282,18 @@ pub struct DataEditUser {
     pub clear_banner: bool,
     #[serde(default)]
     pub clear_profile_text: bool,
+    /// A new profile picture: the id of the caller's own unused upload
+    /// (tag `avatars`)
+    pub avatar: Option<String>,
+    /// A new profile banner: the id of the caller's own unused upload (tag
+    /// `backgrounds`)
+    pub banner: Option<String>,
+    /// New profile text, 2000 characters at most; empty removes it
+    pub profile_text: Option<String>,
 }
+
+/// Longest profile text an Owner's edit sets
+const PROFILE_TEXT_MAX: usize = 2000;
 
 /// # Edit an account's profile (Owner only)
 ///
@@ -1146,6 +1373,11 @@ pub(super) async fn edit_user_core(
         _ => {}
     }
     let profile = user.profile.clone().unwrap_or_default();
+    let avatar = picture_id(data.avatar.as_deref());
+    let banner = picture_id(data.banner.as_deref());
+    if (avatar.is_some() && data.clear_avatar) || (banner.is_some() && data.clear_banner) {
+        return Err(refused("give a new picture or clear it, not both"));
+    }
     if data.clear_avatar && user.avatar.is_some() {
         changed.push("avatar cleared".to_string());
         remove.push(FieldsUser::Avatar);
@@ -1154,9 +1386,45 @@ pub(super) async fn edit_user_core(
         changed.push("banner cleared".to_string());
         remove.push(FieldsUser::ProfileBackground);
     }
-    if data.clear_profile_text && profile.content.is_some() {
+    // new profile text: `Some("")` removes it like `clear_profile_text`
+    let profile_text = data.profile_text.as_deref().map(str::trim);
+    if let Some(text) = profile_text {
+        if text.chars().count() > PROFILE_TEXT_MAX {
+            return Err(revolt_result::failed_validation(vec![
+                revolt_result::ValidationProblem::length("profile_text", 0, PROFILE_TEXT_MAX),
+            ]));
+        }
+        if !text.is_empty() && data.clear_profile_text {
+            return Err(refused("give new profile text or clear it, not both"));
+        }
+    }
+    let set_text = profile_text
+        .filter(|t| !t.is_empty() && profile.content.as_deref() != Some(*t))
+        .map(str::to_string);
+    let clear_text = (data.clear_profile_text || profile_text == Some(""))
+        && profile.content.is_some();
+    if let Some(text) = &set_text {
+        changed.push(format!("profile text set ({} characters)", text.chars().count()));
+    }
+    if clear_text {
         changed.push("profile text cleared".to_string());
-        remove.push(FieldsUser::ProfileContent);
+        // with a new banner the whole profile is written, without the text
+        if banner.is_none() {
+            remove.push(FieldsUser::ProfileContent);
+        }
+    }
+    if let Some(text) = &set_text {
+        let mut profile = profile.clone();
+        profile.content = Some(text.clone());
+        partial.profile = Some(profile);
+    }
+    if let Some(avatar) = &avatar {
+        check_staff_upload(db, staff, "avatars", "avatar", avatar).await?;
+        changed.push("avatar replaced".to_string());
+    }
+    if let Some(banner) = &banner {
+        check_staff_upload(db, staff, "backgrounds", "banner", banner).await?;
+        changed.push("banner replaced".to_string());
     }
     if changed.is_empty() {
         return Err(refused("nothing would change"));
@@ -1166,8 +1434,26 @@ pub(super) async fn edit_user_core(
     record.target_id = Some(user.id.clone());
     record.reason = Some(why);
     record.summary = Some(changed.join("; ").chars().take(300).collect());
-    audited(db, record, user.update(db, partial, remove)).await?;
-    user_view(db, staff, &user.id).await
+    let user_id = user.id.clone();
+    let uploader = staff.user.id.clone();
+    audited(db, record, async {
+        // the files are claimed for the account with the change; the old
+        // ones stay stored
+        if let Some(avatar) = &avatar {
+            partial.avatar = Some(File::use_user_avatar(db, avatar, &user_id, &uploader).await?);
+        }
+        if let Some(banner) = &banner {
+            let mut profile = partial.profile.clone().unwrap_or_else(|| profile.clone());
+            if clear_text {
+                profile.content = None;
+            }
+            profile.background = Some(File::use_background(db, banner, &user_id, &uploader).await?);
+            partial.profile = Some(profile);
+        }
+        user.update(db, partial, remove).await
+    })
+    .await?;
+    user_view(db, staff, &user_id).await
 }
 
 /// A server's AutoMod rules, as its moderators set them

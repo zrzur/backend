@@ -15,6 +15,7 @@ use rocket::http::Method::{Delete, Post};
 async fn ticket(harness: &TestHarness, user_id: &str, subject: &str, answered: bool) -> SupportTicket {
     let now = staff_now();
     let mut messages = vec![SupportTicketMessage {
+        attachments: vec![],
         id: ulid::Ulid::new().to_string(),
         author_id: user_id.to_string(),
         staff: false,
@@ -24,6 +25,7 @@ async fn ticket(harness: &TestHarness, user_id: &str, subject: &str, answered: b
     }];
     if answered {
         messages.push(SupportTicketMessage {
+            attachments: vec![],
             id: ulid::Ulid::new().to_string(),
             author_id: "staff".to_string(),
             staff: true,

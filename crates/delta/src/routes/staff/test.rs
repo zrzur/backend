@@ -3368,6 +3368,9 @@ mod rank_rules_tests;
 #[path = "test_admin_v2.rs"]
 mod admin_v2_tests;
 
+#[path = "test_admin_v3.rs"]
+mod admin_v3_tests;
+
 /// A step-up refusal on a permission that is not on the step-up list
 /// (official confirm) is audited exactly once
 #[rocket::async_test]

@@ -508,6 +508,7 @@ async fn reply_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Re
         body: required(input, "text")?,
         internal: false,
         close: input.boolean("close") == Some(true),
+        attachments: vec![],
     };
     let ticket = on_heap(|| reply_core(db, staff, &id, data)).await?;
     Ok(done(json(&ticket), TICKET_DONE, input.lang))
@@ -537,6 +538,7 @@ async fn ticket_note_run(
         body: required(input, "text")?,
         internal: true,
         close: false,
+        attachments: vec![],
     };
     let ticket = on_heap(|| reply_core(db, staff, &id, data)).await?;
     Ok(done(json(&ticket), TICKET_DONE, input.lang))

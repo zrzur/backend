@@ -10,7 +10,8 @@
 use revolt_database::{
     AuditOutcome, Database, RankChange, RankClass, RankFacts, StaffGrant, StaffIdentityCheck,
     StaffPermission, StaffRanks, StaffRole, TEAM_RANKS, check_rank_change, check_rank_rules,
-    rank_roles, record_platform_audit, roles_after_ranks, team_rank,
+    TeamRank, manages_rank, rank_roles, record_platform_audit, roles_after_ranks,
+    staff_role_permissions, team_rank,
 };
 use revolt_models::v0::AgeBand;
 use revolt_result::{Result, create_error};
@@ -299,6 +300,53 @@ pub struct RankInfo {
     pub adult: bool,
     /// Can be given now (billing and retired ranks can't)
     pub assignable: bool,
+    /// The panel's group: `leadership`, `safety`, `support`, `review`,
+    /// `community` or `engineering`
+    pub section: &'static str,
+    /// Who may give it: `owner` first (an Owner gives every rank), then
+    /// the keys of the ranks that may, by the ladder and the rank rules.
+    /// Empty when nobody may (billing and retired ranks).
+    pub who_grants: Vec<&'static str>,
+    /// The platform permissions its roles carry
+    pub permissions: Vec<&'static str>,
+}
+
+/// The panel's group of a rank, from its parts of Zrzur
+pub fn rank_section(rank: &TeamRank) -> &'static str {
+    if rank.key == "leadership" {
+        return "leadership";
+    }
+    match rank.depts.first().copied().unwrap_or("all") {
+        "safety" => "safety",
+        "support" => "support",
+        "designs" | "discover" => "review",
+        "developers" => "engineering",
+        "community" | "translation" => "community",
+        _ => "leadership",
+    }
+}
+
+/// Who may give `rank`: an Owner, and every assignable rank that manages
+/// it and may give it under the rank rules (an appointed rank: Leadership
+/// only; Leadership itself: the Owner only)
+pub fn who_grants(rank: &TeamRank) -> Vec<&'static str> {
+    if !rank.assignable {
+        return vec![];
+    }
+    let mut out = vec!["owner"];
+    if rank.key == "leadership" {
+        return out;
+    }
+    for giver in TEAM_RANKS.iter().filter(|g| g.assignable) {
+        if !manages_rank(false, &[giver.key.to_string()], rank.key) {
+            continue;
+        }
+        if rank.class == RankClass::Appointed && giver.key != "leadership" {
+            continue;
+        }
+        out.push(giver.key);
+    }
+    out
 }
 
 /// Who holds which ranks
@@ -333,6 +381,12 @@ pub fn ladder_info() -> Vec<RankInfo> {
             },
             adult: r.adult || r.class == RankClass::Appointed,
             assignable: r.assignable,
+            section: rank_section(r),
+            who_grants: who_grants(r),
+            permissions: staff_role_permissions(r.roles.iter())
+                .into_iter()
+                .map(|p| p.name())
+                .collect(),
         })
         .collect()
 }

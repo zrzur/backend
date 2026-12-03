@@ -6,6 +6,7 @@
 //! Every change and every refused attempt is written to the platform audit
 //! log. Not part of the public OpenAPI document or the SDK.
 
+mod account_support;
 mod audited;
 mod badges;
 mod badge_applications;
@@ -15,11 +16,13 @@ mod bots;
 mod change_requests;
 mod content;
 mod creators;
+mod data;
 mod deletion;
 mod desk;
 mod discover;
 mod emails;
 mod guard;
+mod health;
 mod metrics;
 mod official;
 mod owner_grant;
@@ -31,6 +34,7 @@ mod review;
 mod room;
 mod safety;
 mod security;
+mod server_content;
 mod servers;
 mod support;
 mod team;
@@ -87,6 +91,23 @@ pub fn routes() -> Vec<Route> {
         platform::server,
         platform::edit_server,
         platform::health,
+        platform::monthly,
+        health::services,
+        account_support::remove_2fa,
+        account_support::set_email,
+        account_support::sessions,
+        account_support::revoke_session,
+        server_content::members,
+        server_content::roles,
+        server_content::edit_role,
+        server_content::edit_channel,
+        server_content::delete_channel,
+        official::create,
+        official::send,
+        data::collections,
+        data::list,
+        data::document,
+        data::edit,
         safety::cases,
         safety::case,
         safety::set_status,

@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use revolt_config::config;
 use revolt_database::{
     AuditOutcome, AuditRecord, Database, NOTICE_BODY_MAX, NOTICE_TITLE_MAX, PlatformNotice,
-    SUPPORT_BODY_MAX, SUPPORT_CATEGORIES, SUPPORT_MESSAGES_MAX, SUPPORT_REPLIES_MAX,
+    SUPPORT_ATTACHMENTS_MAX, SUPPORT_BODY_MAX, SUPPORT_CATEGORIES, SUPPORT_MESSAGES_MAX, SUPPORT_REPLIES_MAX,
     SUPPORT_REPLY_TITLE_MAX, StaffPermission, SupportReply, SupportTicket, SupportTicketCounts,
     SupportTicketMessage, SupportTicketPriority, SupportTicketQuery, SupportTicketStatus,
     record_platform_audit, support_ticket_waiting,
@@ -80,6 +80,8 @@ pub struct StaffTicketMessage {
     pub internal: bool,
     pub body: String,
     pub created_at: i64,
+    /// Files sent with the message
+    pub attachments: Vec<revolt_database::SupportAttachment>,
 }
 
 /// One step in a ticket's history, as the console shows it
@@ -192,6 +194,7 @@ fn staff_view(t: &SupportTicket, names: &HashMap<String, String>, full: bool) ->
                     internal: m.internal,
                     body: m.body.clone(),
                     created_at: m.created_at,
+                    attachments: m.attachments.clone(),
                 })
                 .collect()
         }),
@@ -408,6 +411,10 @@ pub struct DataStaffReply {
     /// Close the ticket with this answer
     #[serde(default)]
     pub close: bool,
+    /// File ids of the caller's own unused uploads (tag `attachments`), 5
+    /// at most; with files the text may be empty
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 /// # Answer a ticket, or add a staff note
@@ -435,7 +442,24 @@ pub(super) async fn reply_core(
     data: DataStaffReply,
 ) -> Result<StaffTicket> {
     staff.require(db, StaffPermission::SupportManage).await?;
-    let body = text(&data.body, SUPPORT_BODY_MAX, "the message")?;
+    let mut files: Vec<String> = Vec::new();
+    for file in &data.attachments {
+        let file = file.trim().to_string();
+        if !file.is_empty() && !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    if files.len() > SUPPORT_ATTACHMENTS_MAX {
+        return Err(invalid("5 files at most"));
+    }
+    let body = if !files.is_empty() && data.body.trim().is_empty() {
+        String::new()
+    } else {
+        text(&data.body, SUPPORT_BODY_MAX, "the message")?
+    };
+    for file in &files {
+        super::platform::check_staff_upload(db, staff, "attachments", "attachments", file).await?;
+    }
     let mut t = db.fetch_support_ticket(id).await?;
     if t.user_id == staff.user.id {
         // nobody answers their own ticket
@@ -455,6 +479,7 @@ pub(super) async fn reply_core(
         internal: data.internal,
         body,
         created_at: now,
+        attachments: vec![],
     });
     if !data.internal {
         if data.close {
@@ -480,8 +505,25 @@ pub(super) async fn reply_core(
         "staff.support.reply"
     };
     let mut record = ticket_record(&staff, action, &t);
-    record.summary = Some(status_name(t.status).to_string());
-    audited(db, record, save(db, &t, before)).await?;
+    record.summary = Some(if files.is_empty() {
+        status_name(t.status).to_string()
+    } else {
+        format!("{} +{} files", status_name(t.status), files.len())
+    });
+    let uploader = staff.user.id.clone();
+    audited(db, record, async {
+        // the files are claimed for the ticket with the answer
+        let mut claimed = Vec::with_capacity(files.len());
+        for file in &files {
+            let file = revolt_database::File::use_attachment(db, file, &t.id, &uploader).await?;
+            claimed.push(revolt_database::SupportAttachment::from_file(&file));
+        }
+        if let Some(message) = t.messages.last_mut() {
+            message.attachments = claimed;
+        }
+        save(db, &t, before).await
+    })
+    .await?;
     if !data.internal {
         // the answer arrives in their private messages from Zrzur's official account
         let answer = t

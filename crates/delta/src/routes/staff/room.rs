@@ -242,6 +242,7 @@ mod tests {
 
     fn message(id: &str, staff: bool, internal: bool, body: &str) -> SupportTicketMessage {
         SupportTicketMessage {
+            attachments: vec![],
             id: id.to_string(),
             author_id: "U".to_string(),
             staff,

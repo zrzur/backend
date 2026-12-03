@@ -118,6 +118,38 @@ pub struct TicketMessageView {
     pub staff: bool,
     pub body: String,
     pub created_at: i64,
+    /// Files the support team sent with the message
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<TicketAttachmentView>,
+}
+
+/// # A file in your ticket
+#[derive(Serialize, JsonSchema, Debug, Clone)]
+pub struct TicketAttachmentView {
+    pub id: String,
+    /// The Autumn tag (`attachments`)
+    pub tag: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+}
+
+impl From<&revolt_database::SupportAttachment> for TicketAttachmentView {
+    fn from(a: &revolt_database::SupportAttachment) -> Self {
+        TicketAttachmentView {
+            id: a.id.clone(),
+            tag: a.tag.clone(),
+            filename: a.filename.clone(),
+            content_type: a.content_type.clone(),
+            size: a.size,
+            width: a.width,
+            height: a.height,
+        }
+    }
 }
 
 /// # Your support ticket
@@ -161,6 +193,7 @@ fn view(ticket: &SupportTicket, now: i64) -> TicketView {
                 staff: m.staff,
                 body: m.body.clone(),
                 created_at: m.created_at,
+                attachments: m.attachments.iter().map(TicketAttachmentView::from).collect(),
             })
             .collect(),
         created_at: ticket.created_at,
@@ -267,6 +300,7 @@ pub async fn open_ticket(db: &State<Database>, user: User, data: Json<DataOpenTi
         assigned_to: None,
         related,
         messages: vec![SupportTicketMessage {
+            attachments: vec![],
             id: Ulid::new().to_string(),
             author_id: user.id.clone(),
             staff: false,
@@ -322,6 +356,7 @@ pub async fn reply(db: &State<Database>, user: User, id: &str, data: Json<DataTi
     }
     let before = ticket.updated_at;
     ticket.messages.push(SupportTicketMessage {
+        attachments: vec![],
         id: Ulid::new().to_string(),
         author_id: user.id.clone(),
         staff: false,
