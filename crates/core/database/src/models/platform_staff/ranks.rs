@@ -17,6 +17,17 @@ use std::collections::BTreeSet;
 
 use crate::{staff_role_permissions, StaffPermission, StaffRole};
 
+/// How someone comes to hold a rank (owner, 2026-12-03)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankClass {
+    /// Anyone may apply: small powers, no personal data
+    Open,
+    /// Given only by the owner or Leadership, never applied for: 18 or
+    /// older with a verified identity, two-factor on, and 90 days on the
+    /// team (the owner may waive the days, nothing else)
+    Appointed,
+}
+
 /// One rank of the ladder
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TeamRank {
@@ -27,16 +38,27 @@ pub struct TeamRank {
     pub depts: &'static [&'static str],
     /// The staff roles it gives on the platform
     pub roles: &'static [StaffRole],
+    pub class: RankClass,
+    /// Needs a declared age of 18 or more even when open (moderation:
+    /// reports can hold adult content). Appointed ranks always do.
+    pub adult: bool,
+    /// Can be given now. Billing ranks stay off (billing is the owner's
+    /// alone, owner 2026-12-03); retired ranks are kept so the people who
+    /// hold them can be read and moved, never given again.
+    pub assignable: bool,
 }
 
 use StaffRole as R;
 
-const fn rank(
+const fn make(
     key: &'static str,
     name: &'static str,
     level: u8,
     depts: &'static [&'static str],
     roles: &'static [StaffRole],
+    class: RankClass,
+    adult: bool,
+    assignable: bool,
 ) -> TeamRank {
     TeamRank {
         key,
@@ -44,13 +66,77 @@ const fn rank(
         level,
         depts,
         roles,
+        class,
+        adult,
+        assignable,
     }
 }
 
+/// Open to applications
+const fn open(
+    key: &'static str,
+    name: &'static str,
+    level: u8,
+    depts: &'static [&'static str],
+    roles: &'static [StaffRole],
+) -> TeamRank {
+    make(key, name, level, depts, roles, RankClass::Open, false, true)
+}
+
+/// Open to applications from adults only
+const fn open_adult(
+    key: &'static str,
+    name: &'static str,
+    level: u8,
+    depts: &'static [&'static str],
+    roles: &'static [StaffRole],
+) -> TeamRank {
+    make(key, name, level, depts, roles, RankClass::Open, true, true)
+}
+
+/// By appointment only
+const fn appointed(
+    key: &'static str,
+    name: &'static str,
+    level: u8,
+    depts: &'static [&'static str],
+    roles: &'static [StaffRole],
+) -> TeamRank {
+    make(key, name, level, depts, roles, RankClass::Appointed, true, true)
+}
+
+/// Not given to anyone for now (billing)
+const fn frozen(
+    key: &'static str,
+    name: &'static str,
+    level: u8,
+    depts: &'static [&'static str],
+    roles: &'static [StaffRole],
+) -> TeamRank {
+    make(key, name, level, depts, roles, RankClass::Appointed, true, false)
+}
+
+/// From the first ladder: still read, never given again
+const fn retired(
+    key: &'static str,
+    name: &'static str,
+    level: u8,
+    depts: &'static [&'static str],
+    roles: &'static [StaffRole],
+) -> TeamRank {
+    make(key, name, level, depts, roles, RankClass::Appointed, true, false)
+}
+
 /// The ladder, highest first. Haris reads it from `/staff/desk/ranks`.
+///
+/// Every department has the same steps: trial (5), member (4), senior (3),
+/// head (2); all heads answer to Leadership (1), Leadership to the owner.
+/// New ranks carry no staff role until their own narrow permissions exist
+/// (plan step 2b): a role is a wide set of powers, and a reviewer of
+/// designs must not decide Discover by way of it.
 pub const TEAM_RANKS: &[TeamRank] = &[
-    // full authority without approvals, the Owner role aside
-    rank(
+    // full authority without approvals, the Owner role and billing aside
+    appointed(
         "leadership",
         "Leadership",
         1,
@@ -60,59 +146,133 @@ pub const TEAM_RANKS: &[TeamRank] = &[
             R::Operations,
             R::TrustSafety,
             R::SeniorSupport,
-            R::Billing,
             R::Auditor,
             R::Reviewer,
         ],
     ),
-    rank("team_lead", "Team Lead", 2, &["team", "translation"], &[]),
-    rank(
-        "head_trust_safety",
-        "Head of Trust & Safety",
-        2,
-        &["safety"],
-        &[R::TrustSafety],
-    ),
-    rank(
-        "head_support",
-        "Head of Support",
-        2,
-        &["support", "billing"],
-        &[R::Support],
-    ),
-    rank("designs_lead", "Designs Lead", 2, &["designs"], &[R::Reviewer]),
-    rank(
-        "developers_lead",
-        "Developers Lead",
-        2,
-        &["developers"],
-        &[R::Reviewer],
-    ),
-    rank("discover_lead", "Discover Lead", 2, &["discover"], &[R::Reviewer]),
-    rank("senior_moderator", "Senior Moderator", 3, &["safety"], &[]),
+    // heads
+    appointed("team_lead", "Team Lead", 2, &["team"], &[]),
+    appointed("head_trust_safety", "Head of Trust & Safety", 2, &["safety"], &[R::TrustSafety]),
+    appointed("head_support", "Head of Support", 2, &["support"], &[R::Support]),
+    appointed("designs_lead", "Designs Lead", 2, &["designs"], &[R::Reviewer]),
+    appointed("developers_lead", "Developers Lead", 2, &["developers"], &[R::Reviewer]),
+    appointed("discover_lead", "Discover Lead", 2, &["discover"], &[R::Reviewer]),
+    appointed("community_lead", "Community Lead", 2, &["community"], &[]),
+    appointed("translation_lead", "Translation Lead", 2, &["translation"], &[]),
+    frozen("billing_lead", "Billing Lead", 2, &["billing"], &[R::Billing]),
+    // seniors
+    appointed("senior_moderator", "Senior Moderator", 3, &["safety"], &[]),
     // badges stay with Leadership: Support's roles, not Senior Support's
-    rank("senior_support", "Senior Support", 3, &["support"], &[R::Support]),
-    rank(
+    appointed("senior_support", "Senior Support", 3, &["support"], &[R::Support]),
+    appointed("senior_design_reviewer", "Senior Design Reviewer", 3, &["designs"], &[]),
+    appointed("senior_bot_reviewer", "Senior Bot Reviewer", 3, &["developers"], &[]),
+    appointed("senior_discover_reviewer", "Senior Discover Reviewer", 3, &["discover"], &[]),
+    appointed("senior_community", "Senior Community Manager", 3, &["community"], &[]),
+    appointed("senior_translator", "Senior Translator", 3, &["translation"], &[]),
+    frozen("senior_billing", "Senior Billing", 3, &["billing"], &[R::Billing]),
+    retired(
         "senior_reviewer",
         "Senior Reviewer",
         3,
         &["designs", "developers", "discover"],
         &[R::Reviewer],
     ),
-    rank("trust_safety", "Trust & Safety", 4, &["safety"], &[R::TrustSafety]),
-    rank(
+    // members
+    open_adult("moderator", "Moderator", 4, &["safety"], &[]),
+    open("support", "Support Agent", 4, &["support"], &[R::Support]),
+    open("design_reviewer", "Design Reviewer", 4, &["designs"], &[]),
+    open("bot_reviewer", "Bot Reviewer", 4, &["developers"], &[]),
+    open("discover_reviewer", "Discover Reviewer", 4, &["discover"], &[]),
+    appointed("community_writer", "Community Writer", 4, &["community"], &[]),
+    open("translator", "Translator", 4, &["translation"], &[]),
+    frozen("billing", "Billing Agent", 4, &["billing"], &[R::Billing]),
+    retired("trust_safety", "Trust & Safety", 4, &["safety"], &[R::TrustSafety]),
+    retired(
         "reviewer",
         "Reviewer",
         4,
         &["designs", "developers", "discover"],
         &[R::Reviewer],
     ),
-    rank("support", "Support", 4, &["support"], &[R::Support]),
-    rank("billing", "Billing", 4, &["billing"], &[R::Billing]),
-    rank("moderator", "Community Moderator", 4, &["safety"], &[]),
-    rank("translator", "Translator", 4, &["translation"], &[]),
-    rank("trial", "Trial", 5, &["all"], &[]),
+    // trial
+    open_adult("trial_moderator", "Trial Moderator", 5, &["safety"], &[]),
+    open("trial_helper", "Trial Helper", 5, &["support"], &[]),
+    open("trial_design_reviewer", "Trial Design Reviewer", 5, &["designs"], &[]),
+    open("trial_bot_reviewer", "Trial Bot Reviewer", 5, &["developers"], &[]),
+    open("trial_discover_reviewer", "Trial Discover Reviewer", 5, &["discover"], &[]),
+    open("trial_writer", "Trial Writer", 5, &["community"], &[]),
+    open("trial_translator", "Trial Translator", 5, &["translation"], &[]),
+    retired("trial", "Trial", 5, &["all"], &[]),
 ];
+
+/// Days on the team before an appointed rank (the owner may waive them)
+pub const APPOINTED_MIN_TEAM_DAYS: i64 = 90;
+
+/// What `check_rank_rules` needs to know about one change
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RankFacts {
+    /// The actor holds an Owner grant
+    pub actor_owner: bool,
+    /// The actor is an owner or holds Leadership
+    pub actor_leads: bool,
+    /// The person's account says 18 or older
+    pub target_adult: bool,
+    /// The person's identity was checked by the owner or Leadership and
+    /// says 18 or older
+    pub target_identity_verified: bool,
+    /// Two-factor (an authenticator app) is on
+    pub target_totp: bool,
+    /// Whole days since the person first held a rank (0: none or unknown)
+    pub target_team_days: i64,
+}
+
+/// Why `check_rank_rules` refused
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankRuleDenied {
+    /// Billing and retired ranks are given to nobody
+    NotAssignable,
+    /// Leadership is given and taken by an owner only
+    OwnerOnly,
+    /// An appointed rank is given and taken by an owner or Leadership only
+    LeadersOnly,
+    NeedsTwoFactor,
+    NeedsAdult,
+    NeedsVerifiedIdentity,
+    NeedsTeamDays,
+}
+
+/// The rules for holding `rank` (owner, 2026-12-03), on top of who may
+/// change it (`check_rank_change`). Taking a rank only needs the right
+/// actor: nobody is kept in a rank by these rules.
+pub fn check_rank_rules(rank: &TeamRank, give: bool, facts: &RankFacts) -> Result<(), RankRuleDenied> {
+    if rank.key == "leadership" && !facts.actor_owner {
+        return Err(RankRuleDenied::OwnerOnly);
+    }
+    if rank.class == RankClass::Appointed && !facts.actor_leads {
+        return Err(RankRuleDenied::LeadersOnly);
+    }
+    if !give {
+        return Ok(());
+    }
+    if !rank.assignable {
+        return Err(RankRuleDenied::NotAssignable);
+    }
+    if !facts.target_totp {
+        return Err(RankRuleDenied::NeedsTwoFactor);
+    }
+    if (rank.adult || rank.class == RankClass::Appointed) && !facts.target_adult {
+        return Err(RankRuleDenied::NeedsAdult);
+    }
+    if rank.class == RankClass::Appointed {
+        if !facts.target_identity_verified {
+            return Err(RankRuleDenied::NeedsVerifiedIdentity);
+        }
+        if !facts.actor_owner && facts.target_team_days < APPOINTED_MIN_TEAM_DAYS {
+            return Err(RankRuleDenied::NeedsTeamDays);
+        }
+    }
+    Ok(())
+}
 
 /// At most this many ranks per person
 pub const MAX_RANKS: usize = 6;
@@ -261,6 +421,104 @@ mod tests {
         assert!(!manages_rank(false, &keys(&["senior_support"]), "billing"));
         assert!(!manages_rank(false, &keys(&["support"]), "trial"));
         assert!(!manages_rank(true, &[], "nonsense"));
+    }
+
+    fn facts() -> RankFacts {
+        RankFacts {
+            actor_owner: false,
+            actor_leads: true,
+            target_adult: true,
+            target_identity_verified: true,
+            target_totp: true,
+            target_team_days: APPOINTED_MIN_TEAM_DAYS,
+        }
+    }
+
+    #[test]
+    fn every_department_has_its_whole_ladder() {
+        for dept in ["safety", "support", "designs", "developers", "discover", "community", "translation"] {
+            for level in 2..=5u8 {
+                assert!(
+                    TEAM_RANKS
+                        .iter()
+                        .any(|r| r.assignable && r.level == level && r.depts == [dept]),
+                    "{dept} has no rank at level {level}"
+                );
+            }
+        }
+        // billing exists, and is given to nobody
+        assert!(TEAM_RANKS.iter().any(|r| r.depts == ["billing"]));
+        assert!(TEAM_RANKS.iter().filter(|r| r.depts == ["billing"]).all(|r| !r.assignable));
+        // Leadership carries no billing power
+        assert!(!team_rank("leadership").unwrap().roles.contains(&StaffRole::Billing));
+        // heads and seniors are appointed; trial ranks are open
+        for rank in TEAM_RANKS {
+            if rank.level <= 3 {
+                assert_eq!(rank.class, RankClass::Appointed, "{}", rank.key);
+            }
+            if rank.level == 5 && rank.assignable {
+                assert_eq!(rank.class, RankClass::Open, "{}", rank.key);
+            }
+        }
+    }
+
+    #[test]
+    fn rules_for_open_ranks() {
+        let helper = team_rank("trial_helper").unwrap();
+        let mut f = facts();
+        f.actor_leads = false;
+        f.target_identity_verified = false;
+        f.target_team_days = 0;
+        f.target_adult = false;
+        assert_eq!(check_rank_rules(helper, true, &f), Ok(()));
+        f.target_totp = false;
+        assert_eq!(check_rank_rules(helper, true, &f), Err(RankRuleDenied::NeedsTwoFactor));
+        // moderation needs an adult, even on trial
+        let mut f = facts();
+        f.target_adult = false;
+        assert_eq!(
+            check_rank_rules(team_rank("trial_moderator").unwrap(), true, &f),
+            Err(RankRuleDenied::NeedsAdult)
+        );
+    }
+
+    #[test]
+    fn rules_for_appointed_ranks() {
+        let head = team_rank("head_support").unwrap();
+        assert_eq!(check_rank_rules(head, true, &facts()), Ok(()));
+        let mut f = facts();
+        f.actor_leads = false;
+        assert_eq!(check_rank_rules(head, true, &f), Err(RankRuleDenied::LeadersOnly));
+        assert_eq!(check_rank_rules(head, false, &f), Err(RankRuleDenied::LeadersOnly));
+        let mut f = facts();
+        f.target_identity_verified = false;
+        assert_eq!(check_rank_rules(head, true, &f), Err(RankRuleDenied::NeedsVerifiedIdentity));
+        let mut f = facts();
+        f.target_adult = false;
+        assert_eq!(check_rank_rules(head, true, &f), Err(RankRuleDenied::NeedsAdult));
+        // too new: Leadership may not, the owner may waive the days only
+        let mut f = facts();
+        f.target_team_days = 10;
+        assert_eq!(check_rank_rules(head, true, &f), Err(RankRuleDenied::NeedsTeamDays));
+        f.actor_owner = true;
+        assert_eq!(check_rank_rules(head, true, &f), Ok(()));
+        f.target_identity_verified = false;
+        assert_eq!(check_rank_rules(head, true, &f), Err(RankRuleDenied::NeedsVerifiedIdentity));
+    }
+
+    #[test]
+    fn leadership_billing_and_retired_ranks() {
+        let lead = team_rank("leadership").unwrap();
+        assert_eq!(check_rank_rules(lead, true, &facts()), Err(RankRuleDenied::OwnerOnly));
+        let mut owner = facts();
+        owner.actor_owner = true;
+        assert_eq!(check_rank_rules(lead, true, &owner), Ok(()));
+        for key in ["billing", "senior_billing", "billing_lead", "trial", "reviewer", "trust_safety"] {
+            let rank = team_rank(key).unwrap();
+            assert_eq!(check_rank_rules(rank, true, &owner), Err(RankRuleDenied::NotAssignable), "{key}");
+            // a retired rank can still be taken away
+            assert_eq!(check_rank_rules(rank, false, &owner), Ok(()), "{key}");
+        }
     }
 
     #[test]

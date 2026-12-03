@@ -148,6 +148,23 @@ auto_derived!(
         pub updated_at: i64,
         /// User id, or `system:cli`
         pub updated_by: String,
+        /// When the person first held a rank; kept while they hold any,
+        /// cleared when the last one goes (time on the team, for appointed
+        /// ranks)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub since: Option<i64>,
+        /// The owner or Leadership checked who this person is (an identity
+        /// document) and that they are 18 or older. Needed for an
+        /// appointed rank; the document itself is never stored here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub identity_checked: Option<StaffIdentityCheck>,
+    }
+
+    /// One identity check (see `StaffRanks::identity_checked`)
+    pub struct StaffIdentityCheck {
+        /// Who checked: an owner or a Leadership holder
+        pub by: String,
+        pub at: i64,
     }
 
     /// A staff session (`staff_sessions`). Only the SHA-256 of the token is

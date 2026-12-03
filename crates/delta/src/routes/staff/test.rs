@@ -3354,6 +3354,9 @@ mod link_tests;
 #[path = "test_panel_gate.rs"]
 mod panel_gate_tests;
 
+#[path = "test_rank_rules.rs"]
+mod rank_rules_tests;
+
 /// A step-up refusal on a permission that is not on the step-up list
 /// (official confirm) is audited exactly once
 #[rocket::async_test]

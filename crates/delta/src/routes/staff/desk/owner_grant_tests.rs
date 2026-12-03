@@ -608,6 +608,8 @@ async fn the_leadership_gives_a_program_badge_at_once() {
             version: 1,
             updated_at: staff_now(),
             updated_by: owner.user.id.clone(),
+            since: None,
+            identity_checked: None,
         },
         None,
     )

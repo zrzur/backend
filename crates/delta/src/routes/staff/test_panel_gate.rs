@@ -30,6 +30,8 @@ async fn give_ranks(harness: &TestHarness, user_id: &str, ranks: &[&str]) {
         version: 1,
         updated_at: staff_now(),
         updated_by: "test".to_string(),
+        since: None,
+        identity_checked: None,
     };
     assert!(harness.db.save_staff_ranks(&row, None).await.unwrap());
 }
