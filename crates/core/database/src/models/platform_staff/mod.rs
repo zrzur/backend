@@ -4,12 +4,14 @@
 //! This is separate from server roles and from `User::privileged`: neither
 //! grants anything here, and nothing here reads them.
 
+mod data;
 mod gate;
 mod logic;
 mod model;
 mod ops;
 mod ranks;
 
+pub use data::*;
 pub use gate::*;
 pub use logic::*;
 pub use model::*;

@@ -29,6 +29,78 @@ fn as_u64(value: Option<&Bson>) -> Option<u64> {
     }
 }
 
+/// The filter for one document of the data browser: `_id`, or the two
+/// parts of a member's id (`<server>:<user>`)
+fn data_id_filter(collection: &str, id: &str) -> Document {
+    if collection == "server_members" {
+        let (server, user) = id.split_once(':').unwrap_or((id, ""));
+        doc! { "_id.server": server, "_id.user": user }
+    } else {
+        doc! { "_id": id }
+    }
+}
+
+/// Set a dotted path in a BSON document, making documents on the way;
+/// `false` when a step on the way is no document
+fn bson_set_path(doc: &mut Document, path: &str, value: Bson) -> bool {
+    match path.split_once('.') {
+        None => {
+            doc.insert(path, value);
+            true
+        }
+        Some((head, rest)) => {
+            if !doc.contains_key(head) {
+                doc.insert(head, Document::new());
+            }
+            match doc.get_mut(head) {
+                Some(Bson::Document(inner)) => bson_set_path(inner, rest, value),
+                _ => false,
+            }
+        }
+    }
+}
+
+fn bson_unset_path(doc: &mut Document, path: &str) {
+    match path.split_once('.') {
+        None => {
+            doc.remove(path);
+        }
+        Some((head, rest)) => {
+            if let Some(Bson::Document(inner)) = doc.get_mut(head) {
+                bson_unset_path(inner, rest);
+            }
+        }
+    }
+}
+
+/// Whether a document of `collection` still loads as its model
+fn data_loads(collection: &str, doc: &Document) -> bool {
+    fn loads<T: serde::de::DeserializeOwned>(doc: &Document) -> bool {
+        bson::from_document::<T>(doc.clone()).is_ok()
+    }
+    match collection {
+        "users" => loads::<crate::User>(doc),
+        "accounts" => loads::<crate::Account>(doc),
+        "sessions" => loads::<crate::Session>(doc),
+        "servers" => loads::<crate::Server>(doc),
+        "channels" => loads::<crate::Channel>(doc),
+        "server_members" => loads::<crate::Member>(doc),
+        "messages" => loads::<crate::Message>(doc),
+        "bots" => loads::<crate::Bot>(doc),
+        "channel_invites" => loads::<crate::Invite>(doc),
+        "emojis" => loads::<crate::Emoji>(doc),
+        "channel_webhooks" => loads::<crate::Webhook>(doc),
+        "safety_reports" => loads::<crate::Report>(doc),
+        "support_tickets" => loads::<crate::SupportTicket>(doc),
+        "attachments" => loads::<crate::File>(doc),
+        _ => false,
+    }
+}
+
+fn to_json(doc: Document) -> serde_json::Value {
+    Bson::Document(doc).into_relaxed_extjson()
+}
+
 use super::{AbstractPlatformStaff, PlatformAuditQuery};
 
 static GRANTS: &str = "platform_staff";
@@ -503,5 +575,147 @@ impl AbstractPlatformStaff for MongoDb {
             storage_bytes: as_u64(stats.get("storageSize")),
             index_bytes: as_u64(stats.get("indexSize")),
         })
+    }
+
+    async fn staff_users_by_username_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<User>> {
+        // a range on the case-blind `username` index: from the prefix to
+        // the prefix with its last character one higher
+        let Some(last) = prefix.chars().last() else {
+            return Ok(vec![]);
+        };
+        let Some(next) = char::from_u32(last as u32 + 1) else {
+            return Ok(vec![]);
+        };
+        let upper = format!("{}{next}", &prefix[..prefix.len() - last.len_utf8()]);
+        self.find_with_options(
+            "users",
+            doc! { "username": { "$gte": prefix, "$lt": upper } },
+            FindOptions::builder()
+                .collation(
+                    mongodb::options::Collation::builder()
+                        .locale("en")
+                        .strength(mongodb::options::CollationStrength::Secondary)
+                        .build(),
+                )
+                .limit(limit as i64)
+                .build(),
+        )
+        .await
+        .map_err(|_| create_database_error!("find", "users"))
+    }
+
+    async fn staff_data_count(&self, collection: &str) -> Result<u64> {
+        self.col::<Document>(collection)
+            .estimated_document_count()
+            .await
+            .map_err(|_| create_database_error!("estimated_document_count", "data"))
+    }
+
+    async fn staff_data_list(
+        &self,
+        collection: &str,
+        after: Option<&str>,
+        filter: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>> {
+        let members = collection == "server_members";
+        let mut query = doc! {};
+        if let Some((path, value)) = filter {
+            query.insert(path, value);
+        }
+        if let Some(after) = after {
+            if members {
+                let (server, user) = after.split_once(':').unwrap_or((after, ""));
+                let page = doc! { "$or": [
+                    { "_id.server": { "$gt": server } },
+                    { "_id.server": server, "_id.user": { "$gt": user } }
+                ] };
+                query = if query.is_empty() {
+                    page
+                } else {
+                    doc! { "$and": [query, page] }
+                };
+            } else {
+                query.insert("_id", doc! { "$gt": after });
+            }
+        }
+        let sort = if members {
+            doc! { "_id.server": 1, "_id.user": 1 }
+        } else {
+            doc! { "_id": 1 }
+        };
+        let mut cursor = self
+            .col::<Document>(collection)
+            .find(query)
+            .sort(sort)
+            .limit(limit as i64)
+            .await
+            .map_err(|_| create_database_error!("find", "data"))?;
+        let mut out = Vec::new();
+        while let Some(Ok(doc)) = cursor.next().await {
+            out.push(to_json(doc));
+        }
+        Ok(out)
+    }
+
+    async fn staff_data_get(&self, collection: &str, id: &str) -> Result<Option<serde_json::Value>> {
+        Ok(self
+            .col::<Document>(collection)
+            .find_one(data_id_filter(collection, id))
+            .await
+            .map_err(|_| create_database_error!("find_one", "data"))?
+            .map(to_json))
+    }
+
+    async fn staff_data_update(
+        &self,
+        collection: &str,
+        id: &str,
+        set: serde_json::Map<String, serde_json::Value>,
+        unset: Vec<String>,
+    ) -> Result<serde_json::Value> {
+        let filter = data_id_filter(collection, id);
+        let col = self.col::<Document>(collection);
+        let mut doc = col
+            .find_one(filter.clone())
+            .await
+            .map_err(|_| create_database_error!("find_one", "data"))?
+            .ok_or_else(|| create_error!(NotFound))?;
+        let mut set_doc = Document::new();
+        for (path, value) in set {
+            let value = Bson::try_from(value).map_err(|_| {
+                create_error!(FailedValidation {
+                    error: format!("{path}: not a value the database can hold")
+                })
+            })?;
+            if !bson_set_path(&mut doc, &path, value.clone()) {
+                return Err(create_error!(FailedValidation {
+                    error: format!("{path} is inside a value that is no object")
+                }));
+            }
+            set_doc.insert(path, value);
+        }
+        let mut unset_doc = Document::new();
+        for path in unset {
+            bson_unset_path(&mut doc, &path);
+            unset_doc.insert(path, "");
+        }
+        // nothing is written that the server could no longer read
+        if !data_loads(collection, &doc) {
+            return Err(create_error!(FailedValidation {
+                error: "the document would no longer load".to_string()
+            }));
+        }
+        let mut update = Document::new();
+        if !set_doc.is_empty() {
+            update.insert("$set", set_doc);
+        }
+        if !unset_doc.is_empty() {
+            update.insert("$unset", unset_doc);
+        }
+        col.update_one(filter, update)
+            .await
+            .map_err(|_| create_database_error!("update_one", "data"))?;
+        Ok(to_json(doc))
     }
 }

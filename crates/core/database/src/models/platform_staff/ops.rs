@@ -138,4 +138,33 @@ pub trait AbstractPlatformStaff: Sync + Send {
     ) -> Result<Vec<Bot>>;
     /// Database size and per-collection document counts
     async fn staff_db_stats(&self) -> Result<StaffDbStats>;
+    /// Users whose name starts with `prefix` (any capitals), by the
+    /// username index
+    async fn staff_users_by_username_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<User>>;
+
+    // ---- the Owners' data browser (`STAFF_DATA_COLLECTIONS` only) ----
+
+    /// Estimated size of a collection
+    async fn staff_data_count(&self, collection: &str) -> Result<u64>;
+    /// One page of raw documents, ordered by id, after the id `after`
+    /// (`<server>:<user>` for members), optionally with `path == value`
+    async fn staff_data_list(
+        &self,
+        collection: &str,
+        after: Option<&str>,
+        filter: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>>;
+    /// One raw document by id
+    async fn staff_data_get(&self, collection: &str, id: &str) -> Result<Option<serde_json::Value>>;
+    /// Set and remove dotted paths of one document. Refused
+    /// (`FailedValidation`) when the result would no longer load as its
+    /// model; returns the new document.
+    async fn staff_data_update(
+        &self,
+        collection: &str,
+        id: &str,
+        set: serde_json::Map<String, serde_json::Value>,
+        unset: Vec<String>,
+    ) -> Result<serde_json::Value>;
 }

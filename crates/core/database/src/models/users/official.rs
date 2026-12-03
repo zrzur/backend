@@ -317,6 +317,23 @@ pub async fn send_official_message(
     user_id: &str,
     content: String,
 ) -> Result<Message> {
+    let official = official_account(db, from).await?;
+    send_message_as_official(db, amqp, &official, user_id, content).await
+}
+
+/// Send a message from any official account (`official` must carry the
+/// mark and be no bot) to one person's private messages, as
+/// [`send_official_message`] does for the seeded ones
+pub async fn send_message_as_official(
+    db: &Database,
+    amqp: Option<&AMQP>,
+    official: &User,
+    user_id: &str,
+    content: String,
+) -> Result<Message> {
+    if !official.official || official.bot.is_some() {
+        return Err(create_error!(NotPrivileged));
+    }
     let user = db.fetch_user(user_id).await?;
     if user.official {
         return Err(create_error!(OfficialAccount));
@@ -324,7 +341,7 @@ pub async fn send_official_message(
     if user.bot.is_some() {
         return Err(create_error!(IsBot));
     }
-    let official = official_account(db, from).await?;
+    let official = official.clone();
     let mut channel = Channel::create_dm(db, &official, &user).await?;
     // a conversation the person closed opens again
     if let Channel::DirectMessage { active: false, .. } = &channel {

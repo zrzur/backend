@@ -10,6 +10,71 @@ fn in_range(id: &str, from: Option<&str>, to: Option<&str>) -> bool {
     from.is_none_or(|f| id >= f) && to.is_none_or(|t| id < t)
 }
 
+/// Every value of a reference map as the JSON a document would be
+fn all_json<'a, V: serde::Serialize + 'a>(values: impl Iterator<Item = &'a V>) -> Vec<serde_json::Value> {
+    values.filter_map(|v| serde_json::to_value(v).ok()).collect()
+}
+
+/// Change one value of a reference map through its JSON form; refused
+/// when the result no longer loads as the model
+fn update_json<'a, V: serde::Serialize + serde::de::DeserializeOwned + 'a>(
+    values: impl Iterator<Item = &'a mut V>,
+    id: &str,
+    set: &serde_json::Map<String, serde_json::Value>,
+    unset: &[String],
+) -> Result<serde_json::Value> {
+    for value in values {
+        let Ok(mut doc) = serde_json::to_value(&*value) else {
+            continue;
+        };
+        if crate::staff_data_doc_id(&doc).as_deref() != Some(id) {
+            continue;
+        }
+        for (path, new) in set {
+            if !crate::staff_data_set_path(&mut doc, path, new.clone()) {
+                return Err(create_error!(FailedValidation {
+                    error: format!("{path} is inside a value that is no object")
+                }));
+            }
+        }
+        for path in unset {
+            crate::staff_data_unset_path(&mut doc, path);
+        }
+        let loaded: V = serde_json::from_value(doc).map_err(|_| {
+            create_error!(FailedValidation {
+                error: "the document would no longer load".to_string()
+            })
+        })?;
+        *value = loaded;
+        return serde_json::to_value(&*value).map_err(|_| create_error!(InternalError));
+    }
+    Err(create_error!(NotFound))
+}
+
+/// Run `$body` with `$map` bound to the reference map of a data browser
+/// collection, or give `$default` for any other name
+macro_rules! data_map {
+    ($self:ident, $collection:expr, $map:ident => $body:expr, $default:expr) => {
+        match $collection {
+            "users" => { let $map = &$self.users; $body }
+            "accounts" => { let $map = &$self.accounts; $body }
+            "sessions" => { let $map = &$self.sessions; $body }
+            "servers" => { let $map = &$self.servers; $body }
+            "channels" => { let $map = &$self.channels; $body }
+            "server_members" => { let $map = &$self.server_members; $body }
+            "messages" => { let $map = &$self.messages; $body }
+            "bots" => { let $map = &$self.bots; $body }
+            "channel_invites" => { let $map = &$self.channel_invites; $body }
+            "emojis" => { let $map = &$self.emojis; $body }
+            "channel_webhooks" => { let $map = &$self.channel_webhooks; $body }
+            "safety_reports" => { let $map = &$self.safety_reports; $body }
+            "support_tickets" => { let $map = &$self.support_tickets; $body }
+            "attachments" => { let $map = &$self.files; $body }
+            _ => $default,
+        }
+    };
+}
+
 use super::{AbstractPlatformStaff, PlatformAuditQuery};
 
 #[async_trait]
@@ -290,6 +355,7 @@ impl AbstractPlatformStaff for ReferenceDb {
             StaffCounted::Servers => self.servers.lock().await.keys().cloned().collect(),
             StaffCounted::Channels => self.channels.lock().await.keys().cloned().collect(),
             StaffCounted::Messages => self.messages.lock().await.keys().cloned().collect(),
+            StaffCounted::Bots => self.bots.lock().await.keys().cloned().collect(),
         };
         Ok(ids.iter().filter(|id| in_range(id, from_id, to_id)).count() as u64)
     }
@@ -410,5 +476,69 @@ impl AbstractPlatformStaff for ReferenceDb {
             storage_bytes: None,
             index_bytes: None,
         })
+    }
+
+    async fn staff_users_by_username_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<User>> {
+        let prefix = prefix.to_lowercase();
+        let mut users: Vec<User> = self
+            .users
+            .lock()
+            .await
+            .values()
+            .filter(|u| u.username.to_lowercase().starts_with(&prefix))
+            .cloned()
+            .collect();
+        users.sort_by(|a, b| a.username.to_lowercase().cmp(&b.username.to_lowercase()));
+        users.truncate(limit);
+        Ok(users)
+    }
+
+    async fn staff_data_count(&self, collection: &str) -> Result<u64> {
+        Ok(data_map!(self, collection, map => map.lock().await.len() as u64, 0))
+    }
+
+    async fn staff_data_list(
+        &self,
+        collection: &str,
+        after: Option<&str>,
+        filter: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>> {
+        let all = data_map!(self, collection, map => all_json(map.lock().await.values()), Vec::new());
+        let mut page: Vec<(String, serde_json::Value)> = all
+            .into_iter()
+            .filter_map(|doc| crate::staff_data_doc_id(&doc).map(|id| (id, doc)))
+            .filter(|(id, _)| after.is_none_or(|a| id.as_str() > a))
+            .filter(|(_, doc)| {
+                filter.is_none_or(|(path, value)| {
+                    crate::staff_data_get_path(doc, path).and_then(|v| v.as_str()) == Some(value)
+                })
+            })
+            .collect();
+        page.sort_by(|a, b| a.0.cmp(&b.0));
+        page.truncate(limit);
+        Ok(page.into_iter().map(|(_, doc)| doc).collect())
+    }
+
+    async fn staff_data_get(&self, collection: &str, id: &str) -> Result<Option<serde_json::Value>> {
+        let all = data_map!(self, collection, map => all_json(map.lock().await.values()), Vec::new());
+        Ok(all
+            .into_iter()
+            .find(|doc| crate::staff_data_doc_id(doc).as_deref() == Some(id)))
+    }
+
+    async fn staff_data_update(
+        &self,
+        collection: &str,
+        id: &str,
+        set: serde_json::Map<String, serde_json::Value>,
+        unset: Vec<String>,
+    ) -> Result<serde_json::Value> {
+        data_map!(
+            self,
+            collection,
+            map => update_json(map.lock().await.values_mut(), id, &set, &unset),
+            Err(create_error!(NotFound))
+        )
     }
 }

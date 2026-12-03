@@ -65,6 +65,11 @@ auto_derived!(
         /// Email, IP and other personal data
         #[serde(rename = "platform.users.pii.read")]
         UsersPiiRead,
+        /// Account recovery by support: remove two-step sign-in, set the
+        /// sign-in address, end single sessions (with a recorded identity
+        /// check)
+        #[serde(rename = "platform.users.recover")]
+        UsersRecover,
         #[serde(rename = "platform.users.suspend")]
         UsersSuspend,
         #[serde(rename = "platform.users.sessions.revoke")]
@@ -294,6 +299,7 @@ pub enum StaffCounted {
     Servers,
     Channels,
     Messages,
+    Bots,
 }
 
 impl StaffCounted {
@@ -303,6 +309,7 @@ impl StaffCounted {
             StaffCounted::Servers => "servers",
             StaffCounted::Channels => "channels",
             StaffCounted::Messages => "messages",
+            StaffCounted::Bots => "bots",
         }
     }
 }

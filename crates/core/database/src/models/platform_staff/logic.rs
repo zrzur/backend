@@ -39,6 +39,7 @@ impl StaffRole {
                 AnalyticsRead,
                 UsersRead,
                 UsersPiiRead,
+                UsersRecover,
                 UsersSuspend,
                 UsersSessionsRevoke,
                 ServersRead,
@@ -80,6 +81,7 @@ impl StaffRole {
                 DashboardRead,
                 UsersRead,
                 UsersPiiRead,
+                UsersRecover,
                 UsersSessionsRevoke,
                 ServersRead,
                 ReportsRead,
@@ -154,11 +156,12 @@ impl StaffRole {
 }
 
 impl StaffPermission {
-    pub const ALL: [StaffPermission; 33] = [
+    pub const ALL: [StaffPermission; 34] = [
         StaffPermission::DashboardRead,
         StaffPermission::AnalyticsRead,
         StaffPermission::UsersRead,
         StaffPermission::UsersPiiRead,
+        StaffPermission::UsersRecover,
         StaffPermission::UsersSuspend,
         StaffPermission::UsersSessionsRevoke,
         StaffPermission::UsersDeleteRequest,
@@ -197,6 +200,7 @@ impl StaffPermission {
             AnalyticsRead => "platform.analytics.read",
             UsersRead => "platform.users.read",
             UsersPiiRead => "platform.users.pii.read",
+            UsersRecover => "platform.users.recover",
             UsersSuspend => "platform.users.suspend",
             UsersSessionsRevoke => "platform.users.sessions.revoke",
             UsersDeleteRequest => "platform.users.delete.request",

@@ -47,6 +47,24 @@ auto_derived!(
         pub body: String,
         /// Milliseconds since the epoch
         pub created_at: i64,
+        /// Files sent with the message (from the support team), at most
+        /// [`SUPPORT_ATTACHMENTS_MAX`]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub attachments: Vec<SupportAttachment>,
+    }
+
+    /// A file sent with a ticket message: an Autumn upload (tag
+    /// `attachments`) claimed for the ticket
+    pub struct SupportAttachment {
+        pub id: String,
+        pub tag: String,
+        pub filename: String,
+        pub content_type: String,
+        pub size: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub width: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub height: Option<i64>,
     }
 
     /// A question or problem someone sent to the support team
@@ -138,6 +156,29 @@ pub const SUPPORT_CATEGORIES: [&str; 6] = ["account", "billing", "safety", "bug"
 pub const SUPPORT_OPEN_MAX: usize = 3;
 /// Most messages in one ticket
 pub const SUPPORT_MESSAGES_MAX: usize = 100;
+/// Files on one ticket message
+pub const SUPPORT_ATTACHMENTS_MAX: usize = 5;
+
+impl SupportAttachment {
+    /// The ticket's copy of what an upload is
+    pub fn from_file(file: &crate::File) -> SupportAttachment {
+        let (width, height) = match &file.metadata {
+            crate::Metadata::Image { width, height, .. } | crate::Metadata::Video { width, height } => {
+                (Some(*width as i64), Some(*height as i64))
+            }
+            _ => (None, None),
+        };
+        SupportAttachment {
+            id: file.id.clone(),
+            tag: file.tag.clone(),
+            filename: file.filename.clone(),
+            content_type: file.content_type.clone(),
+            size: file.size as i64,
+            width,
+            height,
+        }
+    }
+}
 pub const SUPPORT_SUBJECT_MAX: usize = 120;
 pub const SUPPORT_BODY_MAX: usize = 4000;
 /// Most history steps kept on one ticket
