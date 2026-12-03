@@ -195,6 +195,7 @@ pub fn routes() -> Vec<Route> {
         support::send,
         support::withdraw,
         servers::act,
+        servers::create,
         security::overview,
         security::lock,
         metrics::metrics,

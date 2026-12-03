@@ -43,7 +43,20 @@ pub struct HostInfo {
     /// `None` when the disk could not be read
     pub disk_used: Option<u64>,
     pub disk_total: Option<u64>,
+    /// The highest sensor reading; `None` when no sensor can be read
+    pub temperature_c: Option<f32>,
+    /// Each thermal zone or hwmon sensor, at most 16
+    pub temperatures: Vec<Temperature>,
 }
+
+#[derive(Serialize, Clone)]
+pub struct Temperature {
+    pub label: String,
+    pub celsius: f32,
+}
+
+/// Most sensors listed
+const TEMPERATURES_MAX: usize = 16;
 
 #[derive(Serialize, Clone)]
 pub struct ServiceCheck {
@@ -134,6 +147,80 @@ async fn disk() -> Option<(u64, u64)> {
     Some((used * 1024, total * 1024))
 }
 
+/// A sysfs millidegree reading in degrees, when it is a plausible one
+fn millidegrees(text: &str) -> Option<f32> {
+    let value: i64 = text.trim().parse().ok()?;
+    let celsius = value as f32 / 1000.0;
+    (-50.0..=150.0).contains(&celsius).then_some(celsius)
+}
+
+/// A sensor's name, short and on one line
+fn sensor_label(text: &str) -> String {
+    let label: String = text.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+    if label.is_empty() { "sensor".to_string() } else { label }
+}
+
+/// The thermal zones, or the hwmon sensors when there are no zones
+#[cfg(target_os = "linux")]
+fn temperatures() -> Vec<Temperature> {
+    use std::path::{Path, PathBuf};
+    fn read(path: impl AsRef<Path>) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+    fn sorted(dir: impl AsRef<Path>) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        paths.sort();
+        paths
+    }
+    let mut out = Vec::new();
+    for zone in sorted("/sys/class/thermal") {
+        let is_zone = zone
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("thermal_zone"));
+        if !is_zone || out.len() >= TEMPERATURES_MAX {
+            continue;
+        }
+        if let Some(celsius) = read(zone.join("temp")).as_deref().and_then(millidegrees) {
+            let label = sensor_label(&read(zone.join("type")).unwrap_or_default());
+            out.push(Temperature { label, celsius });
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    for hwmon in sorted("/sys/class/hwmon") {
+        let name = read(hwmon.join("name")).map(|n| sensor_label(&n));
+        for input in sorted(&hwmon) {
+            let Some(file) = input.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(prefix) = file
+                .strip_suffix("_input")
+                .filter(|p| p.starts_with("temp"))
+            else {
+                continue;
+            };
+            if out.len() >= TEMPERATURES_MAX {
+                return out;
+            }
+            if let Some(celsius) = read(&input).as_deref().and_then(millidegrees) {
+                let own = read(hwmon.join(format!("{prefix}_label")));
+                let label = match (&name, own) {
+                    (Some(name), Some(own)) => sensor_label(&format!("{name} {}", own.trim())),
+                    (Some(name), None) => name.clone(),
+                    (None, Some(own)) => sensor_label(&own),
+                    (None, None) => sensor_label(prefix),
+                };
+                out.push(Temperature { label, celsius });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(target_os = "linux")]
 async fn host() -> Option<HostInfo> {
     let first = cpu_times()?;
@@ -147,6 +234,11 @@ async fn host() -> Option<HostInfo> {
         .unwrap_or(0.0);
     let (memory_used, memory_total) = meminfo()?;
     let disk = disk().await;
+    let temperatures = tokio::task::spawn_blocking(temperatures).await.unwrap_or_default();
+    let temperature_c = temperatures
+        .iter()
+        .map(|t| t.celsius)
+        .fold(None, |max: Option<f32>, c| Some(max.map_or(c, |m| m.max(c))));
     Some(HostInfo {
         cpu_percent,
         cpu_count: std::thread::available_parallelism()
@@ -157,6 +249,8 @@ async fn host() -> Option<HostInfo> {
         memory_total,
         disk_used: disk.map(|d| d.0),
         disk_total: disk.map(|d| d.1),
+        temperature_c,
+        temperatures,
     })
 }
 
@@ -329,5 +423,14 @@ mod tests {
         assert_eq!(super::http_url("ws://localhost:1").as_deref(), Some("http://localhost:1"));
         assert_eq!(super::http_url("https://a.example").as_deref(), Some("https://a.example"));
         assert_eq!(super::http_url("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn sensor_readings() {
+        assert_eq!(super::millidegrees("45500\n"), Some(45.5));
+        assert_eq!(super::millidegrees("999999"), None);
+        assert_eq!(super::millidegrees("n/a"), None);
+        assert_eq!(super::sensor_label(" x86_pkg_temp\n"), "x86_pkg_temp");
+        assert_eq!(super::sensor_label(""), "sensor");
     }
 }

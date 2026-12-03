@@ -14,13 +14,15 @@
 //! first. Members see the change at once.
 
 use revolt_database::{
-    AuditOutcome, Database, PartialServer, StaffPermission, record_platform_audit,
+    AuditOutcome, Database, Member, PartialServer, Server, StaffPermission, record_platform_audit,
     voice::VoiceClient,
 };
+use revolt_models::v0::UserFlags;
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::audited::audited;
 use super::{StaffContext, reason};
 
 /// `flags` bits: 1 official, 2 verified, 4 partner. Each action changes its
@@ -283,4 +285,97 @@ async fn delete(
     super::deletion::delete_server(db, voice_client, staff, server, &why).await?;
     crate::util::official::server(db, &owner, "server.deleted", &name, &why).await;
     Ok(result)
+}
+
+#[derive(Deserialize)]
+pub struct DataStaffCreateServer {
+    /// 1 to 32 characters
+    pub name: String,
+    /// The account that owns the new server
+    pub owner: String,
+    /// 3 to 1000 characters
+    pub reason: String,
+    /// At most 1024 characters
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct StaffCreatedServer {
+    pub id: String,
+    pub name: String,
+    pub owner: String,
+}
+
+/// # Create a server for an account (Owner only, step-up)
+///
+/// Made as the normal create route makes it (the default channel), owned
+/// by `owner`, who becomes its first member. The owner must be an
+/// existing person (no bot) that is not deleted, banned or suspended, and
+/// below their server limit.
+#[post("/servers/create", data = "<data>")]
+pub async fn create(
+    db: &State<Database>,
+    staff: StaffContext,
+    data: Json<DataStaffCreateServer>,
+) -> Result<Json<StaffCreatedServer>> {
+    staff.require_owner_step_up(db).await?;
+    let data = data.into_inner();
+    let invalid = |error: &str| {
+        create_error!(FailedValidation {
+            error: error.to_string()
+        })
+    };
+    let why = data.reason.trim().to_string();
+    if !(3..=1000).contains(&why.chars().count()) {
+        return Err(invalid("the reason is 3 to 1000 characters"));
+    }
+    let name = data.name.trim().to_string();
+    if !(1..=32).contains(&name.chars().count()) {
+        return Err(invalid("the name is 1 to 32 characters"));
+    }
+    let description = data
+        .description
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty());
+    if description.as_ref().is_some_and(|d| d.chars().count() > 1024) {
+        return Err(invalid("the description is at most 1024 characters"));
+    }
+    let owner = db.fetch_user(data.owner.trim()).await?;
+    if owner.bot.is_some() {
+        return Err(invalid("a bot can't own a server"));
+    }
+    let flags = owner.flags.unwrap_or_default();
+    let held = UserFlags::Deleted as i32 | UserFlags::Banned as i32 | UserFlags::SuspendedUntil as i32;
+    if flags & held != 0 {
+        return Err(invalid("this account is deleted, banned or suspended"));
+    }
+    owner.can_acquire_server(db).await?;
+
+    let mut record = staff.record("staff.server.create", None);
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(owner.id.clone());
+    record.reason = Some(why);
+    record.summary = Some(format!("{name} for {}", owner.id));
+    let request = revolt_models::v0::DataCreateServer {
+        name,
+        description,
+        nsfw: None,
+        access: None,
+        blueprint: None,
+    };
+    let server = audited(db, record, async {
+        let (server, channels) = Server::create(db, request, &owner, true).await?;
+        if let Err(error) = Member::create(db, &server, &owner, Some(channels.clone())).await {
+            server.discard(db, &channels).await;
+            return Err(error);
+        }
+        Ok(server)
+    })
+    .await?;
+    Ok(Json(StaffCreatedServer {
+        id: server.id,
+        name: server.name,
+        owner: server.owner,
+    }))
 }
