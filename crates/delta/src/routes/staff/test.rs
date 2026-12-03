@@ -431,7 +431,8 @@ async fn staff_changes_follow_the_rules() {
     .await;
     assert_eq!(status, Status::Forbidden);
     assert_eq!(body["type"], "NotElevated");
-    let (status, _) = send(
+    let before = staff_now();
+    let (status, stepped) = send(
         &harness,
         &owner,
         &token,
@@ -441,6 +442,9 @@ async fn staff_changes_follow_the_rules() {
     )
     .await;
     assert_eq!(status, Status::Ok);
+    // a step-up waits for its one change a minute at most
+    let until = stepped["step_up_until"].as_i64().unwrap();
+    assert!(until > before && until <= staff_now() + 60_000, "{stepped}");
 
     // grant Support
     let (status, body) = send(
@@ -600,6 +604,10 @@ async fn platform_data_is_real_and_private() {
     let s_token = sign_in(&harness, &support, 0).await;
     let (_, detail) = get(&harness, &support, &s_token, &format!("/staff/users/{}", someone.id)).await;
     assert!(detail.get("email").is_none(), "{detail}");
+    assert_eq!(detail["staff"], json!(false), "an ordinary account");
+    // a staff member's account says so, so the panel hides the sanctions
+    let (_, detail) = get(&harness, &support, &s_token, &format!("/staff/users/{}", support.user.id)).await;
+    assert_eq!(detail["staff"], json!(true), "{detail}");
     let (_, list) = get(&harness, &support, &s_token, "/staff/users?limit=500").await;
     let list = list.as_array().unwrap();
     assert!(list.len() <= 100);
@@ -867,7 +875,7 @@ async fn discover_approval_follows_staff_roles() {
     assert!(queue.as_array().unwrap().iter().any(|e| e["request"]["id"] == server.id.as_str()));
     let (status, body) = send(&harness, &support, &support_token, Post, &path, json!({ "decision": "Approve" })).await;
     assert_eq!(status, Status::Forbidden);
-    assert_eq!(body["permission"], "platform.reviews.decide");
+    assert_eq!(body["permission"], "platform.reviews.discover");
 
     // denying needs a reason the owner can read
     let (status, _) = send(&harness, &ts, &ts_token, Post, &path, json!({ "decision": "Deny" })).await;
@@ -2371,12 +2379,16 @@ async fn server_actions_follow_staff_roles() {
     let (status, _) = send(&harness, &ts, &ts_token, Post, &path, json!({ "action": "mark_nsfw", "reason": "Adult content" })).await;
     assert_eq!(status, Status::Ok);
     assert!(harness.db.fetch_server(&server.id).await.unwrap().nsfw);
-    // handing a server over is for the owner, and only to a member
+    // handing a server over is for the owner; someone outside the server
+    // joins it on the way (admin panel v3)
     let (status, _) = send(&harness, &ts, &ts_token, Post, &path, json!({ "action": "transfer", "to": ts.user.id, "reason": "Owner lost access" })).await;
     assert_eq!(status, Status::Forbidden);
     step_up(&harness, &owner, &token).await;
-    let (status, _) = send(&harness, &owner, &token, Post, &path, json!({ "action": "transfer", "to": ts.user.id, "reason": "Owner lost access" })).await;
+    let (status, _) = send(&harness, &owner, &token, Post, &path, json!({ "action": "transfer", "to": ulid::Ulid::new().to_string(), "reason": "Owner lost access" })).await;
     assert_eq!(status, Status::NotFound);
+    let (status, body) = send(&harness, &owner, &token, Post, &path, json!({ "action": "transfer", "to": ts.user.id, "reason": "Owner lost access" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(harness.db.fetch_member(&server.id, &ts.user.id).await.is_ok());
     let (status, _) = send(&harness, &owner, &token, Post, &path, json!({ "action": "explode", "reason": "Not an action" })).await;
     assert_eq!(status, Status::BadRequest);
     assert!(audit_actions(&harness).await.iter().any(|(a, o)| a == "staff.server.action" && o == "Success"));
@@ -3350,6 +3362,18 @@ mod badge_creator_tests;
 
 #[path = "test_links.rs"]
 mod link_tests;
+
+#[path = "test_panel_gate.rs"]
+mod panel_gate_tests;
+
+#[path = "test_rank_rules.rs"]
+mod rank_rules_tests;
+
+#[path = "test_admin_v2.rs"]
+mod admin_v2_tests;
+
+#[path = "test_admin_v3.rs"]
+mod admin_v3_tests;
 
 /// A step-up refusal on a permission that is not on the step-up list
 /// (official confirm) is audited exactly once

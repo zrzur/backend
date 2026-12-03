@@ -17,6 +17,7 @@ use revolt_result::Result;
 use serde_json::{json, Value};
 
 use crate::{
+    record_email,
     util::email::{email_templates, send_email},
     Account, Database, User, ACCOUNT_CONTACT_EMAIL,
 };
@@ -154,7 +155,7 @@ impl DataExport {
                 self.ready_at = Some(now);
                 self.expires_at = now.checked_add(Duration::days(DATA_EXPORT_VALID_DAYS));
                 db.save_data_export(self).await?;
-                self.send_email(&account).await.ok();
+                self.send_email(db, &account).await.ok();
                 Ok(())
             }
             Err(error) => {
@@ -165,14 +166,14 @@ impl DataExport {
         }
     }
 
-    async fn send_email(&self, account: &Account) -> Result<()> {
+    async fn send_email(&self, db: &Database, account: &Account) -> Result<()> {
         let config = config().await;
         if config.api.smtp.host.is_empty() {
             return Ok(());
         }
         let templates = email_templates().await;
         let days = DATA_EXPORT_VALID_DAYS;
-        send_email(
+        let sent = send_email(
             &config.api.smtp,
             account.email.clone(),
             &templates.notice,
@@ -185,7 +186,9 @@ impl DataExport {
                 "body_de": format!("Du hast eine Kopie deiner Zrzur-Daten angefordert. Sie ist fertig. Melde dich an und öffne Einstellungen > Meine Daten, um sie herunterzuladen. Sie bleibt {days} Tage erhalten und wird dann gelöscht. Probleme? Schreib an {ACCOUNT_CONTACT_EMAIL}."),
                 "link": config.hosts.app.clone(),
             }),
-        )
+        );
+        record_email(db, "notice", Some(&account.id), &account.email, &templates.notice.title, &sent).await;
+        sent
     }
 }
 

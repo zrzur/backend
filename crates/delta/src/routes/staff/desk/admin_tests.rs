@@ -705,9 +705,31 @@ async fn desk_staff_rank_follows_the_ladder() {
     all_areas(&s);
     let owner = s.person(vec![StaffRole::Owner]).await;
     let head = s.person(vec![StaffRole::Analyst]).await;
+    // a head is appointed: an adult whose identity was checked
+    assert!(s
+        .harness
+        .db
+        .save_staff_ranks(
+            &revolt_database::StaffRanks {
+                id: head.user.id.clone(),
+                ranks: vec![],
+                version: 1,
+                updated_at: revolt_database::staff_now(),
+                updated_by: owner.user.id.clone(),
+                since: None,
+                identity_checked: Some(revolt_database::StaffIdentityCheck {
+                    by: owner.user.id.clone(),
+                    at: revolt_database::staff_now(),
+                }),
+            },
+            None,
+        )
+        .await
+        .unwrap());
     s.sign_in(&owner, -1).await;
     let command = command(&s, "desk-staff").await;
-    let (_, _, newcomer) = s.harness.new_user().await;
+    // an open rank still needs two-factor on
+    let newcomer = s.person(vec![]).await.user;
     let rank = |user: &str, key: &str, action: &str| {
         json!([
             user_opt(user),

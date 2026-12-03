@@ -417,6 +417,15 @@ pub(super) async fn security_core(
             "reason": why,
         }),
     );
+    revolt_database::record_email(
+        db,
+        "account_change",
+        Some(&subject.id),
+        &account.email,
+        &template.title,
+        &sent,
+    )
+    .await;
     if let Err(error) = sent {
         // the link never arrived: the request must not stay open
         let mut cancelled = request.clone();

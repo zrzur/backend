@@ -79,7 +79,11 @@ pub(super) async fn design_queue_core(
     db: &Database,
     staff: &StaffContext,
 ) -> Result<v0::CommunityReviewQueue> {
-    staff.require(db, StaffPermission::ReportsRead).await?;
+    // the design reviewers decide designs, so they read the queue too;
+    // anyone else needs the reports
+    if !staff.has(StaffPermission::ReviewsDesigns) {
+        staff.require(db, StaffPermission::ReportsRead).await?;
+    }
     let fetch = |statuses: Vec<CommunityItemStatus>, reported: bool, pending_revision: bool| {
         db.fetch_community_items(CommunityItemQuery {
             statuses,
@@ -148,7 +152,9 @@ pub async fn design_file(
     id: &str,
     pending: Option<bool>,
 ) -> Result<DesignFile> {
-    staff.require(db, StaffPermission::ReportsRead).await?;
+    if !staff.has(StaffPermission::ReviewsDesigns) {
+        staff.require(db, StaffPermission::ReportsRead).await?;
+    }
     let item = db.fetch_community_item(id).await?;
     let file = match (&item.pending, pending.unwrap_or(false)) {
         (Some(revision), true) => revision.file.clone(),
@@ -227,7 +233,7 @@ pub(super) async fn design_decide_core(
     data: DataStaffDesignDecision,
 ) -> Result<v0::CommunityItem> {
     staff
-        .require_step_up(db, StaffPermission::ReviewsDecide)
+        .require_step_up(db, StaffPermission::ReviewsDesigns)
         .await?;
     let action = match data.action.as_str() {
         "approve" => CommunityReviewAction::Approve,

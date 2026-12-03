@@ -4,11 +4,15 @@
 //! This is separate from server roles and from `User::privileged`: neither
 //! grants anything here, and nothing here reads them.
 
+mod data;
+mod gate;
 mod logic;
 mod model;
 mod ops;
 mod ranks;
 
+pub use data::*;
+pub use gate::*;
 pub use logic::*;
 pub use model::*;
 pub use ops::*;
@@ -149,6 +153,8 @@ pub struct PlatformStaffStore {
     pub audit: Vec<PlatformAuditEntry>,
     #[serde(default)]
     pub ranks: std::collections::HashMap<String, StaffRanks>,
+    #[serde(default)]
+    pub panel_gate: Option<StaffPanelGate>,
 }
 
 #[cfg(test)]

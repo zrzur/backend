@@ -242,6 +242,7 @@ mod tests {
 
     fn message(id: &str, staff: bool, internal: bool, body: &str) -> SupportTicketMessage {
         SupportTicketMessage {
+            attachments: vec![],
             id: id.to_string(),
             author_id: "U".to_string(),
             staff,
@@ -270,6 +271,8 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             closed_at: None,
+            priority: Default::default(),
+            events: vec![],
         };
         let card = ticket_card(&ticket, "maher".to_string());
         assert_eq!(card.last, "still broken");

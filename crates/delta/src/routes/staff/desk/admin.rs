@@ -1434,28 +1434,14 @@ const USER: DeskOption = opt(
 const REASON: DeskOption = text("reason", true, 300, t("Reason", "السبب", "Grund"));
 
 /// The ladder (`TEAM_RANKS`), highest first; `desk_rank_choices_match_the_ladder` keeps them the same
-const RANK: DeskOption = DeskOption {
-    choices: &[
-        choice("leadership", "Leadership", "القيادة", "Leitung"),
-        choice("team_lead", "Team Lead", "قائد الفريق", "Teamleitung"),
-        choice("head_trust_safety", "Head of Trust & Safety", "رئيس الثقة والأمان", "Leitung Trust & Safety"),
-        choice("head_support", "Head of Support", "رئيس الدعم", "Leitung Support"),
-        choice("designs_lead", "Designs Lead", "قائد التصاميم", "Leitung Designs"),
-        choice("developers_lead", "Developers Lead", "قائد المطورين", "Leitung Entwickler"),
-        choice("discover_lead", "Discover Lead", "قائد الاستكشاف", "Leitung Discover"),
-        choice("senior_moderator", "Senior Moderator", "مشرف أول", "Senior-Moderator"),
-        choice("senior_support", "Senior Support", "دعم أول", "Senior-Support"),
-        choice("senior_reviewer", "Senior Reviewer", "مراجع أول", "Senior-Prüfer"),
-        choice("trust_safety", "Trust & Safety", "الثقة والأمان", "Trust & Safety"),
-        choice("reviewer", "Reviewer", "مراجع", "Prüfer"),
-        choice("support", "Support", "الدعم", "Support"),
-        choice("billing", "Billing", "الفوترة", "Abrechnung"),
-        choice("moderator", "Community Moderator", "مشرف المجتمع", "Community-Moderator"),
-        choice("translator", "Translator", "مترجم", "Übersetzer"),
-        choice("trial", "Trial", "تحت التجربة", "Probezeit"),
-    ],
-    ..opt("rank", CommandOptionType::String, true, t("Rank", "الرتبة", "Rang"))
-};
+/// A rank key of the ladder, typed (the ladder has more ranks than a list of
+/// choices can hold); an unknown key is refused when the change is built
+const RANK: DeskOption = text(
+    "rank",
+    true,
+    40,
+    t("Rank key (e.g. senior_moderator)", "مفتاح الرتبة (مثل senior_moderator)", "Rang-Schlüssel (z. B. senior_moderator)"),
+);
 
 const RANK_ACTION: DeskOption = DeskOption {
     choices: &[
@@ -1887,9 +1873,13 @@ pub static ENTRIES: &[DeskCommand] = &[
 #[cfg(test)]
 mod rank_choice_tests {
     #[test]
-    fn desk_rank_choices_match_the_ladder() {
-        let choices: Vec<&str> = super::RANK.choices.iter().map(|c| c.value).collect();
-        let ladder: Vec<&str> = revolt_database::TEAM_RANKS.iter().map(|r| r.key).collect();
-        assert_eq!(choices, ladder);
+    fn the_desk_takes_every_ladder_rank_by_its_key() {
+        // typed, not a list: the ladder has more ranks than a list can hold
+        assert!(super::RANK.choices.is_empty());
+        for rank in revolt_database::TEAM_RANKS {
+            assert!(rank.key.len() <= 40, "{}", rank.key);
+            assert!(revolt_database::team_rank(rank.key).is_some(), "{}", rank.key);
+        }
+        assert!(revolt_database::team_rank("emperor").is_none());
     }
 }

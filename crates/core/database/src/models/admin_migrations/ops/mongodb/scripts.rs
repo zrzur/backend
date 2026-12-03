@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 106; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 108; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -96,6 +96,13 @@ const PENDING_MFA_TICKET_HASHES: i32 = 104;
 /// A verified bot's official server: bots are looked up by `official_server`
 /// whenever a custom invite link is checked. Index only, no data moves.
 const PENDING_BOT_OFFICIAL_SERVER_INDEX: i32 = 105;
+/// The e-mail log of the admin console: entries by time, by kind and by
+/// outcome. Indexes only, no data moves.
+const PENDING_EMAIL_LOG_INDEXES: i32 = 106;
+/// The Owners' data browser lists a collection filtered by one field and
+/// ordered by `_id`: an index `{ field, _id }` for each filter whose
+/// matches can be many. Indexes only, no data moves.
+const PENDING_DATA_BROWSER_INDEXES: i32 = 107;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2761,6 +2768,16 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_bot_official_server_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_EMAIL_LOG_INDEXES {
+        info!("Running migration [revision {PENDING_EMAIL_LOG_INDEXES} / 03-12-2026]: Indexes for the e-mail log");
+        create_email_log_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_DATA_BROWSER_INDEXES {
+        info!("Running migration [revision {PENDING_DATA_BROWSER_INDEXES} / 03-12-2026]: Indexes for the filters of the Owners' data browser");
+        create_data_browser_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -2968,6 +2985,52 @@ pub async fn create_bot_official_server_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the bot official server index");
+}
+
+/// The filters of the Owners' data browser (`STAFF_DATA_COLLECTIONS`):
+/// equality on the field, then `_id` ascending past the last id seen, so
+/// a page reads only its own entries however many documents match. Filters
+/// whose matches are few by nature (one account's sessions are many at
+/// most hundreds, a server's emoji, a channel's webhooks, a person's
+/// tickets and server memberships) or unique (username, address) keep
+/// their existing indexes. One at a time and only a speed-up: an index
+/// that can't be made is logged and skipped. Safe to run twice (creating
+/// an index that exists is a no-op).
+pub async fn create_data_browser_indexes(db: &mongodb::Database) {
+    for (collection, index) in [
+        ("sessions", doc! { "key": { "user_id": 1_i32, "_id": 1_i32 }, "name": "by_user_id" }),
+        ("servers", doc! { "key": { "owner": 1_i32, "_id": 1_i32 }, "name": "by_owner" }),
+        ("channels", doc! { "key": { "server": 1_i32, "_id": 1_i32 }, "name": "by_server" }),
+        ("messages", doc! { "key": { "author": 1_i32, "_id": 1_i32 }, "name": "by_author" }),
+        ("bots", doc! { "key": { "owner": 1_i32, "_id": 1_i32 }, "name": "by_owner" }),
+        ("channel_invites", doc! { "key": { "server": 1_i32, "_id": 1_i32 }, "name": "by_server" }),
+        ("channel_invites", doc! { "key": { "creator": 1_i32, "_id": 1_i32 }, "name": "by_creator" }),
+        ("safety_reports", doc! { "key": { "author_id": 1_i32, "_id": 1_i32 }, "name": "by_author_id" }),
+        ("attachments", doc! { "key": { "uploader_id": 1_i32, "_id": 1_i32 }, "name": "by_uploader_id" }),
+        ("attachments", doc! { "key": { "message_id": 1_i32, "_id": 1_i32 }, "name": "by_message_id" }),
+    ] {
+        if let Err(error) = db
+            .run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+        {
+            warn!("Could not create a data browser index on {collection}: {error}");
+        }
+    }
+}
+
+/// The e-mail log (`email_log`): newest first, by kind, by outcome. Safe
+/// to run twice (creating an index that exists is a no-op).
+pub async fn create_email_log_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "email_log",
+        "indexes": [
+            { "key": { "at": -1_i32 }, "name": "at" },
+            { "key": { "kind": 1_i32, "at": -1_i32 }, "name": "kind_at" },
+            { "key": { "ok": 1_i32, "at": -1_i32 }, "name": "ok_at" }
+        ]
+    })
+    .await
+    .expect("Failed to create the e-mail log indexes");
 }
 
 /// Interactions and OAuth codes and tokens disappear when they expire: a
@@ -4414,6 +4477,52 @@ mod statement_migration_tests {
             .await
             .unwrap();
         assert_eq!(names.iter().filter(|n| *n == "official_server").count(), 1, "{names:?}");
+    }
+
+    /// MongoDB only: the data browser indexes can be made twice
+    #[tokio::test]
+    async fn data_browser_indexes_run_twice_on_mongodb() {
+        let db = crate::DatabaseInfo::Test("data_browser_indexes".to_string())
+            .connect()
+            .await
+            .expect("Database connection failed.");
+        let crate::Database::MongoDb(mongo) = &db else {
+            return;
+        };
+        for _ in 0..2 {
+            super::create_data_browser_indexes(&mongo.db()).await;
+        }
+        for (collection, name) in [("attachments", "by_message_id"), ("channel_invites", "by_creator"), ("messages", "by_author")] {
+            let names = mongo
+                .db()
+                .collection::<Document>(collection)
+                .list_index_names()
+                .await
+                .unwrap();
+            assert_eq!(names.iter().filter(|n| *n == name).count(), 1, "{collection}: {names:?}");
+        }
+    }
+
+    /// MongoDB only: the e-mail log indexes can be made twice
+    #[tokio::test]
+    async fn email_log_indexes_run_twice_on_mongodb() {
+        let db = crate::DatabaseInfo::Test("email_log_indexes".to_string())
+            .connect()
+            .await
+            .expect("Database connection failed.");
+        let crate::Database::MongoDb(mongo) = &db else {
+            return;
+        };
+        for _ in 0..2 {
+            super::create_email_log_indexes(&mongo.db()).await;
+        }
+        let names = mongo
+            .db()
+            .collection::<Document>("email_log")
+            .list_index_names()
+            .await
+            .unwrap();
+        assert_eq!(names.iter().filter(|n| *n == "kind_at").count(), 1, "{names:?}");
     }
 
     /// MongoDB only: the desk pending index can be made twice

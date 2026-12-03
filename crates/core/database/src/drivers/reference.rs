@@ -50,6 +50,8 @@ database_derived!(
         pub platform_notices: Arc<Mutex<HashMap<String, crate::PlatformNotice>>>,
         pub notice_dismissals: Arc<Mutex<std::collections::HashSet<(String, String)>>>,
         pub support_tickets: Arc<Mutex<HashMap<String, crate::SupportTicket>>>,
+        pub support_replies: Arc<Mutex<HashMap<String, crate::SupportReply>>>,
+        pub email_log: Arc<Mutex<HashMap<String, crate::EmailLogEntry>>>,
         pub team_applications: Arc<Mutex<HashMap<String, crate::TeamApplication>>>,
         pub team_identities: Arc<Mutex<HashMap<String, crate::TeamIdentity>>>,
         pub team_members: Arc<Mutex<HashMap<String, crate::TeamMember>>>,

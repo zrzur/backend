@@ -1711,7 +1711,7 @@ impl User {
             if !config.api.smtp.host.is_empty() {
                 let templates = email_templates().await;
 
-                send_email(
+                let sent = send_email(
                     &config.api.smtp,
                     account.email.clone(),
                     &templates.suspension,
@@ -1725,8 +1725,17 @@ impl User {
                             "none"
                         }
                     }),
+                );
+                crate::record_email(
+                    db,
+                    "suspension",
+                    Some(&account.id),
+                    &account.email,
+                    &templates.suspension.title,
+                    &sent,
                 )
-                .map_err(|_| create_error!(InternalError))?;
+                .await;
+                sent.map_err(|_| create_error!(InternalError))?;
             }
         }
 

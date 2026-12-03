@@ -6,6 +6,7 @@
 //! Every change and every refused attempt is written to the platform audit
 //! log. Not part of the public OpenAPI document or the SDK.
 
+mod account_support;
 mod audited;
 mod badges;
 mod badge_applications;
@@ -15,13 +16,17 @@ mod bots;
 mod change_requests;
 mod content;
 mod creators;
+mod data;
 mod deletion;
 mod desk;
 mod discover;
+mod emails;
 mod guard;
+mod health;
 mod metrics;
 mod official;
 mod owner_grant;
+mod panel;
 mod platform;
 mod policies;
 mod ranks;
@@ -29,6 +34,7 @@ mod review;
 mod room;
 mod safety;
 mod security;
+mod server_content;
 mod servers;
 mod support;
 mod team;
@@ -47,7 +53,7 @@ pub use metrics::Metrics;
 
 use revolt_database::{
     AuditOutcome, AuditRecord, Database, PlatformAuditEntry, PlatformAuditQuery,
-    STAFF_SESSION_IDLE_MS, STAFF_SESSION_MAX_MS, STAFF_STEP_UP_MS, Session, StaffGrant,
+    STAFF_PANEL_STEP_UP_MS, STAFF_SESSION_IDLE_MS, STAFF_SESSION_MAX_MS, Session, StaffGrant,
     StaffPermission, StaffRole, StaffSession, StaffSessionKind, Totp, User, check_staff_change,
     new_staff_token, record_platform_audit, staff_now, staff_token_hash, verify_audit_chain,
     verify_staff_totp,
@@ -60,6 +66,12 @@ use ulid::Ulid;
 pub fn routes() -> Vec<Route> {
     platform::mark_started();
     let mut all = routes![
+        panel::access,
+        panel::gate,
+        panel::set_gate,
+        ranks::ranks,
+        ranks::set_rank,
+        ranks::identity_check,
         bots::room_verifications,
         room::room_tickets,
         room::room_designs,
@@ -74,9 +86,28 @@ pub fn routes() -> Vec<Route> {
         platform::users,
         platform::user,
         platform::revoke_user_sessions,
+        platform::edit_user,
         platform::servers,
         platform::server,
+        platform::edit_server,
         platform::health,
+        platform::monthly,
+        health::services,
+        account_support::remove_2fa,
+        account_support::set_email,
+        account_support::sessions,
+        account_support::revoke_session,
+        server_content::members,
+        server_content::roles,
+        server_content::edit_role,
+        server_content::edit_channel,
+        server_content::delete_channel,
+        official::create,
+        official::send,
+        data::collections,
+        data::list,
+        data::document,
+        data::edit,
         safety::cases,
         safety::case,
         safety::set_status,
@@ -90,6 +121,7 @@ pub fn routes() -> Vec<Route> {
         safety::user_action,
         safety::link_accounts,
         discover::requests,
+        discover::detail,
         discover::decide,
         badges::badge_catalogue,
         badges::user_badges,
@@ -111,6 +143,7 @@ pub fn routes() -> Vec<Route> {
         badge_applications::creator_figures,
         bots::list,
         bots::detail,
+        bots::edit,
         bots::disable,
         bots::verifications,
         bots::decide_verification,
@@ -147,13 +180,22 @@ pub fn routes() -> Vec<Route> {
         policies::publish,
         policies::withdraw,
         support::tickets,
+        support::counts,
         support::ticket,
         support::reply,
         support::change,
+        support::replies,
+        support::create_reply,
+        support::update_reply,
+        support::delete_reply,
+        emails::templates,
+        emails::email_log,
+        emails::status,
         support::notices,
         support::send,
         support::withdraw,
         servers::act,
+        servers::create,
         security::overview,
         security::lock,
         metrics::metrics,
@@ -432,6 +474,11 @@ async fn open_session(
         // ordinary users: no record, to keep the log meaningful
         _ => return Err(create_error!(NotPrivileged)),
     };
+    // the gate before the code: a refused person's code is not spent
+    if !guard::gate_open_for(db, &grant, now).await? {
+        guard::record_gate_closed(db, &user.id, None, "console: sign-in refused, the panel is closed to this rank").await?;
+        return Err(guard::gate_closed_error());
+    }
     let base = AuditRecord {
         actor_id: user.id.clone(),
         action: "staff.session.create".to_string(),
@@ -493,7 +540,7 @@ async fn close_session(db: &State<Database>, staff: StaffContext) -> Result<()> 
 
 /// # Step up
 ///
-/// A fresh TOTP code unlocks high-risk actions for five minutes.
+/// A fresh TOTP code unlocks the next change, for one minute at most.
 #[post("/session/step-up", data = "<data>")]
 async fn step_up(
     db: &State<Database>,
@@ -506,7 +553,7 @@ async fn step_up(
         record_platform_audit(db, record, AuditOutcome::Denied).await?;
         return Err(error);
     }
-    let until = (staff.now + STAFF_STEP_UP_MS).min(staff.session.expires_at);
+    let until = (staff.now + STAFF_PANEL_STEP_UP_MS).min(staff.session.expires_at);
     record_platform_audit(
         db,
         staff.record("staff.session.step_up", None),

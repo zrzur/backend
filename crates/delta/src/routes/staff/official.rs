@@ -63,10 +63,19 @@ const NAME_PAGE: i64 = 1000;
 
 #[derive(Serialize)]
 pub struct OfficialAccountRow {
+    /// The same as `user_id`
+    pub id: String,
     pub user_id: String,
     pub username: String,
     pub discriminator: String,
     pub display_name: Option<String>,
+    /// File id of the profile picture
+    pub avatar: Option<String>,
+    /// File id of the profile banner
+    pub banner: Option<String>,
+    /// The profile text
+    pub bio: Option<String>,
+    pub bot: bool,
     /// Kept by the server: the mark can't be removed
     pub seeded: bool,
 }
@@ -129,11 +138,17 @@ async fn view(db: &Database, request: &OfficialMarkRequest, now: i64) -> Officia
 }
 
 fn row(user: &User) -> OfficialAccountRow {
+    let profile = user.profile.as_ref();
     OfficialAccountRow {
+        id: user.id.clone(),
         user_id: user.id.clone(),
         username: user.username.clone(),
         discriminator: user.discriminator.clone(),
         display_name: user.display_name.clone(),
+        avatar: user.avatar.as_ref().map(|f| f.id.clone()),
+        banner: profile.and_then(|p| p.background.as_ref()).map(|f| f.id.clone()),
+        bio: profile.and_then(|p| p.content.clone()),
+        bot: user.bot.is_some(),
         seeded: is_seeded_official(&user.id),
     }
 }
@@ -417,6 +432,145 @@ pub(super) async fn refuse_core(
     record.summary = Some(request.id.clone());
     decide_audited(db, record, request.clone(), async { Ok(()) }).await?;
     Ok(view(db, &request, staff.now).await)
+}
+
+#[derive(Deserialize)]
+pub struct DataCreateOfficial {
+    pub reason: String,
+    pub username: String,
+    pub display_name: String,
+}
+
+/// # Create an official account (Owner only)
+///
+/// A new account with no e-mail or password, so nobody can sign in to it;
+/// it speaks only through the console. The mark is given at once by the
+/// Owner (the records `propose` and `confirm`, "directly"), as an Owner
+/// gives it to any account.
+#[post("/official/create", data = "<data>")]
+pub async fn create(
+    db: &State<Database>,
+    staff: StaffContext,
+    data: Json<DataCreateOfficial>,
+) -> Result<Json<OfficialAccountRow>> {
+    staff.require_owner_step_up(db).await?;
+    let data = data.into_inner();
+    let why = reason(&data.reason)?;
+    let username = data.username.trim().to_string();
+    let length = username.chars().count();
+    if !(2..=32).contains(&length) || !revolt_models::v0::RE_USERNAME.is_match(&username) {
+        return Err(create_error!(InvalidUsername));
+    }
+    let display_name = data.display_name.trim().to_string();
+    let length = display_name.chars().count();
+    if !(2..=32).contains(&length) || !revolt_models::v0::RE_DISPLAY_NAME.is_match(&display_name) {
+        return Err(create_error!(FailedValidation {
+            error: "the display name is 2 to 32 characters, on one line".to_string()
+        }));
+    }
+    let mut record = staff.record("staff.official.create", Some(StaffPermission::OfficialManage));
+    record.target_kind = Some("user".to_string());
+    record.reason = Some(why.clone());
+    record.summary = Some(format!("{username} ({display_name})"));
+    let user = audited(
+        db,
+        record,
+        User::create(
+            db,
+            username,
+            None::<String>,
+            PartialUser {
+                display_name: Some(display_name),
+                ..Default::default()
+            },
+        ),
+    )
+    .await?;
+    direct_core(
+        db,
+        &staff,
+        &user.id,
+        DataOfficialProposal {
+            grant: true,
+            reason: why,
+        },
+    )
+    .await?;
+    let user = db.fetch_user(&user.id).await?;
+    Ok(Json(row(&user)))
+}
+
+#[derive(Deserialize)]
+pub struct DataOfficialSend {
+    pub reason: String,
+    /// `user:<id>` or `everyone`
+    pub to: String,
+    /// 1 to 2000 characters
+    pub content: String,
+}
+
+#[derive(Serialize)]
+pub struct OfficialSent {
+    pub message_id: String,
+    pub channel_id: String,
+}
+
+/// # Send a message as an official account (Owner only)
+///
+/// To one person: in their private messages from that account. Everyone
+/// is reached with a notice (`POST /notices`) instead, which carries no
+/// sender: `to: "everyone"` is refused.
+#[post("/official/<id>/send", data = "<data>")]
+pub async fn send(
+    db: &State<Database>,
+    staff: StaffContext,
+    id: &str,
+    data: Json<DataOfficialSend>,
+) -> Result<Json<OfficialSent>> {
+    staff.require_owner_step_up(db).await?;
+    let data = data.into_inner();
+    let why = reason(&data.reason)?;
+    let content = data.content.trim().to_string();
+    if content.is_empty() || content.chars().count() > 2000 {
+        return Err(revolt_result::failed_validation(vec![
+            revolt_result::ValidationProblem::length("content", 1, 2000),
+        ]));
+    }
+    let to = data.to.trim();
+    if to == "everyone" {
+        return Err(create_error!(FailedValidation {
+            error: "use notices for everyone".to_string()
+        }));
+    }
+    let Some(person) = to.strip_prefix("user:").filter(|p| !p.is_empty()) else {
+        return Err(create_error!(FailedValidation {
+            error: "to is user:<id> or everyone".to_string()
+        }));
+    };
+    let official = db.fetch_user(id).await?;
+    if !official.official || official.bot.is_some() {
+        return Err(create_error!(FailedValidation {
+            error: "this is no official account".to_string()
+        }));
+    }
+    // the person must exist before anything is recorded
+    db.fetch_user(person).await?;
+    let mut record = staff.record("staff.official.send", Some(StaffPermission::OfficialManage));
+    record.target_kind = Some("user".to_string());
+    record.target_id = Some(person.to_string());
+    record.reason = Some(why);
+    // the message itself stays in the conversation, not in the log
+    record.summary = Some(format!("as {} ({} characters)", official.id, content.chars().count()));
+    let message = audited(
+        db,
+        record,
+        revolt_database::send_message_as_official(db, None, &official, person, content),
+    )
+    .await?;
+    Ok(Json(OfficialSent {
+        message_id: message.id,
+        channel_id: message.channel,
+    }))
 }
 
 #[derive(Serialize)]

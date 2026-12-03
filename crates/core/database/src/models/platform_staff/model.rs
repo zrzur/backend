@@ -28,6 +28,28 @@ auto_derived!(
         /// listings, designs. Can't punish anyone or delete anything.
         #[serde(rename = "reviewer")]
         Reviewer,
+        /// Narrow roles of the department ladder (plan step 2b): each one
+        /// works in its own part of Zrzur only. Designs alone.
+        #[serde(rename = "design_reviewer")]
+        DesignReviewer,
+        /// Bot verification and bot profiles alone
+        #[serde(rename = "bot_reviewer")]
+        BotReviewer,
+        /// Discover listings alone
+        #[serde(rename = "discover_reviewer")]
+        DiscoverReviewer,
+        /// Reports: read and decide; a suspension needs Senior Moderator
+        #[serde(rename = "moderator")]
+        Moderator,
+        /// Moderator, plus suspending accounts and restricting servers
+        #[serde(rename = "senior_moderator")]
+        SeniorModerator,
+        /// Reads reports to learn; decides nothing
+        #[serde(rename = "trial_moderator")]
+        TrialModerator,
+        /// Reads tickets to learn; answers nothing
+        #[serde(rename = "trial_support")]
+        TrialSupport,
     }
 
     /// A platform administration permission. Server roles, server
@@ -43,6 +65,11 @@ auto_derived!(
         /// Email, IP and other personal data
         #[serde(rename = "platform.users.pii.read")]
         UsersPiiRead,
+        /// Account recovery by support: remove two-step sign-in, set the
+        /// sign-in address, end single sessions (with a recorded identity
+        /// check)
+        #[serde(rename = "platform.users.recover")]
+        UsersRecover,
         #[serde(rename = "platform.users.suspend")]
         UsersSuspend,
         #[serde(rename = "platform.users.sessions.revoke")]
@@ -95,9 +122,20 @@ auto_derived!(
         /// The volunteer team: list, notes, identity, confirm, away, remove
         #[serde(rename = "platform.team.manage")]
         TeamManage,
-        /// Decide on bot verification, Discover listings and designs
+        /// Decide on bot verification, Discover listings and designs: the
+        /// first, wide review power. Roles that hold it hold the three
+        /// narrow ones below too; routes check the narrow ones.
         #[serde(rename = "platform.reviews.decide")]
         ReviewsDecide,
+        /// Decide designs (and plugins) only
+        #[serde(rename = "platform.reviews.designs")]
+        ReviewsDesigns,
+        /// Decide bot verification and edit bot profiles only
+        #[serde(rename = "platform.reviews.bots")]
+        ReviewsBots,
+        /// Decide Discover listings only
+        #[serde(rename = "platform.reviews.discover")]
+        ReviewsDiscover,
     }
 
     /// Staff roles of one user (`platform_staff`)
@@ -148,6 +186,23 @@ auto_derived!(
         pub updated_at: i64,
         /// User id, or `system:cli`
         pub updated_by: String,
+        /// When the person first held a rank; kept while they hold any,
+        /// cleared when the last one goes (time on the team, for appointed
+        /// ranks)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub since: Option<i64>,
+        /// The owner or Leadership checked who this person is (an identity
+        /// document) and that they are 18 or older. Needed for an
+        /// appointed rank; the document itself is never stored here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub identity_checked: Option<StaffIdentityCheck>,
+    }
+
+    /// One identity check (see `StaffRanks::identity_checked`)
+    pub struct StaffIdentityCheck {
+        /// Who checked: an owner or a Leadership holder
+        pub by: String,
+        pub at: i64,
     }
 
     /// A staff session (`staff_sessions`). Only the SHA-256 of the token is
@@ -244,6 +299,7 @@ pub enum StaffCounted {
     Servers,
     Channels,
     Messages,
+    Bots,
 }
 
 impl StaffCounted {
@@ -253,6 +309,7 @@ impl StaffCounted {
             StaffCounted::Servers => "servers",
             StaffCounted::Channels => "channels",
             StaffCounted::Messages => "messages",
+            StaffCounted::Bots => "bots",
         }
     }
 }
@@ -280,6 +337,37 @@ pub struct StaffDbStats {
     pub index_bytes: Option<u64>,
 }
 
+auto_derived!(
+    /// Who may open a staff session at all, console or desk
+    /// (`staff_settings`, id `panel_gate`). Owners and the founder are
+    /// always let in; nobody else unless the owner opened the gate. No row
+    /// means closed. See `gate.rs`.
+    pub struct StaffPanelGate {
+        #[serde(rename = "_id")]
+        pub id: String,
+        /// 0: owners and the founder only. 1 to 5: also anyone holding a
+        /// rank of this level or higher (1 Leadership ... 5 Trial).
+        #[serde(default)]
+        pub open_level: u8,
+        /// When open: only ranks of these departments (`TeamRank::depts`);
+        /// empty lets every department in. Leadership is never filtered.
+        #[serde(default)]
+        pub departments: Vec<String>,
+        /// Every change made in the console (any request but a read)
+        /// needs a fresh code of its own: a step-up is used up by the one
+        /// change it allows. On unless the row says otherwise; the API
+        /// never turns it off (test databases do, for older tests).
+        #[serde(default = "default_true")]
+        pub each_change_needs_code: bool,
+        /// Bumped on every change, for optimistic concurrency
+        #[serde(default)]
+        pub version: i64,
+        pub updated_at: i64,
+        /// User id, or `system:cli`
+        pub updated_by: String,
+    }
+);
+
 /// Collections listed on the database health page
 pub const STAFF_DB_COLLECTIONS: [&str; 14] = [
     "users",
@@ -298,12 +386,18 @@ pub const STAFF_DB_COLLECTIONS: [&str; 14] = [
     "platform_audit",
 ];
 
-/// Hard end of a staff session (8 hours)
-pub const STAFF_SESSION_MAX_MS: i64 = 8 * 60 * 60 * 1000;
-/// A staff session ends after this much inactivity (30 minutes)
-pub const STAFF_SESSION_IDLE_MS: i64 = 30 * 60 * 1000;
+/// Hard end of a staff session (10 minutes, the owner's rule: after that a
+/// new sign-in with a fresh code, whatever the activity)
+pub const STAFF_SESSION_MAX_MS: i64 = 10 * 60 * 1000;
+/// A staff session ends after this much inactivity (the whole session)
+pub const STAFF_SESSION_IDLE_MS: i64 = STAFF_SESSION_MAX_MS;
 /// How long a step-up (fresh TOTP) lasts (5 minutes)
 pub const STAFF_STEP_UP_MS: i64 = 5 * 60 * 1000;
+/// How long a step-up of the admin panel waits for its one change. The panel
+/// sends the change right after the code, and the guard uses the step-up up
+/// on that change, so a minute is plenty; a step-up whose change never
+/// arrived (a lost connection) must not stay usable for long.
+pub const STAFF_PANEL_STEP_UP_MS: i64 = 60 * 1000;
 /// Break-glass grants from the command line last 24 hours
 pub const STAFF_BREAK_GLASS_MS: i64 = 24 * 60 * 60 * 1000;
 /// Actor id used for changes made from the command line
@@ -311,3 +405,7 @@ pub const STAFF_ACTOR_CLI: &str = "system:cli";
 /// Hash before the first audit record
 pub const AUDIT_GENESIS_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn default_true() -> bool {
+    true
+}
