@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use revolt_config::config;
 use revolt_database::{
-    record_platform_audit, staff_now, staff_token_hash, AuditOutcome, AuditRecord, Database,
+    panel_admits, record_platform_audit, staff_now, staff_token_hash, AuditOutcome, AuditRecord, Database,
     Session, StaffGrant, StaffPermission, StaffSession, StaffSessionKind, User,
     STAFF_SESSION_IDLE_MS,
 };
@@ -47,6 +47,42 @@ pub struct StaffContext {
     pub now: i64,
     /// Request path (no query string), for denied-access records
     pub path: String,
+}
+
+/// Does the panel gate let the holder of `grant` in now? Owners and the
+/// founder always; anyone else only while the owner has opened the gate to
+/// one of their ranks. A read error is an error (fails closed).
+pub(crate) async fn gate_open_for(db: &Database, grant: &StaffGrant, now: i64) -> Result<bool> {
+    let config = config().await;
+    panel_admits(db, grant, config.api.users.founder(), now).await
+}
+
+/// The refusal for someone the gate does not let in. `platform.panel` is
+/// no permission anyone can be given: it names the gate.
+pub(crate) fn gate_closed_error() -> Error {
+    create_error!(MissingPlatformPermission {
+        permission: "platform.panel".to_string()
+    })
+}
+
+/// Record a refusal by the gate (`staff.panel.closed`)
+pub(crate) async fn record_gate_closed(
+    db: &Database,
+    user_id: &str,
+    staff_session_id: Option<String>,
+    summary: &str,
+) -> Result<()> {
+    let record = AuditRecord {
+        actor_id: user_id.to_string(),
+        action: "staff.panel.closed".to_string(),
+        target_kind: Some("user".to_string()),
+        target_id: Some(user_id.to_string()),
+        staff_session_id,
+        summary: Some(summary.to_string()),
+        ..Default::default()
+    };
+    record_platform_audit(db, record, AuditOutcome::Denied).await?;
+    Ok(())
 }
 
 fn unauthorized<T>() -> Outcome<T, Error> {
@@ -100,6 +136,23 @@ impl<'r> FromRequest<'r> for StaffContext {
             }
             Err(_) => return unauthorized(),
         };
+        // the gate, on every request: closing it ends the sessions it no
+        // longer admits
+        match gate_open_for(db, &grant, now).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = db.revoke_staff_session(&staff.id, now).await;
+                let _ = record_gate_closed(
+                    db,
+                    &user.id,
+                    Some(staff.id.clone()),
+                    "console: session ended, the panel is closed to this rank",
+                )
+                .await;
+                return unauthorized();
+            }
+            Err(_) => return unauthorized(),
+        }
         if now - staff.last_seen_at > TOUCH_EVERY_MS {
             let _ = db.touch_staff_session(&staff.id, now).await;
         }

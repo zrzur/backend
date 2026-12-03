@@ -332,6 +332,19 @@ pub(super) async fn press(
         return Err(create_error!(NotPrivileged));
     };
 
+    // 6b. the panel gate: the desk is no back door around it
+    if !super::super::guard::gate_open_for(db, &grant, now).await? {
+        db.revoke_desk_sessions_for_user(&presser, now).await?;
+        super::super::guard::record_gate_closed(
+            db,
+            &presser,
+            open_desk_session(db, &presser, &settings.bot, now).await,
+            "desk: refused, the panel is closed to this rank",
+        )
+        .await?;
+        return Err(super::super::guard::gate_closed_error());
+    }
+
     Ok(Press {
         settings,
         interaction,

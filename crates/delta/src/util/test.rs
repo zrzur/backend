@@ -61,6 +61,20 @@ impl TestHarness {
             .expect("`Database`")
             .clone();
 
+        // Production starts with the admin panel closed to all but owners
+        // (`StaffPanelGate::closed`). Tests written before the gate expect
+        // every active grant to get in, so a new test database starts with
+        // the gate open to all; the gate's own tests close it again.
+        let open_gate = revolt_database::StaffPanelGate {
+            open_level: revolt_database::PANEL_GATE_MAX_LEVEL,
+            version: 1,
+            updated_by: "test".to_string(),
+            ..revolt_database::StaffPanelGate::closed()
+        };
+        if db.fetch_staff_panel_gate().await.expect("gate").is_none() {
+            let _ = db.save_staff_panel_gate(&open_gate, None).await;
+        }
+
         let amqp = AMQP::new_auto().await;
         TestHarness { client, db, amqp }
     }

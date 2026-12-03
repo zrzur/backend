@@ -1,8 +1,8 @@
 use revolt_result::Result;
 
 use crate::{
-    Bot, PlatformAuditEntry, Server, StaffCounted, StaffDbStats, StaffGrant, StaffRanks,
-    StaffSession, User,
+    Bot, PlatformAuditEntry, Server, StaffCounted, StaffDbStats, StaffGrant, StaffPanelGate,
+    StaffRanks, StaffSession, User,
 };
 
 #[cfg(feature = "mongodb")]
@@ -46,6 +46,16 @@ pub trait AbstractPlatformStaff: Sync + Send {
     async fn save_staff_ranks(
         &self,
         ranks: &StaffRanks,
+        expected_version: Option<i64>,
+    ) -> Result<bool>;
+
+    /// The panel gate (`staff_settings`, `PANEL_GATE_ID`); `None`: never set
+    async fn fetch_staff_panel_gate(&self) -> Result<Option<StaffPanelGate>>;
+    /// Save the gate if its stored version is still `expected_version`
+    /// (`None`: only if there is no row yet). Returns false on a race.
+    async fn save_staff_panel_gate(
+        &self,
+        gate: &StaffPanelGate,
         expected_version: Option<i64>,
     ) -> Result<bool>;
 

@@ -3,7 +3,7 @@ use revolt_result::Result;
 
 use crate::{
     Bot, PlatformAuditEntry, ReferenceDb, Server, StaffCollectionStat, StaffCounted, StaffDbStats,
-    StaffGrant, StaffRanks, StaffSession, StaffSessionKind, User,
+    StaffGrant, StaffPanelGate, StaffRanks, StaffSession, StaffSessionKind, User,
 };
 
 fn in_range(id: &str, from: Option<&str>, to: Option<&str>) -> bool {
@@ -72,6 +72,24 @@ impl AbstractPlatformStaff for ReferenceDb {
             return Ok(false);
         }
         store.ranks.insert(ranks.id.clone(), ranks.clone());
+        Ok(true)
+    }
+
+    async fn fetch_staff_panel_gate(&self) -> Result<Option<StaffPanelGate>> {
+        Ok(self.platform_staff.lock().await.panel_gate.clone())
+    }
+
+    async fn save_staff_panel_gate(
+        &self,
+        gate: &StaffPanelGate,
+        expected_version: Option<i64>,
+    ) -> Result<bool> {
+        let mut store = self.platform_staff.lock().await;
+        let current = store.panel_gate.as_ref().map(|g| g.version);
+        if current != expected_version {
+            return Ok(false);
+        }
+        store.panel_gate = Some(gate.clone());
         Ok(true)
     }
 

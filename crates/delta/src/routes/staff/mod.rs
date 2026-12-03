@@ -22,6 +22,7 @@ mod guard;
 mod metrics;
 mod official;
 mod owner_grant;
+mod panel;
 mod platform;
 mod policies;
 mod ranks;
@@ -60,6 +61,9 @@ use ulid::Ulid;
 pub fn routes() -> Vec<Route> {
     platform::mark_started();
     let mut all = routes![
+        panel::access,
+        panel::gate,
+        panel::set_gate,
         bots::room_verifications,
         room::room_tickets,
         room::room_designs,
@@ -432,6 +436,11 @@ async fn open_session(
         // ordinary users: no record, to keep the log meaningful
         _ => return Err(create_error!(NotPrivileged)),
     };
+    // the gate before the code: a refused person's code is not spent
+    if !guard::gate_open_for(db, &grant, now).await? {
+        guard::record_gate_closed(db, &user.id, None, "console: sign-in refused, the panel is closed to this rank").await?;
+        return Err(guard::gate_closed_error());
+    }
     let base = AuditRecord {
         actor_id: user.id.clone(),
         action: "staff.session.create".to_string(),

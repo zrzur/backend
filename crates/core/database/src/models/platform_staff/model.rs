@@ -280,6 +280,31 @@ pub struct StaffDbStats {
     pub index_bytes: Option<u64>,
 }
 
+auto_derived!(
+    /// Who may open a staff session at all, console or desk
+    /// (`staff_settings`, id `panel_gate`). Owners and the founder are
+    /// always let in; nobody else unless the owner opened the gate. No row
+    /// means closed. See `gate.rs`.
+    pub struct StaffPanelGate {
+        #[serde(rename = "_id")]
+        pub id: String,
+        /// 0: owners and the founder only. 1 to 5: also anyone holding a
+        /// rank of this level or higher (1 Leadership ... 5 Trial).
+        #[serde(default)]
+        pub open_level: u8,
+        /// When open: only ranks of these departments (`TeamRank::depts`);
+        /// empty lets every department in. Leadership is never filtered.
+        #[serde(default)]
+        pub departments: Vec<String>,
+        /// Bumped on every change, for optimistic concurrency
+        #[serde(default)]
+        pub version: i64,
+        pub updated_at: i64,
+        /// User id, or `system:cli`
+        pub updated_by: String,
+    }
+);
+
 /// Collections listed on the database health page
 pub const STAFF_DB_COLLECTIONS: [&str; 14] = [
     "users",

@@ -574,6 +574,47 @@ async fn removed_grant_ends_desk_session() {
     assert_eq!(status, Status::Unauthorized, "{body}");
 }
 
+/// The panel gate closes the desk too: a live desk session ends on the
+/// next press, and nobody but an owner signs in while it is closed
+#[rocket::async_test]
+async fn closed_panel_gate_closes_the_desk() {
+    let s = stage().await;
+    let staff = s.person(vec![StaffRole::Support]).await;
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&staff, -1).await;
+    assert_eq!(s.me(&staff).await.0, Status::Ok);
+
+    let open = s.harness.db.fetch_staff_panel_gate().await.unwrap().unwrap();
+    let closed = revolt_database::StaffPanelGate {
+        version: open.version + 1,
+        ..revolt_database::StaffPanelGate::closed()
+    };
+    assert!(s
+        .harness
+        .db
+        .save_staff_panel_gate(&closed, Some(open.version))
+        .await
+        .unwrap());
+
+    let (status, body) = s.me(&staff).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "MissingPlatformPermission");
+    assert!(s.desk_sessions(&staff).await.is_empty());
+    assert_eq!(
+        s.records(&staff).await.last().unwrap(),
+        &(
+            "staff.panel.closed".to_string(),
+            "Denied".to_string(),
+            "desk: refused, the panel is closed to this rank".to_string()
+        )
+    );
+    // no new sign-in either; the owner still gets in
+    let pressed = s.press(&staff, Kind::Modal(LOGIN_MODAL, &code(0))).await;
+    assert_eq!(s.hand("session", &pressed).await.0, Status::Forbidden);
+    s.sign_in(&owner, 0).await;
+    assert_eq!(s.me(&owner).await.0, Status::Ok);
+}
+
 /// Five wrong codes on the desk lock the console too (and the desk)
 #[rocket::async_test]
 async fn desk_code_failures_lock_console_too() {

@@ -6,7 +6,8 @@ use revolt_result::Result;
 
 use crate::{
     Bot, MongoDb, PlatformAuditEntry, Server, StaffCollectionStat, StaffCounted, StaffDbStats,
-    StaffGrant, StaffRanks, StaffSession, User, STAFF_DB_COLLECTIONS,
+    StaffGrant, StaffPanelGate, StaffRanks, StaffSession, User, PANEL_GATE_ID,
+    STAFF_DB_COLLECTIONS,
 };
 
 /// Statuses of a case someone still has to work on
@@ -34,6 +35,7 @@ static GRANTS: &str = "platform_staff";
 static SESSIONS: &str = "staff_sessions";
 static AUDIT: &str = "platform_audit";
 static RANKS: &str = "staff_ranks";
+static SETTINGS: &str = "staff_settings";
 
 fn is_duplicate(error: &mongodb::error::Error) -> bool {
     error.to_string().contains("E11000")
@@ -123,6 +125,30 @@ impl AbstractPlatformStaff for MongoDb {
                 .await
                 .map(|result| result.matched_count == 1)
                 .map_err(|_| create_database_error!("replace_one", RANKS)),
+        }
+    }
+
+    async fn fetch_staff_panel_gate(&self) -> Result<Option<StaffPanelGate>> {
+        query!(self, find_one_by_id, SETTINGS, PANEL_GATE_ID)
+    }
+
+    async fn save_staff_panel_gate(
+        &self,
+        gate: &StaffPanelGate,
+        expected_version: Option<i64>,
+    ) -> Result<bool> {
+        let col = self.col::<StaffPanelGate>(SETTINGS);
+        match expected_version {
+            None => match col.insert_one(gate).await {
+                Ok(_) => Ok(true),
+                Err(error) if is_duplicate(&error) => Ok(false),
+                Err(_) => Err(create_database_error!("insert_one", SETTINGS)),
+            },
+            Some(version) => col
+                .replace_one(doc! { "_id": PANEL_GATE_ID, "version": version }, gate)
+                .await
+                .map(|result| result.matched_count == 1)
+                .map_err(|_| create_database_error!("replace_one", SETTINGS)),
         }
     }
 
