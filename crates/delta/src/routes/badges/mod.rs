@@ -415,16 +415,27 @@ pub(crate) async fn user_record(db: &Database, actor: &BadgeActor, id: &str) -> 
         .collect();
     let mut eligibility = vec![];
     for definition in BADGE_CATALOGUE.iter().filter(|b| !b.retired) {
-        let reason = match badge_rule_check(&actor, definition, &subject, BadgeChange::Grant) {
+        let rule = badge_rule_check(&actor, definition, &subject, BadgeChange::Grant);
+        let ruled_out = matches!(rule, Err(BadgeDenial::Locked) | Err(BadgeDenial::Appointment));
+        let reason = match rule {
             Err(BadgeDenial::Locked) => Some("locked: follows the founder setting".to_string()),
             Err(BadgeDenial::Appointment) => Some("follows an official appointment".to_string()),
+            Err(BadgeDenial::FollowsRecord) => Some("given automatically from the account's record".to_string()),
+            Err(BadgeDenial::SelfChange) => Some("not on your own account".to_string()),
+            Err(BadgeDenial::OwnerOnly) => Some("the Owner only".to_string()),
+            Err(BadgeDenial::Bot) => Some("not for bots".to_string()),
+            Err(BadgeDenial::DeletedAccount) => Some("a deleted account".to_string()),
             Err(_) => Some("not allowed for you".to_string()),
             Ok(_) => badge_eligibility(db, &subject.id, definition.id).await?,
         };
+        let allowed = reason.is_none();
         eligibility.push(v0::BadgeEligibility {
             badge: definition.id.to_string(),
-            allowed: reason.is_none(),
+            allowed,
             reason,
+            // the program badges the record does not back yet: the Owner
+            // and Leadership give them directly (owner_grant::give_directly)
+            direct: !allowed && !ruled_out && revolt_database::owner_grant_badge(definition),
         });
     }
     Ok(v0::AdminUserBadges {

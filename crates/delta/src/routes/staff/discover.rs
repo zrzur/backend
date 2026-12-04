@@ -45,6 +45,92 @@ pub(super) async fn requests_core(
     queue_entries(db).await
 }
 
+/// A server or bot listed on Discover now
+#[derive(Serialize)]
+pub struct ListedEntry {
+    /// `Server` or `Bot`
+    pub kind: &'static str,
+    /// Server or bot id
+    pub id: String,
+    /// Server name or bot username
+    pub name: String,
+    /// Description shown on Discover
+    pub description: Option<String>,
+    /// File id of the icon or avatar
+    pub icon: Option<String>,
+    /// Owner's user id
+    pub owner: String,
+    /// Approximate members (servers) or server count (bots)
+    pub count: i64,
+    /// Whether a Discover request is on file (the Remove decision needs one)
+    pub has_request: bool,
+    /// Whether moderators feature it
+    pub featured: bool,
+}
+
+/// # Listed on Discover
+///
+/// Every server and bot shown on Discover now (newest first), optionally
+/// filtered by server name, so the team can see and remove them.
+#[get("/discover/listed?<q>")]
+pub async fn listed(
+    db: &State<Database>,
+    staff: StaffContext,
+    q: Option<&str>,
+) -> Result<Json<Vec<ListedEntry>>> {
+    staff.require(db, StaffPermission::ServersRead).await?;
+    let query = q.map(str::trim).filter(|q| !q.is_empty());
+    let mut entries = Vec::new();
+    for server in db.fetch_discoverable_servers(query, 500, 0).await? {
+        let request = db
+            .fetch_discover_request_by_item_id(DiscoverRequestType::Server, &server.id)
+            .await
+            .ok();
+        entries.push(ListedEntry {
+            has_request: request.is_some(),
+            featured: request.is_some_and(|r| r.featured),
+            kind: "Server",
+            count: server.get_approximate_member_count(db).await as i64,
+            id: server.id,
+            name: server.name,
+            description: server.description,
+            icon: server.icon.map(|file| file.id),
+            owner: server.owner,
+        });
+    }
+    let needle = query.map(str::to_lowercase);
+    for bot in db.fetch_discoverable_bots(500).await? {
+        let Ok(user) = db.fetch_user(&bot.id).await else {
+            continue;
+        };
+        if let Some(needle) = &needle {
+            if !user.username.to_lowercase().contains(needle.as_str()) {
+                continue;
+            }
+        }
+        let request = db
+            .fetch_discover_request_by_item_id(DiscoverRequestType::Bot, &bot.id)
+            .await
+            .ok();
+        entries.push(ListedEntry {
+            has_request: request.is_some(),
+            featured: request.is_some_and(|r| r.featured),
+            kind: "Bot",
+            count: db.fetch_server_count(&bot.id).await.unwrap_or(0) as i64,
+            id: bot.id,
+            name: user.username,
+            description: user
+                .profile
+                .as_ref()
+                .and_then(|profile| profile.public_content())
+                .map(str::to_string),
+            icon: user.avatar.map(|file| file.id),
+            owner: bot.owner,
+        });
+    }
+    Ok(Json(entries))
+}
+
 /// A category of a server and the ids of its channels
 #[derive(Serialize)]
 pub struct DiscoverCategory {

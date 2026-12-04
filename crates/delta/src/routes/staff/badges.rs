@@ -266,6 +266,24 @@ pub async fn grant(
         .map(Json)
 }
 
+/// # Give a program badge directly
+///
+/// The panel's way to the Owner's and Leadership's direct grant (as the desk's
+/// `badge owner-give`): Partner, Content Creator and the other program
+/// badges without the record that backs them, with a fresh code, a reason
+/// and the same checks; every step goes to the audit log.
+#[post("/users/<id>/badges/give-directly", data = "<data>")]
+pub async fn give_directly(
+    db: &State<Database>,
+    staff: StaffContext,
+    id: &str,
+    data: Json<super::owner_grant::DataOwnerGrantProposal>,
+) -> Result<Json<super::owner_grant::OwnerGrantView>> {
+    super::owner_grant::give_directly(db, &staff, id, data.into_inner())
+        .await
+        .map(Json)
+}
+
 /// # Revoke a badge
 #[post("/users/<id>/badges/revoke", data = "<data>")]
 pub async fn revoke(

@@ -338,6 +338,18 @@ pub struct DataEditBot {
     /// A new profile banner: the id of the caller's own unused upload (tag
     /// `backgrounds`)
     pub banner: Option<String>,
+    /// Permission bits it asks for when invited to a server
+    pub default_permissions: Option<i64>,
+    /// Whether its owner sees its analytics
+    pub analytics: Option<bool>,
+    /// Whether its public page names who made it
+    pub show_creator: Option<bool>,
+    /// Stop sending its interactions to the HTTPS address it set
+    #[serde(default)]
+    pub clear_interactions_endpoint: bool,
+    /// Make a new token: the old one stops working at once (a leaked token)
+    #[serde(default)]
+    pub reset_token: bool,
 }
 
 /// Longest link on a bot
@@ -420,6 +432,16 @@ pub(super) async fn edit_core(
         ]));
     }
 
+    // permission bits the server knows, nothing past them
+    if data.default_permissions.is_some_and(|bits| {
+        bits < 0
+            || (bits as u64) & !(revolt_permissions::ChannelPermission::GrantAllSafe as u64) != 0
+    }) {
+        return Err(revolt_result::failed_validation(vec![
+            revolt_result::ValidationProblem::new("default_permissions", "known permission bits"),
+        ]));
+    }
+
     let mut bot = db.fetch_bot(id).await?;
     let mut user = db.fetch_user(&bot.id).await?;
     let profile = user.profile.clone().unwrap_or_default();
@@ -473,6 +495,29 @@ pub(super) async fn edit_core(
     if let Some(intents) = data.approved_intents.filter(|i| *i != bot.approved_intents) {
         changed.push("approved_intents");
         partial.approved_intents = Some(intents);
+    }
+    if let Some(bits) = data
+        .default_permissions
+        .filter(|b| Some(*b) != bot.default_permissions)
+    {
+        changed.push("default_permissions");
+        partial.default_permissions = Some(bits);
+    }
+    if let Some(analytics) = data.analytics.filter(|a| *a != bot.analytics) {
+        changed.push("analytics");
+        partial.analytics = Some(analytics);
+    }
+    if let Some(show) = data.show_creator.filter(|s| *s != bot.show_creator) {
+        changed.push("show_creator");
+        partial.show_creator = Some(show);
+    }
+    if data.clear_interactions_endpoint && bot.interactions_endpoint.is_some() {
+        changed.push("interactions_endpoint cleared");
+        remove_bot.push(FieldsBot::InteractionsEndpoint);
+    }
+    if data.reset_token {
+        changed.push("token reset");
+        remove_bot.push(FieldsBot::Token);
     }
 
     let mut user_partial = PartialUser::default();

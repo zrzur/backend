@@ -893,10 +893,19 @@ async fn discover_approval_follows_staff_roles() {
     let (_, queue) = get(&harness, &ts, &ts_token, "/staff/discover/requests").await;
     assert!(!queue.as_array().unwrap().iter().any(|e| e["request"]["id"] == server.id.as_str()));
 
+    // the server now shows in the Listed list, for Support too
+    let (status, listed) = get(&harness, &support, &support_token, "/staff/discover/listed").await;
+    assert_eq!(status, Status::Ok);
+    assert!(listed.as_array().unwrap().iter().any(|e| e["id"] == server.id.as_str() && e["kind"] == "Server"));
+    let (_, listed) = get(&harness, &support, &support_token, "/staff/discover/listed?q=zzz-no-such-name").await;
+    assert!(!listed.as_array().unwrap().iter().any(|e| e["id"] == server.id.as_str()));
+
     // and can remove it again, with a reason
     let (status, _) = send(&harness, &ts, &ts_token, Post, &path, json!({ "decision": "Remove", "reason": "Breaks the rules" })).await;
     assert_eq!(status, Status::Ok);
     assert!(!harness.db.fetch_server(&server.id).await.unwrap().discoverable);
+    let (_, listed) = get(&harness, &ts, &ts_token, "/staff/discover/listed").await;
+    assert!(!listed.as_array().unwrap().iter().any(|e| e["id"] == server.id.as_str()));
 
     let actions = audit_actions(&harness).await;
     assert!(actions.iter().filter(|(a, o)| a == "staff.discover.decide" && o == "Success").count() >= 2);
@@ -3484,4 +3493,53 @@ async fn an_empty_report_queue_is_an_empty_page() {
         assert_eq!(status, Status::Ok, "{path}: {body}");
         assert_eq!(body["cases"], json!([]), "{path}");
     }
+}
+
+/// The panel lists every badge: program badges the record does not back yet
+/// are marked `direct`, and the Owner gives them on the panel's own route
+#[rocket::async_test]
+async fn owner_gives_program_badges_from_the_panel() {
+    use rocket::http::Method::Post;
+    let harness = TestHarness::new().await;
+    let (_, _, target) = harness.new_user().await;
+    let owner = member(&harness, vec![StaffRole::Owner]).await;
+    let token = sign_in(&harness, &owner, -1).await;
+    let record_path = format!("/staff/users/{}/badges", target.id);
+
+    let (status, record) = get(&harness, &owner, &token, &record_path).await;
+    assert_eq!(status, Status::Ok, "{record}");
+    let entry = |record: &Value, id: &str| {
+        record["eligibility"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["badge"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let partner = entry(&record, "partner");
+    assert_eq!(partner["allowed"], false, "{partner}");
+    assert_eq!(partner["direct"], true, "{partner}");
+    // the founder badge stays out of every path
+    assert_eq!(entry(&record, "founder")["direct"], false);
+
+    step_up(&harness, &owner, &token).await;
+    let (status, body) = send(
+        &harness,
+        &owner,
+        &token,
+        Post,
+        &format!("/staff/users/{}/badges/give-directly", target.id),
+        json!({ "badge": "partner", "reason": "Partner agreement signed" }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["status"], "Confirmed", "{body}");
+
+    let (_, record) = get(&harness, &owner, &token, &record_path).await;
+    assert!(record["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["badge"] == "partner" && g["held"] == true));
 }
