@@ -1072,17 +1072,21 @@ pub async fn open(
         }
         None => user,
     };
-    let Ok(member) = db.fetch_member(&server.id, &user.id).await else {
+    // the opener is a member (the owner always counts as one)
+    let member = db.fetch_member(&server.id, &user.id).await.ok();
+    if member.is_none() && server.owner != user.id {
         return Err(create_error!(NotFound));
-    };
+    }
     // only some roles may open tickets, when the server says so
     if !by_staff
         && !settings.open_roles.is_empty()
         && server.owner != user.id
-        && !member
-            .roles
-            .iter()
-            .any(|role| settings.open_roles.contains(role))
+        && !member.as_ref().is_some_and(|member| {
+            member
+                .roles
+                .iter()
+                .any(|role| settings.open_roles.contains(role))
+        })
     {
         return refuse("only some roles open tickets in this server");
     }
@@ -1294,7 +1298,9 @@ pub async fn open(
     let design = kind
         .as_ref()
         .and_then(|kind| kind.welcome.clone())
-        .or_else(|| settings.welcome.clone());
+        .or_else(|| settings.welcome.clone())
+        // nothing set up yet: a card that names the opener, with the actions
+        .or_else(|| settings.message.is_none().then(|| welcome_card(&user)));
     if let Some(design) = design {
         let values = ticket_values(&server, &user, number, kind.as_ref());
         // the opener is notified: their ticket is ready
@@ -1590,6 +1596,36 @@ pub async fn reopen(
 }
 
 /// The card in a closed ticket when the server has not designed its own
+/// The first message of a ticket when the server set up none: the opener
+/// and the ticket's actions, as emoji buttons every language reads
+fn welcome_card(opener: &User) -> Vec<ComponentBlock> {
+    let button = |style, emoji: &str, id: &str| Component::Button {
+        style,
+        label: None,
+        emoji: Some(emoji.to_string()),
+        custom_id: Some(id.to_string()),
+        url: None,
+        disabled: false,
+        restrict: None,
+    };
+    vec![ComponentBlock::Container {
+        components: vec![
+            ComponentBlock::Text {
+                content: format!("🎫 <@{}>", opener.id),
+            },
+            ComponentBlock::ActionRow {
+                components: vec![
+                    button(ButtonStyle::Danger, "🔒", "zt:close"),
+                    button(ButtonStyle::Secondary, "🙋", "zt:claim"),
+                    button(ButtonStyle::Secondary, "📄", "zt:transcript"),
+                ],
+            },
+        ],
+        accent: None,
+        spoiler: false,
+    }]
+}
+
 fn closed_card(closer: &User) -> Vec<ComponentBlock> {
     let button = |style, emoji: &str, id: &str| Component::Button {
         style,
@@ -1769,7 +1805,8 @@ pub async fn delete(
 ) -> Result<EmptyResponse> {
     let server = target.as_server(db).await?;
     let (channel, ticket, opener) = ticket_of(db, &user, &server, channel).await?;
-    if opener || !ticket.closed {
+    // a member never deletes their own ticket; the staff do, their own too
+    if !ticket.closed || (opener && !is_ticket_staff(db, &user, &server, &ticket).await) {
         return Err(create_error!(InvalidOperation));
     }
     channel.delete(db).await?;
@@ -2957,6 +2994,31 @@ mod test {
         assert!(!shown.contains("[Verify here](https"), "{shown}");
         assert!(!shown.contains(&format!("<@{}>", s.staff.id)), "{shown}");
         assert!(!shown.contains("**staff**"), "{shown}");
+    }
+
+    #[rocket::async_test]
+    async fn a_ticket_with_nothing_set_up_greets_its_opener() {
+        let s = setup().await;
+        let (status, body) =
+            settings(&s, &s.owner, json!({ "enabled": true, "staff_roles": [s.staff_role.id] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let ticket = open(&s, &s.member_session).await;
+        let shown = messages(&s, ticket.id()).await;
+        assert!(shown.contains(&format!("🎫 <@{}>", s.member.id)), "{shown}");
+        assert!(shown.contains("zt:close") && shown.contains("zt:claim"), "{shown}");
+    }
+
+    #[rocket::async_test]
+    async fn the_owner_deletes_a_ticket_they_opened_themself() {
+        use rocket::http::Method;
+        let s = setup().await;
+        switch_on(&s).await;
+        let ticket = open(&s, &s.owner).await;
+        let (status, body) = post(&s, &s.owner, &format!("/{}/close", ticket.id()), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, body) = send(&s, &s.owner, Method::Delete, &format!("/{}", ticket.id()), json!({})).await;
+        assert_eq!(status, Status::NoContent, "{body}");
+        assert!(s.harness.db.fetch_channel(ticket.id()).await.is_err());
     }
 
     #[rocket::async_test]
