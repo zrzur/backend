@@ -1,6 +1,6 @@
 <!-- zrzur-publication -->
 <p align="center">
-  <a href="https://zrzur.com"><img src="https://zrzur.com/brand/favicon.svg" alt="Zrzur" width="96" height="96"></a>
+  <a href="https://zrzur.com"><img src="https://zrzur.com/brand/favicon.svg" alt="Zrzur" width="96"></a>
 </p>
 
 <h1 align="center">Zrzur Backend</h1>
