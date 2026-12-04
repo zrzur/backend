@@ -362,7 +362,9 @@ pub async fn send_message_as_official(
         id: Ulid::new().to_string(),
         channel: channel.id().to_string(),
         author: official.id.clone(),
-        content: Some(content.chars().take(2000).collect()),
+        // a statement of reasons with a reason of several lines: up to 4000,
+        // as a subscriber may write
+        content: Some(content.chars().take(4000).collect()),
         ..Default::default()
     };
     message

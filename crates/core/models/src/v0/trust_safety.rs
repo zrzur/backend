@@ -566,7 +566,7 @@ auto_derived!(
         /// Category the action is for (defaults to the case's)
         pub category: Option<SafetyCategory>,
         /// Shown to the affected user
-        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 1000)))]
         pub public_reason: String,
         #[cfg_attr(feature = "validator", validate(length(max = 2000)))]
         pub internal_note: Option<String>,
