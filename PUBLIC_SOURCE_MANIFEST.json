@@ -4930,8 +4930,8 @@
     },
     {
       "path": "crates/delta/src/routes/badges/mod.rs",
-      "sha256": "6aa29583f321c49448e813899f7b8456a981ca95c53aa76853821411f21ec257",
-      "bytes": 18025,
+      "sha256": "627f85bdbd813c1672fc499fb45def60277519228ae8248eda9fdb78671c698f",
+      "bytes": 18465,
       "category": "product-source-or-build-manifest"
     },
     {
