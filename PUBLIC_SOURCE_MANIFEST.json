@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "f819a413dd87e97b1bb7589dcaf12ddc7b2e6a9d0a972311cb0ef1df772990d0",
+      "sha256": "f3d83dd1b97f096927032aea4ded08eccc8c745afa6392ce5705ab826d6337d9",
       "bytes": 7213,
       "category": "reviewed-build-and-ci"
     },
@@ -220,14 +220,14 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "e1bf52499e2c96d1ecb3f3efa88a77bbf78f499ac4cddf6ffa08972dc6bb152e",
-      "bytes": 264531,
+      "sha256": "3747451e21336716e5cb5d9d846bd44ba68b23ec76f9a002c2b6d9f2a475fb13",
+      "bytes": 264532,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "f8dd673284b68d94da061c086b32131c9d90e145aa6a3d7c2819045f53fa9a52",
-      "bytes": 4744,
+      "sha256": "4225c87ee02e19dc2a3947efcf892339b777295e49e5d34ec82c00ab6596f5f0",
+      "bytes": 4745,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3232,8 +3232,8 @@
     },
     {
       "path": "crates/core/database/src/models/users/official.rs",
-      "sha256": "c978cc4970c2bc81ce0968ee33b42786afaa129b3d3e874d1b62a19ec59d3548",
-      "bytes": 14721,
+      "sha256": "5377ea1e6d6cc2e4b96c249656a76bfee5dec5cd1c9f53aaf627ebc0ff67cf5d",
+      "bytes": 14836,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4084,8 +4084,8 @@
     },
     {
       "path": "crates/core/models/src/v0/trust_safety.rs",
-      "sha256": "302952a0745de5bad933ec3f4c24b1cc83c97d222aa4a11e2f02c4f02bb41c6c",
-      "bytes": 40029,
+      "sha256": "f651b38ccaa2e42b96a9019ef16cff165fd971b2b66b1f1ab4036d38fcb3677f",
+      "bytes": 40030,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6490,8 +6490,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/moderation.rs",
-      "sha256": "ba5fcd2e2a03a882b09dab4fda19a1a678ca73e48736a7b3b548f07db4adcc4d",
-      "bytes": 61209,
+      "sha256": "d1cb4981132d803e3fa7f16ecb6279ab1ec095a34b7b5c94e2e01ccc0ff0d9c8",
+      "bytes": 61330,
       "category": "product-source-or-build-manifest"
     },
     {
