@@ -312,21 +312,43 @@ fn http_url(url: &str) -> Option<String> {
 
 /// A GET on the service's configured URL: ok is any answer below 500
 async fn http(id: &str, kind: &'static str, name: &str, url: &str) -> ServiceCheck {
+    probe(id, kind, name, url, false).await
+}
+
+/// The events server only answers a WebSocket handshake: a plain GET gets
+/// 502 from the proxy in front of it although people are connected. Ask
+/// for the upgrade over HTTP/1.1; `101 Switching Protocols` is up.
+async fn events(url: &str) -> ServiceCheck {
+    probe("events", "events", "Events", url, true).await
+}
+
+async fn probe(id: &str, kind: &'static str, name: &str, url: &str, websocket: bool) -> ServiceCheck {
     let mut check = ServiceCheck::new(id, kind, name);
     let Some(url) = http_url(url) else {
         check.detail = Some("not configured".to_string());
         return check;
     };
-    let Ok(client) = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(CHECK_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
+        .redirect(reqwest::redirect::Policy::none());
+    if websocket {
+        builder = builder.http1_only();
+    }
+    let Ok(client) = builder.build() else {
         check.detail = Some("no client".to_string());
         return check;
     };
+    let mut request = client.get(url);
+    if websocket {
+        request = request
+            .query(&[("version", "1"), ("format", "json")])
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+    }
     let start = Instant::now();
-    match client.get(url).send().await {
+    match request.send().await {
         Ok(response) => {
             let status = response.status().as_u16();
             check.ok = status < 500;
@@ -373,7 +395,7 @@ async fn run_checks(db: &Database) -> ServicesHealth {
         host(),
         database(db),
         redis(),
-        http("events", "events", "Events", &hosts.events),
+        events(&hosts.events),
         http("files", "files", "Files (Autumn)", &hosts.autumn),
         http("proxy", "proxy", "Link previews (January)", &hosts.january),
         voice(),
