@@ -1072,17 +1072,21 @@ pub async fn open(
         }
         None => user,
     };
-    let Ok(member) = db.fetch_member(&server.id, &user.id).await else {
+    // the opener is a member (the owner always counts as one)
+    let member = db.fetch_member(&server.id, &user.id).await.ok();
+    if member.is_none() && server.owner != user.id {
         return Err(create_error!(NotFound));
-    };
+    }
     // only some roles may open tickets, when the server says so
     if !by_staff
         && !settings.open_roles.is_empty()
         && server.owner != user.id
-        && !member
-            .roles
-            .iter()
-            .any(|role| settings.open_roles.contains(role))
+        && !member.as_ref().is_some_and(|member| {
+            member
+                .roles
+                .iter()
+                .any(|role| settings.open_roles.contains(role))
+        })
     {
         return refuse("only some roles open tickets in this server");
     }
@@ -1801,7 +1805,8 @@ pub async fn delete(
 ) -> Result<EmptyResponse> {
     let server = target.as_server(db).await?;
     let (channel, ticket, opener) = ticket_of(db, &user, &server, channel).await?;
-    if opener || !ticket.closed {
+    // a member never deletes their own ticket; the staff do, their own too
+    if !ticket.closed || (opener && !is_ticket_staff(db, &user, &server, &ticket).await) {
         return Err(create_error!(InvalidOperation));
     }
     channel.delete(db).await?;
@@ -3000,6 +3005,19 @@ mod test {
         let shown = messages(&s, ticket.id()).await;
         assert!(shown.contains(&format!("🎫 <@{}>", s.member.id)), "{shown}");
         assert!(shown.contains("zt:close") && shown.contains("zt:claim"), "{shown}");
+    }
+
+    #[rocket::async_test]
+    async fn the_owner_deletes_a_ticket_they_opened_themself() {
+        use rocket::http::Method;
+        let s = setup().await;
+        switch_on(&s).await;
+        let ticket = open(&s, &s.owner).await;
+        let (status, body) = post(&s, &s.owner, &format!("/{}/close", ticket.id()), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, body) = send(&s, &s.owner, Method::Delete, &format!("/{}", ticket.id()), json!({})).await;
+        assert_eq!(status, Status::NoContent, "{body}");
+        assert!(s.harness.db.fetch_channel(ticket.id()).await.is_err());
     }
 
     #[rocket::async_test]

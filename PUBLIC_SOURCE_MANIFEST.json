@@ -6268,8 +6268,8 @@
     },
     {
       "path": "crates/delta/src/routes/servers/tickets.rs",
-      "sha256": "0c6e3afa2899a9fadc219f3309cd412cfd67959c2bffdcfb169ff1c6a76b0c98",
-      "bytes": 118625,
+      "sha256": "27723a9f03e9974e43aeac1b4783bfa2f832f9651433011397642b9baa11051d",
+      "bytes": 119575,
       "category": "product-source-or-build-manifest"
     },
     {
