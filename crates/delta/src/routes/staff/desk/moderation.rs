@@ -1201,8 +1201,10 @@ const OTHER: DeskOption = opt(
         "Das andere Konto: ID oder Name#Tag",
     ),
 );
+/// What the person reads: room for a few lines (the #platform forms keep
+/// line breaks; a slash command is one line)
 const REASON: DeskOption = DeskOption {
-    max_length: Some(300),
+    max_length: Some(1000),
     ..opt(
         "reason",
         CommandOptionType::String,
