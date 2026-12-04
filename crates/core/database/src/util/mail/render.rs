@@ -408,7 +408,7 @@ fn html(ctx: &Ctx<'_>, subject: &str) -> String {
     let brand = escape(&ctx.shared("brand"));
     let pad = if d == "rtl" { "right" } else { "left" };
     format!(
-        r#"<!DOCTYPE html>
+        r##"<!DOCTYPE html>
 <html lang="{lang}" dir="{d}">
 <head>
 <meta charset="utf-8">
@@ -441,7 +441,7 @@ fn html(ctx: &Ctx<'_>, subject: &str) -> String {
 </table>
 </body>
 </html>
-"#
+"##
     )
 }
 
