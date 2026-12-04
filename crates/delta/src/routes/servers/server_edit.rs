@@ -224,6 +224,7 @@ pub async fn edit(
     // opened tickets is the server's to keep
     if let Some(tickets) = &mut partial.tickets {
         super::tickets::check_settings(tickets, &server)?;
+        super::tickets::check_bot(db, tickets, &server).await?;
     }
 
     // each counter once, in the order given

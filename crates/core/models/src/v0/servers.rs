@@ -1,4 +1,4 @@
-﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, ServerSupercharge, RE_COLOUR};
+﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerSupercharge, RE_COLOUR};
 use iso8601_timestamp::Timestamp;
 
 use revolt_permissions::{Override, OverrideField};
@@ -344,6 +344,29 @@ auto_derived!(
         /// The member is not asked how the help was when closing
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
         pub no_rating: bool,
+        /// The form a member fills in when opening a ticket, for kinds
+        /// without their own: text inputs, menus, choices, checkboxes and
+        /// pickers of members, roles and channels (custom id `zt:form`)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub form: Option<Modal>,
+        /// What the server writes in a ticket when it is closed, as designed.
+        /// Buttons use `zt:reopen`, `zt:transcript` and `zt:delete`, or open
+        /// a link; `{closer}` is who closed it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub closed: Option<Vec<ComponentBlock>>,
+        /// What the server writes when the staff remind the opener; the
+        /// opener is notified. Buttons as in the first message
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub reminder: Option<Vec<ComponentBlock>>,
+        /// The card the server posts with what the member filled in; `{answers}`
+        /// is the filled form. None: a plain card
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub answers: Option<Vec<ComponentBlock>>,
+        /// The bot connected to tickets: it sees and answers every ticket,
+        /// and the buttons and menus of the server's ticket messages whose
+        /// id is not a `zt:` action reach it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub bot: Option<String>,
     }
 
     /// A kind of ticket
@@ -368,10 +391,10 @@ auto_derived!(
         /// Category tickets of this kind are put in; none: the server's
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub category: Option<String>,
-        /// Questions the member answers when opening a ticket of this kind;
-        /// the answers are its first words (at most 5, 100 characters each)
-        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
-        pub questions: Vec<String>,
+        /// The form a member fills in when opening a ticket of this kind;
+        /// none: the server's form
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub form: Option<Modal>,
     }
 
     /// A message members open tickets from, posted by the server in one of

@@ -23,10 +23,14 @@ const SYSTEM_AUTHOR: &str = "00000000000000000000000000";
 
 /// A panel's buttons and menu open tickets: `zt:open`, or `zt:open:<kind>`
 const OPEN: &str = "zt:open";
-/// What the buttons of a ticket's first message do
-const TICKET_ACTIONS: [&str; 3] = ["zt:close", "zt:claim", "zt:transcript"];
+/// What the buttons of a ticket's first message and of a reminder do
+const TICKET_ACTIONS: [&str; 4] = ["zt:close", "zt:claim", "zt:transcript", "zt:remind"];
+/// What the buttons of the message in a closed ticket do
+const CLOSED_ACTIONS: [&str; 3] = ["zt:reopen", "zt:transcript", "zt:delete"];
 /// A ticket's menu of actions
 const ACTIONS_MENU: &str = "zt:actions";
+/// The custom id of a ticket's form
+const FORM: &str = "zt:form";
 
 /// A server has at most this many panels
 const MAX_PANELS: usize = 10;
@@ -38,8 +42,13 @@ const MAX_TYPES: usize = 25;
 enum Place {
     /// A panel in a channel: buttons open tickets
     Panel,
-    /// The first message in a ticket: buttons close, claim, save the talk
+    /// The first message in a ticket, or a reminder: buttons close, claim,
+    /// save the talk, remind
     Ticket,
+    /// The message in a closed ticket: buttons reopen, save, delete it
+    Closed,
+    /// The card with what the member filled in: links and the bot's only
+    Answers,
 }
 
 fn refuse<T>(error: &str) -> Result<T> {
@@ -48,9 +57,42 @@ fn refuse<T>(error: &str) -> Result<T> {
     }))
 }
 
+/// What a design may hold besides its place's actions: links, and controls
+/// of the server's ticket bot (ids not starting with `zt:`)
+struct Rules<'a> {
+    kinds: &'a [v0::TicketType],
+    /// The server has a ticket bot, which answers its own controls
+    bot: bool,
+}
+
+impl Rules<'_> {
+    fn known(&self, id: &str) -> bool {
+        self.kinds.iter().any(|kind| kind.id == id)
+    }
+
+    /// A control of the bot's own: refused when there is no bot to answer it
+    fn for_bot(&self, id: &str) -> Result<()> {
+        if id.starts_with("zt:") {
+            refuse("this ticket action does not belong here")
+        } else if self.bot {
+            Ok(())
+        } else {
+            refuse("connect a ticket bot to use buttons and menus of your own")
+        }
+    }
+
+    /// The ticket actions a button or menu may do in this place
+    fn actions(place: Place) -> &'static [&'static str] {
+        match place {
+            Place::Panel | Place::Answers => &[],
+            Place::Ticket => &TICKET_ACTIONS,
+            Place::Closed => &CLOSED_ACTIONS,
+        }
+    }
+}
+
 /// Whether a component may be used where the design is shown
-fn check_action(component: &Component, place: Place, kinds: &[v0::TicketType]) -> Result<()> {
-    let known = |id: &str| kinds.iter().any(|kind| kind.id == id);
+fn check_action(component: &Component, place: Place, rules: &Rules) -> Result<()> {
     match component {
         Component::Button {
             style: ButtonStyle::Link,
@@ -59,68 +101,63 @@ fn check_action(component: &Component, place: Place, kinds: &[v0::TicketType]) -
         Component::Button {
             custom_id: Some(id),
             ..
-        } => match place {
-            Place::Panel => {
-                if id == OPEN || id.strip_prefix("zt:open:").is_some_and(known) {
-                    Ok(())
-                } else {
-                    refuse("a panel's button opens a ticket of one of the server's kinds, or a link")
-                }
+        } => {
+            let ok = match place {
+                Place::Panel => id == OPEN || id.strip_prefix("zt:open:").is_some_and(|kind| rules.known(kind)),
+                _ => Rules::actions(place).contains(&id.as_str()),
+            };
+            if ok {
+                Ok(())
+            } else {
+                rules.for_bot(id)
             }
-            Place::Ticket => {
-                if TICKET_ACTIONS.contains(&id.as_str()) {
-                    Ok(())
-                } else {
-                    refuse("a ticket's button closes it, takes it or saves the talk, or opens a link")
-                }
-            }
-        },
+        }
         Component::StringSelect {
             custom_id, options, ..
-        } => match place {
-            Place::Panel => {
-                if custom_id == OPEN
-                    && !kinds.is_empty()
-                    && options.iter().all(|option| known(&option.value))
-                {
+        } => {
+            if place == Place::Panel && custom_id == OPEN {
+                if !rules.kinds.is_empty() && options.iter().all(|option| rules.known(&option.value)) {
                     Ok(())
                 } else {
                     refuse("a panel's menu lists the server's kinds of ticket")
                 }
-            }
-            Place::Ticket => {
-                if custom_id == ACTIONS_MENU
-                    && options
-                        .iter()
-                        .all(|option| TICKET_ACTIONS.contains(&option.value.as_str()))
+            } else if custom_id == ACTIONS_MENU && !Rules::actions(place).is_empty() {
+                if options
+                    .iter()
+                    .all(|option| Rules::actions(place).contains(&option.value.as_str()))
                 {
                     Ok(())
                 } else {
                     refuse("a ticket's menu lists ticket actions")
                 }
+            } else {
+                rules.for_bot(custom_id)
             }
-        },
-        _ => refuse("a ticket design holds buttons and one menu of ticket actions"),
+        }
+        // pickers of members, roles and channels: the bot's
+        Component::UserSelect { custom_id, .. }
+        | Component::RoleSelect { custom_id, .. }
+        | Component::MentionableSelect { custom_id, .. }
+        | Component::ChannelSelect { custom_id, .. } => rules.for_bot(custom_id),
+        _ => refuse("a message holds buttons and menus; text inputs and choices belong in a form"),
     }
 }
 
-fn check_actions(blocks: &[ComponentBlock], place: Place, kinds: &[v0::TicketType]) -> Result<()> {
+fn check_actions(blocks: &[ComponentBlock], place: Place, rules: &Rules) -> Result<()> {
     for block in blocks {
         match block {
             ComponentBlock::ActionRow { components } => {
                 for component in components {
-                    check_action(component, place, kinds)?;
+                    check_action(component, place, rules)?;
                 }
             }
             ComponentBlock::Section {
                 button: Some(button),
                 ..
-            } => check_action(button, place, kinds)?,
-            ComponentBlock::Container { components, .. } => {
-                check_actions(components, place, kinds)?
-            }
+            } => check_action(button, place, rules)?,
+            ComponentBlock::Container { components, .. } => check_actions(components, place, rules)?,
             ComponentBlock::Field { .. } | ComponentBlock::File { .. } => {
-                return refuse("a ticket design has no form fields and no attached files")
+                return refuse("a ticket message has no form fields and no attached files")
             }
             _ => {}
         }
@@ -130,13 +167,29 @@ fn check_actions(blocks: &[ComponentBlock], place: Place, kinds: &[v0::TicketTyp
 
 /// A design for a panel or a ticket: within the limits of every message,
 /// and with buttons that do what the place allows
-fn check_design(blocks: &[ComponentBlock], place: Place, kinds: &[v0::TicketType]) -> Result<()> {
+fn check_design(blocks: &[ComponentBlock], place: Place, rules: &Rules) -> Result<()> {
     if blocks.is_empty() {
         return refuse("a design needs at least one block");
     }
     v0::validate_message_components(blocks, &[])
         .map_err(|error| create_error!(FailedValidation { error }))?;
-    check_actions(blocks, place, kinds)
+    check_actions(blocks, place, rules)
+}
+
+/// A ticket form: a form like a bot's (at most 5 fields), without file
+/// uploads, under the custom id `zt:form`
+fn check_form(form: &mut v0::Modal) -> Result<()> {
+    form.custom_id = FORM.to_string();
+    form.title = form.title.trim().to_string();
+    form.validate_modal()
+        .map_err(|error| create_error!(FailedValidation { error }))?;
+    if form
+        .fields()
+        .any(|field| matches!(field, Component::FileUpload { .. }))
+    {
+        return refuse("a ticket form has no file uploads: members attach files in the ticket");
+    }
+    Ok(())
 }
 
 fn fill(text: &str, values: &[(&str, String)]) -> String {
@@ -242,7 +295,21 @@ async fn post_as_server(
     content: Option<String>,
     components: Vec<ComponentBlock>,
 ) -> Result<Message> {
+    post_pinging(db, amqp, server, channel, content, components, vec![]).await
+}
+
+/// Post a message by the server that notifies these users
+async fn post_pinging(
+    db: &Database,
+    amqp: &AMQP,
+    server: &Server,
+    channel: &Channel,
+    content: Option<String>,
+    components: Vec<ComponentBlock>,
+    ping: Vec<String>,
+) -> Result<Message> {
     let mut message = Message {
+        mentions: Some(ping).filter(|ping| !ping.is_empty()),
         id: Ulid::new().to_string(),
         channel: channel.id().to_string(),
         author: SYSTEM_AUTHOR.to_string(),
@@ -279,8 +346,6 @@ const TALK: i64 = ChannelPermission::ViewChannel as i64
 /// A member opens at most this many tickets an hour in one server, unless
 /// the server says otherwise
 const TICKETS_AN_HOUR: usize = 3;
-/// A kind of ticket asks at most this many questions
-const MAX_QUESTIONS: usize = 5;
 /// A server has at most this many ticket rooms
 const MAX_ROOMS: usize = 10;
 
@@ -393,24 +458,19 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
         }
     }
 
-    // a kind's own category and its questions
+    // a kind's own category and its form
     for kind in &mut tickets.types {
         if let Some(category) = &kind.category {
             if !known_category(server, category) {
                 return Err(create_error!(NotFound));
             }
         }
-        kind.questions = kind
-            .questions
-            .iter()
-            .map(|question| question.trim().to_string())
-            .filter(|question| !question.is_empty())
-            .collect();
-        if kind.questions.len() > MAX_QUESTIONS
-            || kind.questions.iter().any(|question| question.chars().count() > 100)
-        {
-            return refuse("a ticket type asks at most 5 questions of at most 100 characters");
+        if let Some(form) = &mut kind.form {
+            check_form(form)?;
         }
+    }
+    if let Some(form) = &mut tickets.form {
+        check_form(form)?;
     }
 
     // ticket rooms: this server's channels; gone ones drop out
@@ -462,13 +522,30 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
         }
     }
 
-    // the designed first messages: what a ticket's buttons may do
-    if let Some(welcome) = &tickets.welcome {
-        check_design(welcome, Place::Ticket, &tickets.types)?;
+    tickets.bot = tickets
+        .bot
+        .take()
+        .map(|bot| bot.trim().to_string())
+        .filter(|bot| !bot.is_empty());
+
+    // the designed messages: what their buttons may do where they are shown
+    let rules = Rules {
+        kinds: &tickets.types,
+        bot: tickets.bot.is_some(),
+    };
+    for (design, place) in [
+        (&tickets.welcome, Place::Ticket),
+        (&tickets.reminder, Place::Ticket),
+        (&tickets.closed, Place::Closed),
+        (&tickets.answers, Place::Answers),
+    ] {
+        if let Some(design) = design {
+            check_design(design, place, &rules)?;
+        }
     }
     for kind in &tickets.types {
         if let Some(welcome) = &kind.welcome {
-            check_design(welcome, Place::Ticket, &tickets.types)?;
+            check_design(welcome, Place::Ticket, &rules)?;
         }
     }
 
@@ -476,6 +553,18 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
     let stored = server.tickets.as_ref();
     tickets.opened = stored.map_or(0, |stored| stored.opened);
     tickets.panels = stored.map(|stored| stored.panels.clone()).unwrap_or_default();
+    Ok(())
+}
+
+/// The ticket bot is a bot of this server: one of its members
+pub async fn check_bot(db: &Database, tickets: &v0::ServerTickets, server: &Server) -> Result<()> {
+    let Some(bot) = &tickets.bot else {
+        return Ok(());
+    };
+    let is_bot = db.fetch_user(bot).await.is_ok_and(|user| user.bot.is_some());
+    if !is_bot || db.fetch_member(&server.id, bot).await.is_err() {
+        return refuse("the ticket bot is a bot that is in this server");
+    }
     Ok(())
 }
 
@@ -550,6 +639,257 @@ async fn log_line(db: &Database, amqp: &AMQP, server: &Server, text: String) {
     }
 }
 
+/// One filled-in field of a ticket's form: its label and the answer as shown
+struct Answer {
+    label: String,
+    shown: String,
+}
+
+/// What a member filled in on a ticket's form, checked against it: values
+/// from the field's choices, the server's roles and channels, lengths kept.
+/// With `strict`, required fields must be filled (a manager or the ticket
+/// bot opening a ticket for someone may leave them empty).
+fn form_answers(
+    server: &Server,
+    form: &v0::Modal,
+    fields: &[v0::ModalFieldValue],
+    strict: bool,
+) -> Result<Vec<Answer>> {
+    let mut out = Vec::new();
+    let labelled: Vec<(String, &Component)> = form
+        .components
+        .iter()
+        .filter_map(|block| match block {
+            ComponentBlock::Field {
+                label, component, ..
+            } => Some((label.clone(), component)),
+            ComponentBlock::ActionRow { components } => components.first().map(|component| {
+                let label = match component {
+                    Component::TextInput { label, .. } => label.clone(),
+                    _ => String::new(),
+                };
+                (label, component)
+            }),
+            _ => None,
+        })
+        .collect();
+
+    for (label, component) in labelled {
+        let Some(id) = component.custom_id() else {
+            continue;
+        };
+        let given = fields.iter().find(|field| field.custom_id == id);
+        let value = given
+            .and_then(|field| field.value.clone())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let mut values: Vec<String> = given
+            .and_then(|field| field.values.clone())
+            .unwrap_or_default();
+        if values.is_empty() {
+            values.extend(value.clone());
+        }
+        let missing = |required: bool| -> Result<()> {
+            if required && strict {
+                refuse(&format!("“{label}” needs an answer"))
+            } else {
+                Ok(())
+            }
+        };
+        let count = |values: &[String], min: u8, max: u8| -> Result<()> {
+            if values.len() > max as usize || (strict && values.len() < min as usize && !values.is_empty()) {
+                refuse(&format!("“{label}” takes {min} to {max} choices"))
+            } else {
+                Ok(())
+            }
+        };
+
+        let shown = match component {
+            Component::TextInput {
+                required,
+                min_length,
+                max_length,
+                ..
+            } => match value {
+                None => {
+                    missing(*required)?;
+                    continue;
+                }
+                Some(text) => {
+                    let length = text.chars().count();
+                    let max = max_length.unwrap_or(v0::component_limits::TEXT_INPUT_LENGTH) as usize;
+                    if length > max || length < min_length.unwrap_or(0) as usize {
+                        return refuse(&format!("the answer to “{label}” is too short or too long"));
+                    }
+                    text
+                }
+            },
+            Component::StringSelect {
+                options,
+                min_values,
+                max_values,
+                ..
+            }
+            | Component::CheckboxGroup {
+                options,
+                min_values,
+                max_values,
+                ..
+            } => {
+                let required = match component {
+                    Component::CheckboxGroup { required, .. } => *required,
+                    _ => min_values.unwrap_or(1) > 0,
+                };
+                if values.is_empty() {
+                    missing(required)?;
+                    continue;
+                }
+                let max = max_values.unwrap_or(match component {
+                    Component::CheckboxGroup { .. } => options.len() as u8,
+                    _ => 1,
+                });
+                count(&values[..], min_values.unwrap_or(1), max)?;
+                let mut labels = Vec::new();
+                for value in &values {
+                    let Some(option) = options.iter().find(|option| &option.value == value) else {
+                        return refuse(&format!("“{label}” has no such choice"));
+                    };
+                    labels.push(match &option.emoji {
+                        Some(emoji) => format!("{emoji} {}", option.label),
+                        None => option.label.clone(),
+                    });
+                }
+                labels.join(", ")
+            }
+            Component::RadioGroup {
+                options, required, ..
+            } => {
+                let Some(value) = values.first() else {
+                    missing(*required)?;
+                    continue;
+                };
+                let Some(option) = options.iter().find(|option| &option.value == value) else {
+                    return refuse(&format!("“{label}” has no such choice"));
+                };
+                option.label.clone()
+            }
+            Component::Checkbox { .. } => {
+                let checked = given.and_then(|field| field.checked).unwrap_or(false);
+                (if checked { "✅" } else { "✖️" }).to_string()
+            }
+            Component::UserSelect {
+                min_values,
+                max_values,
+                ..
+            }
+            | Component::RoleSelect {
+                min_values,
+                max_values,
+                ..
+            }
+            | Component::ChannelSelect {
+                min_values,
+                max_values,
+                ..
+            }
+            | Component::MentionableSelect {
+                min_values,
+                max_values,
+                ..
+            } => {
+                if values.is_empty() {
+                    missing(min_values.unwrap_or(1) > 0)?;
+                    continue;
+                }
+                count(&values[..], min_values.unwrap_or(1), max_values.unwrap_or(1))?;
+                let mut mentions = Vec::new();
+                for value in &values {
+                    let is_role = server.roles.contains_key(value);
+                    let is_channel = server.channels.contains(value);
+                    let fits = match component {
+                        Component::RoleSelect { .. } => is_role,
+                        Component::ChannelSelect { .. } => is_channel,
+                        _ => Ulid::from_string(value).is_ok() && !is_channel,
+                    };
+                    if !fits {
+                        return refuse(&format!("“{label}” has no such choice"));
+                    }
+                    mentions.push(if is_role {
+                        format!("<%{value}>")
+                    } else if is_channel {
+                        format!("<#{value}>")
+                    } else {
+                        format!("<@{value}>")
+                    });
+                }
+                mentions.join(" ")
+            }
+            _ => continue,
+        };
+        out.push(Answer { label, shown });
+    }
+    Ok(out)
+}
+
+/// The card with what the member filled in: the server's design with
+/// `{answers}` filled in, else a plain card. Long answers are cut short.
+fn answers_card(
+    design: Option<&[ComponentBlock]>,
+    title: &str,
+    answers: &[Answer],
+    values: &[(&'static str, String)],
+) -> Vec<ComponentBlock> {
+    let lines: Vec<String> = answers
+        .iter()
+        .map(|answer| {
+            let mut text: String = answer.shown.chars().take(1000).collect();
+            if text.chars().count() < answer.shown.chars().count() {
+                text.push('…');
+            }
+            let quoted: Vec<String> = text.lines().map(|line| format!("> {line}")).collect();
+            format!("**{}**\n{}", answer.label, quoted.join("\n"))
+        })
+        .collect();
+    let filled = lines.join("\n\n");
+
+    if let Some(design) = design {
+        let mut values = values.to_vec();
+        values.push(("answers", filled.clone()));
+        values.push(("form.title", title.to_string()));
+        let card = fill_blocks(design, &values);
+        if v0::validate_message_components(&card, &[]).is_ok() {
+            return card;
+        }
+    }
+
+    let mut blocks = Vec::new();
+    if !title.is_empty() {
+        blocks.push(ComponentBlock::Text {
+            content: format!("### 📝 {title}"),
+        });
+        blocks.push(ComponentBlock::Separator {
+            divider: true,
+            spacing: v0::SeparatorSpacing::Small,
+        });
+    }
+    // one block per answer: each block keeps within its own limit
+    for line in lines {
+        blocks.push(ComponentBlock::Text { content: line });
+    }
+    let card = vec![ComponentBlock::Container {
+        components: blocks,
+        accent: None,
+        spoiler: false,
+    }];
+    if v0::validate_message_components(&card, &[]).is_ok() {
+        card
+    } else {
+        vec![ComponentBlock::Text {
+            content: filled.chars().take(2000).collect(),
+        }]
+    }
+}
+
 /// Fill a ticket's first message: who opened it, its number and kind
 fn ticket_values(
     server: &Server,
@@ -580,8 +920,18 @@ fn ticket_values(
 /// the server has tickets switched on. Only you, the ticket staff roles and
 /// the people who see every channel can see it.
 ///
-/// A member has one open ticket per server: asking again returns it. At most
-/// 3 tickets an hour. Not for bots.
+/// The member fills in the server's form for the kind (`fields`, by field
+/// id) when it has one; the server posts what they filled in as a card. A
+/// member has as many open tickets as the server allows (one by default:
+/// asking again returns it) and opens at most 3 an hour unless the server
+/// says otherwise.
+///
+/// With `user`, a manager of the server or the server's ticket bot opens a
+/// ticket for that member: the members' limits do not apply and required
+/// fields may stay empty. Bots open tickets only this way. The ticket bot
+/// sees and writes in every ticket, and the buttons and menus of its own on
+/// the server's ticket messages (ids not starting with `zt:`) reach it as
+/// component interactions.
 #[openapi(tag = "Server Information")]
 #[post("/<target>/tickets", data = "<data>")]
 pub async fn open(
@@ -594,20 +944,46 @@ pub async fn open(
     let data = data.into_inner();
     data.validate()
         .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
-    if user.bot.is_some() {
+    if user.bot.is_some() && data.user.is_none() {
         return Err(create_error!(IsBot));
     }
 
     let mut server = target.as_server(db).await?;
     // only members; to anyone else the server does not exist
-    let Ok(member) = db.fetch_member(&server.id, &user.id).await else {
+    if db.fetch_member(&server.id, &user.id).await.is_err() {
         return Err(create_error!(NotFound));
-    };
+    }
     let Some(settings) = server.tickets.clone().filter(|tickets| tickets.enabled) else {
         return Err(create_error!(InvalidOperation));
     };
+
+    // a manager or the ticket bot opens a ticket for a member: the members'
+    // limits are not theirs
+    let by_staff = data.user.is_some();
+    let opener_by = user.clone();
+    let user = match &data.user {
+        Some(id) => {
+            let is_ticket_bot = settings.bot.as_deref() == Some(user.id.as_str());
+            if !is_ticket_bot {
+                let mut query = DatabasePermissionQuery::new(db, &user).server(&server);
+                calculate_server_permissions(&mut query)
+                    .await
+                    .throw_if_lacking_channel_permission(ChannelPermission::ManageServer)?;
+            }
+            let opener = db.fetch_user(id).await?;
+            if opener.bot.is_some() {
+                return Err(create_error!(IsBot));
+            }
+            opener
+        }
+        None => user,
+    };
+    let Ok(member) = db.fetch_member(&server.id, &user.id).await else {
+        return Err(create_error!(NotFound));
+    };
     // only some roles may open tickets, when the server says so
-    if !settings.open_roles.is_empty()
+    if !by_staff
+        && !settings.open_roles.is_empty()
         && server.owner != user.id
         && !member
             .roles
@@ -637,7 +1013,7 @@ pub async fn open(
             open_now.push(channel);
         }
     }
-    if open_now.len() >= max_open {
+    if open_now.len() >= max_open && !by_staff {
         if max_open == 1 {
             return Ok(Json(open_now.remove(0).into()));
         }
@@ -653,7 +1029,7 @@ pub async fn open(
             .duration_since(*opened)
             .is_ok_and(|age| age < hour)
     });
-    if recent.len() >= per_hour {
+    if recent.len() >= per_hour && !by_staff {
         recent.sort();
         let wait = recent
             .first()
@@ -688,19 +1064,15 @@ pub async fn open(
         .filter(|roles| !roles.is_empty())
         .unwrap_or(&settings.staff_roles);
 
-    // the answers to the kind's questions, in their order
-    let questions = kind
+    // what the member filled in on the kind's form, or the server's
+    let form = kind
         .as_ref()
-        .map(|kind| kind.questions.clone())
-        .unwrap_or_default();
-    let answers: Vec<String> = data
-        .answers
-        .iter()
-        .map(|answer| answer.trim().to_string())
-        .collect();
-    if answers.len() > questions.len() || answers.iter().any(|answer| answer.chars().count() > 1000) {
-        return refuse("a ticket's answers are one per question, at most 1000 characters each");
-    }
+        .and_then(|kind| kind.form.clone())
+        .or_else(|| settings.form.clone());
+    let answers = match &form {
+        Some(form) => form_answers(&server, form, &data.fields, !by_staff)?,
+        None => vec![],
+    };
     let category = kind
         .as_ref()
         .and_then(|kind| kind.category.clone())
@@ -726,7 +1098,11 @@ pub async fn open(
             .filter(|role| server.roles.contains_key(*role))
             .map(|role| (role.clone(), allow))
             .collect(),
-        member_permissions: HashMap::from([(user.id.clone(), allow)]),
+        // the opener, and the ticket bot when the server has one
+        member_permissions: std::iter::once(user.id.clone())
+            .chain(settings.bot.clone())
+            .map(|id| (id, allow))
+            .collect(),
         nsfw: false,
         voice: None,
         slowmode: None,
@@ -819,18 +1195,15 @@ pub async fn open(
         }
     }
 
-    // what the member answered, under the first message
-    let answered: Vec<String> = questions
-        .iter()
-        .zip(answers.iter())
-        .filter(|(_, answer)| !answer.is_empty())
-        .map(|(question, answer)| {
-            let quoted: Vec<String> = answer.lines().map(|line| format!("> {line}")).collect();
-            format!("**{question}**\n{}", quoted.join("\n"))
-        })
-        .collect();
-    if !answered.is_empty() {
-        let sent = post_as_server(db, amqp, &server, &channel, Some(answered.join("\n\n")), vec![]).await;
+    // what the member filled in, as a card under the first message
+    if !answers.is_empty() {
+        let title = form
+            .as_ref()
+            .map(|form| form.title.clone())
+            .unwrap_or_default();
+        let values = ticket_values(&server, &user, number, kind.as_ref());
+        let card = answers_card(settings.answers.as_deref(), &title, &answers, &values);
+        let sent = post_as_server(db, amqp, &server, &channel, None, card).await;
         if let Err(error) = sent {
             log::warn!("answers of ticket {}: {error:?}", channel.id());
         }
@@ -841,10 +1214,11 @@ pub async fn open(
         amqp,
         &server,
         format!(
-            "🎫 <#{}> · <@{}>{}",
+            "🎫 <#{}> · <@{}>{}{}",
             channel.id(),
             user.id,
-            kind.as_ref().map(|kind| format!(" · {}", kind.name)).unwrap_or_default()
+            kind.as_ref().map(|kind| format!(" · {}", kind.name)).unwrap_or_default(),
+            if by_staff { format!(" · <@{}>", opener_by.id) } else { String::new() }
         ),
     )
     .await;
@@ -912,6 +1286,8 @@ pub async fn close(
         return refuse("only the ticket staff close tickets in this server");
     }
 
+    let opener_id = ticket.opener.clone();
+    let number = ticket.number;
     ticket.closed = true;
     // how the opener found the help; nobody else rates a ticket
     if opener && !settings.no_rating {
@@ -936,6 +1312,17 @@ pub async fn close(
         if let Err(error) = move_to_category(db, &mut server, channel.id(), Some(closed)).await {
             log::warn!("moving closed ticket {}: {error:?}", channel.id());
         }
+    }
+    // the server's words in the closed ticket, as designed, else a card
+    // with what the staff do next
+    let mut values = match db.fetch_user(&opener_id).await {
+        Ok(opener) => ticket_values(&server, &opener, number, None),
+        Err(_) => vec![],
+    };
+    values.push(("closer", format!("<@{}>", user.id)));
+    let design = settings.closed.clone().unwrap_or_else(|| closed_card(&user));
+    if let Err(error) = post_as_server(db, amqp, &server, &channel, None, rendered(&design, &values)).await {
+        log::warn!("closing message of ticket {}: {error:?}", channel.id());
     }
     log_line(db, amqp, &server, format!("🔒 <#{}> · <@{}>", channel.id(), user.id)).await;
 
@@ -1015,9 +1402,91 @@ pub async fn reopen(
             log::warn!("moving reopened ticket {}: {error:?}", channel.id());
         }
     }
+    let back = format!("🔓 <@{}>", user.id);
+    if let Err(error) = post_as_server(db, amqp, &server, &channel, Some(back), vec![]).await {
+        log::warn!("reopening message of ticket {}: {error:?}", channel.id());
+    }
     log_line(db, amqp, &server, format!("🔓 <#{}> · <@{}>", channel.id(), user.id)).await;
 
     Ok(Json(channel.into()))
+}
+
+/// The card in a closed ticket when the server has not designed its own
+fn closed_card(closer: &User) -> Vec<ComponentBlock> {
+    let button = |style, emoji: &str, id: &str| Component::Button {
+        style,
+        label: None,
+        emoji: Some(emoji.to_string()),
+        custom_id: Some(id.to_string()),
+        url: None,
+        disabled: false,
+        restrict: None,
+    };
+    vec![ComponentBlock::Container {
+        components: vec![
+            ComponentBlock::Text {
+                content: format!("🔒 **Ticket closed** · <@{}>", closer.id),
+            },
+            ComponentBlock::ActionRow {
+                components: vec![
+                    button(ButtonStyle::Secondary, "🔓", "zt:reopen"),
+                    button(ButtonStyle::Secondary, "📄", "zt:transcript"),
+                    button(ButtonStyle::Danger, "🗑️", "zt:delete"),
+                ],
+            },
+        ],
+        accent: None,
+        spoiler: false,
+    }]
+}
+
+/// # Remind the Opener
+///
+/// The server writes in an open ticket that the team waits for the opener's
+/// answer, as the server designed it, and notifies the opener. For the
+/// ticket staff and the ticket bot.
+#[openapi(tag = "Server Information")]
+#[post("/<target>/tickets/<channel>/remind")]
+pub async fn remind(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: Reference<'_>,
+    channel: Reference<'_>,
+) -> Result<EmptyResponse> {
+    let server = target.as_server(db).await?;
+    let settings = server.tickets.clone().unwrap_or_default();
+    let (channel, ticket, opener) = ticket_of(db, &user, &server, channel).await?;
+    if opener || ticket.closed {
+        return Err(create_error!(InvalidOperation));
+    }
+    let opener = db.fetch_user(&ticket.opener).await?;
+    let kind = settings
+        .types
+        .iter()
+        .find(|kind| Some(&kind.name) == ticket.kind.as_ref());
+    let mut values = ticket_values(&server, &opener, ticket.number, kind);
+    values.push(("staff", format!("<@{}>", user.id)));
+    let design = settings.reminder.clone().unwrap_or_else(|| {
+        vec![ComponentBlock::Container {
+            components: vec![ComponentBlock::Text {
+                content: "⏰ {user}, the team is waiting for your answer in this ticket.".to_string(),
+            }],
+            accent: None,
+            spoiler: false,
+        }]
+    });
+    post_pinging(
+        db,
+        amqp,
+        &server,
+        &channel,
+        None,
+        rendered(&design, &values),
+        vec![opener.id.clone()],
+    )
+    .await?;
+    Ok(EmptyResponse)
 }
 
 /// # Take a Ticket
@@ -1114,7 +1583,8 @@ fn panel_design(data: &v0::DataTicketPanel, server: &Server) -> Result<Vec<Compo
         .as_ref()
         .map(|tickets| tickets.types.clone())
         .unwrap_or_default();
-    check_design(&data.components, Place::Panel, &kinds)?;
+    let bot = server.tickets.as_ref().is_some_and(|tickets| tickets.bot.is_some());
+    check_design(&data.components, Place::Panel, &Rules { kinds: &kinds, bot })?;
     let values = [
         ("server", server.name.clone()),
         ("server.name", server.name.clone()),
@@ -2025,5 +2495,105 @@ mod test {
         let (status, body) =
             post(&s, &s.owner, &format!("/{}/close", plain.id()), json!({})).await;
         assert_eq!(status, Status::NotFound, "{body}");
+    }
+
+    async fn messages(s: &Setup, channel: &str) -> String {
+        let response = s
+            .harness
+            .client
+            .get(format!("/channels/{channel}/messages"))
+            .header(Header::new("x-session-token", s.staff_session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        response.into_string().await.unwrap()
+    }
+
+    #[rocket::async_test]
+    async fn a_ticket_form_is_filled_in_and_shown_as_a_card() {
+        let s = setup().await;
+        let form = json!({
+            "custom_id": "anything",
+            "title": "Tell us more",
+            "components": [
+                { "type": "Field", "label": "Order number", "component": {
+                    "type": "TextInput", "custom_id": "order", "style": "Short", "max_length": 10 } },
+                { "type": "Field", "label": "How urgent", "component": {
+                    "type": "RadioGroup", "custom_id": "urgent", "options": [
+                        { "label": "Very", "value": "high" }, { "label": "Not much", "value": "low" } ] } },
+                { "type": "Field", "label": "Who saw it", "component": {
+                    "type": "UserSelect", "custom_id": "who", "min_values": 0 } },
+            ],
+        });
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "staff_roles": [s.staff_role.id], "form": form }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+
+        // what is required is required, choices are the form's
+        let (status, body) = post(&s, &s.member_session, "", json!({ "fields": [] })).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = post(&s, &s.member_session, "", json!({ "fields": [
+            { "custom_id": "order", "value": "A-1" }, { "custom_id": "urgent", "values": ["nope"] } ] })).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+
+        let (status, body) = post(&s, &s.member_session, "", json!({ "fields": [
+            { "custom_id": "order", "value": "A-1" }, { "custom_id": "urgent", "values": ["high"] },
+            { "custom_id": "who", "values": [s.staff.id] } ] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let ticket: v0::Channel = serde_json::from_str(&body).unwrap();
+        let ticket: Channel = ticket.into();
+        let shown = messages(&s, ticket.id()).await;
+        assert!(shown.contains("Tell us more"), "{shown}");
+        assert!(shown.contains("**Order number**\\n> A-1"), "{shown}");
+        assert!(shown.contains("> Very"), "{shown}");
+        assert!(shown.contains(&format!("<@{}>", s.staff.id)), "{shown}");
+    }
+
+    #[rocket::async_test]
+    async fn the_staff_remind_and_a_closed_ticket_says_what_next() {
+        let s = setup().await;
+        switch_on(&s).await;
+        let ticket = open(&s, &s.member_session).await;
+        let path = |action: &str| format!("/{}/{action}", ticket.id());
+
+        // the opener does not remind themself; the staff do, and ping them
+        let (status, body) = post(&s, &s.member_session, &path("remind"), json!({})).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = post(&s, &s.staff_session, &path("remind"), json!({})).await;
+        assert_eq!(status, Status::NoContent, "{body}");
+        let shown = messages(&s, ticket.id()).await;
+        assert!(shown.contains(&format!("⏰ <@{}>", s.member.id)), "{shown}");
+
+        let (status, body) = post(&s, &s.staff_session, &path("close"), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let shown = messages(&s, ticket.id()).await;
+        assert!(shown.contains("zt:reopen") && shown.contains("zt:delete"), "{shown}");
+    }
+
+    #[rocket::async_test]
+    async fn a_manager_opens_a_ticket_for_a_member_and_bots_need_a_member() {
+        let s = setup().await;
+        switch_on(&s).await;
+        let (status, body) =
+            post(&s, &s.member_session, "", json!({ "user": s.other.id })).await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        let (status, body) = post(&s, &s.owner, "", json!({ "user": s.other.id })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let ticket: v0::Channel = serde_json::from_str(&body).unwrap();
+        let ticket: Channel = ticket.into();
+        assert!(can(&s, &s.other, &ticket, ChannelPermission::SendMessage).await);
+
+        // custom controls need a ticket bot to answer them
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "bot": s.other.id }),
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest, "{body}");
     }
 }

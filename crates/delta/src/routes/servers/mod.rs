@@ -131,6 +131,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         tickets::reopen,
         tickets::claim,
         tickets::unclaim,
+        tickets::remind,
         tickets::panel_create,
         tickets::panel_edit,
         tickets::panel_delete,

@@ -515,6 +515,23 @@ async fn check_select_values(
 }
 
 /// Button click or select choice
+/// Author id of messages a server posts itself
+const SERVER_AUTHOR: &str = "00000000000000000000000000";
+
+/// The bot connected to the tickets of the channel's server: the controls
+/// of the server's own ticket messages reach it
+async fn ticket_bot(db: &Database, channel: &str) -> Result<String> {
+    let channel = db.fetch_channel(channel).await?;
+    let server = match channel.server() {
+        Some(server) => db.fetch_server(server).await?,
+        None => return Err(create_error!(UnknownApplication)),
+    };
+    server
+        .tickets
+        .and_then(|tickets| tickets.bot)
+        .ok_or_else(|| create_error!(UnknownApplication))
+}
+
 async fn component(
     db: &Database,
     user: &User,
@@ -535,6 +552,8 @@ async fn component(
             // a webhook has no one to answer: clicks go to the bot that made it
             match message.webhook {
                 Some(_) => db.fetch_webhook(&message.author).await?.creator_id,
+                // what the server posts (its ticket messages): its ticket bot's
+                None if message.author == SERVER_AUTHOR => ticket_bot(db, &message.channel).await?,
                 None => message.author.clone(),
             },
             message.components.unwrap_or_default(),
