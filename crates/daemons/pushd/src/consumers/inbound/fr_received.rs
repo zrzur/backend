@@ -39,6 +39,14 @@ impl Consumer for FRReceivedConsumer {
 
         debug!("Received FR received event");
 
+        // a friend request from someone they ignore waits quietly
+        // (util/ignore.rs)
+        if revolt_database::util::ignore::ignores(&self.db, &payload.user, &payload.from_user.id)
+            .await
+        {
+            return Ok(());
+        }
+
         if let Ok(sessions) = revolt_database::Session::fetch_for_push(
             &self.db,
             std::slice::from_ref(&payload.user),

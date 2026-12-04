@@ -119,6 +119,17 @@ pub async fn handle_ack_event(
             }
         }
         AckEvent::ProcessMessage { messages } => {
+            // nobody is pinged or pushed by someone they ignore
+            // (util/ignore.rs): one lookup per message
+            let mut kept = Vec::with_capacity(messages.len());
+            for (push, message, recipients, silenced) in messages {
+                let recipients =
+                    crate::util::ignore::without_ignorers(db, crate::util::ignore::sender_of(message), recipients)
+                        .await;
+                kept.push((push.clone(), message.clone(), recipients, *silenced));
+            }
+            let messages = &kept;
+
             let mut users: HashSet<&String> = HashSet::new();
             info!(
                 "Processing {} messages from channel {}",

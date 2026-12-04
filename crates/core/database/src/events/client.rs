@@ -98,6 +98,12 @@ pub enum EventV1 {
         privacy: revolt_models::v0::UserPrivacy,
     },
 
+    /// The people you ignore changed (from any of your sessions); only
+    /// ever sent to the person themselves
+    IgnoredUpdate {
+        users: Vec<String>,
+    },
+
     /// Successfully authenticated
     Authenticated,
     /// Logged out

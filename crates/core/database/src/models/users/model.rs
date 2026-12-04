@@ -107,6 +107,10 @@ auto_derived_partial!(
         /// sent to other users); messages from Zrzur are written in it
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub locale: Option<String>,
+        /// People this user ignores: no notifications, pings or ringing
+        /// from them. Never sent to anyone, the ignored person included
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub ignored: Option<Vec<String>>,
 
         /// Time until user is unsuspended
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -280,6 +284,7 @@ impl Default for User {
             plus: None,
             privacy: None,
             locale: None,
+            ignored: None,
             suspended_until: Default::default(),
             last_acknowledged_policy_change: Timestamp::UNIX_EPOCH,
         }

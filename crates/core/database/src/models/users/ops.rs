@@ -83,6 +83,15 @@ pub trait AbstractUsers: Sync + Send {
     /// Remove relationship with another user
     async fn pull_relationship(&self, user_id: &str, target_id: &str) -> Result<()>;
 
+    /// Add someone to the people this user ignores (no-op if already there)
+    async fn add_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()>;
+
+    /// Take someone off the people this user ignores
+    async fn remove_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()>;
+
+    /// Which of `among` ignore `target` (by `_id`, so served by the id index)
+    async fn fetch_ignorers_of(&self, target_id: &str, among: &[String]) -> Result<Vec<String>>;
+
     /// Delete a user by their id
     async fn delete_user(&self, id: &str) -> Result<()>;
 

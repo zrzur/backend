@@ -278,6 +278,20 @@ pub async fn ingress(
                 {
                     let call_recipients =
                         get_call_notification_recipients(channel_id, user_id).await?;
+                    // nobody is rung by someone they ignore (util/ignore.rs):
+                    // the call is there when they open the conversation
+                    let everyone: Vec<String> = call_recipients
+                        .clone()
+                        .unwrap_or_else(|| recipients.clone());
+                    let reachable = revolt_database::util::ignore::without_ignorers(
+                        db, &user.id, &everyone,
+                    )
+                    .await;
+                    let call_recipients = if reachable.len() == everyone.len() {
+                        call_recipients
+                    } else {
+                        Some(reachable)
+                    };
 
                     {
                         let call_recipients = if let Some(user_recipients) = call_recipients.clone()

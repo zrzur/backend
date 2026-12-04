@@ -255,6 +255,44 @@ impl AbstractUsers for ReferenceDb {
         Ok(())
     }
 
+    async fn add_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()> {
+        let mut users = self.users.lock().await;
+        let user = users
+            .get_mut(user_id)
+            .ok_or_else(|| create_error!(NotFound))?;
+        let ignored = user.ignored.get_or_insert_with(Vec::new);
+        if !ignored.iter().any(|id| id == target_id) {
+            ignored.push(target_id.to_string());
+        }
+        Ok(())
+    }
+
+    async fn remove_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()> {
+        let mut users = self.users.lock().await;
+        let user = users
+            .get_mut(user_id)
+            .ok_or_else(|| create_error!(NotFound))?;
+        if let Some(ignored) = &mut user.ignored {
+            ignored.retain(|id| id != target_id);
+        }
+        Ok(())
+    }
+
+    async fn fetch_ignorers_of(&self, target_id: &str, among: &[String]) -> Result<Vec<String>> {
+        let users = self.users.lock().await;
+        Ok(among
+            .iter()
+            .filter(|id| {
+                users.get(id.as_str()).is_some_and(|user| {
+                    user.ignored
+                        .as_ref()
+                        .is_some_and(|ignored| ignored.iter().any(|i| i == target_id))
+                })
+            })
+            .cloned()
+            .collect())
+    }
+
     /// Delete a user by their id
     async fn delete_user(&self, id: &str) -> Result<()> {
         let mut users = self.users.lock().await;
