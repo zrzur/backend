@@ -6658,8 +6658,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/health.rs",
-      "sha256": "4028aa5c6dc3998b05445283d6bc90569772dbbbac2d1eb0a402255027cb777e",
-      "bytes": 14983,
+      "sha256": "fce3c2b915df3f45f87d01ac78975d564caed0b8421f6299a370cf858964784a",
+      "bytes": 15861,
       "category": "product-source-or-build-manifest"
     },
     {
