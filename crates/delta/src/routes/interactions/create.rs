@@ -514,7 +514,6 @@ async fn check_select_values(
     Ok(values)
 }
 
-/// Button click or select choice
 /// Author id of messages a server posts itself
 const SERVER_AUTHOR: &str = "00000000000000000000000000";
 
@@ -532,6 +531,7 @@ async fn ticket_bot(db: &Database, channel: &str) -> Result<String> {
         .ok_or_else(|| create_error!(UnknownApplication))
 }
 
+/// Button click or select choice
 async fn component(
     db: &Database,
     user: &User,

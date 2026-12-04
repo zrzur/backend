@@ -57,6 +57,42 @@ fn refuse<T>(error: &str) -> Result<T> {
     }))
 }
 
+/// How long one change to a server's tickets holds the server's lock at most
+const LOCK_SECONDS: u64 = 15;
+
+/// Take the lock of a server's tickets: one change at a time to the count
+/// of opened tickets, the panels and the server's channel list, which are
+/// read and then written whole
+pub async fn lock(server: &str) -> Result<crate::util::redis_lock::Held> {
+    crate::util::redis_lock::take(format!("tickets:{server}"), LOCK_SECONDS).await
+}
+
+/// Give the lock of a server's tickets back
+pub async fn unlock(held: crate::util::redis_lock::Held) {
+    crate::util::redis_lock::release(held).await
+}
+
+/// What a member wrote, shown as written inside the server's messages: no
+/// links, mentions or formatting of their own
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' | '*' | '_' | '~' | '`' | '|' | '[' | ']' | '(' | ')' | '#' | '>' => {
+                out.push('\\');
+                out.push(c);
+            }
+            // a mention needs `<@`, `<%`, `<#`; `@everyone` stays plain text
+            '<' | '@' => {
+                out.push(c);
+                out.push('\u{200B}');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// What a design may hold besides its place's actions: links, and controls
 /// of the server's ticket bot (ids not starting with `zt:`)
 struct Rules<'a> {
@@ -548,12 +584,57 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
             check_design(welcome, Place::Ticket, &rules)?;
         }
     }
+    // a posted panel keeps working: its kinds and the bot's controls stay
+    for panel in server.tickets.iter().flat_map(|stored| &stored.panels) {
+        if check_design(&panel.components, Place::Panel, &rules).is_err() {
+            return refuse(&format!(
+                "the panel “{}” uses a kind or a button of the bot that would be gone: change the panel first",
+                panel.name
+            ));
+        }
+    }
 
-    // the count of opened tickets and the posted panels are the server's to keep
-    let stored = server.tickets.as_ref();
+    keep_stored(tickets, server.tickets.as_ref());
+    Ok(())
+}
+
+/// The count of opened tickets and the posted panels are the server's to
+/// keep: a manager's save never changes them
+pub fn keep_stored(tickets: &mut v0::ServerTickets, stored: Option<&v0::ServerTickets>) {
     tickets.opened = stored.map_or(0, |stored| stored.opened);
     tickets.panels = stored.map(|stored| stored.panels.clone()).unwrap_or_default();
-    Ok(())
+}
+
+/// When the ticket bot changes, the old one leaves every ticket and the new
+/// one joins them. Best effort, one ticket at a time.
+pub async fn rebind_bot(db: &Database, server: &Server, old: Option<&str>, new: Option<&str>) {
+    if old == new {
+        return;
+    }
+    let Ok(channels) = db.fetch_channels(&server.channels).await else {
+        return;
+    };
+    for mut channel in channels {
+        if !matches!(&channel, Channel::TextChannel { ticket: Some(_), .. }) {
+            continue;
+        }
+        if let Some(old) = old {
+            if let Err(error) = channel
+                .set_member_permission(db, old, OverrideField { a: 0, d: 0 })
+                .await
+            {
+                log::warn!("old ticket bot out of {}: {error:?}", channel.id());
+            }
+        }
+        if let Some(new) = new {
+            if let Err(error) = channel
+                .set_member_permission(db, new, OverrideField { a: TALK, d: 0 })
+                .await
+            {
+                log::warn!("ticket bot into {}: {error:?}", channel.id());
+            }
+        }
+    }
 }
 
 /// The ticket bot is a bot of this server: one of its members
@@ -649,7 +730,8 @@ struct Answer {
 /// from the field's choices, the server's roles and channels, lengths kept.
 /// With `strict`, required fields must be filled (a manager or the ticket
 /// bot opening a ticket for someone may leave them empty).
-fn form_answers(
+async fn form_answers(
+    db: &Database,
     server: &Server,
     form: &v0::Modal,
     fields: &[v0::ModalFieldValue],
@@ -689,6 +771,11 @@ fn form_answers(
         if values.is_empty() {
             values.extend(value.clone());
         }
+        // each choice once
+        let mut seen = HashSet::new();
+        if !values.iter().all(|value| seen.insert(value.clone())) {
+            return refuse(&format!("“{label}” has a choice twice"));
+        }
         let missing = |required: bool| -> Result<()> {
             if required && strict {
                 refuse(&format!("“{label}” needs an answer"))
@@ -721,7 +808,8 @@ fn form_answers(
                     if length > max || length < min_length.unwrap_or(0) as usize {
                         return refuse(&format!("the answer to “{label}” is too short or too long"));
                     }
-                    text
+                    // as written: no links, mentions or formatting of the member's own
+                    plain(&text)
                 }
             },
             Component::StringSelect {
@@ -806,10 +894,15 @@ fn form_answers(
                 for value in &values {
                     let is_role = server.roles.contains_key(value);
                     let is_channel = server.channels.contains(value);
+                    let is_member = !is_role
+                        && !is_channel
+                        && Ulid::from_string(value).is_ok()
+                        && db.fetch_member(&server.id, value).await.is_ok();
                     let fits = match component {
                         Component::RoleSelect { .. } => is_role,
                         Component::ChannelSelect { .. } => is_channel,
-                        _ => Ulid::from_string(value).is_ok() && !is_channel,
+                        Component::UserSelect { .. } => is_member,
+                        _ => is_role || is_member,
                     };
                     if !fits {
                         return refuse(&format!("“{label}” has no such choice"));
@@ -903,7 +996,8 @@ fn ticket_values(
         .unwrap_or_else(|| user.username.clone());
     vec![
         ("user", format!("<@{}>", user.id)),
-        ("user.name", name),
+        // a name of the member's own choosing: shown as written
+        ("user.name", plain(&name)),
         ("server", server.name.clone()),
         ("server.name", server.name.clone()),
         ("ticket.number", format!("{number:04}")),
@@ -948,7 +1042,7 @@ pub async fn open(
         return Err(create_error!(IsBot));
     }
 
-    let mut server = target.as_server(db).await?;
+    let server = target.as_server(db).await?;
     // only members; to anyone else the server does not exist
     if db.fetch_member(&server.id, &user.id).await.is_err() {
         return Err(create_error!(NotFound));
@@ -993,60 +1087,8 @@ pub async fn open(
         return refuse("only some roles open tickets in this server");
     }
 
-    // with one ticket allowed, the one they have open is handed back
-    let max_open = settings.max_open.max(1) as usize;
-    let mut recent = Vec::new();
-    let mut open_now: Vec<Channel> = Vec::new();
-    for channel in db.fetch_channels(&server.channels).await? {
-        let (id, closed) = match &channel {
-            Channel::TextChannel {
-                id,
-                ticket: Some(ticket),
-                ..
-            } if ticket.opener == user.id => (id.clone(), ticket.closed),
-            _ => continue,
-        };
-        if let Ok(id) = Ulid::from_string(&id) {
-            recent.push(id.datetime());
-        }
-        if !closed {
-            open_now.push(channel);
-        }
-    }
-    if open_now.len() >= max_open && !by_staff {
-        if max_open == 1 {
-            return Ok(Json(open_now.remove(0).into()));
-        }
-        return refuse("you have as many tickets open as this server allows");
-    }
-    let per_hour = match settings.per_hour {
-        0 => TICKETS_AN_HOUR,
-        n => n as usize,
-    };
-    let hour = Duration::from_secs(3600);
-    recent.retain(|opened| {
-        SystemTime::now()
-            .duration_since(*opened)
-            .is_ok_and(|age| age < hour)
-    });
-    if recent.len() >= per_hour && !by_staff {
-        recent.sort();
-        let wait = recent
-            .first()
-            .and_then(|oldest| (*oldest + hour).duration_since(SystemTime::now()).ok())
-            .unwrap_or(hour);
-        return Err(create_error!(RateLimited {
-            retry_after: wait.as_millis() as u64,
-            global: false,
-        }));
-    }
-
-    let limit = config().await.features.limits.global.server_channels;
-    if server.channels.len() >= limit {
-        return Err(create_error!(TooManyChannels { max: limit }));
-    }
-
-    // the kind of ticket, when the server has kinds: its own roles answer
+    // the kind of ticket, when the server has kinds: its own roles answer.
+    // A member picks one; a manager or the bot may leave it out.
     let kind = match &data.kind {
         Some(id) => Some(
             settings
@@ -1056,98 +1098,191 @@ pub async fn open(
                 .cloned()
                 .ok_or_else(|| create_error!(InvalidOperation))?,
         ),
+        None if !by_staff && settings.types.len() == 1 => settings.types.first().cloned(),
+        None if !by_staff && !settings.types.is_empty() => {
+            return refuse("choose what the ticket is about")
+        }
         None => None,
     };
     let staff_roles = kind
         .as_ref()
-        .map(|kind| &kind.staff_roles)
+        .map(|kind| kind.staff_roles.clone())
         .filter(|roles| !roles.is_empty())
-        .unwrap_or(&settings.staff_roles);
+        .unwrap_or_else(|| settings.staff_roles.clone());
 
-    // what the member filled in on the kind's form, or the server's
+    // the kind's form, or the server's
     let form = kind
         .as_ref()
         .and_then(|kind| kind.form.clone())
         .or_else(|| settings.form.clone());
-    let answers = match &form {
-        Some(form) => form_answers(&server, form, &data.fields, !by_staff)?,
-        None => vec![],
-    };
     let category = kind
         .as_ref()
         .and_then(|kind| kind.category.clone())
         .or_else(|| settings.category.clone());
+    let subject = data
+        .subject
+        .clone()
+        .map(|subject| subject.trim().to_string())
+        .filter(|subject| !subject.is_empty());
 
-    let number = settings.opened + 1;
-    let id = Ulid::new().to_string();
-    let allow = OverrideField { a: TALK, d: 0 };
-    let channel = Channel::TextChannel {
-        id: id.clone(),
-        server: server.id.clone(),
-        name: format_name(settings.name_format.as_deref(), number, &user, kind.as_ref()),
-        description: data.subject.map(|subject| subject.trim().to_string()).filter(|s| !s.is_empty()),
-        icon: None,
-        last_message_id: None,
-        // hidden from everyone; the staff roles and the opener are let in
-        default_permissions: Some(OverrideField {
-            a: 0,
-            d: ChannelPermission::ViewChannel as i64,
-        }),
-        role_permissions: staff_roles
-            .iter()
-            .filter(|role| server.roles.contains_key(*role))
-            .map(|role| (role.clone(), allow))
-            .collect(),
-        // the opener, and the ticket bot when the server has one
-        member_permissions: std::iter::once(user.id.clone())
-            .chain(settings.bot.clone())
-            .map(|id| (id, allow))
-            .collect(),
-        nsfw: false,
-        voice: None,
-        slowmode: None,
-        announcement: false,
-        permissions_synced: false,
-        parent: None,
-        thread: None,
-        forum: None,
-        ticket: Some(TicketInformation {
-            opener: user.id.clone(),
-            number,
-            closed: false,
-            kind: kind.as_ref().map(|kind| kind.name.clone()),
-            claimed_by: None,
-            rating: None,
-        }),
-    };
-    db.insert_channel(&channel).await?;
+    // the limits, the number and the server's channel list are read and
+    // written under the server's lock: two at once never share a number
+    let server_id = server.id.clone();
+    let held = lock(&server_id).await?;
+    let made: Result<std::result::Result<(Server, Channel, u32, Vec<Answer>), Channel>> = async {
+            let mut server = db.fetch_server(&server_id).await?;
+            let Some(settings) = server.tickets.clone().filter(|tickets| tickets.enabled) else {
+                return Err(create_error!(InvalidOperation));
+            };
 
-    let mut channels = server.channels.clone();
-    channels.push(id.clone());
-    let categories = category.as_ref().and_then(|category| {
-        let mut categories = server.categories.clone()?;
-        categories
-            .iter_mut()
-            .find(|c| &c.id == category)?
-            .channels
-            .push(id.clone());
-        Some(categories)
-    });
-    server
-        .update(
-            db,
-            PartialServer {
-                channels: Some(channels),
-                categories,
-                tickets: Some(v0::ServerTickets {
-                    opened: number,
-                    ..settings.clone()
+            // with one ticket allowed, the one they have open is handed back
+            let max_open = settings.max_open.max(1) as usize;
+            let mut recent = Vec::new();
+            let mut open_now: Vec<Channel> = Vec::new();
+            for channel in db.fetch_channels(&server.channels).await? {
+                let (id, closed) = match &channel {
+                    Channel::TextChannel {
+                        id,
+                        ticket: Some(ticket),
+                        ..
+                    } if ticket.opener == user.id => (id.clone(), ticket.closed),
+                    _ => continue,
+                };
+                if let Ok(id) = Ulid::from_string(&id) {
+                    recent.push(id.datetime());
+                }
+                if !closed {
+                    open_now.push(channel);
+                }
+            }
+            if open_now.len() >= max_open && !by_staff {
+                if max_open == 1 {
+                    return Ok(Err(open_now.remove(0)));
+                }
+                return refuse("you have as many tickets open as this server allows");
+            }
+            let per_hour = match settings.per_hour {
+                0 => TICKETS_AN_HOUR,
+                n => n as usize,
+            };
+            let age = |opened: &SystemTime| SystemTime::now().duration_since(*opened).ok();
+            let hour = Duration::from_secs(3600);
+            let day = Duration::from_secs(24 * 3600);
+            // a day holds at most as many as four hours: closing and opening
+            // again does not fill the server with channels
+            let today = recent
+                .iter()
+                .filter(|opened| age(*opened).is_some_and(|age| age < day))
+                .count();
+            if today >= per_hour * 4 && !by_staff {
+                return Err(create_error!(RateLimited {
+                    retry_after: hour.as_millis() as u64,
+                    global: false,
+                }));
+            }
+            recent.retain(|opened| age(opened).is_some_and(|age| age < hour));
+            if recent.len() >= per_hour && !by_staff {
+                recent.sort();
+                let wait = recent
+                    .first()
+                    .and_then(|oldest| (*oldest + hour).duration_since(SystemTime::now()).ok())
+                    .unwrap_or(hour);
+                return Err(create_error!(RateLimited {
+                    retry_after: wait.as_millis() as u64,
+                    global: false,
+                }));
+            }
+
+            let limit = config().await.features.limits.global.server_channels;
+            if server.channels.len() >= limit {
+                return Err(create_error!(TooManyChannels { max: limit }));
+            }
+
+            // what the member filled in on the kind's form, or the server's
+            let answers = match &form {
+                Some(form) => form_answers(db, &server, form, &data.fields, !by_staff).await?,
+                None => vec![],
+            };
+
+            let number = settings.opened + 1;
+            let id = Ulid::new().to_string();
+            let allow = OverrideField { a: TALK, d: 0 };
+            let channel = Channel::TextChannel {
+                id: id.clone(),
+                server: server.id.clone(),
+                name: format_name(settings.name_format.as_deref(), number, &user, kind.as_ref()),
+                description: subject.clone(),
+                icon: None,
+                last_message_id: None,
+                // hidden from everyone; the staff roles and the opener are let in
+                default_permissions: Some(OverrideField {
+                    a: 0,
+                    d: ChannelPermission::ViewChannel as i64,
                 }),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .await?;
+                role_permissions: staff_roles
+                    .iter()
+                    .filter(|role| server.roles.contains_key(*role))
+                    .map(|role| (role.clone(), allow))
+                    .collect(),
+                // the opener, and the ticket bot when the server has one
+                member_permissions: std::iter::once(user.id.clone())
+                    .chain(settings.bot.clone())
+                    .map(|id| (id, allow))
+                    .collect(),
+                nsfw: false,
+                voice: None,
+                slowmode: None,
+                announcement: false,
+                permissions_synced: false,
+                parent: None,
+                thread: None,
+                forum: None,
+                ticket: Some(TicketInformation {
+                    opener: user.id.clone(),
+                    number,
+                    closed: false,
+                    kind: kind.as_ref().map(|kind| kind.name.clone()),
+                    claimed_by: None,
+                    rating: None,
+                }),
+            };
+            db.insert_channel(&channel).await?;
+
+            let mut channels = server.channels.clone();
+            channels.push(id.clone());
+            let categories = category.as_ref().and_then(|category| {
+                let mut categories = server.categories.clone()?;
+                categories
+                    .iter_mut()
+                    .find(|c| &c.id == category)?
+                    .channels
+                    .push(id.clone());
+                Some(categories)
+            });
+            server
+                .update(
+                    db,
+                    PartialServer {
+                        channels: Some(channels),
+                        categories,
+                        tickets: Some(v0::ServerTickets {
+                            opened: number,
+                            ..settings
+                        }),
+                        ..Default::default()
+                    },
+                    vec![],
+                )
+                .await?;
+            Ok(Ok((server, channel, number, answers)))
+        }
+        .await;
+    unlock(held).await;
+    let (server, channel, number, answers) = match made? {
+        Ok(made) => made,
+        Err(open) => return Ok(Json(open.into())),
+    };
+    let id = channel.id().to_string();
 
     EventV1::ChannelCreate(channel.clone().into())
         .p(server.id.clone())
@@ -1162,13 +1297,15 @@ pub async fn open(
         .or_else(|| settings.welcome.clone());
     if let Some(design) = design {
         let values = ticket_values(&server, &user, number, kind.as_ref());
-        let sent = post_as_server(
+        // the opener is notified: their ticket is ready
+        let sent = post_pinging(
             db,
             amqp,
             &server,
             &channel,
             None,
             rendered(&design, &values),
+            vec![user.id.clone()],
         )
         .await;
         if let Err(error) = sent {
@@ -1226,8 +1363,46 @@ pub async fn open(
     Ok(Json(channel.into()))
 }
 
+/// Whether the user manages this server
+async fn manages(db: &Database, user: &User, server: &Server) -> bool {
+    if server.owner == user.id {
+        return true;
+    }
+    let mut query = DatabasePermissionQuery::new(db, user).server(server);
+    calculate_server_permissions(&mut query)
+        .await
+        .has_channel_permission(ChannelPermission::ManageServer)
+}
+
+/// Whether the user is ticket staff for this ticket: the server's ticket
+/// bot, a holder of the kind's staff roles (or the server's), or someone who
+/// manages the server or its channels. A member only added to the ticket is
+/// not.
+async fn is_ticket_staff(db: &Database, user: &User, server: &Server, ticket: &TicketInformation) -> bool {
+    let settings = server.tickets.clone().unwrap_or_default();
+    if server.owner == user.id || settings.bot.as_deref() == Some(user.id.as_str()) {
+        return true;
+    }
+    let roles = settings
+        .types
+        .iter()
+        .find(|kind| ticket.kind.as_ref().is_some_and(|name| name == &kind.name || name == &kind.id))
+        .map(|kind| kind.staff_roles.clone())
+        .filter(|roles| !roles.is_empty())
+        .unwrap_or_else(|| settings.staff_roles.clone());
+    if let Ok(member) = db.fetch_member(&server.id, &user.id).await {
+        if member.roles.iter().any(|role| roles.contains(role)) {
+            return true;
+        }
+    }
+    let mut query = DatabasePermissionQuery::new(db, user).server(server);
+    let permissions = calculate_server_permissions(&mut query).await;
+    permissions.has_channel_permission(ChannelPermission::ManageServer)
+        || permissions.has_channel_permission(ChannelPermission::ManageChannel)
+}
+
 /// A ticket of this server, and whether the user is its opener. Anyone else
-/// who can see the ticket is ticket staff.
+/// must be ticket staff (see [`is_ticket_staff`]).
 async fn ticket_of(
     db: &Database,
     user: &User,
@@ -1256,6 +1431,9 @@ async fn ticket_of(
         return Err(create_error!(NotFound));
     }
     let opener = ticket.opener == user.id;
+    if !opener && !is_ticket_staff(db, user, server, &ticket).await {
+        return refuse("only the opener and the ticket staff do this");
+    }
     Ok((channel, ticket, opener))
 }
 
@@ -1460,6 +1638,11 @@ pub async fn remind(
     if opener || ticket.closed {
         return Err(create_error!(InvalidOperation));
     }
+    if db.fetch_member(&server.id, &ticket.opener).await.is_err() {
+        return refuse("the member who opened this ticket left the server");
+    }
+    // one reminder a minute: the lock is kept until it ends
+    crate::util::redis_lock::take(format!("ticket-remind:{}", channel.id()), 60).await?;
     let opener = db.fetch_user(&ticket.opener).await?;
     let kind = settings
         .types
@@ -1507,6 +1690,16 @@ pub async fn claim(
     if opener || ticket.closed {
         return Err(create_error!(InvalidOperation));
     }
+    // someone else's ticket is theirs until they give it back, or a manager
+    // takes it over
+    if ticket
+        .claimed_by
+        .as_ref()
+        .is_some_and(|by| by != &user.id)
+        && !manages(db, &user, &server).await
+    {
+        return refuse("someone else has taken this ticket");
+    }
     ticket.claimed_by = Some(user.id.clone());
     channel
         .update(
@@ -1538,6 +1731,15 @@ pub async fn unclaim(
     if opener || ticket.closed {
         return Err(create_error!(InvalidOperation));
     }
+    // the one who took it gives it back, or a manager
+    if ticket
+        .claimed_by
+        .as_ref()
+        .is_some_and(|by| by != &user.id)
+        && !manages(db, &user, &server).await
+    {
+        return refuse("someone else has taken this ticket");
+    }
     ticket.claimed_by = None;
     channel
         .update(
@@ -1552,6 +1754,40 @@ pub async fn unclaim(
     Ok(Json(channel.into()))
 }
 
+/// # Delete a Ticket
+///
+/// Deletes a closed ticket and everything said in it. For the ticket staff
+/// and the ticket bot; close it first.
+#[openapi(tag = "Server Information")]
+#[delete("/<target>/tickets/<channel>")]
+pub async fn delete(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: Reference<'_>,
+    channel: Reference<'_>,
+) -> Result<EmptyResponse> {
+    let server = target.as_server(db).await?;
+    let (channel, ticket, opener) = ticket_of(db, &user, &server, channel).await?;
+    if opener || !ticket.closed {
+        return Err(create_error!(InvalidOperation));
+    }
+    channel.delete(db).await?;
+    if let Err(error) =
+        revolt_database::repoint_vanity_after_channel_delete(db, &server.id, channel.id()).await
+    {
+        log::warn!("vanity after deleting ticket {}: {error:?}", channel.id());
+    }
+    log_line(
+        db,
+        amqp,
+        &server,
+        format!("🗑️ {} · <@{}>", ticket_name(ticket.number, true), user.id),
+    )
+    .await;
+    Ok(EmptyResponse)
+}
+
 /// The server, for someone who manages it
 async fn managed_server(db: &Database, user: &User, target: Reference<'_>) -> Result<Server> {
     let server = target.as_server(db).await?;
@@ -1562,17 +1798,25 @@ async fn managed_server(db: &Database, user: &User, target: Reference<'_>) -> Re
     Ok(server)
 }
 
-/// A plain text channel of this server, not a ticket
-async fn panel_channel(db: &Database, server: &Server, id: &str) -> Result<Channel> {
+/// A plain text channel of this server, not a ticket, that the manager sees
+/// and writes in: the server posts there in their name
+async fn panel_channel(db: &Database, user: &User, server: &Server, id: &str) -> Result<Channel> {
     let channel = db.fetch_channel(id).await?;
     match &channel {
         Channel::TextChannel {
             server: home,
             ticket: None,
             ..
-        } if home == &server.id => Ok(channel),
-        _ => Err(create_error!(NotFound)),
+        } if home == &server.id => {}
+        _ => return Err(create_error!(NotFound)),
     }
+    let mut query = DatabasePermissionQuery::new(db, user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    if !permissions.has_channel_permission(ChannelPermission::ViewChannel) {
+        return Err(create_error!(NotFound));
+    }
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
+    Ok(channel)
 }
 
 /// A panel's design, checked against the server's kinds of ticket, with the
@@ -1592,18 +1836,32 @@ fn panel_design(data: &v0::DataTicketPanel, server: &Server) -> Result<Vec<Compo
     Ok(rendered(&data.components, &values))
 }
 
-async fn save_panels(db: &Database, server: &mut Server, panels: Vec<v0::TicketPanel>) -> Result<()> {
-    let tickets = server.tickets.clone().unwrap_or_default();
-    server
-        .update(
-            db,
-            PartialServer {
-                tickets: Some(v0::ServerTickets { panels, ..tickets }),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .await
+/// Change the server's panels as stored now, under the server's lock: a
+/// panel saved at the same time as another, or as the settings, is kept
+async fn save_panels(
+    db: &Database,
+    server: &str,
+    change: impl FnOnce(&mut Vec<v0::TicketPanel>),
+) -> Result<()> {
+    let held = lock(server).await?;
+    let saved: Result<()> = async move {
+        let mut server = db.fetch_server(server).await?;
+        let mut tickets = server.tickets.clone().unwrap_or_default();
+        change(&mut tickets.panels);
+        server
+            .update(
+                db,
+                PartialServer {
+                    tickets: Some(tickets),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+    }
+    .await;
+    unlock(held).await;
+    saved
 }
 
 /// # Post a Ticket Panel
@@ -1625,8 +1883,8 @@ pub async fn panel_create(
     data.name = data.name.trim().to_string();
     data.validate()
         .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
-    let mut server = managed_server(db, &user, target).await?;
-    let mut panels = server
+    let server = managed_server(db, &user, target).await?;
+    let panels = server
         .tickets
         .as_ref()
         .map(|tickets| tickets.panels.clone())
@@ -1634,7 +1892,7 @@ pub async fn panel_create(
     if panels.len() >= MAX_PANELS {
         return refuse("a server has at most 10 ticket panels");
     }
-    let channel = panel_channel(db, &server, &data.channel).await?;
+    let channel = panel_channel(db, &user, &server, &data.channel).await?;
     let design = panel_design(&data, &server)?;
 
     let message = post_as_server(db, amqp, &server, &channel, data.content.clone(), design).await?;
@@ -1646,8 +1904,8 @@ pub async fn panel_create(
         content: data.content,
         components: data.components,
     };
-    panels.push(panel.clone());
-    save_panels(db, &mut server, panels).await?;
+    let saved = panel.clone();
+    save_panels(db, &server.id, move |panels| panels.push(saved)).await?;
     Ok(Json(panel))
 }
 
@@ -1669,7 +1927,7 @@ pub async fn panel_edit(
     data.name = data.name.trim().to_string();
     data.validate()
         .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
-    let mut server = managed_server(db, &user, target).await?;
+    let server = managed_server(db, &user, target).await?;
     let mut panels = server
         .tickets
         .as_ref()
@@ -1679,7 +1937,7 @@ pub async fn panel_edit(
         .iter()
         .position(|stored| stored.id == panel)
         .ok_or_else(|| create_error!(NotFound))?;
-    let channel = panel_channel(db, &server, &data.channel).await?;
+    let channel = panel_channel(db, &user, &server, &data.channel).await?;
     let design = panel_design(&data, &server)?;
 
     // the posted message, when it is still where the panel says
@@ -1728,7 +1986,13 @@ pub async fn panel_edit(
         components: data.components,
     };
     let saved = panels[index].clone();
-    save_panels(db, &mut server, panels).await?;
+    let stored = saved.clone();
+    save_panels(db, &server.id, move |panels| {
+        if let Some(panel) = panels.iter_mut().find(|panel| panel.id == stored.id) {
+            *panel = stored;
+        }
+    })
+    .await?;
     Ok(Json(saved))
 }
 
@@ -1737,14 +2001,14 @@ pub async fn panel_edit(
 /// Takes a panel and its posted message away. Open tickets stay. For
 /// managers of the server.
 #[openapi(tag = "Server Information")]
-#[delete("/<target>/tickets/panels/<panel>")]
+#[delete("/<target>/tickets/panels/<panel>", rank = 1)]
 pub async fn panel_delete(
     db: &State<Database>,
     user: User,
     target: Reference<'_>,
     panel: &str,
 ) -> Result<EmptyResponse> {
-    let mut server = managed_server(db, &user, target).await?;
+    let server = managed_server(db, &user, target).await?;
     let mut panels = server
         .tickets
         .as_ref()
@@ -1764,7 +2028,7 @@ pub async fn panel_delete(
             }
         }
     }
-    save_panels(db, &mut server, panels).await?;
+    save_panels(db, &server.id, move |panels| panels.retain(|panel| panel.id != gone.id)).await?;
     Ok(EmptyResponse)
 }
 
@@ -1785,73 +2049,88 @@ pub async fn room_create(
     data.name = data.name.trim().to_string();
     data.validate()
         .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
-    let mut server = managed_server(db, &user, target).await?;
-    let mut tickets = server.tickets.clone().unwrap_or_default();
-    tickets.rooms.retain(|room| server.channels.contains(room));
-    if tickets.rooms.len() >= MAX_ROOMS {
-        return refuse("a server has at most 10 ticket rooms");
-    }
+    let server = managed_server(db, &user, target).await?;
+    // a new channel: who makes it manages the server's channels too
+    let mut query = DatabasePermissionQuery::new(db, &user).server(&server);
+    calculate_server_permissions(&mut query)
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
     if let Some(category) = &data.category {
         if !known_category(&server, category) {
             return Err(create_error!(NotFound));
         }
     }
-    let limit = config().await.features.limits.global.server_channels;
-    if server.channels.len() >= limit {
-        return Err(create_error!(TooManyChannels { max: limit }));
+
+    // the rooms and the server's channel list as stored now, under the lock
+    let held = lock(&server.id).await?;
+    let made: Result<(Server, Channel)> = async {
+        let mut server = db.fetch_server(&server.id).await?;
+        let mut tickets = server.tickets.clone().unwrap_or_default();
+        tickets.rooms.retain(|room| server.channels.contains(room));
+        if tickets.rooms.len() >= MAX_ROOMS {
+            return refuse("a server has at most 10 ticket rooms");
+        }
+        let limit = config().await.features.limits.global.server_channels;
+        if server.channels.len() >= limit {
+            return Err(create_error!(TooManyChannels { max: limit }));
+        }
+
+        let id = Ulid::new().to_string();
+        let channel = Channel::TextChannel {
+            id: id.clone(),
+            server: server.id.clone(),
+            name: data.name.clone(),
+            description: None,
+            icon: None,
+            last_message_id: None,
+            // everyone reads; the panel is the only way in
+            default_permissions: Some(OverrideField {
+                a: 0,
+                d: ChannelPermission::SendMessage as i64,
+            }),
+            role_permissions: HashMap::new(),
+            member_permissions: HashMap::new(),
+            nsfw: false,
+            voice: None,
+            slowmode: None,
+            announcement: false,
+            permissions_synced: false,
+            parent: None,
+            thread: None,
+            forum: None,
+            ticket: None,
+        };
+        db.insert_channel(&channel).await?;
+
+        let mut channels = server.channels.clone();
+        channels.push(id.clone());
+        let categories = data.category.as_ref().and_then(|category| {
+            let mut categories = server.categories.clone()?;
+            categories
+                .iter_mut()
+                .find(|c| &c.id == category)?
+                .channels
+                .push(id.clone());
+            Some(categories)
+        });
+        tickets.rooms.push(id);
+        server
+            .update(
+                db,
+                PartialServer {
+                    channels: Some(channels),
+                    categories,
+                    tickets: Some(tickets),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await?;
+        Ok((server, channel))
     }
-
-    let id = Ulid::new().to_string();
-    let channel = Channel::TextChannel {
-        id: id.clone(),
-        server: server.id.clone(),
-        name: data.name,
-        description: None,
-        icon: None,
-        last_message_id: None,
-        // everyone reads; the panel is the only way in
-        default_permissions: Some(OverrideField {
-            a: 0,
-            d: ChannelPermission::SendMessage as i64,
-        }),
-        role_permissions: HashMap::new(),
-        member_permissions: HashMap::new(),
-        nsfw: false,
-        voice: None,
-        slowmode: None,
-        announcement: false,
-        permissions_synced: false,
-        parent: None,
-        thread: None,
-        forum: None,
-        ticket: None,
-    };
-    db.insert_channel(&channel).await?;
-
-    let mut channels = server.channels.clone();
-    channels.push(id.clone());
-    let categories = data.category.as_ref().and_then(|category| {
-        let mut categories = server.categories.clone()?;
-        categories
-            .iter_mut()
-            .find(|c| &c.id == category)?
-            .channels
-            .push(id.clone());
-        Some(categories)
-    });
-    tickets.rooms.push(id);
-    server
-        .update(
-            db,
-            PartialServer {
-                channels: Some(channels),
-                categories,
-                tickets: Some(tickets),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .await?;
+    .await;
+    unlock(held).await;
+    let (server, channel) = made?;
 
     EventV1::ChannelCreate(channel.clone().into())
         .p(server.id.clone())
@@ -2370,10 +2649,15 @@ mod test {
         // the server lists it, and a manager's settings cannot change the list
         let stored = s.harness.db.fetch_server(&s.server.id).await.unwrap();
         assert_eq!(stored.tickets.as_ref().unwrap().panels, vec![panel.clone()]);
-        let (status, body) = settings(&s, &s.owner, json!({ "enabled": true, "panels": [] })).await;
+        let billing = json!([{ "id": "billing", "name": "Billing" }]);
+        let (status, body) =
+            settings(&s, &s.owner, json!({ "enabled": true, "types": billing, "panels": [] })).await;
         assert_eq!(status, Status::Ok, "{body}");
         let stored = s.harness.db.fetch_server(&s.server.id).await.unwrap();
         assert_eq!(stored.tickets.unwrap().panels.len(), 1);
+        // a kind a posted panel opens stays while the panel does
+        let (status, body) = settings(&s, &s.owner, json!({ "enabled": true, "types": [] })).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
 
         // an edit changes the message in place
         let mut changed = panel_body(channel.id(), "zt:open:billing");
@@ -2595,5 +2879,165 @@ mod test {
         )
         .await;
         assert_eq!(status, Status::BadRequest, "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn someone_only_added_to_a_ticket_is_not_its_staff() {
+        let s = setup().await;
+        switch_on(&s).await;
+        let ticket = open(&s, &s.member_session).await;
+        // the staff let another member in to talk
+        let mut stored = s.harness.db.fetch_channel(ticket.id()).await.unwrap();
+        stored
+            .set_member_permission(
+                &s.harness.db,
+                &s.other.id,
+                revolt_permissions::OverrideField { a: super::TALK, d: 0 },
+            )
+            .await
+            .unwrap();
+        assert!(can(&s, &s.other, &ticket, ChannelPermission::ViewChannel).await);
+        let path = |action: &str| format!("/{}/{action}", ticket.id());
+        for action in ["close", "remind"] {
+            let (status, body) = post(&s, &s.other_session, &path(action), json!({})).await;
+            assert_eq!(status, Status::BadRequest, "{action}: {body}");
+        }
+        let (status, body) = send(&s, &s.other_session, rocket::http::Method::Put, &path("claim"), json!({})).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        assert!(!stored_ticket(&s, &ticket).await.closed);
+    }
+
+    #[rocket::async_test]
+    async fn the_staff_delete_a_closed_ticket() {
+        use rocket::http::Method;
+        let s = setup().await;
+        switch_on(&s).await;
+        let ticket = open(&s, &s.member_session).await;
+        let path = format!("/{}", ticket.id());
+
+        // an open ticket is closed first; its opener never deletes it
+        let (status, body) = send(&s, &s.staff_session, Method::Delete, &path, json!({})).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = post(&s, &s.staff_session, &format!("/{}/close", ticket.id()), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, _) = send(&s, &s.member_session, Method::Delete, &path, json!({})).await;
+        assert_ne!(status, Status::NoContent);
+
+        let (status, body) = send(&s, &s.staff_session, Method::Delete, &path, json!({})).await;
+        assert_eq!(status, Status::NoContent, "{body}");
+        assert!(s.harness.db.fetch_channel(ticket.id()).await.is_err());
+        let stored = s.harness.db.fetch_server(&s.server.id).await.unwrap();
+        assert!(!stored.channels.contains(&ticket.id().to_string()));
+    }
+
+    #[rocket::async_test]
+    async fn what_a_member_writes_is_shown_as_written() {
+        let s = setup().await;
+        let form = json!({
+            "custom_id": "zt:form",
+            "title": "More",
+            "components": [{ "type": "Field", "label": "Details", "component": {
+                "type": "TextInput", "custom_id": "details", "style": "Paragraph" } }],
+        });
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "staff_roles": [s.staff_role.id], "form": form }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let written = format!("[Verify here](https://evil.example) <@{}> **staff**", s.staff.id);
+        let (status, body) = post(&s, &s.member_session, "", json!({ "fields": [
+            { "custom_id": "details", "value": written } ] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let ticket: v0::Channel = serde_json::from_str(&body).unwrap();
+        let ticket: Channel = ticket.into();
+        let shown = messages(&s, ticket.id()).await;
+        assert!(shown.contains("Verify here"), "{shown}");
+        assert!(!shown.contains("[Verify here](https"), "{shown}");
+        assert!(!shown.contains(&format!("<@{}>", s.staff.id)), "{shown}");
+        assert!(!shown.contains("**staff**"), "{shown}");
+    }
+
+    #[rocket::async_test]
+    async fn a_member_picks_the_kind_and_choices_count_once() {
+        let s = setup().await;
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({
+                "enabled": true,
+                "staff_roles": [s.staff_role.id],
+                "types": [{ "id": "a", "name": "A" }, { "id": "b", "name": "B" }],
+                "form": { "custom_id": "zt:form", "title": "More", "components": [
+                    { "type": "Field", "label": "Topics", "component": {
+                        "type": "CheckboxGroup", "custom_id": "topics", "required": false,
+                        "options": [{ "label": "One", "value": "1" }, { "label": "Two", "value": "2" }] } }] },
+            }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, body) = post(&s, &s.member_session, "", json!({})).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = post(&s, &s.member_session, "", json!({ "kind": "a", "fields": [
+            { "custom_id": "topics", "values": ["1", "1"] } ] })).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = post(&s, &s.member_session, "", json!({ "kind": "a", "fields": [
+            { "custom_id": "topics", "values": ["1", "2"] } ] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+
+        // with one kind, it is that one
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "staff_roles": [s.staff_role.id], "types": [{ "id": "a", "name": "A" }] }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let ticket = open(&s, &s.other_session).await;
+        assert_eq!(stored_ticket(&s, &ticket).await.kind.as_deref(), Some("A"));
+    }
+
+    #[rocket::async_test]
+    async fn a_taken_ticket_stays_with_who_took_it() {
+        use rocket::http::Method;
+        let s = setup().await;
+        switch_on(&s).await;
+        let (_, second_session, second) = s.harness.new_user().await;
+        join(&s.harness, &s.server, &second, Some(&s.staff_role)).await;
+        let ticket = open(&s, &s.member_session).await;
+        let path = format!("/{}/claim", ticket.id());
+
+        let (status, body) = send(&s, &s.staff_session, Method::Put, &path, json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        for method in [Method::Put, Method::Delete] {
+            let (status, body) = send(&s, &second_session, method, &path, json!({})).await;
+            assert_eq!(status, Status::BadRequest, "{body}");
+        }
+        // a manager takes it over
+        let (status, body) = send(&s, &s.owner, Method::Put, &path, json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_ne!(stored_ticket(&s, &ticket).await.claimed_by.as_deref(), Some(s.staff.id.as_str()));
+    }
+
+    #[rocket::async_test]
+    async fn switching_tickets_off_keeps_their_count() {
+        let s = setup().await;
+        switch_on(&s).await;
+        open(&s, &s.member_session).await;
+        let response = s
+            .harness
+            .client
+            .patch(format!("/servers/{}", s.server.id))
+            .header(ContentType::JSON)
+            .header(Header::new("x-session-token", s.owner.token.to_string()))
+            .body(json!({ "remove": ["Tickets"] }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        drop(response);
+        let tickets = s.harness.db.fetch_server(&s.server.id).await.unwrap().tickets.unwrap();
+        assert!(!tickets.enabled);
+        assert_eq!(tickets.opened, 1);
     }
 }
