@@ -266,7 +266,7 @@ pub async fn program_ended(db: &Database, user_id: &str, program: &str, reason: 
     deliver(db, sender_of("program.ended"), user_id, render(language, "program.ended", &vars)).await;
 }
 
-#[cfg(test)]
+/// One day in milliseconds (an action's length in days, in its email)
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The one address people write to about decisions, appeals and reports.
