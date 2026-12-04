@@ -162,6 +162,10 @@ auto_derived!(
         pub badge: String,
         pub allowed: bool,
         pub reason: Option<String>,
+        /// Not allowed on the plain path, but the Owner or Leadership may
+        /// give it directly (a program badge, with a fresh code)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub direct: bool,
     }
 
     /// Staff view of a user's badges

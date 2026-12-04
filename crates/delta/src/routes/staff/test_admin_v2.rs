@@ -283,6 +283,19 @@ async fn a_bot_page_shows_everything_and_only_owners_edit_it() {
     // nothing to change is refused
     let (status, _) = send(&harness, &owner, &token, Post, &edit, json!({ "reason": "Clean up", "public": true })).await;
     assert_eq!(status, Status::BadRequest);
+
+    // the rest of its settings, and a new token for a leaked one
+    let (status, _) = send(&harness, &owner, &token, Post, &edit, json!({ "reason": "Clean up", "default_permissions": -1 })).await;
+    assert_eq!(status, Status::BadRequest);
+    let old_hash = harness.db.fetch_bot(&bot.id).await.unwrap().token_hash;
+    let (status, detail) = send(&harness, &owner, &token, Post, &edit, json!({ "reason": "Its token leaked", "default_permissions": 0, "analytics": true, "show_creator": true, "reset_token": true })).await;
+    assert_eq!(status, Status::Ok, "{detail}");
+    assert_eq!(detail["analytics"], true);
+    assert_eq!(detail["show_creator"], true);
+    assert_eq!(detail["default_permissions"], 0);
+    assert!(detail.get("token").is_none(), "{detail}");
+    let stored = harness.db.fetch_bot(&bot.id).await.unwrap();
+    assert_ne!(stored.token_hash, old_hash);
 }
 
 #[rocket::async_test]
