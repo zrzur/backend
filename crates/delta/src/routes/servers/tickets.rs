@@ -1043,8 +1043,8 @@ pub async fn open(
     }
 
     let server = target.as_server(db).await?;
-    // only members; to anyone else the server does not exist
-    if db.fetch_member(&server.id, &user.id).await.is_err() {
+    // only members (and its owner); to anyone else the server does not exist
+    if server.owner != user.id && db.fetch_member(&server.id, &user.id).await.is_err() {
         return Err(create_error!(NotFound));
     }
     let Some(settings) = server.tickets.clone().filter(|tickets| tickets.enabled) else {
