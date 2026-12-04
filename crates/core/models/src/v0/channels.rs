@@ -247,6 +247,14 @@ auto_derived!(
         /// Id of one of the server's ticket types
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub kind: Option<String>,
+        /// What the member filled in on the ticket's form, by field id
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        #[cfg_attr(feature = "validator", validate(length(max = 5)))]
+        pub fields: Vec<super::ModalFieldValue>,
+        /// Open the ticket for this member: for the server's managers and
+        /// its ticket bot. The limits of members do not apply
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub user: Option<String>,
     }
 
     /// Settings of a forum channel

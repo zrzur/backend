@@ -1,4 +1,4 @@
-﻿use super::{Channel, File, LegacyServerChannelType, ServerSupercharge, RE_COLOUR};
+﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerSupercharge, RE_COLOUR};
 use iso8601_timestamp::Timestamp;
 
 use revolt_permissions::{Override, OverrideField};
@@ -299,9 +299,74 @@ auto_derived!(
         /// Tickets opened so far. Set by the server only
         #[cfg_attr(feature = "serde", serde(default))]
         pub opened: u32,
-        /// Kinds of ticket a member chooses from (at most 5; none: one kind)
+        /// Kinds of ticket a member chooses from (at most 25; none: one kind)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
         pub types: Vec<TicketType>,
+        /// The first message of every new ticket as the server designed it:
+        /// cards, text, images and buttons. Takes the place of `message`.
+        /// Buttons use the ticket actions `zt:close`, `zt:claim` and
+        /// `zt:transcript`, or open a link.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub welcome: Option<Vec<ComponentBlock>>,
+        /// Ticket panels posted in the server's channels. Set by the server
+        /// only, through the panel routes
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub panels: Vec<TicketPanel>,
+        /// Ticket rooms: channels of the server where members open tickets,
+        /// shown with a ticket icon; members read them but do not write
+        /// there (at most 10)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub rooms: Vec<String>,
+        /// Name of a new ticket's channel, with `{number}`, `{user}` and
+        /// `{kind}` filled in (at most 32 characters); none: `ticket-{number}`
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub name_format: Option<String>,
+        /// Tickets a member may have open at once (1-5; 0: 1)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub max_open: u8,
+        /// Tickets a member may open in an hour (1-10; 0: 3)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub per_hour: u8,
+        /// Only members with one of these roles open tickets; none: every
+        /// member (at most 10)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub open_roles: Vec<String>,
+        /// Category a ticket moves to when it is closed; none: it stays
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub closed_category: Option<String>,
+        /// Text channel the server writes to when a ticket is opened, taken,
+        /// closed or opened again
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub log_channel: Option<String>,
+        /// Only the ticket staff close tickets, not the member who opened one
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub staff_close_only: bool,
+        /// The member is not asked how the help was when closing
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub no_rating: bool,
+        /// The form a member fills in when opening a ticket, for kinds
+        /// without their own: text inputs, menus, choices, checkboxes and
+        /// pickers of members, roles and channels (custom id `zt:form`)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub form: Option<Modal>,
+        /// What the server writes in a ticket when it is closed, as designed.
+        /// Buttons use `zt:reopen`, `zt:transcript` and `zt:delete`, or open
+        /// a link; `{closer}` is who closed it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub closed: Option<Vec<ComponentBlock>>,
+        /// What the server writes when the staff remind the opener; the
+        /// opener is notified. Buttons as in the first message
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub reminder: Option<Vec<ComponentBlock>>,
+        /// The card the server posts with what the member filled in; `{answers}`
+        /// is the filled form. None: a plain card
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub answers: Option<Vec<ComponentBlock>>,
+        /// The bot connected to tickets: it sees and answers every ticket,
+        /// and the buttons and menus of the server's ticket messages whose
+        /// id is not a `zt:` action reach it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub bot: Option<String>,
     }
 
     /// A kind of ticket
@@ -314,6 +379,76 @@ auto_derived!(
         /// Roles that answer this kind; none: the server's ticket roles
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
         pub staff_roles: Vec<String>,
+        /// Emoji shown with the name (at most 32 characters)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub emoji: Option<String>,
+        /// One line about this kind, shown in menus (at most 100 characters)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub description: Option<String>,
+        /// The first message of a ticket of this kind; none: the server's
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub welcome: Option<Vec<ComponentBlock>>,
+        /// Category tickets of this kind are put in; none: the server's
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub category: Option<String>,
+        /// The form a member fills in when opening a ticket of this kind;
+        /// none: the server's form
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub form: Option<Modal>,
+    }
+
+    /// A message members open tickets from, posted by the server in one of
+    /// its channels. Its buttons and menu open a ticket of a kind
+    /// (`zt:open:<kind>`, or `zt:open` for a menu whose values are kinds).
+    pub struct TicketPanel {
+        /// Unique id within the server
+        pub id: String,
+        /// Name the managers know it by (1-32 characters)
+        pub name: String,
+        /// Channel it is posted in
+        pub channel: String,
+        /// The posted message
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub message: Option<String>,
+        /// Plain text above the design, as the managers wrote it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub content: Option<String>,
+        /// The design as the managers made it, `{server.name}` not yet filled
+        /// in: what the editor opens again
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub components: Vec<ComponentBlock>,
+    }
+
+    /// # Ticket Panel Data
+    ///
+    /// A panel as a manager designs it
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
+    pub struct DataTicketPanel {
+        /// Name the managers know it by
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub name: String,
+        /// Text channel of this server to post it in
+        pub channel: String,
+        /// Plain text above the design
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        #[cfg_attr(feature = "validator", validate(length(max = 2000)))]
+        pub content: Option<String>,
+        /// The design: cards, text, images, buttons and one menu
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub components: Vec<ComponentBlock>,
+    }
+
+    /// # Ticket Room Data
+    ///
+    /// A new ticket room: a channel members open tickets in
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
+    pub struct DataTicketRoom {
+        /// Name of the channel
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub name: String,
+        /// Category to put it in
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub category: Option<String>,
     }
 
     /// A server's welcome page: what the server is about, where to start,

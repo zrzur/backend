@@ -224,6 +224,7 @@ pub async fn edit(
     // opened tickets is the server's to keep
     if let Some(tickets) = &mut partial.tickets {
         super::tickets::check_settings(tickets, &server)?;
+        super::tickets::check_bot(db, tickets, &server).await?;
     }
 
     // each counter once, in the order given
@@ -344,9 +345,43 @@ pub async fn edit(
         _ => {}
     }
 
+    // switching tickets off keeps their count and panels: the next ticket
+    // never takes a number again
+    if remove.contains(&FieldsServer::Tickets) {
+        remove.retain(|field| field != &FieldsServer::Tickets);
+        if partial.tickets.is_none() {
+            partial.tickets = server.tickets.clone().map(|tickets| v0::ServerTickets {
+                enabled: false,
+                ..tickets
+            });
+        }
+    }
+
+    // a change of the ticket settings waits for a ticket being opened: the
+    // count of opened tickets and the panels are kept as stored now
+    let tickets_lock = match &partial.tickets {
+        Some(_) => Some(super::tickets::lock(&server.id).await?),
+        None => None,
+    };
+    let old_bot = server.tickets.as_ref().and_then(|tickets| tickets.bot.clone());
+    if let Some(tickets) = &mut partial.tickets {
+        if let Ok(fresh) = db.fetch_server(&server.id).await {
+            super::tickets::keep_stored(tickets, fresh.tickets.as_ref());
+        }
+    }
+
     let before = server.generate_diff(&partial, &remove);
 
-    server.update(db, partial.clone(), remove).await?;
+    let updated = server.update(db, partial.clone(), remove).await;
+    if let Some(held) = tickets_lock {
+        super::tickets::unlock(held).await;
+    }
+    updated?;
+
+    // a new ticket bot joins every ticket; the old one leaves them
+    if let Some(tickets) = &partial.tickets {
+        super::tickets::rebind_bot(db, &server, old_bot.as_deref(), tickets.bot.as_deref()).await;
+    }
 
     // a new owner applies again: Partner and Verified Server end and their
     // marks go (no owner badge follows: Verified Server Owner was cancelled)
