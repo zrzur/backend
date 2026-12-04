@@ -636,6 +636,8 @@ pub async fn fulfil_order(db: &Database, order_id: &str) -> Result<()> {
                 None,
             )
             .await;
+            // delivered once (the claim above): the receipt or gift email
+            crate::util::mail::billing::order_delivered(db, &order).await;
         }
         Err(error) => {
             let reason = format!("{:?}", error.error_type);
@@ -1096,6 +1098,9 @@ pub async fn sync_subscription(
     if let Some(plus) = db.fetch_plus_by_provider_subscription(&sub.id).await? {
         if status == SubscriptionStatus::Canceled {
             db.end_plus_subscription(&plus).await?;
+            if !plus.ended {
+                crate::util::mail::billing::feather_ended(db, &plus.user_id).await;
+            }
             audit(
                 db,
                 SYSTEM_ACTOR,
@@ -1234,9 +1239,12 @@ pub async fn handle_invoice(
     if paid {
         renewal.fulfilment = Fulfilment::Done;
     }
-    if !db.insert_order(&renewal).await? && paid {
+    let inserted = db.insert_order(&renewal).await?;
+    // the renewal email goes once: for a new record, or the one paid retry
+    let mut tell = inserted;
+    if !inserted && paid {
         // a failed attempt was recorded before and the retry succeeded
-        db.move_order(
+        tell = db.move_order(
             &renewal_id,
             OrderStatus::Paid,
             &OrderChanges {
@@ -1258,6 +1266,13 @@ pub async fn handle_invoice(
     )
     .await;
     sync_subscription(db, provider, &subscription_id).await?;
+    if tell {
+        if paid {
+            crate::util::mail::billing::renewal_paid(db, &renewal).await;
+        } else {
+            crate::util::mail::billing::renewal_failed(db, &renewal).await;
+        }
+    }
     Ok(Some(renewal_id))
 }
 

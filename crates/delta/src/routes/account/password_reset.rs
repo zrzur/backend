@@ -4,6 +4,7 @@ use rocket::serde::json::Json;
 use rocket::State;
 use rocket_empty::EmptyResponse;
 use revolt_database::util::login_limit::clear_login_failures;
+use revolt_database::util::mail;
 use revolt_database::util::password::{hash_password, assert_safe};
 use revolt_database::{Database};
 use revolt_models::v0;
@@ -44,6 +45,7 @@ pub async fn password_reset(
     // the owner proved they hold the mailbox: no wait after wrong passwords
     clear_login_failures(&account.email_normalised).await;
 
+    mail::account::security_notice(db, &account, "password-changed").await;
     Ok(EmptyResponse)
 }
 

@@ -29,7 +29,6 @@ use revolt_database::{
     SUPPORT_REPLY_TITLE_MAX, StaffPermission, SupportReply, SupportTicket, SupportTicketCounts,
     SupportTicketMessage, SupportTicketPriority, SupportTicketQuery, SupportTicketStatus,
     record_platform_audit, support_ticket_waiting,
-    util::email::{email_templates, send_email},
 };
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -963,27 +962,15 @@ pub(super) async fn send_core(
     if let Some(user) = &subject {
         if data.email {
             if let Ok(account) = db.fetch_account(&user.id).await {
-                let template = email_templates().await.notice;
-                let sent = send_email(
-                    smtp,
-                    account.email.clone(),
-                    &template,
-                    serde_json::json!({
-                        "title_ar": notice.title["ar"], "title_en": notice.title["en"], "title_de": notice.title["de"],
-                        "body_ar": notice.body["ar"], "body_en": notice.body["en"], "body_de": notice.body["de"],
-                        "link": notice.link,
-                    }),
-                );
-                revolt_database::record_email(
+                emailed = crate::util::official::notice_mail(
                     db,
-                    "notice",
-                    Some(&user.id),
-                    &account.email,
-                    &template.title,
-                    &sent,
+                    account.email.clone(),
+                    &user.id,
+                    &notice.title,
+                    &notice.body,
+                    notice.link.as_deref(),
                 )
                 .await;
-                emailed = sent.is_ok();
             }
         }
         // a notice to one person arrives in their private messages from

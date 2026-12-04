@@ -290,6 +290,7 @@ pub async fn edit_plus(
         if !matches!(sub.source, v0::PlusSource::Purchase) {
             return Err(create_error!(InvalidOperation));
         }
+        let was_cancelled = sub.cancel_at_period_end;
         match sub.provider_subscription_id.clone() {
             // the provider renews it: stop or resume renewal there, then
             // take on what the provider says
@@ -312,6 +313,10 @@ pub async fn edit_plus(
             None,
         )
         .await;
+        if cancel && !was_cancelled {
+            let end = revolt_database::epoch_ms(sub.current_period_end);
+            revolt_database::util::mail::billing::feather_cancelled(db, &user.id, end).await;
+        }
     }
 
     if let Some(hidden) = data.hide_badge {

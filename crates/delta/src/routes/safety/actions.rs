@@ -80,7 +80,7 @@ async fn restrict_account(
             error: "duration_days required".to_string()
         }))?;
         // no email: the user sees the reason in their account standing
-        on_heap(|| user.suspend(db, Some(days as usize), None)).await?;
+        on_heap(|| user.suspend(db, Some(days as usize))).await?;
         on_heap(|| log_out_bots_of(db, &user.id)).await;
         Ok((Some(owner), Some(now + days as i64 * 24 * 60 * 60 * 1000)))
     } else {
@@ -1046,7 +1046,7 @@ pub async fn revoke(
     let reason = clean_text(&data.reason);
     let revoked = revoke_as(db, &user, &perms, id, data).await?;
     if let Some(subject) = &revoked.subject_user_id {
-        crate::util::official::action_revoked(db, subject, &revoked.id, &reason).await;
+        on_heap(|| crate::util::official::action_revoked(db, subject, &reason, &revoked)).await;
     }
     Ok(Json(revoked))
 }

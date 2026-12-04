@@ -2,6 +2,7 @@
 //! POST /mfa/totp
 use revolt_database::{Database, Account};
 use revolt_models::v0;
+use revolt_database::util::mail;
 use revolt_result::Result;
 use rocket::serde::json::Json;
 use rocket::State;
@@ -21,7 +22,10 @@ pub async fn totp_enable(
     account.mfa.enable_totp(data.into_inner())?;
 
     // Save model to database
-    account.save(db).await.map(|_| EmptyResponse)
+    account.save(db).await?;
+
+    mail::account::security_notice(db, &account, "mfa-on").await;
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]

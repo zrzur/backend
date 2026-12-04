@@ -3,15 +3,15 @@ use iso8601_timestamp::{Duration, Timestamp};
 use nanoid::nanoid;
 use revolt_config::config;
 use revolt_result::Result;
-use serde_json::json;
 
 use crate::{
     events::client::EventV1,
     util::{
-        email::{email_templates, normalise_email, send_email},
+        email::normalise_email,
+        mail::{account::mail_for, send_required},
         password::hash_password,
     },
-    record_email, Database, MFATicket, Session,
+    Database, MFATicket, Session,
 };
 use crate::util::mfa_limit::claim_totp_code;
 use revolt_models::v0;
@@ -712,22 +712,13 @@ impl Account {
         let config = config().await;
 
         if !config.api.smtp.host.is_empty() {
-            let templates = email_templates().await;
-
             let token = nanoid!(32);
-            let url = format!("{}{}", templates.verify.url, token);
-
-            let sent = send_email(
-                &config.api.smtp,
-                self.email.clone(),
-                &templates.verify,
-                json!({
-                    "email": self.email.clone(),
-                    "url": url
-                }),
-            );
-            record_email(db, "verify", Some(&self.id), &self.email, &templates.verify.title, &sent).await;
-            sent?;
+            let mail = mail_for(db, &self.id, "verify")
+                .await
+                .var("email", self.email.clone())
+                .button_url(format!("{}/login/verify/{}", config.hosts.app, token))
+                .token(&token);
+            send_required(self.email.clone(), mail).await?;
 
             self.verification = EmailVerification::Pending {
                 token: hash_one_time_secret(&token),
@@ -755,22 +746,13 @@ impl Account {
         let config = config().await;
 
         if !config.api.smtp.host.is_empty() {
-            let templates = email_templates().await;
-
             let token = nanoid!(32);
-            let url = format!("{}{}", templates.verify.url, token);
-
-            let sent = send_email(
-                &config.api.smtp,
-                new_email.clone(),
-                &templates.verify,
-                json!({
-                    "email": self.email.clone(),
-                    "url": url
-                }),
-            );
-            record_email(db, "verify", Some(&self.id), &new_email, &templates.verify.title, &sent).await;
-            sent?;
+            let mail = mail_for(db, &self.id, "email-change")
+                .await
+                .var("email", new_email.clone())
+                .button_url(format!("{}/login/verify/{}", config.hosts.app, token))
+                .token(&token);
+            send_required(new_email.clone(), mail).await?;
 
             self.verification = EmailVerification::Moving {
                 new_email,
@@ -798,29 +780,14 @@ impl Account {
         let config = config().await;
 
         if !config.api.smtp.host.is_empty() {
-            let templates = email_templates().await;
-
-            let template = if existing_account {
-                &templates.reset_existing
-            } else {
-                &templates.reset
-            };
+            let key = if existing_account { "reset-existing" } else { "reset" };
 
             let token = nanoid!(32);
-            let url = format!("{}{}", template.url, token);
-
-            let sent = send_email(
-                &config.api.smtp,
-                self.email.clone(),
-                template,
-                json!({
-                    "email": self.email.clone(),
-                    "url": url
-                }),
-            );
-            let kind = if existing_account { "reset_existing" } else { "reset" };
-            record_email(db, kind, Some(&self.id), &self.email, &template.title, &sent).await;
-            sent?;
+            let mail = mail_for(db, &self.id, key)
+                .await
+                .button_url(format!("{}/login/reset/{}", config.hosts.app, token))
+                .token(&token);
+            send_required(self.email.clone(), mail).await?;
 
             self.password_reset = Some(PasswordReset {
                 token: hash_one_time_secret(&token),
@@ -844,24 +811,15 @@ impl Account {
         let config = config().await;
 
         if !config.api.smtp.host.is_empty() {
-            let templates = email_templates().await;
-
             let token = nanoid!(32);
-            let url = format!("{}{}", templates.deletion.url, token);
-
-            let sent = send_email(
-                &config.api.smtp,
-                self.email.clone(),
-                &templates.deletion,
-                json!({
-                    "email": self.email.clone(),
-                    "url": url,
-                    "grace_days": ACCOUNT_DELETION_GRACE_DAYS,
-                    "contact": ACCOUNT_CONTACT_EMAIL
-                }),
-            );
-            record_email(db, "deletion", Some(&self.id), &self.email, &templates.deletion.title, &sent).await;
-            sent?;
+            let mail = mail_for(db, &self.id, "deletion-confirm")
+                .await
+                .var("contact", ACCOUNT_CONTACT_EMAIL)
+                // the web app routes it under /login (mount.tsx: loginRoutes); the old
+                // template's {app}/delete/ led nowhere
+                .button_url(format!("{}/login/delete/{}", config.hosts.app, token))
+                .token(&token);
+            send_required(self.email.clone(), mail).await?;
 
             self.deletion = Some(DeletionInfo::WaitingForVerification {
                 token: hash_one_time_secret(&token),

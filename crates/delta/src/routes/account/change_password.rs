@@ -1,7 +1,10 @@
 //! Change account password.
 //! PATCH /account/change/password
 use revolt_database::{
-    util::password::{assert_safe, hash_password},
+    util::{
+        mail,
+        password::{assert_safe, hash_password},
+    },
     Account, Database, Session, ValidatedTicket,
 };
 use revolt_models::v0;
@@ -41,10 +44,10 @@ pub async fn change_password(
     account.save(db).await?;
 
     // Whoever got in with the old password is out; this device stays signed in
-    account
-        .delete_all_sessions(db, Some(session.id))
-        .await
-        .map(|_| EmptyResponse)
+    account.delete_all_sessions(db, Some(session.id)).await?;
+
+    mail::account::security_notice(db, &account, "password-changed").await;
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]

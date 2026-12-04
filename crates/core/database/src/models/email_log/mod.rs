@@ -18,7 +18,8 @@ auto_derived!(
         #[serde(rename = "_id")]
         pub id: String,
         /// `verify`, `reset`, `reset_existing`, `deletion`, `suspension`,
-        /// `account_change`, `notice` or `statement`
+        /// `account_change`, `notice` or `statement`, or the key of a newer
+        /// email (`util::mail::log_kind`)
         pub kind: String,
         /// The account it was for, when there is one
         #[serde(default, skip_serializing_if = "Option::is_none")]

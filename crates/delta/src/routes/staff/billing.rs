@@ -270,6 +270,7 @@ pub(super) async fn refund_core(
         order.currency.to_uppercase()
     );
     crate::util::official::refunded(db, &order.user_id, &amount, &data.reason).await;
+    crate::util::official::refund_email(db, &order, given).await;
     Ok(std::convert::identity(order.into()))
 }
 

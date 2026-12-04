@@ -17,8 +17,7 @@ use revolt_result::Result;
 use serde_json::{json, Value};
 
 use crate::{
-    record_email,
-    util::email::{email_templates, send_email},
+    util::mail::{account::mail_for, send},
     Account, Database, User, ACCOUNT_CONTACT_EMAIL,
 };
 
@@ -155,7 +154,7 @@ impl DataExport {
                 self.ready_at = Some(now);
                 self.expires_at = now.checked_add(Duration::days(DATA_EXPORT_VALID_DAYS));
                 db.save_data_export(self).await?;
-                self.send_email(db, &account).await.ok();
+                send_ready_mail(db, &account).await;
                 Ok(())
             }
             Err(error) => {
@@ -165,31 +164,18 @@ impl DataExport {
             }
         }
     }
+}
 
-    async fn send_email(&self, db: &Database, account: &Account) -> Result<()> {
-        let config = config().await;
-        if config.api.smtp.host.is_empty() {
-            return Ok(());
-        }
-        let templates = email_templates().await;
-        let days = DATA_EXPORT_VALID_DAYS;
-        let sent = send_email(
-            &config.api.smtp,
-            account.email.clone(),
-            &templates.notice,
-            json!({
-                "title_en": "Your copy of your data is ready",
-                "body_en": format!("You asked for a copy of your Zrzur data. It is ready. Sign in and open Settings > My data to download it. It is kept for {days} days, then deleted. Problems? Write to {ACCOUNT_CONTACT_EMAIL}."),
-                "title_ar": "نسخة بياناتك جاهزة",
-                "body_ar": format!("طلبتَ نسخة من بياناتك في زرزور وقد أصبحت جاهزة. سجّل الدخول وافتح الإعدادات ← بياناتي لتنزيلها. تبقى النسخة {days} أيام ثم تُحذف. هل واجهتك مشكلة؟ راسلنا على {ACCOUNT_CONTACT_EMAIL}."),
-                "title_de": "Deine Datenkopie ist bereit",
-                "body_de": format!("Du hast eine Kopie deiner Zrzur-Daten angefordert. Sie ist fertig. Melde dich an und öffne Einstellungen > Meine Daten, um sie herunterzuladen. Sie bleibt {days} Tage erhalten und wird dann gelöscht. Probleme? Schreib an {ACCOUNT_CONTACT_EMAIL}."),
-                "link": config.hosts.app.clone(),
-            }),
-        );
-        record_email(db, "notice", Some(&account.id), &account.email, &templates.notice.title, &sent).await;
-        sent
-    }
+/// The copy is ready: the email points to Settings > My data (no link to
+/// the file itself). Best effort.
+fn send_ready_mail<'a>(db: &'a Database, account: &'a Account) -> futures::future::BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let app = config().await.hosts.app;
+        let mail = mail_for(db, &account.id, "data-export")
+            .await
+            .button_url(format!("{app}/settings/my-data"));
+        send(account.email.clone(), mail).await;
+    })
 }
 
 /// Build the whole ZIP for one person

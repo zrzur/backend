@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use revolt_database::{Account, Database};
+use revolt_database::{util::mail, Account, Database};
 use revolt_result::{ErrorType, Result};
 use tokio::time::sleep;
 
@@ -30,9 +30,17 @@ pub async fn task(db: Database, _: revolt_database::AMQP) -> Result<()> {
 }
 
 /// Delete the user of an account, then mark the account itself deleted
+/// and tell the person
 async fn delete_account(db: &Database, mut account: Account) -> Result<()> {
+    // the address and language go with the erasing: read them first
+    let email = account.email.clone();
+    let mut locale = None;
+
     match db.fetch_user(&account.id).await {
-        Ok(mut user) => user.delete(db).await?,
+        Ok(mut user) => {
+            locale = user.locale.clone();
+            user.delete(db).await?
+        }
         // an account whose user never was (or is already gone) is still
         // finished off
         Err(error) if matches!(error.error_type, ErrorType::NotFound) => {
@@ -41,5 +49,8 @@ async fn delete_account(db: &Database, mut account: Account) -> Result<()> {
         Err(error) => return Err(error),
     }
 
-    account.mark_deleted(db).await
+    account.mark_deleted(db).await?;
+
+    mail::account::deletion_done(email, locale).await;
+    Ok(())
 }

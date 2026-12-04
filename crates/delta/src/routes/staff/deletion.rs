@@ -728,26 +728,8 @@ fn day(ms: i64) -> String {
 
 /// The e-mail, sent now; gives whether the mail server took it
 async fn send_mail(db: &Database, user_id: &str, to: &str, language: &str, subject: &str, body: &str) -> bool {
-    use revolt_database::util::email::{email_templates, send_email};
-    let smtp = revolt_config::config().await.api.smtp;
-    let mut template = email_templates().await.statement;
-    template.title = subject
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(200)
-        .collect();
-    let variables = serde_json::json!({
-        "body": body.replace("**", ""),
-        "dir": if language == "ar" { "rtl" } else { "ltr" },
-    });
-    let title = template.title.clone();
-    let address = to.to_string();
-    let sent = match tokio::task::spawn_blocking(move || send_email(&smtp, address, &template, variables)).await {
-        Ok(sent) => sent,
-        Err(_) => Err(create_error!(InternalError)),
-    };
-    revolt_database::record_email(db, "statement", Some(user_id), to, &title, &sent).await;
-    sent.is_ok()
+    crate::util::official::statement_mail(db, Some(user_id), to, language, subject, body).await
+        == revolt_database::util::mail::Outcome::Sent
 }
 
 fn millis(at: &iso8601_timestamp::Timestamp) -> i64 {

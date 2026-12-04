@@ -1,0 +1,696 @@
+{
+  "shared": {
+    "brand": "Zrzur",
+    "reference": "Reference",
+    "about": "About this decision",
+    "sign_safety": "The Zrzur Trust & Safety team",
+    "sign_team": "The Zrzur team",
+    "footer": "This is a service email about your Zrzur account, so you get it even if you've turned off other emails.",
+    "footer_report": "You're getting this email because you sent a report to Zrzur with this address.",
+    "link_guidelines": "Community Guidelines",
+    "link_terms": "Terms",
+    "link_privacy": "Privacy",
+    "rules_guidelines": "Community Guidelines",
+    "rules_developer": "Developer Terms",
+    "rules_discover": "Discover Guidelines",
+    "out_of_court": "If you're in the EU, you can also turn to a certified out-of-court dispute settlement body, and you can always go to court.",
+    "mail_how": "reply to this email or write to {support} with your reference",
+    "appeal_subject": "Appeal {reference}",
+    "secure": "If this wasn't you, reset your password right away and sign out of all other sessions in Settings → Sessions.",
+    "appeal_in_app": "If you think this is a mistake, you can appeal in Zrzur under Settings → Feedback & reports. A person reviews every appeal.",
+    "appeal_by_mail": "If you think we got this wrong, you can appeal within 6 months: reply to this email or use the button below. A person reviews every appeal, and we usually answer within 14 days.",
+    "appeal_discover": "You can change the listing and send it for review again, or appeal in Zrzur under Settings → Feedback & reports if you think this was a mistake.",
+    "appeal_bot": "Once you've fixed the cause, appeal in Zrzur under Settings → Feedback & reports and tell us what changed. A person reviews every appeal.",
+    "by_person": "A member of our team made this decision; no automated tools were used.",
+    "on_rules": "It is based on our rules, which is not a finding that anything was illegal.",
+    "on_law": "It is based on the law: the content is illegal under {law}, {provision}.",
+    "automation": "Automated tools were used to find this: {detection}. The decision was made by automated means: {decided}.",
+    "yes": "yes",
+    "no": "no",
+    "basis_report": "We acted after someone reported this.",
+    "basis_notice": "We acted on a notice we received.",
+    "basis_own": "We found this in our own review.",
+    "where_world": "worldwide",
+    "where_in": "in {scope}",
+    "applies": "It applies {where}.",
+    "applies_open": "It applies {where} and has no end date.",
+    "applies_until": "It applies {where} and ends on {end}.",
+    "applies_lifted": "It applies {where} until we lift it.",
+    "warning_record": "The warning stays on your account record.",
+    "reporter_about": "A member of our team made this decision. If you disagree, write to {support} within 6 months with your reference, and a person will look at it again.",
+    "appeal_reviewed": "A person reviewed this appeal. If you're in the EU and still disagree, you can turn to a certified out-of-court dispute settlement body, and you can always go to court.",
+    "sign_in_again": "You can sign in again, and this decision no longer counts against your account. To keep your account safe, we recommend changing your password and turning on an authenticator app in Settings.",
+    "no_longer_counts": "This decision no longer counts against your account.",
+    "open_zrzur": "Open Zrzur",
+    "date": "{day} {month} {year}",
+    "date_short": "{day} {month}",
+    "datetime": "{date} at {time} UTC",
+    "datetime_row": "{date}, {time} UTC",
+    "days_one": "1 day",
+    "days_two": "2 days",
+    "days_few": "{n} days",
+    "days_many": "{n} days",
+    "months_one": "1 month",
+    "months_two": "2 months",
+    "months_few": "{n} months",
+    "months_many": "{n} months",
+    "decision_warning": "give your account a warning",
+    "decision_remove_message": "remove your message",
+    "decision_suspend": "suspend your account",
+    "decision_ban": "ban your account",
+    "decision_disable_bot": "disable your bot",
+    "decision_remove_discover": "remove your server from Discover",
+    "decision_design": "take down your design",
+    "decision_other": "act on your account",
+    "what_warning": "warned the account",
+    "what_remove_message": "removed the message",
+    "what_suspend": "suspended the account",
+    "what_ban": "banned the account",
+    "what_disable_bot": "disabled the bot",
+    "what_remove_discover": "removed the Discover listing",
+    "what_design": "took the design down",
+    "what_activity": "took the activity off the profile",
+    "your_bot": "your bot",
+    "your_server": "your server",
+    "item_feather": "Zrzur Feather, monthly",
+    "item_feather_gift": "Zrzur Feather gift, {months}",
+    "change_two_factor": "Remove the authenticator app",
+    "change_email": "Change your sign-in email to {email}",
+    "support_team": "Zrzur support",
+    "gift_note": "{giver} wrote: “{note}”",
+    "gift_pre_note": "{months} of Feather, with a note from {giver}.",
+    "gift_pre": "{months} of Feather, a gift from {giver}.",
+    "no_reason": "No reason was written.",
+    "money_usd": "${amount}",
+    "money": "{amount} {currency}",
+    "decimal": ".",
+    "thousands": ",",
+    "hi_name": "Hi {name},",
+    "hi": "Hi,"
+  },
+  "months": [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December"
+  ],
+  "mails": {
+    "verify": {
+      "subject": "Confirm your email address",
+      "preheader": "One click and your Zrzur account is ready.",
+      "heading": "Confirm your email address",
+      "body": [
+        "{hi}",
+        "Thanks for signing up for Zrzur. Please confirm that <b>{email}</b> is your email address so you can use your account.",
+        "This link works for 7 days."
+      ],
+      "button": "Confirm email address",
+      "after": "If you didn't create a Zrzur account, you can ignore this email. Nobody can use this address on Zrzur without confirming it."
+    },
+    "welcome": {
+      "subject": "Welcome to Zrzur",
+      "preheader": "Your account is ready. Here's how to get started.",
+      "heading": "Welcome to Zrzur, {name}",
+      "body": [
+        "Your email address is confirmed and your account is ready.",
+        "Join a server from Discover or with an invite link, add your friends, and make your profile your own in Designs. Everything you need to talk is free.",
+        "To keep your account safe, we recommend turning on an authenticator app in Settings → My account."
+      ],
+      "button": "Open Zrzur"
+    },
+    "reset": {
+      "subject": "Reset your Zrzur password",
+      "preheader": "Choose a new password for your account.",
+      "heading": "Reset your password",
+      "body": [
+        "{hi}",
+        "We received a request to reset the password for your Zrzur account. Use the button below to choose a new one. The link works once, for 24 hours."
+      ],
+      "button": "Choose a new password",
+      "after": "If you didn't ask for this, you can ignore this email. Your password stays the same."
+    },
+    "reset-existing": {
+      "subject": "You already have a Zrzur account",
+      "preheader": "Someone tried to sign up with your email address.",
+      "heading": "You already have an account",
+      "body": [
+        "{hi}",
+        "Someone just tried to create a Zrzur account with this email address, but it already belongs to an account. No new account was created.",
+        "If it was you and you've forgotten your password, you can choose a new one. The link works once, for 24 hours."
+      ],
+      "button": "Choose a new password",
+      "after": "If it wasn't you, you don't need to do anything. Your account is unchanged."
+    },
+    "email-change": {
+      "subject": "Confirm your new email address",
+      "preheader": "Confirm the new address for your Zrzur account.",
+      "heading": "Confirm your new email address",
+      "body": [
+        "{hi}",
+        "You asked to change the email address of your Zrzur account to <b>{email}</b>. Confirm it to finish the change. Until then, your account keeps its current address.",
+        "This link works for 7 days."
+      ],
+      "button": "Confirm new address",
+      "after": "If you didn't ask for this, ignore this email and change your password."
+    },
+    "email-changed": {
+      "subject": "Your Zrzur email address was changed",
+      "preheader": "Your account now uses a new email address.",
+      "heading": "Your email address was changed",
+      "body": [
+        "{hi}",
+        "The email address of your Zrzur account was changed from this address to <b>{email}</b> on {when}. We won't send account emails here any more.",
+        "If you didn't make this change, write to {support} from this address right away so we can secure your account."
+      ],
+      "button": "Contact support"
+    },
+    "password-changed": {
+      "subject": "Your Zrzur password was changed",
+      "preheader": "The password of your account was just changed.",
+      "heading": "Your password was changed",
+      "body": [
+        "{hi}",
+        "The password of your Zrzur account was changed on {when}.",
+        "{@secure}"
+      ],
+      "button": "Reset password"
+    },
+    "new-sign-in": {
+      "subject": "New sign-in to your Zrzur account",
+      "preheader": "Your account was signed in to from a new device.",
+      "heading": "New sign-in to your account",
+      "body": [
+        "{hi}",
+        "Your Zrzur account was just signed in to from a device we haven't seen before:"
+      ],
+      "rows": [
+        [
+          "device",
+          "Device"
+        ],
+        [
+          "when",
+          "When"
+        ]
+      ],
+      "body2": [
+        "If this was you, you don't need to do anything.",
+        "{@secure}"
+      ],
+      "button": "Review sessions"
+    },
+    "mfa-on": {
+      "subject": "Authenticator app turned on",
+      "preheader": "Your account now asks for a code when you sign in.",
+      "heading": "Your account is better protected",
+      "body": [
+        "{hi}",
+        "You turned on an authenticator app for your Zrzur account. From now on, signing in also asks for a code from the app.",
+        "Keep your recovery codes somewhere safe: they're the only way back in if you lose your phone.",
+        "{@secure}"
+      ]
+    },
+    "mfa-off": {
+      "subject": "Authenticator app turned off",
+      "preheader": "Your account no longer asks for a code when you sign in.",
+      "heading": "Authenticator app turned off",
+      "body": [
+        "{hi}",
+        "The authenticator app was turned off for your Zrzur account on {when}. Signing in now needs only your password.",
+        "{@secure}"
+      ],
+      "button": "Reset password"
+    },
+    "recovery-codes": {
+      "subject": "New recovery codes for your Zrzur account",
+      "preheader": "Your old recovery codes no longer work.",
+      "heading": "You have new recovery codes",
+      "body": [
+        "{hi}",
+        "New recovery codes were created for your Zrzur account on {when}. Your old codes no longer work.",
+        "{@secure}"
+      ]
+    },
+    "deletion-confirm": {
+      "subject": "Confirm deleting your Zrzur account",
+      "preheader": "One more step to delete your account.",
+      "heading": "Confirm deleting your account",
+      "body": [
+        "{hi}",
+        "We received a request to delete your Zrzur account <b>@{username}</b>. Confirm it with the button below. The link works once, for 24 hours.",
+        "After you confirm, your account is locked straight away and erased 14 days later. You can't sign in or download your data after confirming, so download a copy first in Settings → My data. Records we must keep by law, such as payments, stay."
+      ],
+      "button": "Delete my account",
+      "after": "Changed your mind within the 14 days? Write to {contact} from this address and we'll restore your account. If you didn't ask for this, change your password right away."
+    },
+    "deletion-scheduled": {
+      "subject": "Your Zrzur account will be deleted on {date_short}",
+      "preheader": "Your account is locked and will be erased in 14 days.",
+      "heading": "Your account will be deleted on {date_short}",
+      "body": [
+        "{hi}",
+        "You confirmed deleting your Zrzur account <b>@{username}</b>. It's locked now, and on <b>{date}</b> we'll erase it and your data for good.",
+        "Changed your mind? Write to {contact} from this address before then and we'll restore your account."
+      ]
+    },
+    "deletion-done": {
+      "subject": "Your Zrzur account has been deleted",
+      "preheader": "Your account and its data have been erased.",
+      "heading": "Your account has been deleted",
+      "body": [
+        "{hi}",
+        "As you asked, we've erased your Zrzur account and its data. Records we must keep by law, such as payments, are kept only as long as required.",
+        "Thank you for having been part of Zrzur. You're always welcome back with a new account."
+      ]
+    },
+    "data-export": {
+      "subject": "Your copy of your Zrzur data is ready",
+      "preheader": "Download it within 7 days.",
+      "heading": "Your copy of your data is ready",
+      "body": [
+        "{hi}",
+        "The copy of your Zrzur data you asked for is ready. Sign in and open Settings → My data to download it.",
+        "It's kept for 7 days, then deleted. For your safety, the download is only available after signing in, never through a link in an email."
+      ],
+      "button": "Open My data"
+    },
+    "account-change": {
+      "subject": "Confirm a change to your Zrzur account",
+      "preheader": "Nothing changes unless you confirm.",
+      "heading": "Confirm a change to your account",
+      "body": [
+        "{hi}",
+        "Zrzur support was asked to make this change to your account:"
+      ],
+      "rows": [
+        [
+          "change",
+          "Change"
+        ],
+        [
+          "message",
+          "Message from support"
+        ]
+      ],
+      "body2": [
+        "Nothing changes unless you confirm. The link works once, for 24 hours, and lets you confirm or decline."
+      ],
+      "button": "Review the change",
+      "after": "If you didn't ask Zrzur for this, decline it and change your password."
+    },
+    "receipt": {
+      "subject": "Your Zrzur receipt",
+      "preheader": "Thanks for supporting Zrzur. Here's your receipt.",
+      "heading": "Thanks for your purchase",
+      "body": [
+        "{hi}",
+        "Your payment went through. Here are the details:"
+      ],
+      "rows": [
+        [
+          "item",
+          "Item"
+        ],
+        [
+          "amount",
+          "Amount"
+        ],
+        [
+          "paid",
+          "Paid on"
+        ],
+        [
+          "method",
+          "Payment method"
+        ],
+        [
+          "order",
+          "Order"
+        ]
+      ],
+      "body2": [
+        "Feather renews every month until you cancel. You can cancel any time in Settings → Subscriptions."
+      ],
+      "button": "View subscriptions"
+    },
+    "renewal": {
+      "subject": "Your Feather has renewed",
+      "preheader": "Receipt for this month's Feather.",
+      "heading": "Your Feather has renewed",
+      "body": [
+        "{hi}",
+        "Thanks for staying with Feather. This month's payment went through:"
+      ],
+      "rows": [
+        [
+          "item",
+          "Item"
+        ],
+        [
+          "amount",
+          "Amount"
+        ],
+        [
+          "paid",
+          "Paid on"
+        ],
+        [
+          "next",
+          "Next payment"
+        ],
+        [
+          "order",
+          "Order"
+        ]
+      ],
+      "body2": [
+        "You can cancel any time in Settings → Subscriptions. You keep Feather until the end of the month you paid for."
+      ],
+      "button": "View subscriptions"
+    },
+    "payment-failed": {
+      "subject": "We couldn't renew your Feather",
+      "preheader": "Please check your payment method.",
+      "heading": "We couldn't renew your Feather",
+      "body": [
+        "{hi}",
+        "This month's payment for Zrzur Feather ({amount}) didn't go through. Your card may have expired, or your bank declined it.",
+        "We'll try again over the next few days. Please check your payment method so you don't lose Feather. If the payment still fails, Feather ends on <b>{end}</b>."
+      ],
+      "button": "Update payment method"
+    },
+    "feather-cancelled": {
+      "subject": "Your Feather is cancelled",
+      "preheader": "You keep Feather until {end_short}.",
+      "heading": "Your Feather is cancelled",
+      "body": [
+        "{hi}",
+        "You cancelled Zrzur Feather. You won't be charged again, and you keep everything Feather gives you until <b>{end}</b>.",
+        "Changed your mind? You can start Feather again any time in Settings → Subscriptions."
+      ]
+    },
+    "feather-ended": {
+      "subject": "Your Feather has ended",
+      "preheader": "Thanks for supporting Zrzur.",
+      "heading": "Your Feather has ended",
+      "body": [
+        "{hi}",
+        "Your Zrzur Feather ended today. Your account keeps working as before, with the free limits again: everything you need to talk stays free.",
+        "Thank you for supporting Zrzur. If you'd like Feather back, you can start it again any time."
+      ],
+      "button": "Get Feather again"
+    },
+    "gift-received": {
+      "subject": "{giver} gave you Zrzur Feather",
+      "preheader": "{gift_pre}",
+      "heading": "You've been given Feather",
+      "body": [
+        "{hi}",
+        "<b>{giver}</b> gave you <b>{months} of Zrzur Feather</b>. It's already active on your account, until {end}. You don't need to do anything, and nothing is charged to you.",
+        "{gift_note}"
+      ],
+      "button": "Open Zrzur"
+    },
+    "refund": {
+      "subject": "We've refunded your payment",
+      "preheader": "{amount} is on its way back to you.",
+      "heading": "We've refunded your payment",
+      "body": [
+        "{hi}",
+        "We've refunded this payment:"
+      ],
+      "rows": [
+        [
+          "item",
+          "Item"
+        ],
+        [
+          "refunded",
+          "Refunded"
+        ],
+        [
+          "to",
+          "To"
+        ],
+        [
+          "order",
+          "Order"
+        ]
+      ],
+      "body2": [
+        "It can take a few days to reach you, depending on your bank."
+      ]
+    },
+    "vanity-ending": {
+      "subject": "Your custom link zrzur.cc/{code} will end",
+      "preheader": "“{server}” no longer meets the rule for a custom invite link.",
+      "heading": "Your server's custom link will end",
+      "body": [
+        "{hi}",
+        "Your server <b>“{server}”</b> no longer meets the rule for a custom invite link. The link <b>zrzur.cc/{code}</b> keeps working until <b>{date}</b>; after that it's released and anyone can take the name.",
+        "To keep it, the server needs at least {members} members and must be active: at least {messages} messages from {authors} different members in the last {days} days. If it meets the rule again before then, the link stays. Your other invite links keep working either way."
+      ],
+      "button": "Open the server"
+    },
+    "support-reply": {
+      "subject": "Re: {subject}",
+      "preheader": "Zrzur support has replied to your request.",
+      "heading": "Support has replied",
+      "body": [
+        "{hi}",
+        "We've replied to your request <b>“{subject}”</b>:"
+      ],
+      "body2": [
+        "You can read the whole conversation and answer in Zrzur under Settings → Contact support."
+      ],
+      "button": "View your request"
+    },
+    "report-received": {
+      "subject": "We received your report",
+      "preheader": "Your reference is {reference}.",
+      "heading": "We received your report",
+      "body": [
+        "{hi}",
+        "Thank you. We received your report, and a member of our Trust & Safety team will review it. We usually decide within 7 days.",
+        "We'll write to you at this address when we've decided. Please keep your reference in case you need to contact us."
+      ]
+    },
+    "discover-approved": {
+      "subject": "“{server}” is now on Discover",
+      "preheader": "Your server is now listed on Discover.",
+      "heading": "You're on Discover",
+      "body": [
+        "{hi}",
+        "Good news: we reviewed <b>“{server}”</b> and it's now listed on Discover, where new people can find it and join.",
+        "Please keep the listing up to date when your server changes. Listed servers follow the Discover Guidelines."
+      ],
+      "button": "Open Discover"
+    },
+    "discover-denied": {
+      "subject": "Your Discover request for “{server}”",
+      "preheader": "We didn't list your server this time.",
+      "heading": "We didn't list your server this time",
+      "body": [
+        "{hi}",
+        "Thank you for applying. We reviewed <b>“{server}”</b> and didn't list it on Discover this time:"
+      ],
+      "body2": [
+        "Once you've made the changes, you can apply again from the server's settings at any time."
+      ]
+    },
+    "bot-verified": {
+      "subject": "“{bot}” is verified",
+      "preheader": "Your bot now shows the verified mark.",
+      "heading": "Your bot is verified",
+      "body": [
+        "{hi}",
+        "We reviewed <b>“{bot}”</b> and it now shows the verified mark, so people know it's a trusted bot.",
+        "Please keep following the Developer Terms. The mark can be removed if the bot changes owner or breaks the rules."
+      ],
+      "button": "Open Developer Portal"
+    },
+    "creator-approved": {
+      "subject": "You're now a Zrzur design creator",
+      "preheader": "You can publish designs in Designs.",
+      "heading": "You're a design creator",
+      "body": [
+        "{hi}",
+        "Welcome aboard: you can now publish your own frames, nameplates and effects in Designs for everyone on Zrzur.",
+        "Share only artwork you have the rights to. The Creator Terms explain what you can publish and how removals work."
+      ],
+      "button": "Open Designs"
+    },
+    "server-transferred": {
+      "subject": "You're now the owner of “{server}”",
+      "preheader": "Ownership of a server was transferred to you.",
+      "heading": "You're the new owner of “{server}”",
+      "body": [
+        "{hi}",
+        "<b>{from}</b> transferred ownership of the server <b>“{server}”</b> to you on {date}. You now have full control of the server and are responsible for it under our Community Guidelines.",
+        "If you didn't expect this, write to {support}."
+      ],
+      "button": "Open the server"
+    },
+    "team-notice": {
+      "subject": "{title}",
+      "preheader": "{preview}",
+      "heading": "{title}",
+      "body": [
+        "{hi}"
+      ],
+      "button": "Read more"
+    },
+    "ban": {
+      "subject": "Your Zrzur account has been banned",
+      "preheader": "We banned your account for breaking our rules. You can appeal.",
+      "heading": "Your account has been banned",
+      "body": [
+        "{hi}",
+        "We've permanently banned your Zrzur account <b>@{username}</b>. {facts}",
+        "{reason} You can no longer sign in with this account, and creating a new account to get around a ban isn't allowed.",
+        "{appeal}"
+      ],
+      "button": "Appeal this decision"
+    },
+    "suspension": {
+      "subject": "Your Zrzur account is suspended until {end_short}",
+      "preheader": "Your account is suspended for {days} for breaking our rules.",
+      "heading": "Your account is suspended for {days}",
+      "body": [
+        "{hi}",
+        "We've suspended your account <b>@{username}</b> until <b>{end}</b>. {facts}",
+        "{reason} You can't sign in until the suspension ends. After that your account works normally again, and you don't need to do anything.",
+        "{appeal}"
+      ],
+      "button": "Appeal this decision"
+    },
+    "warning": {
+      "subject": "A warning on your Zrzur account",
+      "preheader": "Nothing on your account is restricted, but please read this.",
+      "heading": "A warning about your account",
+      "body": [
+        "{hi}",
+        "{facts} {reason}",
+        "This is a warning only: your account works as usual and nothing has been restricted. Please keep in mind that after two warnings, a third violation permanently bans all of your accounts automatically.",
+        "{appeal}"
+      ],
+      "button": "Open Zrzur"
+    },
+    "message-removed": {
+      "subject": "We removed one of your messages",
+      "preheader": "A message you sent broke our rules.",
+      "heading": "We removed one of your messages",
+      "body": [
+        "{hi}",
+        "We removed a message you sent. {facts} {reason}",
+        "Only this message was removed. Your account isn't restricted.",
+        "{appeal}"
+      ],
+      "button": "Open Zrzur"
+    },
+    "design-removed": {
+      "subject": "We took down one of your designs",
+      "preheader": "One of your designs was removed from Designs.",
+      "heading": "We took down one of your designs",
+      "body": [
+        "{hi}",
+        "We removed one of your designs from Designs, and the people who were using it no longer have it. {facts} {reason}",
+        "Your other designs stay up. Please keep in mind that repeated complaints can cost you your creator access.",
+        "{appeal}"
+      ],
+      "button": "Open Zrzur"
+    },
+    "discover-removed": {
+      "subject": "“{server}” was removed from Discover",
+      "preheader": "Only the listing was removed. Your server keeps working.",
+      "heading": "We removed your server from Discover",
+      "body": [
+        "{hi}",
+        "Your server <b>“{server}”</b> is no longer listed on Discover. {facts} {reason}",
+        "Nothing else has changed: the server, its members and its invites keep working.",
+        "{appeal}"
+      ],
+      "button": "Open Zrzur"
+    },
+    "bot-disabled": {
+      "subject": "We disabled your bot “{bot}”",
+      "preheader": "Your bot broke our rules, so it can't sign in for now.",
+      "heading": "We disabled your bot “{bot}”",
+      "body": [
+        "{hi}",
+        "We disabled your bot <b>“{bot}”</b>. {facts} {reason}",
+        "The bot stays in its servers but can't sign in or respond. Your own account and your other bots aren't affected.",
+        "{appeal}"
+      ],
+      "button": "Open Zrzur"
+    },
+    "decision-reversed": {
+      "subject": "We've reversed a decision on your account",
+      "preheader": "We looked again and reversed our decision. Sorry for the trouble.",
+      "heading": "We've reversed our decision",
+      "body": [
+        "{hi}",
+        "We looked again at our decision from {date} to {decision} and reversed it. {note}",
+        "Your account works normally again, and this decision no longer counts against it. Sorry for the trouble."
+      ],
+      "button": "Open Zrzur"
+    },
+    "appeal-accepted": {
+      "subject": "Your appeal was accepted",
+      "preheader": "We reviewed your appeal and reversed our decision.",
+      "heading": "Your appeal was accepted",
+      "body": [
+        "{hi}",
+        "We reviewed your appeal and reversed our decision from {date} to {decision}. {note}",
+        "{after_appeal}"
+      ],
+      "button": "Sign in to Zrzur"
+    },
+    "appeal-upheld": {
+      "subject": "We've reviewed your appeal",
+      "preheader": "We looked at your appeal and are keeping our decision.",
+      "heading": "We've reviewed your appeal",
+      "body": [
+        "{hi}",
+        "A member of our team reviewed your appeal against our decision from {date} to {decision}. {note}",
+        "The decision stays. Nothing else changes on your account, and our review of this decision is complete."
+      ]
+    },
+    "report-action-taken": {
+      "subject": "Update on your report",
+      "preheader": "Thanks for your report. We took action.",
+      "heading": "Thanks for your report",
+      "body": [
+        "{hi}",
+        "We looked at what you reported and {what}, because it broke our {rules}. We never tell the other person who reported them.",
+        "Thank you for helping keep Zrzur safe."
+      ]
+    },
+    "report-no-violation": {
+      "subject": "Update on your report",
+      "preheader": "We looked at your report and didn't find a breach of our rules.",
+      "heading": "We've looked at your report",
+      "body": [
+        "{hi}",
+        "Thanks for letting us know. We looked at what you reported and it doesn't break our {rules}, so it stays up."
+      ],
+      "body2": [
+        "If you'd rather not see this person's posts, you can block or mute them at any time."
+      ]
+    },
+    "message": {
+      "subject": "{subject}",
+      "preheader": "{subject}",
+      "heading": "{subject}",
+      "body": []
+    }
+  }
+}

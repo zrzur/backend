@@ -7,7 +7,6 @@ use std::{
 
 use crate::{
     events::client::EventV1,
-    util::email::{email_templates, send_email},
     Database, File, RatelimitEvent, UserPlus, AMQP,
 };
 
@@ -20,7 +19,6 @@ use revolt_config::{config, FeaturesLimits};
 use revolt_models::v0::{self, UserBadges, UserFlags};
 use revolt_presence::filter_online;
 use revolt_result::{create_error, Result};
-use serde_json::json;
 use ulid::Ulid;
 
 /// Most times an hour a user's avatar and names are sent to every server
@@ -1679,13 +1677,9 @@ impl User {
     /// Suspend the user
     ///
     /// - If a duration is specified, the user will be automatically unsuspended after the given time.
-    /// - If a reason is specified, an email will be sent.
-    pub async fn suspend(
-        &mut self,
-        db: &Database,
-        duration_days: Option<usize>,
-        reason: Option<Vec<String>>,
-    ) -> Result<()> {
+    /// - The person is told by Trust & Safety (`official::action_taken` in
+    ///   delta: a private message and the suspension email).
+    pub async fn suspend(&mut self, db: &Database, duration_days: Option<usize>) -> Result<()> {
         let mut account = db.fetch_account(&self.id).await?;
 
         account.disable(db).await?;
@@ -1704,40 +1698,6 @@ impl User {
             vec![],
         )
         .await?;
-
-        if let Some(reason) = reason {
-            let config = config().await;
-
-            if !config.api.smtp.host.is_empty() {
-                let templates = email_templates().await;
-
-                let sent = send_email(
-                    &config.api.smtp,
-                    account.email.clone(),
-                    &templates.suspension,
-                    json!({
-                        "email": account.email,
-                        "list": reason.join(", "),
-                        "duration": duration_days,
-                        "duration_display": if duration_days.is_some() {
-                            "block"
-                        } else {
-                            "none"
-                        }
-                    }),
-                );
-                crate::record_email(
-                    db,
-                    "suspension",
-                    Some(&account.id),
-                    &account.email,
-                    &templates.suspension.title,
-                    &sent,
-                )
-                .await;
-                sent.map_err(|_| create_error!(InternalError))?;
-            }
-        }
 
         Ok(())
     }

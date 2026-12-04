@@ -1,6 +1,6 @@
 //! Confirm an account deletion.
 //! PUT /account/delete
-use revolt_database::Database;
+use revolt_database::{util::mail, Database};
 use revolt_models::v0;
 use revolt_result::Result;
 use rocket::serde::json::Json;
@@ -22,7 +22,11 @@ pub async fn confirm_deletion(
     let mut account = db.fetch_account_with_deletion_token(&data.token).await?;
 
     // Schedule the account for deletion
-    account.schedule_deletion(db).await.map(|_| EmptyResponse)
+    account.schedule_deletion(db).await?;
+
+    // the day it is erased, and how to change one's mind
+    mail::account::deletion_scheduled(db, &account).await;
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]

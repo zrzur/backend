@@ -9,6 +9,7 @@ use revolt_database::{
         captcha::check_captcha,
         email::normalise_email,
         login_limit::{clear_login_failures, count_login_failure, login_gate, LoginGate},
+        mail,
         mfa_limit::{clear_mfa_failures, count_mfa_failure, mfa_is_paused},
     },
     Account, Database, EmailVerification, MFATicket,
@@ -193,10 +194,19 @@ pub async fn login(
         }));
     }
 
+    // A device the account has no session for, while it has others: the
+    // owner hears of it by email (never for the very first session)
+    let new_device = match db.fetch_sessions(&account.id).await {
+        Ok(sessions) => !sessions.is_empty() && !sessions.iter().any(|session| session.name == name),
+        Err(_) => false,
+    };
+
     // Create and return a new session
-    Ok(Json(v0::ResponseLogin::Success(
-        account.create_session(db, name).await?.into(),
-    )))
+    let session = account.create_session(db, name.clone()).await?;
+    if new_device {
+        mail::account::new_sign_in(db, &account, name).await;
+    }
+    Ok(Json(v0::ResponseLogin::Success(session.into())))
 }
 
 /// Why a closed account is closed, for the person who just gave its
