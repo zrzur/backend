@@ -1764,7 +1764,7 @@ pub async fn remind(
 /// # Take a Ticket
 ///
 /// Marks an open ticket as yours, so the others know someone is on it. For
-/// the ticket staff (anyone who sees the ticket except its opener).
+/// the ticket staff, also on a ticket they opened themselves.
 #[openapi(tag = "Server Information")]
 #[put("/<target>/tickets/<channel>/claim")]
 pub async fn claim(
@@ -1776,7 +1776,8 @@ pub async fn claim(
 ) -> Result<Json<v0::Channel>> {
     let server = target.as_server(db).await?;
     let (mut channel, mut ticket, opener) = ticket_of(db, &user, &server, channel).await?;
-    if opener {
+    // a member never takes their own ticket; the staff do, their own too
+    if opener && !is_ticket_staff(db, &user, &server, &ticket).await {
         return refuse("the one who opened a ticket does not take it: the team does");
     }
     if ticket.closed {
@@ -1833,7 +1834,8 @@ pub async fn unclaim(
 ) -> Result<Json<v0::Channel>> {
     let server = target.as_server(db).await?;
     let (mut channel, mut ticket, opener) = ticket_of(db, &user, &server, channel).await?;
-    if opener {
+    // a member never takes their own ticket; the staff do, their own too
+    if opener && !is_ticket_staff(db, &user, &server, &ticket).await {
         return refuse("the one who opened a ticket does not take it: the team does");
     }
     if ticket.closed {
@@ -3101,6 +3103,19 @@ mod test {
         let (status, body) = send(&s, &s.owner, Method::Delete, &format!("/{}", ticket.id()), json!({})).await;
         assert_eq!(status, Status::NoContent, "{body}");
         assert!(s.harness.db.fetch_channel(ticket.id()).await.is_err());
+    }
+
+    #[rocket::async_test]
+    async fn the_owner_takes_a_ticket_they_opened_themself() {
+        use rocket::http::Method;
+        let s = setup().await;
+        switch_on(&s).await;
+        let ticket = open(&s, &s.owner).await;
+        let path = format!("/{}/claim", ticket.id());
+        let (status, body) = send(&s, &s.owner, Method::Put, &path, json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, body) = send(&s, &s.owner, Method::Delete, &path, json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
     }
 
     #[rocket::async_test]
