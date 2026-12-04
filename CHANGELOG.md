@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [26.3.6] - 2026-12-04
+
+Tickets with forms and a ticket bot, Ignore, official servers for verified bots, the staff admin panel, redesigned emails in every reader's language, sign-in hardening, and a self-hosted install that starts from the public images.
+
 ### Added
 
 - Tickets: ticket panels, ticket rooms, forms with every field type and a ticket bot. The server owner designs every message of a ticket: welcome, answers, reminder, taken, reopened, closed and deleted. ([#136](https://github.com/zrzur/backend/pull/136), [#140](https://github.com/zrzur/backend/pull/140))
@@ -20,11 +24,12 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Ticket staff can take, give back and delete a closed ticket they opened themselves. A refused ticket action says why. ([#137](https://github.com/zrzur/backend/pull/137), [#140](https://github.com/zrzur/backend/pull/140), [#141](https://github.com/zrzur/backend/pull/141))
 - Recovery codes are shown once, when they are generated. They can no longer be viewed later. ([#129](https://github.com/zrzur/backend/pull/129))
 - Admin actions from the app need two-factor authentication with an authenticator app. ([#129](https://github.com/zrzur/backend/pull/129))
+- A staff warning's reason, the reason a person reads, can be up to 1000 characters, and an official message up to 4000. ([#142](https://github.com/zrzur/backend/pull/142))
 - Each settings warning is logged once per process instead of every 30 seconds, and the OpenTelemetry exporters start only when a collector is set. ([#123](https://github.com/zrzur/backend/pull/123), [#125](https://github.com/zrzur/backend/pull/125))
 
 ### Fixed
 
-- A new self-hosted install starts: when another service wrote to the new database before the API set it up, the API stopped at every start ("Database was configured incorrectly"). A database with no migration record and no accounts is now set up as new, and setup accepts collections that already exist.
+- A new self-hosted install starts: when another service wrote to the new database before the API set it up, the API stopped at every start ("Database was configured incorrectly"). A database with no migration record and no accounts is now set up as new, and setup accepts collections that already exist. ([#145](https://github.com/zrzur/backend/pull/145))
 - The rate limiter and presence keep working when Redis is unreachable instead of crashing. The push daemon restarts when it loses RabbitMQ, and one failing account no longer stops the other account deletions. ([#125](https://github.com/zrzur/backend/pull/125))
 - Deleting a server deletes its webhooks, and deleting a role clears it from every channel. ([#125](https://github.com/zrzur/backend/pull/125))
 - Quiet bot connections are no longer cut by the proxy: the events server pings every socket every 30 seconds. ([#125](https://github.com/zrzur/backend/pull/125))
@@ -1115,7 +1120,8 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v26.3.5...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v26.3.6...HEAD
+[26.3.6]: https://github.com/zrzur/backend/releases/tag/v26.3.6
 [26.3.5]: https://github.com/zrzur/backend/releases/tag/v26.3.5
 [26.3.4]: https://github.com/zrzur/backend/releases/tag/v26.3.4
 [26.3.3]: https://github.com/zrzur/backend/releases/tag/v26.3.3
