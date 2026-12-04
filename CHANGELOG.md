@@ -1,24 +1,46 @@
 # Changelog
 
-## 26.3.5 (2026-12-01)
+All notable changes to the Zrzur backend are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the Zrzur product scheme `YY.M.N` described in the [README](./README.md#releases-and-changelog); release notes are also on [GitHub Releases](https://github.com/zrzur/backend/releases).
 
-Voice rooms reach everyone live: joins, leaves and mutes arrive after Ready too, and a room mute reaches the call, temporary rooms included; a bot unmuted in a call rejoins with a fresh pass so its voice comes back. The staff desk takes the code and the person in the same form, and the leadership's Give badge gives a program badge at once: one form, one Confirm. Discover places: no purchase without a free place, a limit on the waiting line, refunds and test places for testers. Rich presence buttons are refused when they lead to scam or phishing sites. Voice capture is erased with the account, deleted after leaving and exported, and needs opt-in. The API root names the official server, imprint and contact pages.
+## [Unreleased]
 
-## 26.3.4 (2026-12-01)
+### Added
 
-Privacy first: a private account shows people who aren't friends only the id, name and picture on every path (profile, member lists, startup data, message authors), keeps online status and activity for friends, and lets people choose who may send friend requests, see the profile and see what they share; an account with no stated age counts as under 18. Age 16 for everything except 18+ content, purchases from 16. Bots: links and description editable any time, a request can be edited or withdrawn, and a bot may answer a command in its DM. Temporary voice rooms: only the owner controls them, a lock holds against every role, and moderators still get in. A locked room's screen share preview reaches nobody outside it. Zrzur Plus and Feathers are built with the store closed: Zrzur Team badge holders get Plus free, and staff can give Plus or Feathers by hand. Staff ranks on the platform, and leadership gives a badge or the official mark directly. Official messages from Zrzur Safety in the reader's language, and the desk without the database.
+- Tickets: ticket panels, ticket rooms, forms with every field type and a ticket bot. The server owner designs every message of a ticket: welcome, answers, reminder, taken, reopened, closed and deleted. ([#136](https://github.com/zrzur/backend/pull/136), [#140](https://github.com/zrzur/backend/pull/140))
+- Ignore a person: no notifications, mentions, pushes or rings from them, and they are not told. ([#138](https://github.com/zrzur/backend/pull/138))
+- Verified bots can link their official server. The server gets a custom invite link with the name the bot's owner picks. ([#131](https://github.com/zrzur/backend/pull/131), [#132](https://github.com/zrzur/backend/pull/132))
+- The staff admin panel's API: an overview with a health check of every service, users, servers, support tickets, staff ranks, a panel gate that stays closed until the owner opens it, and a data browser for owners. ([#133](https://github.com/zrzur/backend/pull/133), [#134](https://github.com/zrzur/backend/pull/134))
+- The admin panel gives program badges directly, lists everything on Discover and edits more bot settings, including a new token for a leaked one. ([#139](https://github.com/zrzur/backend/pull/139))
+- New emails for welcome, email or password changed, two-factor on or off, new recovery codes, a new sign-in, account deletion and billing. ([#135](https://github.com/zrzur/backend/pull/135))
 
-## 26.3.3 (2026-11-29)
+### Changed
 
-Calls in DMs end however the last seat goes, rings stop after a restart, and a message request or a block never rings; another device of the same person continues the call. Move Members, the owner and admins may join a full voice channel. Push notifications reach people with a tab open elsewhere, follow their own choices while the app is closed, can be tested from Settings, and wait for an accepted message request. A banned or suspended person is told why at sign-in.
+- Emails are redesigned: every email goes out in the reader's language, in one layout. ([#135](https://github.com/zrzur/backend/pull/135))
+- A server that switched tickets on without setting anything up greets the opener with close, take and transcript buttons. ([#137](https://github.com/zrzur/backend/pull/137))
+- Ticket staff can take, give back and delete a closed ticket they opened themselves. A refused ticket action says why. ([#137](https://github.com/zrzur/backend/pull/137), [#140](https://github.com/zrzur/backend/pull/140), [#141](https://github.com/zrzur/backend/pull/141))
+- Recovery codes are shown once, when they are generated. They can no longer be viewed later. ([#129](https://github.com/zrzur/backend/pull/129))
+- Admin actions from the app need two-factor authentication with an authenticator app. ([#129](https://github.com/zrzur/backend/pull/129))
+- Each settings warning is logged once per process instead of every 30 seconds, and the OpenTelemetry exporters start only when a collector is set. ([#123](https://github.com/zrzur/backend/pull/123), [#125](https://github.com/zrzur/backend/pull/125))
 
-## 26.3.2 (2026-11-28)
+### Fixed
 
-Staff desk and review rooms: every queue (reports, tickets, designs, bot verification, appeals, Discover listings) and every platform action answered from the desk bot's cards with buttons; a staff inbox line for every new submission; a Reviewer staff rank; staff are told of every design a creator publishes.
+- The rate limiter and presence keep working when Redis is unreachable instead of crashing. The push daemon restarts when it loses RabbitMQ, and one failing account no longer stops the other account deletions. ([#125](https://github.com/zrzur/backend/pull/125))
+- Deleting a server deletes its webhooks, and deleting a role clears it from every channel. ([#125](https://github.com/zrzur/backend/pull/125))
+- Quiet bot connections are no longer cut by the proxy: the events server pings every socket every 30 seconds. ([#125](https://github.com/zrzur/backend/pull/125))
+- Old rate-limit events, audit logs and two-factor tickets are cleaned up instead of growing for ever. The GIF proxy has a timeout and a bounded queue. ([#125](https://github.com/zrzur/backend/pull/125))
+- Limits on reminders, saved messages, bot creation, tag changes and temporary voice rooms can no longer be passed by sending requests at the same moment. ([#129](https://github.com/zrzur/backend/pull/129))
+- An activity sent right after connecting is no longer lost. ([#133](https://github.com/zrzur/backend/pull/133))
 
-## Unreleased
+### Security
 
-### A verified bot's official server (owner, 2026-12-03)
+- Sign-in hardening: recovery codes, email links and two-factor tickets are stored only as hashes, and a two-factor code works once. Many wrong passwords from one address first need a captcha, then are refused for the rest of the hour. Changing the email ends every other session. ([#129](https://github.com/zrzur/backend/pull/129), [#130](https://github.com/zrzur/backend/pull/130))
+- An account made from an invite link with someone else's email loses its sessions when the real owner confirms the email. ([#125](https://github.com/zrzur/backend/pull/125))
+- Kicks and bans end voice re-entry, joining through an invite link respects invite-only servers, and unconfirmed accounts can't import servers, authorise apps or create webhooks. ([#125](https://github.com/zrzur/backend/pull/125))
+- Staff notifications check the sender's rank, and every refusal is audited. ([#129](https://github.com/zrzur/backend/pull/129))
+
+### Technical notes
+
+#### A verified bot's official server (owner, 2026-12-03)
 
 - `PUT /bots/{bot_id}/official_server` (`{"server": "<id>"}`) links a verified bot to its official server; the server gets the custom invite link named after the bot (zrzur.cc/<bot name>, `via`: `VerifiedBot`), replacing any link it had. Only the bot's owner, who must own the server, with the bot verified (`BotNotVerified`, 403) and in the server (`BotNotInServer`, 400); one bot per server (`OfficialServerTaken`, 409). Answers the server's `ServerVanityInvite`.
 - `DELETE /bots/{bot_id}/official_server` (or `"remove": ["OfficialServer"]` on `PATCH /bots/{bot_id}`) unlinks it and frees the link named after the bot; deleting the bot does too. Renaming the bot renames the link when the new name is free.
@@ -26,7 +48,7 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 - A server stays eligible for its link while its bot is verified and in it; after that the usual notice period applies, then the name is released.
 - Migration 105: index on `bots.official_server`.
 
-### Sign-in hardening (owner, 2026-12-02)
+#### Sign-in hardening (owner, 2026-12-02)
 
 - Recovery codes are stored only as hashes (`sha256:` + SHA-256, `hash_one_time_secret`) and compared in constant time; a used code is removed. `PATCH /auth/mfa/recovery` is the only place the codes are shown. `POST /auth/mfa/recovery` can't show them any more: it always answers 400 `FeatureDisabled` (`feature`: `fetch_recovery_codes`) and takes no MFA ticket.
 - The tokens of verification, password reset and deletion links are stored hashed the same way and looked up by hash.
@@ -37,6 +59,10 @@ Staff desk and review rooms: every queue (reports, tickets, designs, bot verific
 - Turnstile: 10-second timeout, and a captcha solved on a host other than `hosts.app` / `hosts.api` is refused.
 - Changing the e-mail ends every other session; the current one stays.
 - New migrations `PENDING_HASH_ACCOUNT_SECRETS` (103: hashes recovery codes and pending link tokens in place, links already sent keep working) and `PENDING_MFA_TICKET_HASHES` (104: removes open MFA tickets, moves the unique index from `token` to `token_hash`); `LATEST_REVISION` 105.
+
+## [26.3.5] - 2026-12-01
+
+Voice rooms reach everyone live: joins, leaves and mutes arrive after Ready too, and a room mute reaches the call, temporary rooms included; a bot unmuted in a call rejoins with a fresh pass so its voice comes back. The staff desk takes the code and the person in the same form, and the leadership's Give badge gives a program badge at once: one form, one Confirm. Discover places: no purchase without a free place, a limit on the waiting line, refunds and test places for testers. Rich presence buttons are refused when they lead to scam or phishing sites. Voice capture is erased with the account, deleted after leaving and exported, and needs opt-in. The API root names the official server, imprint and contact pages.
 
 ### Voice clips and recordings: erasure, export, opt-in (owner, 2026-12-01)
 
@@ -56,6 +82,10 @@ Fixes from the legal check before `voice_clips` and `voice_recordings` are switc
 
 - `features.legal_links` gains `official_server` (the official server's invite link, for example `https://zrzur.cc/zrzur`), `imprint` and `contact`. `GET /` returns them under `legal_links` beside `terms_of_service`, `privacy_policy` and `guidelines`.
 - All three ship empty and default to empty, so an instance config without them keeps loading. Clients fall back to their own links while a value is empty.
+
+## [26.3.4] - 2026-12-01
+
+Privacy first: a private account shows people who aren't friends only the id, name and picture on every path (profile, member lists, startup data, message authors), keeps online status and activity for friends, and lets people choose who may send friend requests, see the profile and see what they share; an account with no stated age counts as under 18. Age 16 for everything except 18+ content, purchases from 16. Bots: links and description editable any time, a request can be edited or withdrawn, and a bot may answer a command in its DM. Temporary voice rooms: only the owner controls them, a lock holds against every role, and moderators still get in. A locked room's screen share preview reaches nobody outside it. Zrzur Plus and Feathers are built with the store closed: Zrzur Team badge holders get Plus free, and staff can give Plus or Feathers by hand. Staff ranks on the platform, and leadership gives a badge or the official mark directly. Official messages from Zrzur Safety in the reader's language, and the desk without the database.
 
 ### Zrzur Desk without the database (owner, 2026-11-29)
 
@@ -80,6 +110,10 @@ Fixes from the legal check before `voice_clips` and `voice_recordings` are switc
   - turning it on takes the activity off everyone's screen at once and shows it again to friends.
 - Stored in the existing `privacy` object of `users`: old documents read the defaults, so no migration is needed.
 
+## [26.3.3] - 2026-11-29
+
+Calls in DMs end however the last seat goes, rings stop after a restart, and a message request or a block never rings; another device of the same person continues the call. Move Members, the owner and admins may join a full voice channel. Push notifications reach people with a tab open elsewhere, follow their own choices while the app is closed, can be tested from Settings, and wait for an accepted message request. A banned or suspended person is told why at sign-in.
+
 ### Three strikes and linked accounts (owner, 2026-11-28)
 
 - Staff link accounts of one person: `POST /staff/users/{id}/links` with `{ "other_id", "note"? }` (`platform.reports.resolve`, as taking an action). Refused: the same account twice (`InvalidOperation`), a bot on either side (`IsBot`), a link made already in either order (`NoEffect`), unknown accounts (`NotFound`). The platform audit log records `staff.user.link`. Zrzur Desk: `/desk-mod user link user:<id> other:<id> [note]`, and the room action `user-link`. Links are stored in `safety_account_links` (`_id`, `user_ids`, `actor_id`, `created_at`, `note`).
@@ -87,7 +121,11 @@ Fixes from the legal check before `voice_clips` and `voice_recordings` are switc
 - `GET /staff/safety/users/{id}` and `GET /safety/admin/users/{id}` have a new `linked_accounts` list.
 - New migration `PENDING_ACCOUNT_LINK_INDEXES` (101, `LATEST_REVISION` 102): an index on `safety_account_links.user_ids`. Index only.
 
-## 26.3.1 (2026-11-26)
+## [26.3.2] - 2026-11-28
+
+Staff desk and review rooms: every queue (reports, tickets, designs, bot verification, appeals, Discover listings) and every platform action answered from the desk bot's cards with buttons; a staff inbox line for every new submission; a Reviewer staff rank; staff are told of every design a creator publishes.
+
+## [26.3.1] - 2026-11-26
 
 The designs that were built into the app leave it (owner, 2026-11-26): only designs uploaded through Designs remain. The owner uploads the former built-in designs himself.
 
@@ -97,7 +135,7 @@ The designs that were built into the app leave it (owner, 2026-11-26): only desi
 - New migration `clear_builtin_style` (`PENDING_CLEAR_BUILTIN_STYLE`, number given at release): in `users`, every `style.decoration`, `style.nameplate`, `style.effect` and `style.profile_frame` that does not start with `c:` is unset together with its `_file`. Community designs and the rest of the style stay. Safe to run twice. The deploy script backs up the database first.
 - No route, event or response shape changes.
 
-## 26.3.0 (2026-11-25)
+## [26.3.0] - 2026-11-25
 
 The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, for everyone.
 
@@ -119,7 +157,7 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 
 - Docker images build with Rust 1.92 again, the version in `rust-toolchain.toml` that CI tests with. The Dependabot bump to 1.100 (#15) broke the image build (a type-inference change in Rust 1.100 stops the redis library compiling); Dependabot no longer moves the Rust image on its own.
 
-## 26.3.0-beta.11 (2026-11-25)
+## 26.3.0-beta.11 - 2026-11-25
 
 - Sign-in test `a_code_with_spaces_signs_in` keeps both codes in one time step (it failed on beta CI when it crossed a 30 s step).
 
@@ -131,7 +169,7 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 
 - Confirming `/desk-mod user suspend` (and in debug builds also warn, ban and case actions) built one very large future on the worker thread's stack. In a debug build it went past the 2 MiB worker stack and the API aborted. The safety `enforce` is split into one function per action kind, and the action path, the staff console cores and every desk handler now build their futures on the heap (`util/on_heap.rs`). The behaviour is unchanged. Tests confirm warn, suspend, ban and a case action on a 2 MiB worker thread, and keep every desk future under 12 KiB.
 
-## 26.3.0-beta.8 (2026-11-25)
+## 26.3.0-beta.8 - 2026-11-25
 
 ### Badges: Verified Server Owner cancelled (2026-11-24)
 
@@ -144,7 +182,7 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 
 - A time code at `POST /auth/session/login` and `PUT /auth/mfa/ticket` is checked without its white space: `123 456`, a leading or trailing space and a pasted line break are the code `123456`. Any other character still makes it wrong. Replay protection, three tries per ticket and the 15-minute pause after five wrong answers are unchanged; a wrong code with spaces counts like any other.
 
-## 26.3.0-beta.7 (2026-11-24)
+## 26.3.0-beta.7 - 2026-11-24
 
 ### Badges: Content Creator and the switch for applying (2026-11-24, badge plan phase 5)
 
@@ -185,7 +223,7 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 - Badge names in official notices and `/badge` match the app in en, ar and de (Creator «مصمم», Super Creator «مصمم متميز»; «صانع محتوى» is kept for Content Creator).
 - `GET /badges/users/<id>` no longer lists old stored grants of computed badges.
 
-## 26.3.0-beta.6 (2026-11-23)
+## 26.3.0-beta.6 - 2026-11-23
 
 ### Name styles (2026-11-22)
 
@@ -231,13 +269,13 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 - **Gateway (bonfire):** a client that connects with `?compression=deflate` (JSON format only) gets every frame of 16 KB or more as a binary frame holding its raw DEFLATE stream (fast level, compressed before the socket is locked) (RFC 1951, what a browser's `DecompressionStream("deflate-raw")` reads); smaller frames stay text. The first answer (`Ready`) shrinks to about a fifth for a large account. Clients that do not ask, msgpack clients and bots get exactly the frames they got before. Behind `features.gateway_compression_enabled` (off by default; `REVOLT__FEATURES__GATEWAY_COMPRESSION_ENABLED=true`). New dependency `flate2` (already in the lockfile, through image crates).
 - **File server (autumn):** public files and their previews carry an `ETag` (the content hash with the variant: original, preview, small preview, per tag), and a request whose `If-None-Match` holds it gets `304 Not Modified` without the file (and without reading it from storage). Before, a browser whose copy was older than `max-age` downloaded every avatar and icon again in full. Preview validators carry a render version and the tag's configured size, so a changed rendering is fetched again. A `Range` request with an `If-Range` naming the same validator keeps its range. Private files (drafts, designs under review) get no validator: they are never stored.
 
-## 26.3.0-beta.5 (2026-11-23)
+## 26.3.0-beta.5 - 2026-11-23
 
 ### Voice messages recorded after 26.3.0-beta.4 play again
 
 - The AAC copy made right after an upload was given the file record from before the upload, without the nonce the bytes were stored with. It read the stored bytes still encrypted, and autumn's shared five-minute cache then served those to everyone who opened the message, so new voice messages showed "Try again" (and no copy was made). The copy now gets the nonce of the upload, and a record without one is read again from the database instead of being read undecrypted. Stored files were never changed.
 
-## 26.3.0-beta.4 (2026-11-23)
+## 26.3.0-beta.4 - 2026-11-23
 
 ### Voice messages play on older iPhones (2026-11-22)
 
@@ -278,7 +316,7 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 - A bot counts as official, and is never deleted, when it has the Official flag or its account carries the official-bot mark of `zrzur-staff official-bot`; the admin console's bot list shows both as official. The reason is checked (3 to 500 characters) in the shared code too.
 - Deleting a server frees its custom link (`zrzur.cc/<name>`) by its code, not only through the invites of its landing channel, so another server can claim the name at once (also with the in-memory test database). Only when that invite belongs to the server being deleted: a stale `vanity_invite` never removes another server's link.
 
-## 26.3.0-beta.3 (2026-11-23)
+## 26.3.0-beta.3 - 2026-11-23
 
 ### Gateway: a relationship change no longer turns a session into the other person (security, 2026-11-22)
 
@@ -297,8 +335,6 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 - The consent page's `bot.install` server list carries the same fields.
 - **Changed:** in an interaction's `user_permissions`, the server-wide bits (Manage Server, Manage Roles, Kick, Ban, Timeout, Assign Roles, nicknames and avatars, Audit Log, Join Requests, Administrator, Manage Soundboard, Manage Events) are what the person holds on the server. A channel or category override no longer adds or removes them, so a bot that checks Manage Server there can't be fooled by a channel. Channel bits still follow the channel. New `SERVER_ONLY_PERMISSIONS` in `revolt-permissions`.
 
-## Unreleased
-
 ### Bots in direct messages (2026-11-22, owner's request)
 
 - `features.bot_dms_enabled` (off by default; `GET /` says `features.bot_dms`). On, anyone may open a direct message with a **public** bot (not suspended or disabled) and write to it without a shared server. Bots that start a conversation keep the old rule: the person's privacy setting and a server or group in common.
@@ -309,15 +345,13 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 - The data export lists the bots a person started (`bots_started.json`: bot and channel).
 - **Also with the feature off:** a bot the person blocked gets no interaction from them in their DM (`Blocked`), components included. Before, a button on its old message still reached it.
 
-## Unreleased
-
 ### Weak network: browsers keep the API's preflight answer (2026-11-23)
 
 * The API's answer to a CORS preflight now carries `Access-Control-Max-Age: 86400` (Chrome keeps it up to 2 h, Firefox 24 h). Every call from the app carries the session header, so the browser asked again before nearly every call to the same address: one more round trip each. Measured behind a 600 ms line: sending in the same channel every 8 s went from 1.33 s to 0.69 s from the second message on. The origin check is unchanged; a site that may not call still gets no CORS answer (`revolt-config` `PREFLIGHT_MAX_AGE_SECS`, `delta` CORS options).
 * **Resume works for people in many servers.** When a connection dropped, the gateway told every server the person is in that they went offline, one event per server, and waited for each before reading again. The same session follows those servers, so the events came straight back to it, and for anyone in more than about 30 servers they overflowed its 32-message subscriber buffer: the session ended at the drop instead of waiting for a resume, and every resume was refused. At a drop and at a resume the presence change is now published from a task of its own while the session keeps reading; at the start and the end of a session, when it follows nothing, it is published inline as before (`broadcast_presence_change`). Measured on the stream's stack after the fix: 5 of 5 resumes worked, 397–421 ms on a weak line and 766–792 ms on a very weak one, 1 KB each, with the message sent while away shown. Found with the new logging on the 175-server test account: "the session ends: its event stream failed: Lagged(…)" at every drop.
 * The gateway logs why it refused a resume (no such session in this process, another login, changed intents, or the client's `seq` against what is still kept) and why a session ended (event stream failed, told it is over, nothing can reach it, Redis subscriber cancelled), so a refused resume can be traced from the log alone.
 
-## 26.3.0-beta.2 (2026-11-21)
+## 26.3.0-beta.2 - 2026-11-21
 
 ### The owner's /badge command (2026-11-21)
 
@@ -358,7 +392,7 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 - OpenAPI: a `Bot Token` security scheme (`x-bot-token`); routes behind the user guard list a session token or a bot token; an MFA ticket is listed on top of signing in, no longer as an alternative to it. Where a route asks for the ticket only in some cases (`PATCH /bots/{bot_id}`, `PATCH` and `DELETE /servers/{target}`, password and email change, `PUT /auth/mfa/ticket`), signing in alone is listed too.
 - The Discover bot routes answer `404 NotFound` for someone else's bot, like every other bot route (was `403 NotOwner`).
 
-## 26.3.0-beta.1 (2026-11-21)
+## 26.3.0-beta.1 - 2026-11-21
 
 ### Looking after team volunteers (2026-11-21)
 
@@ -371,7 +405,7 @@ The official release of everything tested in 26.3.0-beta.1 to 26.3.0-beta.11, fo
 - Texts for volunteers in seven languages (en, ar, de, fr, es, ru, zh-Hans) in `crates/delta/assets/team/<language>.json`. The account data export carries the person's own volunteer records.
 - One database migration: indexes for the volunteer collections (`PENDING_TEAM_VOLUNTEER_INDEXES`), safe to run twice.
 
-## 26.2.0 (2026-11-20)
+## [26.2.0] - 2026-11-20
 
 The official release for everyone. It brings the work of 26.2.0-beta.1 and 26.2.0-beta.2 below.
 
@@ -599,7 +633,7 @@ Everything is added to what was there; nothing is renamed or removed, and an app
 
 - voice-ingress: a join is announced as soon as the voice state is stored. Before, a failed LiveKit permission sync stopped the `VoiceChannelJoin` event, so people already in the room never saw the newcomer (they saw them only after a reload). The sync now retries once; if it still fails, the user is taken out of the room instead of keeping LiveKit's default permissions.
 
-## Zrzur 26.0.0 (unreleased)
+## [26.0.0] - 2026-11-08
 
 Zrzur's first release, built on Stoat 0.15.5 (below).
 
@@ -713,6 +747,10 @@ Zrzur's first release, built on Stoat 0.15.5 (below).
 * Statements of reasons of old actions show the rule of their category, and say nothing about what they followed when the case does not tell.
 * Two-factor codes from the 30-second step before or after are accepted (clock drift, typing at the boundary), as the staff sign-in already did.
 * Timeouts follow rank and are at most 28 days; a refused join no longer uses up an invite; a locked server is never joined by its id or listed.
+
+## Upstream history (Stoat)
+
+The entries below come from the upstream Stoat project (formerly Revolt) before the fork. They are kept as they were.
 
 ## [0.15.5](https://github.com/stoatchat/stoatchat/compare/v0.15.4...v0.15.5) (2026-09-11)
 
@@ -1075,3 +1113,13 @@ Zrzur's first release, built on Stoat 0.15.5 (below).
 * swap to using reqwest for query building ([38dd4d1](https://github.com/stoatchat/stoatchat/commit/38dd4d10797b3e6e397fc219e818f379bdff19f2))
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
+
+[Unreleased]: https://github.com/zrzur/backend/compare/v26.3.5...HEAD
+[26.3.5]: https://github.com/zrzur/backend/releases/tag/v26.3.5
+[26.3.4]: https://github.com/zrzur/backend/releases/tag/v26.3.4
+[26.3.3]: https://github.com/zrzur/backend/releases/tag/v26.3.3
+[26.3.2]: https://github.com/zrzur/backend/releases/tag/v26.3.2
+[26.3.1]: https://github.com/zrzur/backend/releases/tag/v26.3.1
+[26.3.0]: https://github.com/zrzur/backend/releases/tag/v26.3.0
+[26.2.0]: https://github.com/zrzur/backend/releases/tag/v26.2.0
+[26.0.0]: https://github.com/zrzur/backend/releases/tag/v26.0.0

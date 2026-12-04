@@ -1,11 +1,72 @@
 <!-- zrzur-publication -->
-# Zrzur Backend
+<p align="center">
+  <a href="https://zrzur.com"><img src="https://zrzur.com/brand/icon-192.png" alt="Zrzur" width="96" height="96"></a>
+</p>
 
-The server side of [Zrzur](https://zrzur.com): the REST API, real-time events, file storage, the media proxy and the background daemons. Written in Rust.
+<h1 align="center">Zrzur Backend</h1>
 
-Part of Zrzur 26. Versions and the other components: [ZRZUR_RELEASE.md](./ZRZUR_RELEASE.md).
+<p align="center">The server behind Zrzur: REST API, real-time events, files and media services, written in Rust.</p>
 
-## Quick start
+<p align="center">
+  <a href="https://github.com/zrzur/backend/releases/latest"><img src="https://img.shields.io/github/v/release/zrzur/backend?label=release" alt="Latest release"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/zrzur/backend" alt="License: AGPL-3.0"></a>
+  <a href="https://github.com/zrzur/backend/actions/workflows/ci.yml"><img src="https://github.com/zrzur/backend/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/zrzur/backend/actions/workflows/source-check.yml"><img src="https://github.com/zrzur/backend/actions/workflows/source-check.yml/badge.svg?branch=main" alt="Source integrity"></a>
+</p>
+
+<p align="center">
+  <a href="https://zrzur.com">Website</a> ·
+  <a href="https://app.zrzur.com">Open the app</a> ·
+  <a href="https://developers.zrzur.com">Developers</a> ·
+  <a href="https://zrzur.cc/zrzur">Official server</a>
+</p>
+
+## What is this
+
+This repository is the server side of [Zrzur](https://zrzur.com), an open-source chat platform for friends and communities. Every Zrzur app talks to it: [web](https://github.com/zrzur/web), [desktop](https://github.com/zrzur/desktop), [mobile](https://github.com/zrzur/mobile), and bots built with [sdk-js](https://github.com/zrzur/sdk-js). To run your own instance, use [self-hosted](https://github.com/zrzur/self-hosted), which starts the container images built from this repository.
+
+Clients talk to **Delta** over HTTP and to **Bonfire** over WebSocket. **Autumn** serves files. MongoDB, Redis or Valkey, and RabbitMQ sit behind them.
+
+## Features
+
+- REST API for accounts, servers, channels, messages, roles and permissions
+- Real-time events over WebSocket, with session resume
+- Voice and video through LiveKit, with ringing calls in direct messages and groups
+- File uploads, link previews, an image proxy and a GIF proxy
+- Bots and apps: slash commands, buttons, forms and interactions over HTTP
+- Discover, server insights, scheduled events, tickets and temporary voice rooms
+- Safety tools: reports, AutoMod, privacy settings and age rules
+- Push notifications and timed cleanup daemons
+
+## What is inside
+
+| Crate | Role | Local port |
+| --- | --- | :---: |
+| [`delta`](crates/delta) | REST API | 14702 |
+| [`bonfire`](crates/bonfire) | WebSocket events | 14703 |
+| [`services/autumn`](crates/services/autumn) | File server | 14704 |
+| [`services/january`](crates/services/january) | Link metadata and image proxy | 14705 |
+| [`services/gifbox`](crates/services/gifbox) | Tenor proxy | 14706 |
+| [`daemons/crond`](crates/daemons/crond) | Timed cleanup | |
+| [`daemons/pushd`](crates/daemons/pushd) | Push notifications | |
+| [`daemons/voice-ingress`](crates/daemons/voice-ingress) | LiveKit events and voice state | |
+| [`core/config`](crates/core/config) | Configuration (`Revolt.toml`) | |
+| [`core/database`](crates/core/database) | Database | |
+| [`core/models`](crates/core/models) | API models | |
+| [`core/permissions`](crates/core/permissions) | Permissions | |
+| [`core/presence`](crates/core/presence) | Presence | |
+| [`core/files`](crates/core/files) | S3 and encryption helpers | |
+| [`core/parser`](crates/core/parser) | Message parser | |
+| [`core/ratelimits`](crates/core/ratelimits) | Rate limits | |
+| [`core/result`](crates/core/result) | Errors | |
+| [`core/coalesced`](crates/core/coalesced) | Request coalescing | |
+| [`common/otel`](crates/common/otel) | OpenTelemetry setup | |
+
+The file name `Revolt.toml` and crate names such as `revolt-*` are kept so the existing protocol and tools keep working.
+
+## Getting started
+
+Needs Git, Docker, Rust 1.92 (`rust-toolchain.toml` selects it) and `cargo-nextest`, on Linux or WSL 2.
 
 ```bash
 git clone https://github.com/zrzur/backend.git
@@ -15,9 +76,7 @@ cargo check --workspace --tests
 TEST_DB=REFERENCE cargo nextest run --workspace   # in-memory database
 ```
 
-Needs Git, Docker, Rust 1.92 (`rust-toolchain.toml` selects it) and `cargo-nextest`, on Linux or WSL 2.
-
-## Run the services
+### Run the services
 
 The repository's tasks run with [mise](https://mise.jdx.dev/), which also installs the pinned tools.
 
@@ -35,30 +94,6 @@ Stop with Ctrl+C, then `mise docker:stop`.
 - Nix users: `nix develop`
 - Faster linking with [mold](https://github.com/rui314/mold) (optional), in `.env`: `BUILDER = "mold --run cargo"`
 
-## What is inside
-
-Clients talk to **Delta** over HTTP and to **Bonfire** over WebSocket. **Autumn** serves files. MongoDB, Redis or Valkey, and RabbitMQ are behind them.
-
-| Crate | Role | Local port |
-| --- | --- | :---: |
-| [`delta`](crates/delta) | REST API | 14702 |
-| [`bonfire`](crates/bonfire) | WebSocket events | 14703 |
-| [`services/autumn`](crates/services/autumn) | File server | 14704 |
-| [`services/january`](crates/services/january) | Link metadata and image proxy | 14705 |
-| [`services/gifbox`](crates/services/gifbox) | Tenor proxy | 14706 |
-| [`daemons/crond`](crates/daemons/crond) | Timed cleanup | |
-| [`daemons/pushd`](crates/daemons/pushd) | Push notifications | |
-| [`core/config`](crates/core/config) | Configuration (`Revolt.toml`) | |
-| [`core/database`](crates/core/database) | Database | |
-| [`core/models`](crates/core/models) | API models | |
-| [`core/permissions`](crates/core/permissions) | Permissions | |
-| [`core/presence`](crates/core/presence) | Presence | |
-| [`core/files`](crates/core/files) | S3 and encryption helpers | |
-| [`core/result`](crates/core/result) | Errors | |
-| [`core/coalesced`](crates/core/coalesced) | Coalescion | |
-
-The file name `Revolt.toml` and crate names such as `revolt-*` are kept so the existing protocol and tools keep working.
-
 Ports of the data services from `compose.yml`:
 
 | Service | Port |
@@ -71,9 +106,17 @@ Ports of the data services from `compose.yml`:
 | Grafana LGTM (OTLP) | 13000 / 4318 |
 | Web client (usual) | 14701 |
 
+### Testing
+
+```bash
+docker compose up -d
+TEST_DB=REFERENCE cargo nextest run   # in-memory database
+TEST_DB=MONGODB cargo nextest run     # database-test from compose.yml (in memory, port 27018)
+```
+
 ## Configuration
 
-Defaults are in `Revolt.toml`. Your own values go in `Revolt.overrides.toml`, which Git ignores.
+Defaults are in [`crates/core/config/Revolt.toml`](crates/core/config/Revolt.toml). Your own values go in `Revolt.overrides.toml`, which Git ignores. For Docker, start from [`Revolt.docker.toml.example`](Revolt.docker.toml.example).
 
 ### The default values are examples
 
@@ -141,25 +184,33 @@ port = 14072
 OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:14318"
 ```
 
-## Testing
+## Releases and changelog
 
-```bash
-docker compose up -d
-TEST_DB=REFERENCE cargo nextest run   # in-memory database
-TEST_DB=MONGODB cargo nextest run     # database-test from compose.yml (in memory, port 27018)
-```
+- What changed: [CHANGELOG.md](./CHANGELOG.md). Downloads and release notes: [GitHub Releases](https://github.com/zrzur/backend/releases).
+- Zrzur products share one version in the form **YY.M.N**: the year (`26` is 2026), the release line within that year, and the release in that line. For example `26.3.5`. Pre-releases add `-beta.N`. Tags are `v` plus the version, such as `v26.3.5`.
+- The current version is in [`ZRZUR_VERSION`](./ZRZUR_VERSION) and [`RELEASE.json`](./RELEASE.json). [ZRZUR_RELEASE.md](./ZRZUR_RELEASE.md) lists the components of the release and its known limits.
+- `main` is the released version; `beta` is what comes next. Container images are published to `ghcr.io/zrzur` from `main`.
 
-## Contributing and security
+## Contributing
 
-- Contributing: [CONTRIBUTING.md](./CONTRIBUTING.md). Open pull requests into `beta`, keep changes focused and keep the attribution.
-- Security reports: [SECURITY.md](./SECURITY.md).
-- Code of conduct: [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
-- Changes: [CHANGELOG.md](./CHANGELOG.md).
+Read [CONTRIBUTING.md](./CONTRIBUTING.md) first. Open pull requests into `beta`, keep changes focused and keep the attribution. This project follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
 
-## Licence and origin
+## Security
+
+Do not open a public issue for a security problem. Follow [SECURITY.md](./SECURITY.md).
+
+## License
 
 Zrzur is an independent chat platform based on the open-source Stoat software (formerly Revolt), licensed under AGPL-3.0 or later. Zrzur is not affiliated with Stoat, stoat.chat or Revolt Platforms Ltd. Please do not report Zrzur issues to the Stoat team.
 
 - Licence: AGPL-3.0-or-later, see [LICENSE](./LICENSE). Individual crates may supply their own licences.
 - Upstream: [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat), basis tag `v0.16.2`.
 - Notices and changes: [NOTICE](./NOTICE), [MODIFICATIONS.md](./MODIFICATIONS.md), [THIRD-PARTY-LICENSES.md](./THIRD-PARTY-LICENSES.md).
+
+## Links
+
+- Website: https://zrzur.com
+- Web app: https://app.zrzur.com
+- Developers: https://developers.zrzur.com
+- Official server: https://zrzur.cc/zrzur
+- Other repositories: [web](https://github.com/zrzur/web) · [desktop](https://github.com/zrzur/desktop) · [mobile](https://github.com/zrzur/mobile) · [sdk-js](https://github.com/zrzur/sdk-js) · [self-hosted](https://github.com/zrzur/self-hosted) · [website](https://github.com/zrzur/website)
