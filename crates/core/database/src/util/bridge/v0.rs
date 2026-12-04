@@ -1673,6 +1673,7 @@ impl From<User> for crate::User {
             plus: None,
             privacy: None,
             locale: None,
+            ignored: None,
             suspended_until: None,
             last_acknowledged_policy_change: Timestamp::UNIX_EPOCH,
         }

@@ -506,6 +506,13 @@ auto_derived!(
         Nobody,
     }
 
+    /// The people you ignore (only ever sent to you): no notifications,
+    /// pings or ringing from them, and they are not told
+    pub struct IgnoredUsers {
+        /// Their ids, oldest first
+        pub users: Vec<String>,
+    }
+
     /// A user's privacy settings (only ever sent to the user themselves)
     #[derive(Default)]
     pub struct UserPrivacy {

@@ -13,6 +13,7 @@ pub mod chunked;
 pub mod email;
 mod funcs;
 pub mod idempotency;
+pub mod ignore;
 pub mod mail;
 pub mod mail_limit;
 pub mod signup_limit;

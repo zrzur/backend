@@ -28,6 +28,7 @@ mod fetch_user;
 mod fetch_user_flags;
 mod find_mutual;
 mod get_default_avatar;
+mod ignore;
 mod open_dm;
 mod privacy;
 pub(crate) mod profile_fields;
@@ -83,6 +84,9 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         remove_friend::remove,
         block_user::block,
         unblock_user::unblock,
+        ignore::list,
+        ignore::ignore,
+        ignore::unignore,
         send_friend_request::send_friend_request,
         // Changes Zrzur asks you to agree to
         change_requests::list,

@@ -408,6 +408,47 @@ impl AbstractUsers for MongoDb {
             .map_err(|_| create_database_error!("update_one", COL))
     }
 
+    async fn add_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()> {
+        self.col::<User>(COL)
+            .update_one(
+                doc! { "_id": user_id },
+                doc! { "$addToSet": { "ignored": target_id } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", COL))
+    }
+
+    async fn remove_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()> {
+        self.col::<User>(COL)
+            .update_one(
+                doc! { "_id": user_id },
+                doc! { "$pull": { "ignored": target_id } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", COL))
+    }
+
+    async fn fetch_ignorers_of(&self, target_id: &str, among: &[String]) -> Result<Vec<String>> {
+        if among.is_empty() {
+            return Ok(vec![]);
+        }
+        Ok(self
+            .col::<DocumentId>(COL)
+            .find(doc! {
+                "_id": { "$in": among },
+                "ignored": target_id,
+            })
+            .with_options(FindOptions::builder().projection(doc! { "_id": 1 }).build())
+            .await
+            .map_err(|_| create_database_error!("find", COL))?
+            .filter_map(|s| async { s.ok() })
+            .map(|user| user.id)
+            .collect()
+            .await)
+    }
+
     /// Delete a user by their id
     async fn delete_user(&self, id: &str) -> Result<()> {
         query!(self, delete_one_by_id, COL, id).map(|_| ())

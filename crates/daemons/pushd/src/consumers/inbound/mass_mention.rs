@@ -174,6 +174,13 @@ impl Consumer for MassMessageConsumer {
                                 (*viewable && *uid != push.message.author).then(|| uid.clone())
                             })
                             .collect();
+                        // nor anyone who ignores the author (util/ignore.rs)
+                        let userids = revolt_database::util::ignore::without_ignorers(
+                            &self.db,
+                            &push.message.author,
+                            &userids,
+                        )
+                        .await;
 
                         debug!("Userids in chunk: {:?}", userids);
 
@@ -250,6 +257,12 @@ impl Consumer for MassMessageConsumer {
                                 }
                             })
                             .collect();
+                        let viewing_members = revolt_database::util::ignore::without_ignorers(
+                            &self.db,
+                            &push.message.author,
+                            &viewing_members,
+                        )
+                        .await;
 
                         debug!("viewing members: {:?}", viewing_members);
 
