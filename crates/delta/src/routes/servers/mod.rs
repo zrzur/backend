@@ -134,6 +134,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         tickets::panel_create,
         tickets::panel_edit,
         tickets::panel_delete,
+        tickets::room_create,
         lobby_answer::answer,
         lobby_answer::remove,
         vanity::claim,
