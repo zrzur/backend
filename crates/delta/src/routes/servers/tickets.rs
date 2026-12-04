@@ -5,15 +5,268 @@ use revolt_config::config;
 use revolt_database::{
     events::client::EventV1,
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    Channel, Database, PartialChannel, PartialServer, Server, SystemMessage, TicketInformation,
-    User, AMQP,
+    Channel, Database, Masquerade, Message, PartialChannel, PartialMessage, PartialServer, Server,
+    SystemMessage, TicketInformation, User, AMQP,
 };
-use revolt_models::v0;
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission, OverrideField};
+use revolt_models::v0::{self, ButtonStyle, Component, ComponentBlock};
+use revolt_permissions::{
+    calculate_channel_permissions, calculate_server_permissions, ChannelPermission, OverrideField,
+};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
+use rocket_empty::EmptyResponse;
 use ulid::Ulid;
 use validator::Validate;
+
+/// Author id of messages the server itself posts
+const SYSTEM_AUTHOR: &str = "00000000000000000000000000";
+
+/// A panel's buttons and menu open tickets: `zt:open`, or `zt:open:<kind>`
+const OPEN: &str = "zt:open";
+/// What the buttons of a ticket's first message do
+const TICKET_ACTIONS: [&str; 3] = ["zt:close", "zt:claim", "zt:transcript"];
+/// A ticket's menu of actions
+const ACTIONS_MENU: &str = "zt:actions";
+
+/// A server has at most this many panels
+const MAX_PANELS: usize = 10;
+/// and this many kinds of ticket (one menu holds 25)
+const MAX_TYPES: usize = 25;
+
+/// Where a design is shown, which decides what its buttons may do
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    /// A panel in a channel: buttons open tickets
+    Panel,
+    /// The first message in a ticket: buttons close, claim, save the talk
+    Ticket,
+}
+
+fn refuse<T>(error: &str) -> Result<T> {
+    Err(create_error!(FailedValidation {
+        error: error.to_string()
+    }))
+}
+
+/// Whether a component may be used where the design is shown
+fn check_action(component: &Component, place: Place, kinds: &[v0::TicketType]) -> Result<()> {
+    let known = |id: &str| kinds.iter().any(|kind| kind.id == id);
+    match component {
+        Component::Button {
+            style: ButtonStyle::Link,
+            ..
+        } => Ok(()),
+        Component::Button {
+            custom_id: Some(id),
+            ..
+        } => match place {
+            Place::Panel => {
+                if id == OPEN || id.strip_prefix("zt:open:").is_some_and(known) {
+                    Ok(())
+                } else {
+                    refuse("a panel's button opens a ticket of one of the server's kinds, or a link")
+                }
+            }
+            Place::Ticket => {
+                if TICKET_ACTIONS.contains(&id.as_str()) {
+                    Ok(())
+                } else {
+                    refuse("a ticket's button closes it, takes it or saves the talk, or opens a link")
+                }
+            }
+        },
+        Component::StringSelect {
+            custom_id, options, ..
+        } => match place {
+            Place::Panel => {
+                if custom_id == OPEN
+                    && !kinds.is_empty()
+                    && options.iter().all(|option| known(&option.value))
+                {
+                    Ok(())
+                } else {
+                    refuse("a panel's menu lists the server's kinds of ticket")
+                }
+            }
+            Place::Ticket => {
+                if custom_id == ACTIONS_MENU
+                    && options
+                        .iter()
+                        .all(|option| TICKET_ACTIONS.contains(&option.value.as_str()))
+                {
+                    Ok(())
+                } else {
+                    refuse("a ticket's menu lists ticket actions")
+                }
+            }
+        },
+        _ => refuse("a ticket design holds buttons and one menu of ticket actions"),
+    }
+}
+
+fn check_actions(blocks: &[ComponentBlock], place: Place, kinds: &[v0::TicketType]) -> Result<()> {
+    for block in blocks {
+        match block {
+            ComponentBlock::ActionRow { components } => {
+                for component in components {
+                    check_action(component, place, kinds)?;
+                }
+            }
+            ComponentBlock::Section {
+                button: Some(button),
+                ..
+            } => check_action(button, place, kinds)?,
+            ComponentBlock::Container { components, .. } => {
+                check_actions(components, place, kinds)?
+            }
+            ComponentBlock::Field { .. } | ComponentBlock::File { .. } => {
+                return refuse("a ticket design has no form fields and no attached files")
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A design for a panel or a ticket: within the limits of every message,
+/// and with buttons that do what the place allows
+fn check_design(blocks: &[ComponentBlock], place: Place, kinds: &[v0::TicketType]) -> Result<()> {
+    if blocks.is_empty() {
+        return refuse("a design needs at least one block");
+    }
+    v0::validate_message_components(blocks, &[])
+        .map_err(|error| create_error!(FailedValidation { error }))?;
+    check_actions(blocks, place, kinds)
+}
+
+fn fill(text: &str, values: &[(&str, String)]) -> String {
+    let mut out = text.to_string();
+    for (key, value) in values {
+        out = out.replace(&format!("{{{key}}}"), value);
+    }
+    out
+}
+
+fn fill_component(component: &Component, values: &[(&str, String)]) -> Component {
+    let mut component = component.clone();
+    match &mut component {
+        Component::Button {
+            label: Some(label), ..
+        } => *label = fill(label, values),
+        Component::StringSelect {
+            options,
+            placeholder,
+            ..
+        } => {
+            for option in options.iter_mut() {
+                option.label = fill(&option.label, values);
+                if let Some(description) = &mut option.description {
+                    *description = fill(description, values);
+                }
+            }
+            if let Some(placeholder) = placeholder {
+                *placeholder = fill(placeholder, values);
+            }
+        }
+        _ => {}
+    }
+    component
+}
+
+fn fill_blocks(blocks: &[ComponentBlock], values: &[(&str, String)]) -> Vec<ComponentBlock> {
+    blocks
+        .iter()
+        .map(|block| match block {
+            ComponentBlock::Text { content } => ComponentBlock::Text {
+                content: fill(content, values),
+            },
+            ComponentBlock::Section {
+                text,
+                button,
+                thumbnail,
+            } => ComponentBlock::Section {
+                text: text.iter().map(|text| fill(text, values)).collect(),
+                button: button.as_ref().map(|button| fill_component(button, values)),
+                thumbnail: thumbnail.clone(),
+            },
+            ComponentBlock::ActionRow { components } => ComponentBlock::ActionRow {
+                components: components
+                    .iter()
+                    .map(|component| fill_component(component, values))
+                    .collect(),
+            },
+            ComponentBlock::Container {
+                components,
+                accent,
+                spoiler,
+            } => ComponentBlock::Container {
+                components: fill_blocks(components, values),
+                accent: accent.clone(),
+                spoiler: *spoiler,
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// The design with its `{placeholders}` filled in. Should the filled text no
+/// longer fit a message, the design is shown as it was written.
+fn rendered(blocks: &[ComponentBlock], values: &[(&str, String)]) -> Vec<ComponentBlock> {
+    let filled = fill_blocks(blocks, values);
+    if v0::validate_message_components(&filled, &[]).is_ok() {
+        filled
+    } else {
+        blocks.to_vec()
+    }
+}
+
+/// The server's name and picture, shown on what the server posts
+async fn server_face(server: &Server) -> Masquerade {
+    let base = config().await.hosts.autumn.clone();
+    Masquerade {
+        name: Some(server.name.clone()),
+        avatar: server
+            .icon
+            .as_ref()
+            .map(|file| format!("{}/icons/{}", base.trim_end_matches('/'), file.id)),
+        colour: None,
+    }
+}
+
+/// Post a message by the server: its name and picture, the design, no pings
+async fn post_as_server(
+    db: &Database,
+    amqp: &AMQP,
+    server: &Server,
+    channel: &Channel,
+    content: Option<String>,
+    components: Vec<ComponentBlock>,
+) -> Result<Message> {
+    let mut message = Message {
+        id: Ulid::new().to_string(),
+        channel: channel.id().to_string(),
+        author: SYSTEM_AUTHOR.to_string(),
+        content: content.filter(|content| !content.trim().is_empty()),
+        components: Some(components).filter(|components| !components.is_empty()),
+        masquerade: Some(server_face(server).await),
+        ..Default::default()
+    };
+    message
+        .send(
+            db,
+            Some(amqp),
+            v0::MessageAuthor::System {
+                username: &server.name,
+                avatar: server.icon.as_ref().map(|file| file.id.as_ref()),
+            },
+            None,
+            None,
+            channel,
+            false,
+        )
+        .await?;
+    Ok(message)
+}
 
 /// What the opener and the ticket staff may do in a ticket
 const TALK: i64 = ChannelPermission::ViewChannel as i64
@@ -89,9 +342,9 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
         }));
     }
 
-    if tickets.types.len() > 5 {
+    if tickets.types.len() > MAX_TYPES {
         return Err(create_error!(FailedValidation {
-            error: "a server has at most 5 ticket types".to_string()
+            error: format!("a server has at most {MAX_TYPES} ticket types")
         }));
     }
     let mut ids = HashSet::new();
@@ -115,10 +368,65 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
         if kind.staff_roles.iter().any(|role| !server.roles.contains_key(role)) {
             return Err(create_error!(InvalidRole));
         }
+        kind.emoji = kind
+            .emoji
+            .take()
+            .map(|emoji| emoji.trim().to_string())
+            .filter(|emoji| !emoji.is_empty());
+        kind.description = kind
+            .description
+            .take()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+        if kind.emoji.as_ref().is_some_and(|emoji| emoji.chars().count() > 32)
+            || kind
+                .description
+                .as_ref()
+                .is_some_and(|text| text.chars().count() > 100)
+        {
+            return refuse("a ticket type's emoji is at most 32 characters, its line at most 100");
+        }
     }
 
-    tickets.opened = server.tickets.as_ref().map_or(0, |stored| stored.opened);
+    // the designed first messages: what a ticket's buttons may do
+    if let Some(welcome) = &tickets.welcome {
+        check_design(welcome, Place::Ticket, &tickets.types)?;
+    }
+    for kind in &tickets.types {
+        if let Some(welcome) = &kind.welcome {
+            check_design(welcome, Place::Ticket, &tickets.types)?;
+        }
+    }
+
+    // the count of opened tickets and the posted panels are the server's to keep
+    let stored = server.tickets.as_ref();
+    tickets.opened = stored.map_or(0, |stored| stored.opened);
+    tickets.panels = stored.map(|stored| stored.panels.clone()).unwrap_or_default();
     Ok(())
+}
+
+/// Fill a ticket's first message: who opened it, its number and kind
+fn ticket_values(
+    server: &Server,
+    user: &User,
+    number: u32,
+    kind: Option<&v0::TicketType>,
+) -> Vec<(&'static str, String)> {
+    let name = user
+        .display_name
+        .clone()
+        .unwrap_or_else(|| user.username.clone());
+    vec![
+        ("user", format!("<@{}>", user.id)),
+        ("user.name", name),
+        ("server", server.name.clone()),
+        ("server.name", server.name.clone()),
+        ("ticket.number", format!("{number:04}")),
+        (
+            "ticket.kind",
+            kind.map(|kind| kind.name.clone()).unwrap_or_default(),
+        ),
+    ]
 }
 
 /// # Open a Ticket
@@ -287,9 +595,28 @@ pub async fn open(
         .p(server.id.clone())
         .await;
 
-    // the server's first words in the ticket. Best effort: the ticket is open
+    // the server's first words in the ticket, as designed for the kind or
+    // the server, else its plain text. Best effort: the ticket is open
     // either way.
-    if let Some(content) = settings.message {
+    let design = kind
+        .as_ref()
+        .and_then(|kind| kind.welcome.clone())
+        .or_else(|| settings.welcome.clone());
+    if let Some(design) = design {
+        let values = ticket_values(&server, &user, number, kind.as_ref());
+        let sent = post_as_server(
+            db,
+            amqp,
+            &server,
+            &channel,
+            None,
+            rendered(&design, &values),
+        )
+        .await;
+        if let Err(error) = sent {
+            log::warn!("first message of ticket {}: {error:?}", channel.id());
+        }
+    } else if let Some(content) = settings.message {
         let sent = SystemMessage::Text { content }
             .into_message(id)
             .send(
@@ -502,6 +829,221 @@ pub async fn unclaim(
         )
         .await?;
     Ok(Json(channel.into()))
+}
+
+/// The server, for someone who manages it
+async fn managed_server(db: &Database, user: &User, target: Reference<'_>) -> Result<Server> {
+    let server = target.as_server(db).await?;
+    let mut query = DatabasePermissionQuery::new(db, user).server(&server);
+    calculate_server_permissions(&mut query)
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::ManageServer)?;
+    Ok(server)
+}
+
+/// A plain text channel of this server, not a ticket
+async fn panel_channel(db: &Database, server: &Server, id: &str) -> Result<Channel> {
+    let channel = db.fetch_channel(id).await?;
+    match &channel {
+        Channel::TextChannel {
+            server: home,
+            ticket: None,
+            ..
+        } if home == &server.id => Ok(channel),
+        _ => Err(create_error!(NotFound)),
+    }
+}
+
+/// A panel's design, checked against the server's kinds of ticket, with the
+/// server's name filled in
+fn panel_design(data: &v0::DataTicketPanel, server: &Server) -> Result<Vec<ComponentBlock>> {
+    let kinds = server
+        .tickets
+        .as_ref()
+        .map(|tickets| tickets.types.clone())
+        .unwrap_or_default();
+    check_design(&data.components, Place::Panel, &kinds)?;
+    let values = [
+        ("server", server.name.clone()),
+        ("server.name", server.name.clone()),
+    ];
+    Ok(rendered(&data.components, &values))
+}
+
+async fn save_panels(db: &Database, server: &mut Server, panels: Vec<v0::TicketPanel>) -> Result<()> {
+    let tickets = server.tickets.clone().unwrap_or_default();
+    server
+        .update(
+            db,
+            PartialServer {
+                tickets: Some(v0::ServerTickets { panels, ..tickets }),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+}
+
+/// # Post a Ticket Panel
+///
+/// Posts a message members open tickets from, as the server designed it:
+/// cards, text, images, buttons and a menu. Its buttons open a ticket of a
+/// kind (`zt:open:<kind>`, or `zt:open`), its menu (`zt:open`) lists kinds.
+/// For managers of the server; at most 10 panels.
+#[openapi(tag = "Server Information")]
+#[post("/<target>/tickets/panels", data = "<data>")]
+pub async fn panel_create(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<v0::DataTicketPanel>,
+) -> Result<Json<v0::TicketPanel>> {
+    let mut data = data.into_inner();
+    data.name = data.name.trim().to_string();
+    data.validate()
+        .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
+    let mut server = managed_server(db, &user, target).await?;
+    let mut panels = server
+        .tickets
+        .as_ref()
+        .map(|tickets| tickets.panels.clone())
+        .unwrap_or_default();
+    if panels.len() >= MAX_PANELS {
+        return refuse("a server has at most 10 ticket panels");
+    }
+    let channel = panel_channel(db, &server, &data.channel).await?;
+    let design = panel_design(&data, &server)?;
+
+    let message = post_as_server(db, amqp, &server, &channel, data.content.clone(), design).await?;
+    let panel = v0::TicketPanel {
+        id: Ulid::new().to_string(),
+        name: data.name,
+        channel: channel.id().to_string(),
+        message: Some(message.id),
+        content: data.content,
+        components: data.components,
+    };
+    panels.push(panel.clone());
+    save_panels(db, &mut server, panels).await?;
+    Ok(Json(panel))
+}
+
+/// # Edit a Ticket Panel
+///
+/// Changes a panel: the posted message changes in place, or moves when the
+/// channel is another. For managers of the server.
+#[openapi(tag = "Server Information")]
+#[patch("/<target>/tickets/panels/<panel>", data = "<data>")]
+pub async fn panel_edit(
+    db: &State<Database>,
+    amqp: &State<AMQP>,
+    user: User,
+    target: Reference<'_>,
+    panel: &str,
+    data: Json<v0::DataTicketPanel>,
+) -> Result<Json<v0::TicketPanel>> {
+    let mut data = data.into_inner();
+    data.name = data.name.trim().to_string();
+    data.validate()
+        .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
+    let mut server = managed_server(db, &user, target).await?;
+    let mut panels = server
+        .tickets
+        .as_ref()
+        .map(|tickets| tickets.panels.clone())
+        .unwrap_or_default();
+    let index = panels
+        .iter()
+        .position(|stored| stored.id == panel)
+        .ok_or_else(|| create_error!(NotFound))?;
+    let channel = panel_channel(db, &server, &data.channel).await?;
+    let design = panel_design(&data, &server)?;
+
+    // the posted message, when it is still where the panel says
+    let posted = match &panels[index].message {
+        Some(id) => db
+            .fetch_message(id)
+            .await
+            .ok()
+            .filter(|message| message.channel == panels[index].channel),
+        None => None,
+    };
+    let message_id = match posted {
+        Some(mut message) if message.channel == channel.id() => {
+            message
+                .update(
+                    db,
+                    PartialMessage {
+                        content: Some(data.content.clone().unwrap_or_default()),
+                        components: Some(design),
+                        masquerade: Some(server_face(&server).await),
+                        ..Default::default()
+                    },
+                    vec![],
+                )
+                .await?;
+            message.id
+        }
+        other => {
+            let message =
+                post_as_server(db, amqp, &server, &channel, data.content.clone(), design).await?;
+            if let Some(old) = other {
+                if let Err(error) = old.delete(db).await {
+                    log::warn!("old message of ticket panel {panel}: {error:?}");
+                }
+            }
+            message.id
+        }
+    };
+
+    panels[index] = v0::TicketPanel {
+        id: panels[index].id.clone(),
+        name: data.name,
+        channel: channel.id().to_string(),
+        message: Some(message_id),
+        content: data.content,
+        components: data.components,
+    };
+    let saved = panels[index].clone();
+    save_panels(db, &mut server, panels).await?;
+    Ok(Json(saved))
+}
+
+/// # Delete a Ticket Panel
+///
+/// Takes a panel and its posted message away. Open tickets stay. For
+/// managers of the server.
+#[openapi(tag = "Server Information")]
+#[delete("/<target>/tickets/panels/<panel>")]
+pub async fn panel_delete(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    panel: &str,
+) -> Result<EmptyResponse> {
+    let mut server = managed_server(db, &user, target).await?;
+    let mut panels = server
+        .tickets
+        .as_ref()
+        .map(|tickets| tickets.panels.clone())
+        .unwrap_or_default();
+    let index = panels
+        .iter()
+        .position(|stored| stored.id == panel)
+        .ok_or_else(|| create_error!(NotFound))?;
+    let gone = panels.remove(index);
+    if let Some(id) = &gone.message {
+        if let Ok(message) = db.fetch_message(id).await {
+            if message.channel == gone.channel {
+                if let Err(error) = message.delete(db).await {
+                    log::warn!("message of ticket panel {}: {error:?}", gone.id);
+                }
+            }
+        }
+    }
+    save_panels(db, &mut server, panels).await?;
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]
@@ -938,6 +1480,194 @@ mod test {
         let ticket: Channel = ticket.into();
         assert!(can(&s, &s.staff, &ticket, ChannelPermission::ViewChannel).await);
         assert!(!can(&s, &biller, &ticket, ChannelPermission::ViewChannel).await);
+    }
+
+    fn panel_body(channel: &str, button: &str) -> serde_json::Value {
+        json!({
+            "name": "  Help desk  ",
+            "channel": channel,
+            "components": [{
+                "type": "Container",
+                "accent": "#E0195F",
+                "components": [
+                    { "type": "Text", "content": "## Help for {server}" },
+                    { "type": "ActionRow", "components": [
+                        { "type": "Button", "style": "Primary", "label": "Billing", "custom_id": button },
+                        { "type": "Button", "style": "Link", "label": "Rules", "url": "https://zrzur.com" },
+                    ]},
+                ],
+            }],
+        })
+    }
+
+    async fn with_kinds(s: &Setup) {
+        let (status, body) = settings(
+            s,
+            &s.owner,
+            json!({
+                "enabled": true,
+                "staff_roles": [s.staff_role.id],
+                "types": [{ "id": "billing", "name": "Billing", "emoji": "💸", "description": "Money back" }],
+            }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn a_manager_posts_a_panel_as_the_server() {
+        use rocket::http::Method;
+        let s = setup().await;
+        with_kinds(&s).await;
+        let channel = s.harness.new_channel(&s.server).await;
+
+        // only managers, only kinds the server has
+        let (status, body) =
+            post(&s, &s.member_session, "/panels", panel_body(channel.id(), "zt:open:billing")).await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        let (status, body) =
+            post(&s, &s.owner, "/panels", panel_body(channel.id(), "zt:open:nope")).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) =
+            post(&s, &s.owner, "/panels", panel_body(channel.id(), "something-else")).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+
+        let (status, body) =
+            post(&s, &s.owner, "/panels", panel_body(channel.id(), "zt:open:billing")).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let panel: v0::TicketPanel = serde_json::from_str(&body).unwrap();
+        assert_eq!(panel.name, "Help desk");
+        assert_eq!(panel.channel, channel.id());
+
+        // posted by the server, its name filled in, no ping
+        let message = s
+            .harness
+            .db
+            .fetch_message(panel.message.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(message.author, super::SYSTEM_AUTHOR);
+        assert_eq!(
+            message.masquerade.as_ref().and_then(|m| m.name.clone()).as_deref(),
+            Some(s.server.name.as_str())
+        );
+        let shown = serde_json::to_string(&message.components).unwrap();
+        assert!(shown.contains(&format!("Help for {}", s.server.name)), "{shown}");
+
+        // the server lists it, and a manager's settings cannot change the list
+        let stored = s.harness.db.fetch_server(&s.server.id).await.unwrap();
+        assert_eq!(stored.tickets.as_ref().unwrap().panels, vec![panel.clone()]);
+        let (status, body) = settings(&s, &s.owner, json!({ "enabled": true, "panels": [] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let stored = s.harness.db.fetch_server(&s.server.id).await.unwrap();
+        assert_eq!(stored.tickets.unwrap().panels.len(), 1);
+
+        // an edit changes the message in place
+        let mut changed = panel_body(channel.id(), "zt:open:billing");
+        changed["content"] = json!("Read the rules first");
+        let (status, body) = send(
+            &s,
+            &s.owner,
+            Method::Patch,
+            &format!("/panels/{}", panel.id),
+            changed,
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let edited: v0::TicketPanel = serde_json::from_str(&body).unwrap();
+        assert_eq!(edited.message, panel.message);
+        let message = s.harness.db.fetch_message(edited.message.as_deref().unwrap()).await.unwrap();
+        assert_eq!(message.content.as_deref(), Some("Read the rules first"));
+
+        // to another channel: posted there, gone from the first
+        let other = s.harness.new_channel(&s.server).await;
+        let (status, body) = send(
+            &s,
+            &s.owner,
+            Method::Patch,
+            &format!("/panels/{}", panel.id),
+            panel_body(other.id(), "zt:open"),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let moved: v0::TicketPanel = serde_json::from_str(&body).unwrap();
+        assert_ne!(moved.message, panel.message);
+        assert!(s.harness.db.fetch_message(panel.message.as_deref().unwrap()).await.is_err());
+
+        // deleting takes the message away
+        let (status, body) =
+            send(&s, &s.owner, Method::Delete, &format!("/panels/{}", panel.id), json!({})).await;
+        assert_eq!(status, Status::NoContent, "{body}");
+        assert!(s.harness.db.fetch_message(moved.message.as_deref().unwrap()).await.is_err());
+        let stored = s.harness.db.fetch_server(&s.server.id).await.unwrap();
+        assert!(stored.tickets.unwrap().panels.is_empty());
+    }
+
+    #[rocket::async_test]
+    async fn a_panel_menu_lists_the_servers_kinds() {
+        let s = setup().await;
+        with_kinds(&s).await;
+        let channel = s.harness.new_channel(&s.server).await;
+        let menu = |value: &str| {
+            json!({
+                "name": "Menu",
+                "channel": channel.id(),
+                "components": [{ "type": "ActionRow", "components": [{
+                    "type": "StringSelect",
+                    "custom_id": "zt:open",
+                    "options": [{ "label": "Billing", "value": value }],
+                }]}],
+            })
+        };
+        let (status, body) = post(&s, &s.owner, "/panels", menu("nope")).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = post(&s, &s.owner, "/panels", menu("billing")).await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn a_ticket_starts_with_the_servers_design() {
+        let s = setup().await;
+        let welcome = |button: &str| {
+            json!([{
+                "type": "Container",
+                "components": [
+                    { "type": "Text", "content": "Hello {user.name}, ticket {ticket.number}" },
+                    { "type": "ActionRow", "components": [
+                        { "type": "Button", "style": "Danger", "label": "Close", "custom_id": button },
+                    ]},
+                ],
+            }])
+        };
+        // inside a ticket, buttons close, take or save it
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "staff_roles": [s.staff_role.id], "welcome": welcome("zt:open") }),
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "staff_roles": [s.staff_role.id], "welcome": welcome("zt:close") }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+
+        let ticket = open(&s, &s.member_session).await;
+        let response = s
+            .harness
+            .client
+            .get(format!("/channels/{}/messages", ticket.id()))
+            .header(Header::new("x-session-token", s.staff_session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let messages = response.into_string().await.unwrap();
+        let name = s.member.display_name.clone().unwrap_or(s.member.username.clone());
+        assert!(messages.contains(&format!("Hello {name}, ticket 0001")), "{messages}");
+        assert!(messages.contains("zt:close"), "{messages}");
     }
 
     #[rocket::async_test]
