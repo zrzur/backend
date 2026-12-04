@@ -362,6 +362,18 @@ auto_derived!(
         /// is the filled form. None: a plain card
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub answers: Option<Vec<ComponentBlock>>,
+        /// What the server writes in a ticket opened again. None: 🔓 and
+        /// who opened it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub reopened: Option<Vec<ComponentBlock>>,
+        /// What the server writes in a ticket the staff take. None: 🙋 and
+        /// who took it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub claimed: Option<Vec<ComponentBlock>>,
+        /// What the server writes in the log channel when a ticket is
+        /// deleted. None: the plain log line
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub deleted: Option<Vec<ComponentBlock>>,
         /// The bot connected to tickets: it sees and answers every ticket,
         /// and the buttons and menus of the server's ticket messages whose
         /// id is not a `zt:` action reach it

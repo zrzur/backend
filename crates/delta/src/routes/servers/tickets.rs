@@ -574,6 +574,10 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
         (&tickets.reminder, Place::Ticket),
         (&tickets.closed, Place::Closed),
         (&tickets.answers, Place::Answers),
+        (&tickets.reopened, Place::Ticket),
+        (&tickets.claimed, Place::Ticket),
+        // written in the log channel: links and the bot's controls only
+        (&tickets.deleted, Place::Answers),
     ] {
         if let Some(design) = design {
             check_design(design, place, &rules)?;
@@ -716,6 +720,19 @@ async fn log_line(db: &Database, amqp: &AMQP, server: &Server, text: String) {
         return;
     };
     if let Err(error) = post_as_server(db, amqp, server, &channel, Some(text), vec![]).await {
+        log::warn!("ticket log of server {}: {error:?}", server.id);
+    }
+}
+
+/// A designed message in the server's ticket log, when it keeps one
+async fn log_design(db: &Database, amqp: &AMQP, server: &Server, design: Vec<ComponentBlock>) {
+    let Some(log) = server.tickets.as_ref().and_then(|t| t.log_channel.clone()) else {
+        return;
+    };
+    let Ok(channel) = db.fetch_channel(&log).await else {
+        return;
+    };
+    if let Err(error) = post_as_server(db, amqp, server, &channel, None, design).await {
         log::warn!("ticket log of server {}: {error:?}", server.id);
     }
 }
@@ -1008,6 +1025,33 @@ fn ticket_values(
     ]
 }
 
+/// The values of a ticket's designed messages when the staff act on it:
+/// the opener's, the ticket's and `{staff}`, who acted
+async fn acted_values(
+    db: &Database,
+    server: &Server,
+    ticket: &TicketInformation,
+    staff: &User,
+) -> Vec<(&'static str, String)> {
+    let settings = server.tickets.clone().unwrap_or_default();
+    let kind = settings
+        .types
+        .iter()
+        .find(|kind| ticket.kind.as_ref().is_some_and(|name| name == &kind.name || name == &kind.id));
+    let mut values = match db.fetch_user(&ticket.opener).await {
+        Ok(opener) => ticket_values(server, &opener, ticket.number, kind),
+        Err(_) => vec![("ticket.number", format!("{:04}", ticket.number))],
+    };
+    values.push(("staff", format!("<@{}>", staff.id)));
+    values.push(("closer", format!("<@{}>", staff.id)));
+    values
+}
+
+/// A line of text by the server as a design
+fn text_design(content: String) -> Vec<ComponentBlock> {
+    vec![ComponentBlock::Text { content }]
+}
+
 /// # Open a Ticket
 ///
 /// Opens a private channel between you and the server's ticket staff, when
@@ -1048,7 +1092,7 @@ pub async fn open(
         return Err(create_error!(NotFound));
     }
     let Some(settings) = server.tickets.clone().filter(|tickets| tickets.enabled) else {
-        return Err(create_error!(InvalidOperation));
+        return refuse("tickets are off in this server");
     };
 
     // a manager or the ticket bot opens a ticket for a member: the members'
@@ -1100,7 +1144,9 @@ pub async fn open(
                 .iter()
                 .find(|kind| &kind.id == id)
                 .cloned()
-                .ok_or_else(|| create_error!(InvalidOperation))?,
+                .ok_or_else(|| create_error!(FailedValidation {
+                    error: "this kind of ticket is not in this server".to_string()
+                }))?,
         ),
         None if !by_staff && settings.types.len() == 1 => settings.types.first().cloned(),
         None if !by_staff && !settings.types.is_empty() => {
@@ -1136,7 +1182,7 @@ pub async fn open(
     let made: Result<std::result::Result<(Server, Channel, u32, Vec<Answer>), Channel>> = async {
             let mut server = db.fetch_server(&server_id).await?;
             let Some(settings) = server.tickets.clone().filter(|tickets| tickets.enabled) else {
-                return Err(create_error!(InvalidOperation));
+                return refuse("tickets are off in this server");
             };
 
             // with one ticket allowed, the one they have open is handed back
@@ -1534,7 +1580,7 @@ pub async fn reopen(
     }
 
     if db.fetch_member(&server.id, &ticket.opener).await.is_err() {
-        return Err(create_error!(NotFound));
+        return refuse("the member who opened this ticket left the server");
     }
     let mut open_now = 0;
     for other in db.fetch_channels(&server.channels).await? {
@@ -1548,7 +1594,7 @@ pub async fn reopen(
         }
     }
     if open_now >= settings.max_open.max(1) as usize {
-        return Err(create_error!(InvalidOperation));
+        return refuse("the member has as many tickets open as this server allows: close one of theirs first");
     }
     let kind = settings
         .types
@@ -1570,7 +1616,7 @@ pub async fn reopen(
             db,
             PartialChannel {
                 name: Some(name),
-                ticket: Some(ticket),
+                ticket: Some(ticket.clone()),
                 ..Default::default()
             },
             vec![],
@@ -1586,8 +1632,12 @@ pub async fn reopen(
             log::warn!("moving reopened ticket {}: {error:?}", channel.id());
         }
     }
-    let back = format!("🔓 <@{}>", user.id);
-    if let Err(error) = post_as_server(db, amqp, &server, &channel, Some(back), vec![]).await {
+    let values = acted_values(db, &server, &ticket, &user).await;
+    let design = settings
+        .reopened
+        .clone()
+        .unwrap_or_else(|| text_design(format!("🔓 <@{}>", user.id)));
+    if let Err(error) = post_as_server(db, amqp, &server, &channel, None, rendered(&design, &values)).await {
         log::warn!("reopening message of ticket {}: {error:?}", channel.id());
     }
     log_line(db, amqp, &server, format!("🔓 <#{}> · <@{}>", channel.id(), user.id)).await;
@@ -1671,8 +1721,11 @@ pub async fn remind(
     let server = target.as_server(db).await?;
     let settings = server.tickets.clone().unwrap_or_default();
     let (channel, ticket, opener) = ticket_of(db, &user, &server, channel).await?;
-    if opener || ticket.closed {
-        return Err(create_error!(InvalidOperation));
+    if opener {
+        return refuse("the team reminds the member: the opener has nothing to remind");
+    }
+    if ticket.closed {
+        return refuse("this ticket is closed");
     }
     if db.fetch_member(&server.id, &ticket.opener).await.is_err() {
         return refuse("the member who opened this ticket left the server");
@@ -1723,9 +1776,13 @@ pub async fn claim(
 ) -> Result<Json<v0::Channel>> {
     let server = target.as_server(db).await?;
     let (mut channel, mut ticket, opener) = ticket_of(db, &user, &server, channel).await?;
-    if opener || ticket.closed {
-        return Err(create_error!(InvalidOperation));
+    if opener {
+        return refuse("the one who opened a ticket does not take it: the team does");
     }
+    if ticket.closed {
+        return refuse("this ticket is closed");
+    }
+    let already = ticket.claimed_by.as_deref() == Some(user.id.as_str());
     // someone else's ticket is theirs until they give it back, or a manager
     // takes it over
     if ticket
@@ -1741,13 +1798,25 @@ pub async fn claim(
         .update(
             db,
             PartialChannel {
-                ticket: Some(ticket),
+                ticket: Some(ticket.clone()),
                 ..Default::default()
             },
             vec![],
         )
         .await?;
-    log_line(db, amqp, &server, format!("✋ <#{}> · <@{}>", channel.id(), user.id)).await;
+    if !already {
+        // the server says in the ticket who is on it, as designed
+        let values = acted_values(db, &server, &ticket, &user).await;
+        let design = server
+            .tickets
+            .as_ref()
+            .and_then(|tickets| tickets.claimed.clone())
+            .unwrap_or_else(|| text_design(format!("🙋 <@{}>", user.id)));
+        if let Err(error) = post_as_server(db, amqp, &server, &channel, None, rendered(&design, &values)).await {
+            log::warn!("taking message of ticket {}: {error:?}", channel.id());
+        }
+        log_line(db, amqp, &server, format!("✋ <#{}> · <@{}>", channel.id(), user.id)).await;
+    }
     Ok(Json(channel.into()))
 }
 
@@ -1764,8 +1833,11 @@ pub async fn unclaim(
 ) -> Result<Json<v0::Channel>> {
     let server = target.as_server(db).await?;
     let (mut channel, mut ticket, opener) = ticket_of(db, &user, &server, channel).await?;
-    if opener || ticket.closed {
-        return Err(create_error!(InvalidOperation));
+    if opener {
+        return refuse("the one who opened a ticket does not take it: the team does");
+    }
+    if ticket.closed {
+        return refuse("this ticket is closed");
     }
     // the one who took it gives it back, or a manager
     if ticket
@@ -1806,22 +1878,32 @@ pub async fn delete(
     let server = target.as_server(db).await?;
     let (channel, ticket, opener) = ticket_of(db, &user, &server, channel).await?;
     // a member never deletes their own ticket; the staff do, their own too
-    if !ticket.closed || (opener && !is_ticket_staff(db, &user, &server, &ticket).await) {
-        return Err(create_error!(InvalidOperation));
+    if opener && !is_ticket_staff(db, &user, &server, &ticket).await {
+        return refuse("only the ticket staff delete tickets");
     }
+    if !ticket.closed {
+        return refuse("close the ticket first");
+    }
+    let values = acted_values(db, &server, &ticket, &user).await;
     channel.delete(db).await?;
     if let Err(error) =
         revolt_database::repoint_vanity_after_channel_delete(db, &server.id, channel.id()).await
     {
         log::warn!("vanity after deleting ticket {}: {error:?}", channel.id());
     }
-    log_line(
-        db,
-        amqp,
-        &server,
-        format!("🗑️ {} · <@{}>", ticket_name(ticket.number, true), user.id),
-    )
-    .await;
+    // the log says it is gone: as designed, else a plain line
+    match server.tickets.as_ref().and_then(|tickets| tickets.deleted.clone()) {
+        Some(design) => log_design(db, amqp, &server, rendered(&design, &values)).await,
+        None => {
+            log_line(
+                db,
+                amqp,
+                &server,
+                format!("🗑️ {} · <@{}>", ticket_name(ticket.number, true), user.id),
+            )
+            .await
+        }
+    }
     Ok(EmptyResponse)
 }
 
@@ -3019,6 +3101,63 @@ mod test {
         let (status, body) = send(&s, &s.owner, Method::Delete, &format!("/{}", ticket.id()), json!({})).await;
         assert_eq!(status, Status::NoContent, "{body}");
         assert!(s.harness.db.fetch_channel(ticket.id()).await.is_err());
+    }
+
+    #[rocket::async_test]
+    async fn taking_and_reopening_write_the_designed_messages() {
+        let s = setup().await;
+        let text = |content: &str| json!([{ "type": "Text", "content": content }]);
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({
+                "enabled": true,
+                "staff_roles": [s.staff_role.id],
+                "claimed": text("{staff} is on it for {user}"),
+                "reopened": text("Back again #{ticket.number}, {staff}"),
+            }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let ticket = open(&s, &s.member_session).await;
+        let path = |action: &str| format!("/{}/{action}", ticket.id());
+
+        let (status, body) = send(&s, &s.staff_session, rocket::http::Method::Put, &path("claim"), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        // taking it again writes nothing new
+        let (status, body) = send(&s, &s.staff_session, rocket::http::Method::Put, &path("claim"), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let shown = messages(&s, ticket.id()).await;
+        let taken = format!("<@{}> is on it for <@{}>", s.staff.id, s.member.id);
+        assert_eq!(shown.matches(&taken).count(), 1, "{shown}");
+
+        let (status, body) = post(&s, &s.staff_session, &path("close"), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, body) = post(&s, &s.staff_session, &path("reopen"), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let shown = messages(&s, ticket.id()).await;
+        assert!(shown.contains(&format!("Back again #0001, <@{}>", s.staff.id)), "{shown}");
+    }
+
+    #[rocket::async_test]
+    async fn a_refused_ticket_action_says_why() {
+        use rocket::http::Method;
+        let s = setup().await;
+        switch_on(&s).await;
+        let ticket = open(&s, &s.member_session).await;
+        let path = format!("/{}", ticket.id());
+        let (status, body) = send(&s, &s.staff_session, Method::Delete, &path, json!({})).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        assert!(body.contains("close the ticket first"), "{body}");
+        let (status, body) = send(&s, &s.member_session, Method::Put, &format!("{path}/claim"), json!({})).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        assert!(body.contains("does not take it"), "{body}");
+        let (status, body) = post(&s, &s.staff_session, &format!("{path}/close"), json!({})).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        // the member no longer sees their closed ticket: it is not there for them
+        let (status, body) = send(&s, &s.member_session, Method::Delete, &path, json!({})).await;
+        assert_ne!(status, Status::NoContent, "{body}");
+        assert!(!body.contains("InvalidOperation"), "{body}");
     }
 
     #[rocket::async_test]
