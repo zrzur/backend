@@ -27,21 +27,9 @@
       "category": "product-source-or-build-manifest"
     },
     {
-      "path": ".github/ISSUE_TEMPLATE/bug.yml",
-      "sha256": "6280c0fcc2296524f6f12ac3ed09d96d30fce09707da7ac2e6ab0c29e3b99c2c",
-      "bytes": 6504,
-      "category": "reviewed-build-and-ci"
-    },
-    {
       "path": ".github/dependabot.yml",
       "sha256": "a1cf3f59e7eeec636359fd841d06d99e59f66106e990389b6a5140c5a86755cc",
       "bytes": 1662,
-      "category": "reviewed-build-and-ci"
-    },
-    {
-      "path": ".github/pull_request_template.md",
-      "sha256": "c7d6b0b9547ca4d47a276ad478bc9247bc197a4f5a5aad712110d3a5e90e6d84",
-      "bytes": 746,
       "category": "reviewed-build-and-ci"
     },
     {
