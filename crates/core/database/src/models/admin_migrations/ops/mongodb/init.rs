@@ -4,118 +4,83 @@ use crate::mongodb::bson::doc;
 use crate::mongodb::options::CreateCollectionOptions;
 use crate::MongoDb;
 
+/// A collection another service already made (it wrote to the new database
+/// before this setup ran) is fine; any other error stops the setup.
+fn created(result: crate::mongodb::error::Result<()>, name: &str) {
+    match result {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                *error.kind,
+                crate::mongodb::error::ErrorKind::Command(ref command) if command.code == 48
+            ) =>
+        {
+            info!("Collection {name} already exists.");
+        }
+        Err(error) => panic!("Failed to create {name} collection: {error}"),
+    }
+}
+
 pub async fn create_database(db: &MongoDb) {
     info!("Creating database.");
     let db = db.db();
 
-    db.create_collection("accounts")
-        .await
-        .expect("Failed to create accounts collection.");
+    created(db.create_collection("accounts").await, "accounts");
 
-    db.create_collection("users")
-        .await
-        .expect("Failed to create users collection.");
+    created(db.create_collection("users").await, "users");
 
-    db.create_collection("channels")
-        .await
-        .expect("Failed to create channels collection.");
+    created(db.create_collection("channels").await, "channels");
 
-    db.create_collection("messages")
-        .await
-        .expect("Failed to create messages collection.");
+    created(db.create_collection("messages").await, "messages");
 
-    db.create_collection("servers")
-        .await
-        .expect("Failed to create servers collection.");
+    created(db.create_collection("servers").await, "servers");
 
-    db.create_collection("server_members")
-        .await
-        .expect("Failed to create server_members collection.");
+    created(db.create_collection("server_members").await, "server_members");
 
-    db.create_collection("server_bans")
-        .await
-        .expect("Failed to create server_bans collection.");
+    created(db.create_collection("server_bans").await, "server_bans");
 
-    db.create_collection("channel_invites")
-        .await
-        .expect("Failed to create channel_invites collection.");
+    created(db.create_collection("channel_invites").await, "channel_invites");
 
-    db.create_collection("channel_unreads")
-        .await
-        .expect("Failed to create channel_unreads collection.");
+    created(db.create_collection("channel_unreads").await, "channel_unreads");
 
-    db.create_collection("channel_webhooks")
-        .await
-        .expect("Failed to create channel_webhooks collection.");
+    created(db.create_collection("channel_webhooks").await, "channel_webhooks");
 
-    db.create_collection("migrations")
-        .await
-        .expect("Failed to create migrations collection.");
+    created(db.create_collection("migrations").await, "migrations");
 
-    db.create_collection("attachments")
-        .await
-        .expect("Failed to create attachments collection.");
+    created(db.create_collection("attachments").await, "attachments");
 
-    db.create_collection("attachment_hashes")
-        .await
-        .expect("Failed to create attachment_hashes collection.");
+    created(db.create_collection("attachment_hashes").await, "attachment_hashes");
 
-    db.create_collection("user_settings")
-        .await
-        .expect("Failed to create user_settings collection.");
+    created(db.create_collection("user_settings").await, "user_settings");
 
-    db.create_collection("policy_changes")
-        .await
-        .expect("Failed to create policy_changes collection.");
+    created(db.create_collection("policy_changes").await, "policy_changes");
 
-    db.create_collection("safety_reports")
-        .await
-        .expect("Failed to create safety_reports collection.");
+    created(db.create_collection("safety_reports").await, "safety_reports");
 
-    db.create_collection("safety_snapshots")
-        .await
-        .expect("Failed to create safety_snapshots collection.");
+    created(db.create_collection("safety_snapshots").await, "safety_snapshots");
 
-    db.create_collection("safety_strikes")
-        .await
-        .expect("Failed to create safety_strikes collection.");
+    created(db.create_collection("safety_strikes").await, "safety_strikes");
 
-    db.create_collection("bots")
-        .await
-        .expect("Failed to create bots collection.");
+    created(db.create_collection("bots").await, "bots");
 
-    db.create_collection("ratelimit_events")
-        .await
-        .expect("Failed to create ratelimit_events collection.");
+    created(db.create_collection("ratelimit_events").await, "ratelimit_events");
 
-    db.create_collection("pubsub")
+    created(db.create_collection("pubsub")
         .with_options(
             CreateCollectionOptions::builder()
                 .capped(true)
                 .size(1_000_000)
                 .build(),
-        )
-        .await
-        .expect("Failed to create pubsub collection.");
+        ).await, "pubsub");
 
-    db.create_collection("audit_logs")
-        .await
-        .expect("Failed to create audit_logs collection");
-    db.create_collection("sessions")
-        .await
-        .expect("Failed to create sessions collection.");
+    created(db.create_collection("audit_logs").await, "audit_logs");
+    created(db.create_collection("sessions").await, "sessions");
 
-    db.create_collection("account_invites")
-        .await
-        .expect("Failed to create account_invites collection.");
+    created(db.create_collection("account_invites").await, "account_invites");
 
-    db.create_collection("mfa_tickets")
-        .await
-        .expect("Failed to create mfa_tickets collection.");
+    created(db.create_collection("mfa_tickets").await, "mfa_tickets");
 
-    db.create_collection("discover_requests")
-        .await
-        .expect("Failed to create discover_requests collection");
+    created(db.create_collection("discover_requests").await, "discover_requests");
 
     db.run_command(doc! {
         "createIndexes": "users",

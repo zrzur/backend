@@ -24,6 +24,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Fixed
 
+- A new self-hosted install starts: when another service wrote to the new database before the API set it up, the API stopped at every start ("Database was configured incorrectly"). A database with no migration record and no accounts is now set up as new, and setup accepts collections that already exist.
 - The rate limiter and presence keep working when Redis is unreachable instead of crashing. The push daemon restarts when it loses RabbitMQ, and one failing account no longer stops the other account deletions. ([#125](https://github.com/zrzur/backend/pull/125))
 - Deleting a server deletes its webhooks, and deleting a role clears it from every channel. ([#125](https://github.com/zrzur/backend/pull/125))
 - Quiet bot connections are no longer cut by the proxy: the events server pings every socket every 30 seconds. ([#125](https://github.com/zrzur/backend/pull/125))
