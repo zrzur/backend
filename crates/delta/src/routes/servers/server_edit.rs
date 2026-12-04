@@ -352,6 +352,13 @@ pub async fn edit(
     // marks go (no owner badge follows: Verified Server Owner was cancelled)
     if transferred {
         server.flags = crate::routes::badges::programs::after_server_transfer(db, &server).await;
+        // the new owner hears it by email, with the name of who handed it over
+        let from = user
+            .display_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| user.username.clone());
+        crate::util::official::server_transferred_email(db, &server.owner, &server.name, Some(from)).await;
     }
 
     AuditLogEntryAction::ServerEdit {

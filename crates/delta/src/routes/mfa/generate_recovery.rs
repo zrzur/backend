@@ -1,6 +1,7 @@
 //! Re-generate recovery codes for an account.
 //! PATCH /mfa/recovery
 use revolt_database::{Account, ValidatedTicket, Database};
+use revolt_database::util::mail;
 use revolt_result::Result;
 use rocket::serde::json::Json;
 use rocket::State;
@@ -21,6 +22,8 @@ pub async fn generate_recovery(
 
     // Save account model
     account.save(db).await?;
+
+    mail::account::security_notice(db, &account, "recovery-codes").await;
 
     // Return them to the user
     Ok(Json(codes))

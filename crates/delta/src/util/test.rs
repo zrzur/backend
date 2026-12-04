@@ -363,6 +363,15 @@ impl TestHarness {
         panic!("Email not found.")
     }
 
+    /// An e-mailed link carries the one-time token as it was made, at
+    /// `{path}{token}`, never the hash that is stored (`sha256:…`)
+    pub fn assert_plain_token(mail: &Mail, path: &str, token: &str) {
+        let prefix = revolt_database::HASHED_SECRET_PREFIX;
+        assert!(!token.is_empty() && !token.starts_with(prefix), "{token}");
+        assert!(!mail.text.contains(prefix), "{}", mail.text);
+        assert!(mail.text.contains(&format!("{path}{token}")), "{}", mail.text);
+    }
+
     pub async fn new_bot(&self, user: &User,) -> (Bot, User) {
         let (bot, _) = Bot::create(&self.db, TestHarness::rand_string(), user, None)
             .await

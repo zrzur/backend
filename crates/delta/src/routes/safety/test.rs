@@ -1399,6 +1399,18 @@ async fn mailed_case(harness: &TestHarness, s: &Scene, language: &str) -> (Safet
 async fn assert_notice(address: &str, language: &str, reference: &str, outcome: crate::util::official::ReportOutcome<'_>, note: Option<&str>) {
     let mails = mails_to(address, 2).await;
     assert_eq!(mails.len(), 2, "receipt and one notice: {mails:?}");
+    // a decision has its own email: every paragraph of it arrived
+    if let Some(expected) = crate::util::official::reporter_mail(language, reference, &outcome, note) {
+        let expected = expected.reporter_footer().render();
+        let mail = mails.iter().find(|mail| mail.0 == expected.subject).unwrap_or_else(|| panic!("no {:?} in {mails:?}", expected.subject));
+        assert!(mails.iter().any(|other| other.0 != expected.subject && other.1.contains(reference)), "the receipt names the reference");
+        let text = mail.1.replace("\r\n", "\n");
+        assert!(text.contains(reference), "{text:?}");
+        for part in expected.text.split("\n\n").filter(|part| !part.contains(reference)) {
+            assert!(text.contains(part.trim()), "missing {part:?} in {text:?}");
+        }
+        return;
+    }
     let (subject, body) = crate::util::official::reporter_notice(language, reference, &outcome, note, true);
     let notice = mails.iter().find(|mail| mail.0 == subject).unwrap_or_else(|| panic!("no {subject:?} in {mails:?}"));
     assert!(mails.iter().any(|mail| mail.0 != subject && mail.1.contains(reference)), "the receipt names the reference");

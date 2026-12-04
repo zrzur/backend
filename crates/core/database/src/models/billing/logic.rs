@@ -347,6 +347,7 @@ pub async fn process_lapsed_billing(db: &Database) -> Result<()> {
             record_renewal(db, &sub.user_id, v0::OrderProduct::Plus, billing.plus_price).await?;
         } else {
             db.end_plus_subscription(&sub).await?;
+            crate::util::mail::billing::feather_ended(db, &sub.user_id).await;
         }
         sync_user_plus(db, &sub.user_id).await?;
     }

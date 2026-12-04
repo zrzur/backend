@@ -46,7 +46,15 @@ mod tests {
 
         assert_eq!(res.status(), Status::NoContent);
 
-        let (_, code) = harness.assert_email("delete_account@smtp.test").await;
+        let (mail, code) = harness.assert_email("delete_account@smtp.test").await;
+        TestHarness::assert_plain_token(&mail, "/login/delete/", &code);
+        // what is stored is the hash of the token, never the token
+        match harness.db.fetch_account(&account.id).await.unwrap().deletion {
+            Some(revolt_database::DeletionInfo::WaitingForVerification { token, .. }) => {
+                assert_eq!(token, revolt_database::hash_one_time_secret(&code))
+            }
+            other => panic!("not waiting: {other:?}"),
+        }
         let res = harness.client
             .put("/auth/account/delete")
             .header(ContentType::JSON)

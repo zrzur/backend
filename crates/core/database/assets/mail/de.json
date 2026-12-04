@@ -1,0 +1,696 @@
+{
+  "shared": {
+    "brand": "Zrzur",
+    "reference": "Aktenzeichen",
+    "about": "Zu dieser Entscheidung",
+    "sign_safety": "Dein Trust-&-Safety-Team von Zrzur",
+    "sign_team": "Dein Zrzur-Team",
+    "footer": "Dies ist eine Service-E-Mail zu deinem Zrzur-Konto. Du erhältst sie deshalb auch dann, wenn du andere E-Mails abbestellt hast.",
+    "footer_report": "Du erhältst diese E-Mail, weil du mit dieser Adresse eine Meldung an Zrzur geschickt hast.",
+    "link_guidelines": "Community-Richtlinien",
+    "link_terms": "Nutzungsbedingungen",
+    "link_privacy": "Datenschutz",
+    "rules_guidelines": "Community-Richtlinien",
+    "rules_developer": "Entwicklerbedingungen",
+    "rules_discover": "Discover-Richtlinien",
+    "out_of_court": "Wenn du in der EU bist, kannst du dich außerdem an eine zertifizierte außergerichtliche Streitbeilegungsstelle wenden, und der Weg zu den Gerichten steht dir immer offen.",
+    "mail_how": "antworte auf diese E-Mail oder schreib an {support} und nenne dein Aktenzeichen",
+    "appeal_subject": "Einspruch {reference}",
+    "secure": "Wenn du das nicht warst, setz sofort dein Passwort zurück und melde dich unter Einstellungen → Sitzungen von allen anderen Sitzungen ab.",
+    "appeal_in_app": "Wenn du das für einen Fehler hältst, kannst du in Zrzur unter Einstellungen → Feedback & Meldungen Einspruch einlegen. Jeden Einspruch prüft ein Mensch.",
+    "appeal_by_mail": "Wenn du meinst, dass wir falsch entschieden haben, kannst du innerhalb von 6 Monaten Einspruch einlegen: Antworte auf diese E-Mail oder nutze den Button unten. Jeden Einspruch prüft ein Mensch, und wir antworten in der Regel innerhalb von 14 Tagen.",
+    "appeal_discover": "Du kannst den Eintrag ändern und erneut zur Prüfung einreichen oder in Zrzur unter Einstellungen → Feedback & Meldungen Einspruch einlegen, wenn du das für einen Fehler hältst.",
+    "appeal_bot": "Sobald du die Ursache behoben hast, leg in Zrzur unter Einstellungen → Feedback & Meldungen Einspruch ein und sag uns, was sich geändert hat. Jeden Einspruch prüft ein Mensch.",
+    "by_person": "Diese Entscheidung hat ein Mitglied unseres Teams getroffen; es wurden keine automatisierten Werkzeuge eingesetzt.",
+    "on_rules": "Sie beruht auf unseren Regeln und ist keine Feststellung, dass etwas rechtswidrig war.",
+    "on_law": "Sie beruht auf dem Gesetz: Der Inhalt ist rechtswidrig nach {law}, {provision}.",
+    "automation": "Automatisierte Werkzeuge wurden eingesetzt, um dies zu finden: {detection}. Die Entscheidung wurde automatisiert getroffen: {decided}.",
+    "yes": "ja",
+    "no": "nein",
+    "basis_report": "Wir sind tätig geworden, nachdem jemand dies gemeldet hat.",
+    "basis_notice": "Wir sind aufgrund eines Hinweises tätig geworden, den wir erhalten haben.",
+    "basis_own": "Wir haben dies bei unserer eigenen Prüfung gefunden.",
+    "where_world": "weltweit",
+    "where_in": "in {scope}",
+    "applies": "Sie gilt {where}.",
+    "applies_open": "Sie gilt {where} und hat kein Enddatum.",
+    "applies_until": "Sie gilt {where} und endet am {end}.",
+    "applies_lifted": "Sie gilt {where}, bis wir sie aufheben.",
+    "warning_record": "Die Verwarnung bleibt in der Historie deines Kontos.",
+    "reporter_about": "Diese Entscheidung hat ein Mitglied unseres Teams getroffen. Wenn du nicht einverstanden bist, schreib innerhalb von 6 Monaten an {support} und nenne dein Aktenzeichen; dann sieht sich ein Mensch die Sache noch einmal an.",
+    "appeal_reviewed": "Diesen Einspruch hat ein Mensch geprüft. Wenn du in der EU bist und weiterhin nicht einverstanden bist, kannst du dich an eine zertifizierte außergerichtliche Streitbeilegungsstelle wenden, und der Weg zu den Gerichten steht dir immer offen.",
+    "sign_in_again": "Du kannst dich wieder anmelden, und diese Entscheidung zählt nicht mehr gegen dein Konto. Zum Schutz deines Kontos empfehlen wir dir, dein Passwort zu ändern und in den Einstellungen eine Authenticator-App einzurichten.",
+    "no_longer_counts": "Diese Entscheidung zählt nicht mehr gegen dein Konto.",
+    "open_zrzur": "Zrzur öffnen",
+    "date": "{day}. {month} {year}",
+    "date_short": "{day}. {month}",
+    "datetime": "{date} um {time} UTC",
+    "datetime_row": "{date}, {time} UTC",
+    "days_one": "1 Tag",
+    "days_two": "2 Tage",
+    "days_few": "{n} Tage",
+    "days_many": "{n} Tage",
+    "months_one": "1 Monat",
+    "months_two": "2 Monate",
+    "months_few": "{n} Monate",
+    "months_many": "{n} Monate",
+    "decision_warning": "dein Konto zu verwarnen",
+    "decision_remove_message": "deine Nachricht zu entfernen",
+    "decision_suspend": "dein Konto vorübergehend zu sperren",
+    "decision_ban": "dein Konto zu sperren",
+    "decision_disable_bot": "deinen Bot zu deaktivieren",
+    "decision_remove_discover": "deinen Server aus Discover zu entfernen",
+    "decision_design": "dein Design zu entfernen",
+    "decision_other": "gegen dein Konto vorzugehen",
+    "what_warning": "das Konto verwarnt",
+    "what_remove_message": "die Nachricht entfernt",
+    "what_suspend": "das Konto vorübergehend gesperrt",
+    "what_ban": "das Konto gesperrt",
+    "what_disable_bot": "den Bot deaktiviert",
+    "what_remove_discover": "den Discover-Eintrag entfernt",
+    "what_design": "das Design entfernt",
+    "what_activity": "die Aktivität aus dem Profil entfernt",
+    "your_bot": "deinen Bot",
+    "your_server": "deinen Server",
+    "item_feather": "Zrzur Feather, monatlich",
+    "item_feather_gift": "Zrzur Feather als Geschenk, {months}",
+    "change_two_factor": "Die Authenticator-App entfernen",
+    "change_email": "Deine Anmelde-E-Mail in {email} ändern",
+    "support_team": "Der Zrzur-Support",
+    "gift_note": "{giver} schreibt: „{note}“",
+    "gift_pre_note": "{months} Feather, mit einer Nachricht von {giver}.",
+    "gift_pre": "{months} Feather, ein Geschenk von {giver}.",
+    "no_reason": "Es wurde kein Grund angegeben.",
+    "money_usd": "{amount} $",
+    "money": "{amount} {currency}",
+    "decimal": ",",
+    "thousands": ".",
+    "hi_name": "Hallo {name},",
+    "hi": "Hallo,"
+  },
+  "months": [
+    "Januar",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember"
+  ],
+  "mails": {
+    "verify": {
+      "subject": "Bestätige deine E-Mail-Adresse",
+      "preheader": "Ein Klick, und dein Zrzur-Konto ist bereit.",
+      "heading": "Bestätige deine E-Mail-Adresse",
+      "body": [
+        "{hi}",
+        "danke, dass du dich bei Zrzur registriert hast. Bitte bestätige, dass <b>{email}</b> deine E-Mail-Adresse ist, damit du dein Konto nutzen kannst.",
+        "Dieser Link ist 7 Tage lang gültig."
+      ],
+      "button": "E-Mail-Adresse bestätigen",
+      "after": "Wenn du kein Zrzur-Konto erstellt hast, kannst du diese E-Mail ignorieren. Ohne Bestätigung kann niemand diese Adresse bei Zrzur verwenden."
+    },
+    "welcome": {
+      "subject": "Willkommen bei Zrzur",
+      "preheader": "Dein Konto ist bereit. So legst du los.",
+      "heading": "Willkommen bei Zrzur, {name}",
+      "body": [
+        "Deine E-Mail-Adresse ist bestätigt und dein Konto ist bereit.",
+        "Tritt über Discover oder mit einem Einladungslink einem Server bei, füge deine Freunde hinzu und gestalte dein Profil mit Designs ganz nach deinem Geschmack. Alles, was du zum Reden brauchst, ist kostenlos.",
+        "Zum Schutz deines Kontos empfehlen wir dir, unter Einstellungen → Mein Konto eine Authenticator-App einzurichten."
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "reset": {
+      "subject": "Setze dein Zrzur-Passwort zurück",
+      "preheader": "Wähle ein neues Passwort für dein Konto.",
+      "heading": "Passwort zurücksetzen",
+      "body": [
+        "{hi}",
+        "wir haben eine Anfrage erhalten, das Passwort deines Zrzur-Kontos zurückzusetzen. Über den Button unten kannst du ein neues wählen. Der Link funktioniert einmal, 24 Stunden lang."
+      ],
+      "button": "Neues Passwort wählen",
+      "after": "Wenn du das nicht angefragt hast, kannst du diese E-Mail ignorieren. Dein Passwort bleibt unverändert."
+    },
+    "reset-existing": {
+      "subject": "Du hast bereits ein Zrzur-Konto",
+      "preheader": "Jemand wollte sich mit deiner E-Mail-Adresse registrieren.",
+      "heading": "Du hast bereits ein Konto",
+      "body": [
+        "{hi}",
+        "gerade hat jemand versucht, mit dieser E-Mail-Adresse ein Zrzur-Konto zu erstellen. Sie gehört aber bereits zu einem Konto, deshalb wurde kein neues Konto erstellt.",
+        "Wenn du das warst und dein Passwort vergessen hast, kannst du ein neues wählen. Der Link funktioniert einmal, 24 Stunden lang."
+      ],
+      "button": "Neues Passwort wählen",
+      "after": "Wenn du das nicht warst, musst du nichts tun. Dein Konto ist unverändert."
+    },
+    "email-change": {
+      "subject": "Bestätige deine neue E-Mail-Adresse",
+      "preheader": "Bestätige die neue Adresse für dein Zrzur-Konto.",
+      "heading": "Bestätige deine neue E-Mail-Adresse",
+      "body": [
+        "{hi}",
+        "du möchtest die E-Mail-Adresse deines Zrzur-Kontos in <b>{email}</b> ändern. Bestätige sie, um die Änderung abzuschließen. Bis dahin behält dein Konto seine bisherige Adresse.",
+        "Dieser Link ist 7 Tage lang gültig."
+      ],
+      "button": "Neue Adresse bestätigen",
+      "after": "Wenn du das nicht angefragt hast, ignoriere diese E-Mail und ändere dein Passwort."
+    },
+    "email-changed": {
+      "subject": "Deine Zrzur-E-Mail-Adresse wurde geändert",
+      "preheader": "Dein Konto verwendet jetzt eine neue E-Mail-Adresse.",
+      "heading": "Deine E-Mail-Adresse wurde geändert",
+      "body": [
+        "{hi}",
+        "die E-Mail-Adresse deines Zrzur-Kontos wurde am {when} von dieser Adresse in <b>{email}</b> geändert. Wir senden ab jetzt keine Konto-E-Mails mehr hierher.",
+        "Wenn du diese Änderung nicht vorgenommen hast, schreib sofort von dieser Adresse an {support}, damit wir dein Konto sichern können."
+      ],
+      "button": "Support kontaktieren"
+    },
+    "password-changed": {
+      "subject": "Dein Zrzur-Passwort wurde geändert",
+      "preheader": "Das Passwort deines Kontos wurde gerade geändert.",
+      "heading": "Dein Passwort wurde geändert",
+      "body": [
+        "{hi}",
+        "das Passwort deines Zrzur-Kontos wurde am {when} geändert.",
+        "{@secure}"
+      ],
+      "button": "Passwort zurücksetzen"
+    },
+    "new-sign-in": {
+      "subject": "Neue Anmeldung bei deinem Zrzur-Konto",
+      "preheader": "Bei deinem Konto hat sich ein neues Gerät angemeldet.",
+      "heading": "Neue Anmeldung bei deinem Konto",
+      "body": [
+        "{hi}",
+        "bei deinem Zrzur-Konto hat sich gerade ein Gerät angemeldet, das wir noch nicht kennen:"
+      ],
+      "rows": [
+        [
+          "device",
+          "Gerät"
+        ],
+        [
+          "when",
+          "Zeitpunkt"
+        ]
+      ],
+      "body2": [
+        "Wenn du das warst, musst du nichts tun.",
+        "{@secure}"
+      ],
+      "button": "Sitzungen prüfen"
+    },
+    "mfa-on": {
+      "subject": "Authenticator-App eingeschaltet",
+      "preheader": "Dein Konto fragt bei der Anmeldung jetzt nach einem Code.",
+      "heading": "Dein Konto ist jetzt besser geschützt",
+      "body": [
+        "{hi}",
+        "du hast für dein Zrzur-Konto eine Authenticator-App eingeschaltet. Ab jetzt fragt die Anmeldung zusätzlich nach einem Code aus der App.",
+        "Bewahre deine Wiederherstellungscodes an einem sicheren Ort auf: Sie sind der einzige Weg zurück in dein Konto, wenn du dein Handy verlierst.",
+        "{@secure}"
+      ]
+    },
+    "mfa-off": {
+      "subject": "Authenticator-App ausgeschaltet",
+      "preheader": "Dein Konto fragt bei der Anmeldung nicht mehr nach einem Code.",
+      "heading": "Authenticator-App ausgeschaltet",
+      "body": [
+        "{hi}",
+        "die Authenticator-App für dein Zrzur-Konto wurde am {when} ausgeschaltet. Für die Anmeldung reicht jetzt dein Passwort.",
+        "{@secure}"
+      ],
+      "button": "Passwort zurücksetzen"
+    },
+    "recovery-codes": {
+      "subject": "Neue Wiederherstellungscodes für dein Zrzur-Konto",
+      "preheader": "Deine alten Wiederherstellungscodes funktionieren nicht mehr.",
+      "heading": "Du hast neue Wiederherstellungscodes",
+      "body": [
+        "{hi}",
+        "für dein Zrzur-Konto wurden am {when} neue Wiederherstellungscodes erstellt. Deine alten Codes funktionieren nicht mehr.",
+        "{@secure}"
+      ]
+    },
+    "deletion-confirm": {
+      "subject": "Bestätige die Löschung deines Zrzur-Kontos",
+      "preheader": "Noch ein Schritt, um dein Konto zu löschen.",
+      "heading": "Bestätige die Löschung deines Kontos",
+      "body": [
+        "{hi}",
+        "wir haben eine Anfrage erhalten, dein Zrzur-Konto <b>@{username}</b> zu löschen. Bestätige sie über den Button unten. Der Link funktioniert einmal, 24 Stunden lang.",
+        "Nach der Bestätigung wird dein Konto sofort gesperrt und 14 Tage später gelöscht. Nach der Bestätigung kannst du dich nicht mehr anmelden und deine Daten nicht mehr herunterladen, lade also vorher unter Einstellungen → Meine Daten eine Kopie herunter. Aufzeichnungen, die wir gesetzlich aufbewahren müssen, etwa zu Zahlungen, bleiben erhalten."
+      ],
+      "button": "Mein Konto löschen",
+      "after": "Du hast es dir innerhalb der 14 Tage anders überlegt? Schreib von dieser Adresse an {contact}, dann stellen wir dein Konto wieder her. Wenn du das nicht angefragt hast, ändere sofort dein Passwort."
+    },
+    "deletion-scheduled": {
+      "subject": "Dein Zrzur-Konto wird am {date_short} gelöscht",
+      "preheader": "Dein Konto ist gesperrt und wird in 14 Tagen gelöscht.",
+      "heading": "Dein Konto wird am {date_short} gelöscht",
+      "body": [
+        "{hi}",
+        "du hast die Löschung deines Zrzur-Kontos <b>@{username}</b> bestätigt. Es ist jetzt gesperrt, und am <b>{date}</b> löschen wir es samt deinen Daten endgültig.",
+        "Du hast es dir anders überlegt? Schreib vorher von dieser Adresse an {contact}, dann stellen wir dein Konto wieder her."
+      ]
+    },
+    "deletion-done": {
+      "subject": "Dein Zrzur-Konto wurde gelöscht",
+      "preheader": "Dein Konto und seine Daten wurden gelöscht.",
+      "heading": "Dein Konto wurde gelöscht",
+      "body": [
+        "{hi}",
+        "wie gewünscht haben wir dein Zrzur-Konto und seine Daten gelöscht. Aufzeichnungen, die wir gesetzlich aufbewahren müssen, etwa zu Zahlungen, behalten wir nur so lange wie vorgeschrieben.",
+        "Danke, dass du Teil von Zrzur warst. Mit einem neuen Konto bist du jederzeit wieder willkommen."
+      ]
+    },
+    "data-export": {
+      "subject": "Deine Kopie deiner Zrzur-Daten ist bereit",
+      "preheader": "Lade sie innerhalb von 7 Tagen herunter.",
+      "heading": "Deine Datenkopie ist bereit",
+      "body": [
+        "{hi}",
+        "die Kopie deiner Zrzur-Daten, die du angefordert hast, ist fertig. Melde dich an und öffne Einstellungen → Meine Daten, um sie herunterzuladen.",
+        "Sie bleibt 7 Tage gespeichert und wird dann gelöscht. Zu deiner Sicherheit gibt es den Download nur nach der Anmeldung, nie über einen Link in einer E-Mail."
+      ],
+      "button": "Meine Daten öffnen"
+    },
+    "account-change": {
+      "subject": "Bestätige eine Änderung an deinem Zrzur-Konto",
+      "preheader": "Nichts ändert sich, solange du nicht bestätigst.",
+      "heading": "Bestätige eine Änderung an deinem Konto",
+      "body": [
+        "{hi}",
+        "der Zrzur-Support wurde gebeten, diese Änderung an deinem Konto vorzunehmen:"
+      ],
+      "rows": [
+        [
+          "change",
+          "Änderung"
+        ],
+        [
+          "message",
+          "Nachricht vom Support"
+        ]
+      ],
+      "body2": [
+        "Nichts ändert sich, solange du nicht bestätigst. Der Link funktioniert einmal, 24 Stunden lang, und du kannst damit bestätigen oder ablehnen."
+      ],
+      "button": "Änderung prüfen",
+      "after": "Wenn du das nicht bei Zrzur angefragt hast, lehne ab und ändere dein Passwort."
+    },
+    "receipt": {
+      "subject": "Deine Zrzur-Quittung",
+      "preheader": "Danke, dass du Zrzur unterstützt. Hier ist deine Quittung.",
+      "heading": "Danke für deinen Kauf",
+      "body": [
+        "{hi}",
+        "deine Zahlung ist eingegangen. Hier sind die Details:"
+      ],
+      "rows": [
+        [
+          "item",
+          "Produkt"
+        ],
+        [
+          "amount",
+          "Betrag"
+        ],
+        [
+          "paid",
+          "Bezahlt am"
+        ],
+        [
+          "method",
+          "Zahlungsmethode"
+        ],
+        [
+          "order",
+          "Bestellung"
+        ]
+      ],
+      "body2": [
+        "Feather verlängert sich jeden Monat, bis du kündigst. Du kannst jederzeit unter Einstellungen → Abonnements kündigen."
+      ],
+      "button": "Abonnements ansehen"
+    },
+    "renewal": {
+      "subject": "Dein Feather wurde verlängert",
+      "preheader": "Quittung für Feather in diesem Monat.",
+      "heading": "Dein Feather wurde verlängert",
+      "body": [
+        "{hi}",
+        "danke, dass du bei Feather bleibst. Die Zahlung für diesen Monat ist eingegangen:"
+      ],
+      "rows": [
+        [
+          "item",
+          "Produkt"
+        ],
+        [
+          "amount",
+          "Betrag"
+        ],
+        [
+          "paid",
+          "Bezahlt am"
+        ],
+        [
+          "next",
+          "Nächste Zahlung"
+        ],
+        [
+          "order",
+          "Bestellung"
+        ]
+      ],
+      "body2": [
+        "Du kannst jederzeit unter Einstellungen → Abonnements kündigen. Feather bleibt dir bis zum Ende des bezahlten Monats erhalten."
+      ],
+      "button": "Abonnements ansehen"
+    },
+    "payment-failed": {
+      "subject": "Wir konnten dein Feather nicht verlängern",
+      "preheader": "Bitte prüfe deine Zahlungsmethode.",
+      "heading": "Wir konnten dein Feather nicht verlängern",
+      "body": [
+        "{hi}",
+        "die Zahlung für Zrzur Feather in diesem Monat ({amount}) ist nicht durchgegangen. Vielleicht ist deine Karte abgelaufen, oder deine Bank hat die Zahlung abgelehnt.",
+        "Wir versuchen es in den nächsten Tagen noch einmal. Bitte prüfe deine Zahlungsmethode, damit du Feather nicht verlierst. Wenn die Zahlung weiterhin fehlschlägt, endet Feather am <b>{end}</b>."
+      ],
+      "button": "Zahlungsmethode aktualisieren"
+    },
+    "feather-cancelled": {
+      "subject": "Dein Feather ist gekündigt",
+      "preheader": "Feather bleibt dir bis zum {end_short} erhalten.",
+      "heading": "Dein Feather ist gekündigt",
+      "body": [
+        "{hi}",
+        "du hast Zrzur Feather gekündigt. Es wird nichts mehr abgebucht, und alles, was Feather dir bietet, bleibt dir bis zum <b>{end}</b> erhalten.",
+        "Du hast es dir anders überlegt? Du kannst Feather jederzeit unter Einstellungen → Abonnements wieder starten."
+      ]
+    },
+    "feather-ended": {
+      "subject": "Dein Feather ist beendet",
+      "preheader": "Danke, dass du Zrzur unterstützt hast.",
+      "heading": "Dein Feather ist beendet",
+      "body": [
+        "{hi}",
+        "dein Zrzur Feather ist heute ausgelaufen. Dein Konto funktioniert weiter wie bisher, wieder mit den kostenlosen Limits: Alles, was du zum Reden brauchst, bleibt kostenlos.",
+        "Danke, dass du Zrzur unterstützt hast. Wenn du Feather zurückhaben möchtest, kannst du es jederzeit wieder starten."
+      ],
+      "button": "Feather wieder holen"
+    },
+    "gift-received": {
+      "subject": "{giver} hat dir Zrzur Feather geschenkt",
+      "preheader": "{gift_pre}",
+      "heading": "Dir wurde Feather geschenkt",
+      "body": [
+        "{hi}",
+        "<b>{giver}</b> hat dir <b>{months} Zrzur Feather</b> geschenkt. Es ist bereits in deinem Konto aktiv, bis zum {end}. Du musst nichts tun, und dir wird nichts berechnet.",
+        "{gift_note}"
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "refund": {
+      "subject": "Wir haben deine Zahlung erstattet",
+      "preheader": "{amount} sind auf dem Weg zurück zu dir.",
+      "heading": "Wir haben deine Zahlung erstattet",
+      "body": [
+        "{hi}",
+        "wir haben diese Zahlung erstattet:"
+      ],
+      "rows": [
+        [
+          "item",
+          "Produkt"
+        ],
+        [
+          "refunded",
+          "Erstattet"
+        ],
+        [
+          "to",
+          "An"
+        ],
+        [
+          "order",
+          "Bestellung"
+        ]
+      ],
+      "body2": [
+        "Je nach Bank kann es ein paar Tage dauern, bis das Geld bei dir ankommt."
+      ]
+    },
+    "vanity-ending": {
+      "subject": "Dein eigener Link zrzur.cc/{code} läuft aus",
+      "preheader": "„{server}“ erfüllt die Regel für einen eigenen Einladungslink nicht mehr.",
+      "heading": "Der eigene Link deines Servers läuft aus",
+      "body": [
+        "{hi}",
+        "dein Server <b>„{server}“</b> erfüllt die Regel für einen eigenen Einladungslink nicht mehr. Der Link <b>zrzur.cc/{code}</b> funktioniert noch bis zum <b>{date}</b>; danach wird er freigegeben, und jeder kann den Namen übernehmen.",
+        "Um ihn zu behalten, braucht der Server mindestens {members} Mitglieder und muss aktiv sein: mindestens {messages} Nachrichten von {authors} verschiedenen Mitgliedern in den letzten {days} Tagen. Erfüllt er die Regel vorher wieder, bleibt der Link bestehen. Deine anderen Einladungslinks funktionieren in jedem Fall weiter."
+      ],
+      "button": "Server öffnen"
+    },
+    "support-reply": {
+      "subject": "Re: {subject}",
+      "preheader": "Der Zrzur-Support hat auf deine Anfrage geantwortet.",
+      "heading": "Der Support hat geantwortet",
+      "body": [
+        "{hi}",
+        "wir haben auf deine Anfrage <b>„{subject}“</b> geantwortet:"
+      ],
+      "body2": [
+        "Das ganze Gespräch kannst du in Zrzur unter Einstellungen → Support kontaktieren lesen und dort antworten."
+      ],
+      "button": "Deine Anfrage ansehen"
+    },
+    "report-received": {
+      "subject": "Wir haben deine Meldung erhalten",
+      "preheader": "Dein Aktenzeichen ist {reference}.",
+      "heading": "Wir haben deine Meldung erhalten",
+      "body": [
+        "{hi}",
+        "danke. Wir haben deine Meldung erhalten, und ein Mitglied unseres Trust-&-Safety-Teams wird sie prüfen. In der Regel entscheiden wir innerhalb von 7 Tagen.",
+        "Sobald wir entschieden haben, schreiben wir dir an diese Adresse. Bitte bewahre dein Aktenzeichen auf, falls du uns kontaktieren musst."
+      ]
+    },
+    "discover-approved": {
+      "subject": "„{server}“ ist jetzt bei Discover",
+      "preheader": "Dein Server ist jetzt bei Discover gelistet.",
+      "heading": "Du bist bei Discover",
+      "body": [
+        "{hi}",
+        "gute Nachrichten: Wir haben <b>„{server}“</b> geprüft, und der Server ist jetzt bei Discover gelistet. Dort können neue Leute ihn finden und beitreten.",
+        "Bitte halte den Eintrag aktuell, wenn sich dein Server ändert. Gelistete Server folgen den Discover-Richtlinien."
+      ],
+      "button": "Discover öffnen"
+    },
+    "discover-denied": {
+      "subject": "Deine Discover-Anfrage für „{server}“",
+      "preheader": "Wir haben deinen Server diesmal nicht gelistet.",
+      "heading": "Wir haben deinen Server diesmal nicht gelistet",
+      "body": [
+        "{hi}",
+        "danke für deine Anfrage. Wir haben <b>„{server}“</b> geprüft und diesmal nicht bei Discover gelistet:"
+      ],
+      "body2": [
+        "Sobald du die Änderungen vorgenommen hast, kannst du dich jederzeit in den Servereinstellungen erneut bewerben."
+      ]
+    },
+    "bot-verified": {
+      "subject": "„{bot}“ ist bestätigt",
+      "preheader": "Dein Bot zeigt jetzt das Bestätigt-Kennzeichen.",
+      "heading": "Dein Bot ist bestätigt",
+      "body": [
+        "{hi}",
+        "wir haben <b>„{bot}“</b> geprüft. Der Bot zeigt jetzt das Bestätigt-Kennzeichen, damit alle wissen, dass er vertrauenswürdig ist.",
+        "Bitte halte dich weiter an die Entwicklerbedingungen. Das Kennzeichen kann entfernt werden, wenn der Bot den Besitzer wechselt oder gegen die Regeln verstößt."
+      ],
+      "button": "Entwicklerportal öffnen"
+    },
+    "creator-approved": {
+      "subject": "Du bist jetzt Design-Ersteller:in bei Zrzur",
+      "preheader": "Du kannst jetzt Designs veröffentlichen.",
+      "heading": "Du bist Design-Ersteller:in",
+      "body": [
+        "{hi}",
+        "willkommen an Bord: Du kannst jetzt deine eigenen Rahmen, Namensschilder und Effekte in Designs für alle bei Zrzur veröffentlichen.",
+        "Teile nur Bilder, an denen du die Rechte hast. In den Creator-Bedingungen steht, was du veröffentlichen darfst und wie Entfernungen ablaufen."
+      ],
+      "button": "Designs öffnen"
+    },
+    "server-transferred": {
+      "subject": "Du bist jetzt Besitzer:in von „{server}“",
+      "preheader": "Dir wurde ein Server übertragen.",
+      "heading": "Du bist neue:r Besitzer:in von „{server}“",
+      "body": [
+        "{hi}",
+        "<b>{from}</b> hat dir den Server <b>„{server}“</b> am {date} übertragen. Du hast jetzt die volle Kontrolle über den Server und bist nach unseren Community-Richtlinien für ihn verantwortlich.",
+        "Wenn du damit nicht gerechnet hast, schreib an {support}."
+      ],
+      "button": "Server öffnen"
+    },
+    "team-notice": {
+      "subject": "{title}",
+      "preheader": "{preview}",
+      "heading": "{title}",
+      "body": [
+        "{hi}"
+      ],
+      "button": "Mehr lesen"
+    },
+    "ban": {
+      "subject": "Dein Zrzur-Konto wurde gesperrt",
+      "preheader": "Wir haben dein Konto wegen eines Regelverstoßes gesperrt. Du kannst Einspruch einlegen.",
+      "heading": "Dein Konto wurde gesperrt",
+      "body": [
+        "{hi}",
+        "wir haben dein Zrzur-Konto <b>@{username}</b> dauerhaft gesperrt. {facts}",
+        "{reason} Du kannst dich mit diesem Konto nicht mehr anmelden, und es ist nicht erlaubt, ein neues Konto zu erstellen, um eine Sperre zu umgehen.",
+        "{appeal}"
+      ],
+      "button": "Einspruch einlegen"
+    },
+    "suspension": {
+      "subject": "Dein Zrzur-Konto ist bis zum {end_short} gesperrt",
+      "preheader": "Dein Konto ist wegen eines Regelverstoßes für {days} gesperrt.",
+      "heading": "Dein Konto ist für {days} gesperrt",
+      "body": [
+        "{hi}",
+        "wir haben dein Konto <b>@{username}</b> bis zum <b>{end}</b> vorübergehend gesperrt. {facts}",
+        "{reason} Bis die Sperre endet, kannst du dich nicht anmelden. Danach funktioniert dein Konto wieder normal, und du musst nichts tun.",
+        "{appeal}"
+      ],
+      "button": "Einspruch einlegen"
+    },
+    "warning": {
+      "subject": "Eine Verwarnung für dein Zrzur-Konto",
+      "preheader": "In deinem Konto ist nichts eingeschränkt, aber bitte lies diese Nachricht.",
+      "heading": "Eine Verwarnung zu deinem Konto",
+      "body": [
+        "{hi}",
+        "{facts} {reason}",
+        "Das ist nur eine Verwarnung: Dein Konto funktioniert wie gewohnt, und nichts wurde eingeschränkt. Bitte denk daran, dass nach zwei Verwarnungen ein dritter Verstoß automatisch alle deine Konten dauerhaft sperrt.",
+        "{appeal}"
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "message-removed": {
+      "subject": "Wir haben eine deiner Nachrichten entfernt",
+      "preheader": "Eine Nachricht von dir hat gegen unsere Regeln verstoßen.",
+      "heading": "Wir haben eine deiner Nachrichten entfernt",
+      "body": [
+        "{hi}",
+        "wir haben eine Nachricht entfernt, die du gesendet hast. {facts} {reason}",
+        "Nur diese Nachricht wurde entfernt. Dein Konto ist nicht eingeschränkt.",
+        "{appeal}"
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "design-removed": {
+      "subject": "Wir haben eines deiner Designs entfernt",
+      "preheader": "Eines deiner Designs wurde aus Designs entfernt.",
+      "heading": "Wir haben eines deiner Designs entfernt",
+      "body": [
+        "{hi}",
+        "wir haben eines deiner Designs aus Designs entfernt, und wer es benutzt hat, hat es jetzt nicht mehr. {facts} {reason}",
+        "Deine anderen Designs bleiben online. Bitte denk daran, dass wiederholte Beschwerden dich deinen Zugang als Design-Ersteller:in kosten können.",
+        "{appeal}"
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "discover-removed": {
+      "subject": "„{server}“ wurde aus Discover entfernt",
+      "preheader": "Nur der Eintrag wurde entfernt. Dein Server funktioniert weiter.",
+      "heading": "Wir haben deinen Server aus Discover entfernt",
+      "body": [
+        "{hi}",
+        "dein Server <b>„{server}“</b> ist nicht mehr bei Discover gelistet. {facts} {reason}",
+        "Sonst hat sich nichts geändert: Der Server, seine Mitglieder und seine Einladungen funktionieren weiter.",
+        "{appeal}"
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "bot-disabled": {
+      "subject": "Wir haben deinen Bot „{bot}“ deaktiviert",
+      "preheader": "Dein Bot hat gegen unsere Regeln verstoßen und kann sich vorerst nicht anmelden.",
+      "heading": "Wir haben deinen Bot „{bot}“ deaktiviert",
+      "body": [
+        "{hi}",
+        "wir haben deinen Bot <b>„{bot}“</b> deaktiviert. {facts} {reason}",
+        "Der Bot bleibt in seinen Servern, kann sich aber nicht anmelden und nicht antworten. Dein eigenes Konto und deine anderen Bots sind nicht betroffen.",
+        "{appeal}"
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "decision-reversed": {
+      "subject": "Wir haben eine Entscheidung zu deinem Konto aufgehoben",
+      "preheader": "Wir haben noch einmal geprüft und unsere Entscheidung aufgehoben. Entschuldige die Umstände.",
+      "heading": "Wir haben unsere Entscheidung aufgehoben",
+      "body": [
+        "{hi}",
+        "wir haben unsere Entscheidung vom {date}, {decision}, noch einmal geprüft und aufgehoben. {note}",
+        "Dein Konto funktioniert wieder normal, und diese Entscheidung zählt nicht mehr gegen dich. Entschuldige die Umstände."
+      ],
+      "button": "Zrzur öffnen"
+    },
+    "appeal-accepted": {
+      "subject": "Deinem Einspruch wurde stattgegeben",
+      "preheader": "Wir haben deinen Einspruch geprüft und unsere Entscheidung aufgehoben.",
+      "heading": "Deinem Einspruch wurde stattgegeben",
+      "body": [
+        "{hi}",
+        "wir haben deinen Einspruch geprüft und unsere Entscheidung vom {date}, {decision}, aufgehoben. {note}",
+        "{after_appeal}"
+      ],
+      "button": "Bei Zrzur anmelden"
+    },
+    "appeal-upheld": {
+      "subject": "Wir haben deinen Einspruch geprüft",
+      "preheader": "Wir haben uns deinen Einspruch angesehen und bleiben bei unserer Entscheidung.",
+      "heading": "Wir haben deinen Einspruch geprüft",
+      "body": [
+        "{hi}",
+        "ein Mitglied unseres Teams hat deinen Einspruch gegen unsere Entscheidung vom {date}, {decision}, geprüft. {note}",
+        "Die Entscheidung bleibt bestehen. Sonst ändert sich nichts an deinem Konto, und unsere Prüfung dieser Entscheidung ist abgeschlossen."
+      ]
+    },
+    "report-action-taken": {
+      "subject": "Neuigkeiten zu deiner Meldung",
+      "preheader": "Danke für deine Meldung. Wir sind tätig geworden.",
+      "heading": "Danke für deine Meldung",
+      "body": [
+        "{hi}",
+        "wir haben uns angesehen, was du gemeldet hast, und {what}, weil es gegen unsere {rules} verstoßen hat. Wir sagen der anderen Person nie, wer sie gemeldet hat.",
+        "Danke, dass du hilfst, Zrzur sicher zu halten."
+      ]
+    },
+    "report-no-violation": {
+      "subject": "Neuigkeiten zu deiner Meldung",
+      "preheader": "Wir haben uns deine Meldung angesehen und keinen Regelverstoß gefunden.",
+      "heading": "Wir haben uns deine Meldung angesehen",
+      "body": [
+        "{hi}",
+        "danke für deinen Hinweis. Wir haben uns angesehen, was du gemeldet hast, und es verstößt nicht gegen unsere {rules}, deshalb bleibt es online."
+      ],
+      "body2": [
+        "Wenn du die Beiträge dieser Person nicht sehen möchtest, kannst du sie jederzeit blockieren oder stummschalten."
+      ]
+    },
+    "message": {
+      "subject": "{subject}",
+      "preheader": "{subject}",
+      "heading": "{subject}",
+      "body": []
+    }
+  }
+}

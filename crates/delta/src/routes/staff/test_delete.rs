@@ -516,7 +516,7 @@ async fn delete_owned_needs_a_banned_account_and_removes_everything_but_official
     }
     // a timed suspension is not enough either
     let mut user = harness.db.fetch_user(&squatter.id).await.unwrap();
-    user.suspend(&harness.db, Some(3), None).await.unwrap();
+    user.suspend(&harness.db, Some(3)).await.unwrap();
     let (status, _) = send(&harness, &owner, &token, Post, &path, body.clone()).await;
     assert_eq!(status, Status::BadRequest);
     assert!(harness.db.fetch_server(&first.id).await.is_ok());

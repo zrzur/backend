@@ -484,7 +484,23 @@ mod tests {
 
         assert_eq!(res.status(), Status::NoContent);
 
-        let (_, code) = harness.assert_email("success_smtp_sent@smtp.test").await;
+        let (mail, code) = harness.assert_email("success_smtp_sent@smtp.test").await;
+        TestHarness::assert_plain_token(&mail, "/login/verify/", &code);
+        // what is stored is the hash of the token, never the token
+        let stored = harness
+            .db
+            .fetch_account_by_normalised_email(&revolt_database::util::email::normalise_email(
+                "success_smtp_sent@smtp.test".to_string(),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        match stored.verification {
+            revolt_database::EmailVerification::Pending { token, .. } => {
+                assert_eq!(token, revolt_database::hash_one_time_secret(&code))
+            }
+            other => panic!("not pending: {other:?}"),
+        }
         let res = harness
             .client
             .post(format!("/auth/account/verify/{code}"))

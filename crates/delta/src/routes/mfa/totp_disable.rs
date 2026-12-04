@@ -1,6 +1,7 @@
 //! Disable TOTP 2FA.
 //! DELETE /mfa/totp
 use revolt_database::{Database, Account, ValidatedTicket, Totp};
+use revolt_database::util::mail;
 use revolt_result::Result;
 use rocket::State;
 use rocket_empty::EmptyResponse;
@@ -19,7 +20,10 @@ pub async fn totp_disable(
     account.mfa.totp_token = Totp::Disabled;
 
     // Save model to database
-    account.save(db).await.map(|_| EmptyResponse)
+    account.save(db).await?;
+
+    mail::account::security_notice(db, &account, "mfa-off").await;
+    Ok(EmptyResponse)
 }
 
 #[cfg(test)]

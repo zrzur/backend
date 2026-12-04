@@ -15,7 +15,8 @@ use revolt_config::config;
 use revolt_database::{
     Account, AuditOutcome, Database, EmailVerification, MultiFactorAuthentication, StaffPermission,
     record_platform_audit,
-    util::email::{email_templates, normalise_email, send_email, validate_email},
+    util::email::{normalise_email, validate_email},
+    util::mail::{self, Mail},
 };
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -112,8 +113,8 @@ pub struct DataSetEmail {
     pub email: String,
 }
 
-/// A mail from Zrzur support (the notice template), best effort: the
-/// change is made already
+/// A mail from Zrzur support in the person's language (`title` and `body`
+/// in English, German and Arabic), best effort: the change is made already
 async fn tell(
     db: &Database,
     user_id: &str,
@@ -121,24 +122,19 @@ async fn tell(
     title: [&str; 3],
     body: [&str; 3],
 ) {
-    let smtp = config().await.api.smtp;
-    if smtp.host.is_empty() || validate_email(address).is_err() {
-        return;
+    fn pick<'a>(language: &str, texts: [&'a str; 3]) -> &'a str {
+        match language {
+            "de" => texts[1],
+            "ar" => texts[2],
+            _ => texts[0],
+        }
     }
-    let template = email_templates().await.notice;
-    let [title_en, title_de, title_ar] = title;
-    let [body_en, body_de, body_ar] = body;
-    let sent = send_email(
-        &smtp,
-        address.to_string(),
-        &template,
-        serde_json::json!({
-            "title_ar": title_ar, "title_en": title_en, "title_de": title_de,
-            "body_ar": body_ar, "body_en": body_en, "body_de": body_de,
-            "link": null,
-        }),
-    );
-    revolt_database::record_email(db, "account_change", Some(user_id), address, &template.title, &sent).await;
+    let language = mail::account::person(db, user_id).await.language;
+    let mail = Mail::new("message", language)
+        .var("subject", pick(language, title))
+        .paragraph(pick(language, body))
+        .log_as(db, Some(user_id), "account_change");
+    mail::send(address.to_string(), mail).await;
 }
 
 #[derive(Serialize)]

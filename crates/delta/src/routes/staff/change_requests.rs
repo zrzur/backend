@@ -13,7 +13,8 @@ use revolt_database::{
     ACCOUNT_CHANGE_MAX_OPEN, ACCOUNT_CHANGE_REMOVABLE, ACCOUNT_CHANGE_TTL_MS,
     ACCOUNT_SECURITY_CHANGE_TTL_MS, AccountChangeRequest, AccountChangeStatus, AccountChanges,
     AuditOutcome, Database, StaffPermission, record_platform_audit, staff_token_hash,
-    util::email::{email_templates, normalise_email, send_email, validate_email},
+    util::email::{normalise_email, validate_email},
+    util::mail::{account::mail_for, phrase_with, send_required},
 };
 use revolt_models::v0::AccountChangeRequestView;
 use revolt_result::{Result, create_error};
@@ -314,17 +315,14 @@ pub(super) async fn security_core(
     let account = db.fetch_account(&subject.id).await?;
 
     let mut changes = AccountChanges::default();
-    let (what, what_ar, what_de) = match data.kind.as_str() {
+    // what the email names, as a shared sentence and its new address
+    let (what, new_address) = match data.kind.as_str() {
         "two_factor" => {
             if !account.mfa.is_active() {
                 return Err(create_error!(InvalidOperation));
             }
             changes.reset_totp = true;
-            (
-                "Turn off two-factor authentication".to_string(),
-                "إيقاف التحقق بخطوتين".to_string(),
-                "Zwei-Faktor-Authentifizierung ausschalten".to_string(),
-            )
+            ("change_two_factor", String::new())
         }
         "email" => {
             let email = data
@@ -344,11 +342,7 @@ pub(super) async fn security_core(
                 }));
             }
             changes.email = Some(email.clone());
-            (
-                format!("Change your sign-in email to {email}"),
-                format!("تغيير بريد تسجيل الدخول إلى {email}"),
-                format!("Deine Anmelde-E-Mail in {email} ändern"),
-            )
+            ("change_email", email)
         }
         _ => return Err(create_error!(InvalidOperation)),
     };
@@ -404,28 +398,15 @@ pub(super) async fn security_core(
     )
     .await?;
 
-    let template = email_templates().await.account_change;
-    let sent = send_email(
-        smtp,
-        account.email.clone(),
-        &template,
-        serde_json::json!({
-            "url": format!("{}{}", template.url, token),
-            "what": what,
-            "what_ar": what_ar,
-            "what_de": what_de,
-            "reason": why,
-        }),
-    );
-    revolt_database::record_email(
-        db,
-        "account_change",
-        Some(&subject.id),
-        &account.email,
-        &template.title,
-        &sent,
-    )
-    .await;
+    let app = config().await.hosts.app;
+    let mail = mail_for(db, &subject.id, "account-change").await;
+    let what = phrase_with(mail.language(), what, &[("email", new_address.as_str())]);
+    let mail = mail
+        .row("change", what)
+        .row("message", why.clone())
+        .button_url(format!("{app}/login/confirm-change/{token}"))
+        .token(&token);
+    let sent = send_required(account.email.clone(), mail).await;
     if let Err(error) = sent {
         // the link never arrived: the request must not stay open
         let mut cancelled = request.clone();

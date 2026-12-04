@@ -22,6 +22,8 @@
 
 use std::{collections::HashMap, sync::LazyLock};
 
+use futures::future::BoxFuture;
+use revolt_database::util::mail::{self, Mail, Outcome};
 use revolt_database::{send_official_message, util::team_texts::is_format, Database, OfficialAccount};
 use revolt_models::v0::{
     safety_reference, SafetyAction, SafetyActionBasis, SafetyActionKind, SafetyCase, SafetyCategory,
@@ -270,11 +272,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The one address people write to about decisions, appeals and reports.
 /// Set `ZRZUR_CONTACT_EMAIL`; until then the interim address.
 pub fn contact_email() -> String {
-    std::env::var("ZRZUR_CONTACT_EMAIL")
-        .ok()
-        .map(|address| address.trim().to_string())
-        .filter(|address| !address.is_empty())
-        .unwrap_or_else(|| "support@zrzur.com".to_string())
+    revolt_database::util::mail::contact_email()
 }
 
 /// Page with the rules a decision refers to
@@ -522,27 +520,22 @@ pub fn action_message(language: &str, action: &SafetyAction, out_of_court: Optio
     )
 }
 
-/// Send a plain message by e-mail in the person's language. Best effort,
-/// like the private message: the decision is already saved.
+/// A message of ours by e-mail, in the approved layout, signed by Trust &
+/// Safety: the subject is its heading, each block of `body` a paragraph
+/// (the app's markdown is plain text in an e-mail). Best effort, like the
+/// private message: the decision is already saved.
 ///
 /// Every attempt is written to the e-mail log as a `statement`, with the
 /// account if there is one, a masked address and the subject.
-pub async fn email_in_language(
+pub fn statement_mail(
     db: &Database,
     user_id: Option<&str>,
     to: &str,
     language: &str,
     subject: &str,
     body: &str,
-) {
-    use revolt_database::util::email::{email_templates, send_email, validate_email};
-    let smtp = revolt_config::config().await.api.smtp;
-    if smtp.host.is_empty() || validate_email(to).is_err() {
-        return;
-    }
-    let mut template = email_templates().await.statement;
-    template.title = subject.chars().filter(|c| !c.is_control()).take(200).collect();
-    // the app's markdown is plain text in an e-mail
+) -> BoxFuture<'static, Outcome> {
+    let subject: String = subject.chars().filter(|c| !c.is_control()).take(200).collect();
     let body = body
         .lines()
         .map(|line| {
@@ -553,43 +546,231 @@ pub async fn email_in_language(
         .collect::<Vec<_>>()
         .join("\n")
         .replace("**", "");
-    let variables = serde_json::json!({
-        "body": body,
-        "dir": if language == "ar" { "rtl" } else { "ltr" },
-    });
-    let title = template.title.clone();
-    let address = to.to_string();
-    let result = tokio::task::spawn_blocking(move || send_email(&smtp, address, &template, variables)).await;
-    let sent = match result {
-        Ok(sent) => sent,
-        Err(_) => Err(revolt_result::create_error!(InternalError)),
-    };
-    revolt_database::record_email(db, "statement", user_id, to, &title, &sent).await;
-    if sent.is_err() {
-        log::warn!("e-mail notice not sent");
+    let mut mail = Mail::new("message", language)
+        .from_safety()
+        .var("subject", subject)
+        .log(db, user_id);
+    for paragraph in body.split("\n\n") {
+        mail = mail.paragraph(paragraph);
+    }
+    mail::send(to.to_string(), mail)
+}
+
+/// The e-mail for a kind of action, when there is one (the approved set
+/// has none for activity or for suspending a creator)
+fn mail_key(kind: SafetyActionKind) -> Option<&'static str> {
+    match kind {
+        SafetyActionKind::Warning => Some("warning"),
+        SafetyActionKind::RemoveMessage => Some("message-removed"),
+        SafetyActionKind::SuspendAccount => Some("suspension"),
+        SafetyActionKind::BanAccount => Some("ban"),
+        SafetyActionKind::DisableBot => Some("bot-disabled"),
+        SafetyActionKind::RemoveDiscoverListing => Some("discover-removed"),
+        SafetyActionKind::SuspendCommunityItem => Some("design-removed"),
+        SafetyActionKind::SuspendCreator
+        | SafetyActionKind::ClearActivity
+        | SafetyActionKind::BlockActivityApp
+        | SafetyActionKind::BlockActivityPicture => None,
     }
 }
 
+/// The shared phrase that names a kind of decision in a sentence
+fn decision_phrase(language: &str, kind: SafetyActionKind) -> String {
+    let key = match kind {
+        SafetyActionKind::Warning => "decision_warning",
+        SafetyActionKind::RemoveMessage => "decision_remove_message",
+        SafetyActionKind::SuspendAccount => "decision_suspend",
+        SafetyActionKind::BanAccount => "decision_ban",
+        SafetyActionKind::DisableBot => "decision_disable_bot",
+        SafetyActionKind::RemoveDiscoverListing => "decision_remove_discover",
+        SafetyActionKind::SuspendCommunityItem => "decision_design",
+        _ => "decision_other",
+    };
+    mail::phrase(language, key)
+}
+
+/// What was done, as the person who reported is told it
+fn what_phrase(language: &str, kind: SafetyActionKind) -> String {
+    let key = match kind {
+        SafetyActionKind::Warning => "what_warning",
+        SafetyActionKind::RemoveMessage => "what_remove_message",
+        SafetyActionKind::SuspendAccount => "what_suspend",
+        SafetyActionKind::BanAccount => "what_ban",
+        SafetyActionKind::DisableBot => "what_disable_bot",
+        SafetyActionKind::RemoveDiscoverListing => "what_remove_discover",
+        SafetyActionKind::SuspendCommunityItem | SafetyActionKind::SuspendCreator => "what_design",
+        SafetyActionKind::ClearActivity
+        | SafetyActionKind::BlockActivityApp
+        | SafetyActionKind::BlockActivityPicture => "what_activity",
+    };
+    mail::phrase(language, key)
+}
+
+/// "About this decision" from the statement of reasons on record: what
+/// it followed, who decided (and whether automated means were used), the
+/// ground, where it applies and for how long. The same facts as the
+/// statement in the app ([`statement_text`]).
+pub fn about_decision(language: &str, action: &SafetyAction) -> String {
+    let p = |key: &str| mail::phrase(language, key);
+    let basis = match action.basis {
+        SafetyActionBasis::Report => p("basis_report"),
+        SafetyActionBasis::Notice => p("basis_notice"),
+        SafetyActionBasis::OwnInitiative => p("basis_own"),
+        SafetyActionBasis::Unknown => String::new(),
+    };
+    let who = if action.automated_detection || action.automated_decision {
+        let yes_no = |value: bool| p(if value { "yes" } else { "no" });
+        let (detection, decided) = (yes_no(action.automated_detection), yes_no(action.automated_decision));
+        mail::phrase_with(language, "automation", &[("detection", detection.as_str()), ("decided", decided.as_str())])
+    } else {
+        p("by_person")
+    };
+    let ground = match &action.ground {
+        SafetyGround::Law { law, provision } => {
+            mail::phrase_with(language, "on_law", &[("law", law.as_str()), ("provision", provision.as_str())])
+        }
+        SafetyGround::Terms { .. } => p("on_rules"),
+    };
+    let place = if action.territorial_scope.trim().eq_ignore_ascii_case("worldwide") {
+        p("where_world")
+    } else {
+        mail::phrase_with(language, "where_in", &[("scope", action.territorial_scope.trim())])
+    };
+    let place = place.as_str();
+    let scope = match (action.kind, action.expires_at) {
+        (SafetyActionKind::Warning, _) => p("warning_record"),
+        (_, Some(end)) => {
+            let end = mail::date_time(language, end);
+            mail::phrase_with(language, "applies_until", &[("where", place), ("end", end.as_str())])
+        }
+        (SafetyActionKind::BanAccount | SafetyActionKind::SuspendAccount, None) => {
+            mail::phrase_with(language, "applies_open", &[("where", place)])
+        }
+        (SafetyActionKind::DisableBot, None) => mail::phrase_with(language, "applies_lifted", &[("where", place)]),
+        _ => mail::phrase_with(language, "applies", &[("where", place)]),
+    };
+    [basis, who, ground, scope].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The e-mail about an action on the person's account or content, built
+/// from the action on record; `None` for a kind that has no e-mail, and
+/// for a suspension without an end (the plain statement goes instead).
+/// `target` is the name of the server or bot it concerns.
+pub fn action_mail(
+    language: &str,
+    action: &SafetyAction,
+    name: &str,
+    handle: &str,
+    target: &str,
+    app_url: &str,
+) -> Option<Mail> {
+    let key = mail_key(action.kind)?;
+    if action.kind == SafetyActionKind::SuspendAccount && action.expires_at.is_none() {
+        return None;
+    }
+    let reference = safety_reference(&action.id);
+    let mut mail = Mail::new(key, language)
+        .var("name", name)
+        .var("username", handle)
+        .var("server", target)
+        .var("bot", target)
+        .var("facts", action.facts.trim())
+        .reference(&reference, action.created_at)
+        .about(about_decision(language, action));
+    // the reason links to the rules only when the rules are its ground
+    mail = match action.ground {
+        SafetyGround::Terms { .. } => mail.reason("reason", action.public_reason.trim()),
+        SafetyGround::Law { .. } => {
+            let reason = action.public_reason.trim().trim_end_matches('.');
+            mail.var("reason", if reason.is_empty() { String::new() } else { format!("{reason}.") })
+        }
+    };
+    if let Some(end) = action.expires_at {
+        let length = ((end - action.created_at).max(0) + DAY_MS - 1) / DAY_MS;
+        mail = mail
+            .var("end", mail::date_time(language, end))
+            .var("end_short", mail::date_short(language, end))
+            .var("days", mail::days(language, length.max(1)));
+    }
+    let locked_out = matches!(action.kind, SafetyActionKind::BanAccount | SafetyActionKind::SuspendAccount);
+    let appeal = match action.kind {
+        _ if !action.appealable => String::new(),
+        SafetyActionKind::BanAccount | SafetyActionKind::SuspendAccount => mail::phrase(language, "appeal_by_mail"),
+        SafetyActionKind::RemoveDiscoverListing => mail::phrase(language, "appeal_discover"),
+        SafetyActionKind::DisableBot => mail::phrase(language, "appeal_bot"),
+        _ => mail::phrase(language, "appeal_in_app"),
+    };
+    mail = mail.var("appeal", appeal);
+    // who can't sign in appeals by mail; everyone else opens the app
+    mail = if locked_out {
+        if action.appealable { mail.appeal_button(&reference) } else { mail }
+    } else {
+        mail.button_url(app_url)
+    };
+    Some(mail)
+}
+
+/// The e-mail address of a person's account
+async fn address_of(db: &Database, user_id: &str) -> Option<String> {
+    db.fetch_account(user_id).await.ok().map(|account| account.email)
+}
+
+/// Send `mail` to the address of `user_id`'s account, written to the
+/// e-mail log for that account. Best effort.
+fn email_user<'a>(db: &'a Database, user_id: &'a str, mail: Mail) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        if let Some(address) = address_of(db, user_id).await {
+            mail::send(address, mail.log(db, Some(user_id))).await;
+        }
+    })
+}
+
+/// The e-mail of an action, to the person it concerns
+fn action_email<'a>(db: &'a Database, user_id: &'a str, action: &'a SafetyAction, fallback: String) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let Some(address) = address_of(db, user_id).await else {
+            return;
+        };
+        let person = mail::account::person(db, user_id).await;
+        let target = match action.kind {
+            SafetyActionKind::RemoveDiscoverListing => {
+                db.fetch_server(&action.target.id).await.map(|server| server.name).unwrap_or_default()
+            }
+            SafetyActionKind::DisableBot => {
+                db.fetch_user(&action.target.id).await.map(|bot| bot.username).unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+        let app = revolt_config::config().await.hosts.app;
+        match action_mail(person.language, action, &person.name, &person.handle, &target, &app) {
+            Some(mail) => {
+                mail::send(address, mail.log(db, Some(user_id))).await;
+            }
+            // a suspension without an end still has to reach the person: the
+            // statement of the private message, its heading as the subject
+            None if action.kind == SafetyActionKind::SuspendAccount => {
+                let subject = plain_title(&text(person.language, action_key(action)).title);
+                let body = fallback
+                    .split_once("\n\n")
+                    .map(|(_, rest)| rest.to_string())
+                    .unwrap_or_default();
+                statement_mail(db, Some(user_id), &address, person.language, &subject, &body).await;
+            }
+            None => {}
+        }
+    })
+}
+
 /// Trust & Safety took an action on this person's account or content: tell
-/// them in their private messages, and for a suspension or ban also by
-/// e-mail (they can no longer sign in to read it), with the full statement
-/// of reasons in their language.
+/// them in their private messages with the full statement of reasons in
+/// their language, and by e-mail (a suspended or banned person can no
+/// longer sign in to read the message).
 pub async fn action_taken(db: &Database, user_id: &str, action: &SafetyAction) {
     let language = language_for(db, user_id).await;
     let ods = out_of_court_body();
     let content = action_message(language, action, ods.as_deref());
     deliver(db, OfficialAccount::Safety, user_id, content.clone()).await;
-    if matches!(action.kind, SafetyActionKind::SuspendAccount | SafetyActionKind::BanAccount) {
-        if let Ok(account) = db.fetch_account(user_id).await {
-            let subject = plain_title(&text(language, action_key(action)).title);
-            // the heading is the subject
-            let body = content
-                .split_once("\n\n")
-                .map(|(_, rest)| rest.to_string())
-                .unwrap_or_default();
-            email_in_language(db, Some(user_id), &account.email, language, &subject, &body).await;
-        }
-    }
+    action_email(db, user_id, action, content).await;
 }
 
 /// How a case ended, for the person who reported it
@@ -690,7 +871,8 @@ pub fn reporter_notice(
 
 /// Tell the person who reported a case how it went, by e-mail if they
 /// reported without an account (and gave an address), otherwise in their
-/// private messages. Best effort.
+/// private messages and, for an action or no breach found, also by e-mail.
+/// Best effort.
 pub async fn report_outcome(db: &Database, case: &SafetyCase, outcome: ReportOutcome<'_>, note: Option<&str>) {
     // cases a staff member opened on their own have no reporter to answer
     if case.subcategory.as_deref() == Some("staff") {
@@ -699,8 +881,15 @@ pub async fn report_outcome(db: &Database, case: &SafetyCase, outcome: ReportOut
     if let Some(public) = &case.public_reporter {
         if let Some(email) = &public.email {
             let language = language_of(Some(&public.language));
-            let (subject, body) = reporter_notice(language, &case.reference, &outcome, note, true);
-            email_in_language(db, None, email, language, &subject, &body).await;
+            match reporter_mail(language, &case.reference, &outcome, note) {
+                Some(mail) => {
+                    mail::send(email.clone(), mail.reporter_footer().log(db, None)).await;
+                }
+                None => {
+                    let (subject, body) = reporter_notice(language, &case.reference, &outcome, note, true);
+                    statement_mail(db, None, email, language, &subject, &body).await;
+                }
+            }
         }
         return;
     }
@@ -711,35 +900,199 @@ pub async fn report_outcome(db: &Database, case: &SafetyCase, outcome: ReportOut
     let (subject, body) = reporter_notice(language, &case.reference, &outcome, note, false);
     let content = sign(language, OfficialAccount::Safety, heading(&format!("📋 {subject}"), &body));
     deliver(db, OfficialAccount::Safety, &case.reporter_id, content).await;
+    // a decision is also e-mailed (the approved emails exist for these two)
+    if let Some(mail) = reporter_mail(language, &case.reference, &outcome, note) {
+        email_user(db, &case.reporter_id, mail).await;
+    }
+}
+
+/// The e-mail to the person who reported, for the outcomes the approved set
+/// has one for: an action was taken, or no breach was found
+pub fn reporter_mail(language: &str, reference: &str, outcome: &ReportOutcome<'_>, note: Option<&str>) -> Option<Mail> {
+    let mail = match outcome {
+        ReportOutcome::Action(action) => {
+            Mail::new("report-action-taken", language).var("what", what_phrase(language, action.kind))
+        }
+        ReportOutcome::NoViolation => Mail::new("report-no-violation", language),
+        _ => return None,
+    };
+    Some(
+        mail.quote(note.map(str::trim).unwrap_or_default())
+            .reference(reference, mail::now_ms())
+            .about(mail::phrase(language, "reporter_about")),
+    )
 }
 
 /// Receipt for a report without an account: the reference only, never text
 /// the caller wrote (the address could belong to someone else)
 pub async fn public_report_receipt(db: &Database, email: &str, language: &str, reference: &str) {
-    let language = language_of(Some(language));
-    let t = text(language, "public_report.receipt");
-    let vars = [("reference", reference.to_string()), ("contact", contact_email())];
-    email_in_language(db, None, email, language, &fill(&t.title, &vars), &fill(&t.body, &vars)).await;
+    let mail = Mail::new("report-received", language)
+        .var("reference", reference)
+        .reference(reference, mail::now_ms())
+        .log(db, None);
+    mail::send(email.to_string(), mail).await;
 }
 
-/// A decision was reversed: the person is told with its reference
-pub async fn action_revoked(db: &Database, user_id: &str, action_id: &str, note: &str) {
-    let reference = safety_reference(action_id);
+/// The e-mail that a decision was reversed or an appeal decided: the
+/// decision named by its kind and day, the reviewer's note
+fn decision_mail(language: &str, key: &str, action: &SafetyAction, note: &str) -> Mail {
+    Mail::new(key, language)
+        .var("decision", decision_phrase(language, action.kind))
+        .var("date", mail::date(language, action.created_at))
+        .var("note", note.trim())
+        .reference(&safety_reference(&action.id), mail::now_ms())
+}
+
+fn decision_email<'a>(db: &'a Database, user_id: &'a str, key: &'a str, action: &'a SafetyAction, note: &'a str) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        // only decisions the person was e-mailed about
+        if mail_key(action.kind).is_none() {
+            return;
+        }
+        let person = mail::account::person(db, user_id).await;
+        let app = revolt_config::config().await.hosts.app;
+        let language = person.language;
+        let mut mail = decision_mail(language, key, action, note).var("name", person.name);
+        let locked_out = matches!(action.kind, SafetyActionKind::BanAccount | SafetyActionKind::SuspendAccount);
+        match key {
+            "appeal-accepted" => {
+                let after = mail::phrase(language, if locked_out { "sign_in_again" } else { "no_longer_counts" });
+                mail = mail.var("after_appeal", after).button_url(app);
+                if !locked_out {
+                    mail = mail.button_phrase("open_zrzur");
+                }
+            }
+            "appeal-upheld" => mail = mail.about_final(mail::phrase(language, "appeal_reviewed")),
+            _ => mail = mail.button_url(app),
+        }
+        email_user(db, user_id, mail).await;
+    })
+}
+
+/// A decision was reversed: the person is told with its reference, in
+/// their private messages and by e-mail
+pub async fn action_revoked(db: &Database, user_id: &str, note: &str, action: &SafetyAction) {
+    let reference = safety_reference(&action.id);
     send(db, user_id, "action.revoked", &[("reference", &reference), ("note", note)]).await;
+    decision_email(db, user_id, "decision-reversed", action, note).await;
 }
 
 pub async fn reporter_answer(db: &Database, user_id: &str, reference: &str, note: &str) {
     send(db, user_id, "report.answer", &[("reference", reference), ("note", note)]).await;
 }
 
-pub async fn appeal_decided(db: &Database, user_id: &str, overturned: bool, note: &str) {
+pub async fn appeal_decided(db: &Database, user_id: &str, overturned: bool, note: &str, action: &SafetyAction) {
     let key = if overturned { "appeal.overturned" } else { "appeal.upheld" };
     send(db, user_id, key, &[("note", note)]).await;
+    let mail_key = if overturned { "appeal-accepted" } else { "appeal-upheld" };
+    decision_email(db, user_id, mail_key, action, note).await;
 }
 
 pub async fn ticket_answered(db: &Database, user_id: &str, subject: &str, answer: &str, closed: bool) {
     let key = if closed { "ticket.answer_closed" } else { "ticket.answer" };
     send(db, user_id, key, &[("subject", subject), ("answer", answer)]).await;
+    support_reply_email(db, user_id, subject, answer).await;
+}
+
+fn support_reply_email<'a>(db: &'a Database, user_id: &'a str, subject: &'a str, answer: &'a str) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let app = revolt_config::config().await.hosts.app;
+        let mail = mail::account::mail_for(db, user_id, "support-reply")
+            .await
+            .var("subject", subject)
+            .quote(answer)
+            .button_url(format!("{app}/settings/support"));
+        email_user(db, user_id, mail).await;
+    })
+}
+
+/// A notice the team wrote, by e-mail in the person's language (its title
+/// and text, and its link as the button); whether the mail server took it
+pub fn notice_mail<'a>(
+    db: &'a Database,
+    to: String,
+    user_id: &'a str,
+    title: &'a HashMap<String, String>,
+    body: &'a HashMap<String, String>,
+    link: Option<&'a str>,
+) -> BoxFuture<'a, bool> {
+    Box::pin(async move {
+        let mail = mail::account::mail_for(db, user_id, "team-notice").await;
+        let language = mail.language();
+        let pick = |map: &HashMap<String, String>| {
+            map.get(language).or_else(|| map.get(LANGUAGES[0].0)).cloned().unwrap_or_default()
+        };
+        let (title, body) = (pick(title), pick(body));
+        let preview: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+        let mut mail = mail.var("title", title).var("preview", preview);
+        for paragraph in body.split("\n\n") {
+            mail = mail.paragraph(paragraph);
+        }
+        if let Some(link) = link {
+            mail = mail.button_url(link);
+        }
+        mail::send(to, mail).await == Outcome::Sent
+    })
+}
+
+/// A programme decision by e-mail (Discover, bots, creators, servers), with
+/// the owner's name and the thing it is about
+fn programme_email<'a>(db: &'a Database, user_id: &'a str, key: &'a str, vars: Vec<(&'static str, String)>, quote: Option<String>, path: &'a str) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let app = revolt_config::config().await.hosts.app;
+        let mut mail = mail::account::mail_for(db, user_id, key).await.button_url(format!("{app}{path}"));
+        for (name, value) in vars {
+            mail = mail.var(name, value);
+        }
+        if let Some(quote) = quote {
+            mail = mail.quote(quote);
+        }
+        email_user(db, user_id, mail).await;
+    })
+}
+
+/// A server's ownership moved to `user_id`, by its owner (`from`, their
+/// name) or by the support team (`None`)
+pub fn server_transferred_email<'a>(db: &'a Database, user_id: &'a str, server: &'a str, from: Option<String>) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let language = mail::account::person(db, user_id).await.language;
+        let from = from.unwrap_or_else(|| mail::phrase(language, "support_team"));
+        let vars = vec![
+            ("server", server.to_string()),
+            ("from", from),
+            ("date", mail::date(language, mail::now_ms())),
+        ];
+        programme_email(db, user_id, "server-transferred", vars, None, "").await;
+    })
+}
+
+/// A refund staff made, by e-mail: the item, the amount and the order
+pub fn refund_email<'a>(db: &'a Database, order: &'a revolt_database::BillingOrder, given: u32) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let mail = mail::account::mail_for(db, &order.user_id, "refund").await;
+        let language = mail.language();
+        let amount = mail::money(language, given as i64, &order.currency);
+        let mail = mail
+            .var("amount", amount.clone())
+            .row("item", item_name(language, &order.product))
+            .row("refunded", amount)
+            .row("order", order.id.clone());
+        email_user(db, &order.user_id, mail).await;
+    })
+}
+
+/// What an order bought, as a receipt names it (empty when the approved
+/// texts have no name for it)
+pub fn item_name(language: &str, product: &revolt_models::v0::OrderProduct) -> String {
+    use revolt_models::v0::OrderProduct;
+    match product {
+        OrderProduct::Plus => mail::phrase(language, "item_feather"),
+        OrderProduct::PlusGift { months, .. } => {
+            let months = mail::months(language, *months as i64);
+            mail::phrase_with(language, "item_feather_gift", &[("months", months.as_str())])
+        }
+        _ => String::new(),
+    }
 }
 
 /// A notice the team wrote in several languages; the person gets theirs
@@ -755,6 +1108,10 @@ pub async fn notice(db: &Database, user_id: &str, title: &HashMap<String, String
 
 pub async fn bot(db: &Database, owner_id: &str, key: &str, name: &str, note: Option<&str>) {
     send(db, owner_id, key, &[("name", name), ("note", note.unwrap_or_default())]).await;
+    if key == "bot.verified" {
+        let vars = vec![("bot", name.to_string())];
+        programme_email(db, owner_id, "bot-verified", vars, None, "/developers").await;
+    }
 }
 
 pub async fn discover_decided(db: &Database, owner_id: &str, key: &str, name: &str, note: Option<&str>) {
@@ -767,6 +1124,14 @@ pub async fn discover_decided(db: &Database, owner_id: &str, key: &str, name: &s
     };
     let contact = contact_email();
     send(db, owner_id, key, &[("name", name), ("note", note), ("contact", &contact)]).await;
+    // a removal is told by Trust & Safety with its statement (`action_taken`)
+    let (mail_key, quote, path) = match key {
+        "discover.approved" => ("discover-approved", None, "/discover"),
+        "discover.denied" => ("discover-denied", Some(note.to_string()), ""),
+        _ => return,
+    };
+    let vars = vec![("server", name.to_string())];
+    programme_email(db, owner_id, mail_key, vars, quote, path).await;
 }
 
 pub async fn plugin(db: &Database, user_id: &str, key: &str, name: &str, version: &str, note: Option<&str>) {
@@ -775,6 +1140,9 @@ pub async fn plugin(db: &Database, user_id: &str, key: &str, name: &str, version
 
 pub async fn server(db: &Database, user_id: &str, key: &str, name: &str, note: &str) {
     send(db, user_id, key, &[("name", name), ("note", note)]).await;
+    if key == "server.transferred_to" {
+        server_transferred_email(db, user_id, name, None).await;
+    }
 }
 
 pub async fn creator(db: &Database, user_id: &str, action: &str, note: &str) {
@@ -785,6 +1153,9 @@ pub async fn creator(db: &Database, user_id: &str, action: &str, note: &str) {
         _ => "creator.reinstated",
     };
     send(db, user_id, key, &[("note", note)]).await;
+    if key == "creator.granted" {
+        programme_email(db, user_id, "creator-approved", Vec::new(), None, "/designs").await;
+    }
 }
 
 /// A badge's name in every language we have texts for (the id where a
@@ -1574,5 +1945,90 @@ mod statement_tests {
         assert!(over.contains("reversed our earlier decision") && over.contains("within 6 months"), "{over}");
         let (_, note) = reporter_notice("en", "ZR-X", &ReportOutcome::Note, Some("Thank you for waiting"), true);
         assert!(note.contains("Thank you for waiting") && !note.contains("closed your report"), "{note}");
+    }
+
+    /// Every kind of action with an email builds it from the record, in
+    /// every language, with nothing left unfilled
+    #[test]
+    fn every_action_email_is_built_from_the_record() {
+        let kinds = [
+            SafetyActionKind::Warning,
+            SafetyActionKind::RemoveMessage,
+            SafetyActionKind::SuspendAccount,
+            SafetyActionKind::BanAccount,
+            SafetyActionKind::DisableBot,
+            SafetyActionKind::RemoveDiscoverListing,
+            SafetyActionKind::SuspendCommunityItem,
+        ];
+        for (code, _) in LANGUAGES {
+            for kind in kinds {
+                let mut a = action(SafetyGround::Terms { rule: "rule:Spam".into() }, Some(7 * DAY_MS));
+                a.kind = kind;
+                let mail = action_mail(code, &a, "Layla", "layla.k", "Arab Gamers", "https://app.zrzur.com")
+                    .unwrap_or_else(|| panic!("{code} {kind:?} has no email"));
+                let rendered = mail.render();
+                for part in ["You posted a slur in #general", "Hate speech", "ZR-AAAAAAAA", "zrzur.com/legal/"] {
+                    assert!(rendered.text.contains(part) || rendered.html.contains(part), "{code} {kind:?}: missing {part}\n{}", rendered.text);
+                }
+                assert!(!rendered.text.contains("secret note"), "{code} {kind:?} leaks the internal note");
+                let body = rendered.text.split("\n\n").filter(|p| !p.contains("http")).collect::<Vec<_>>().join("\n\n");
+                assert!(!body.contains('{') && !rendered.subject.contains('{'), "{code} {kind:?}: {body}");
+                // the statement facts: what it followed, automation, ground, scope
+                assert!(rendered.text.contains(&mail::phrase(code, "basis_report")), "{code} {kind:?}");
+                assert!(rendered.text.contains(&mail::phrase(code, "on_rules")), "{code} {kind:?}");
+            }
+            // who can no longer sign in appeals by mail; the rest in the app
+            let mut ban = action(SafetyGround::Terms { rule: "Spam".into() }, None);
+            ban.kind = SafetyActionKind::BanAccount;
+            let rendered = action_mail(code, &ban, "Layla", "layla.k", "", "https://app.zrzur.com").unwrap().render();
+            assert!(rendered.html.contains("mailto:support@zrzur.com?subject="), "{code}");
+            assert!(rendered.text.contains(&mail::phrase(code, "appeal_by_mail")), "{code}");
+            ban.appealable = false;
+            let rendered = action_mail(code, &ban, "Layla", "layla.k", "", "").unwrap().render();
+            assert!(!rendered.html.contains("mailto:") && !rendered.text.contains(&mail::phrase(code, "appeal_by_mail")), "{code}");
+        }
+        // automation is stated as recorded; a law ground names the law, not the rules
+        let mut a = action(SafetyGround::Law { law: "UrhG".into(), provision: "§ 19a".into() }, None);
+        a.kind = SafetyActionKind::SuspendCommunityItem;
+        let about = about_decision("en", &a);
+        assert!(about.contains("illegal under UrhG, § 19a") && about.contains("Automated tools were used to find this: yes"), "{about}");
+        assert!(about.contains("It applies in Germany, Austria."), "{about}");
+        let rendered = action_mail("en", &a, "Nour", "nour", "", "https://app.zrzur.com").unwrap().render();
+        assert!(!rendered.html.contains(r#"community-guidelines" style="color:#c8155a"#), "no rules link for a law ground");
+        // kinds without an approved email get none
+        a.kind = SafetyActionKind::ClearActivity;
+        assert!(action_mail("en", &a, "x", "x", "", "").is_none());
+        a.kind = SafetyActionKind::SuspendAccount;
+        a.expires_at = None;
+        assert!(action_mail("en", &a, "x", "x", "", "").is_none(), "an open suspension goes as the plain statement");
+    }
+
+    #[test]
+    fn the_approved_wording_holds_for_a_person_and_worldwide() {
+        let mut a = action(SafetyGround::Terms { rule: "rule:ScamFraud".into() }, None);
+        a.kind = SafetyActionKind::BanAccount;
+        a.automated_detection = false;
+        a.territorial_scope = "worldwide".into();
+        assert_eq!(
+            about_decision("en", &a),
+            "We acted after someone reported this. A member of our team made this decision; no automated tools were used. It is based on our rules, which is not a finding that anything was illegal. It applies worldwide and has no end date."
+        );
+        a.kind = SafetyActionKind::Warning;
+        assert!(about_decision("ar", &a).ends_with("ويبقى التحذير في سجل حسابك."));
+    }
+
+    #[test]
+    fn reporters_get_the_approved_emails_for_a_decision() {
+        let terms = SafetyGround::Terms { rule: "Spam".into() };
+        let taken = action(terms, None);
+        for (code, _) in LANGUAGES {
+            let mail = reporter_mail(code, "ZR-ABCD1234", &ReportOutcome::Action(&taken), Some("Checked twice")).unwrap().render();
+            assert!(mail.text.contains("ZR-ABCD1234") && mail.text.contains("Checked twice"), "{code}");
+            assert!(mail.text.contains(&what_phrase(code, taken.kind)), "{code}");
+            assert!(mail.text.contains(&mail::phrase(code, "sign_safety")), "{code}");
+            let none = reporter_mail(code, "ZR-ABCD1234", &ReportOutcome::NoViolation, None).unwrap().render();
+            assert!(none.text.contains("support@zrzur.com"), "{code}");
+            assert!(reporter_mail(code, "ZR-X", &ReportOutcome::Duplicate, None).is_none());
+        }
     }
 }

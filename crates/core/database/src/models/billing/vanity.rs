@@ -449,6 +449,35 @@ pub fn vanity_notice_text(language: &str, vars: &[(&str, String)]) -> String {
     )
 }
 
+/// The same notice by email to the owner. Best effort.
+fn vanity_ending_mail<'a>(
+    db: &'a Database,
+    server: &'a Server,
+    code: &'a str,
+    ends_ms: i64,
+    settings: &'a revolt_config::FeaturesVanity,
+) -> futures::future::BoxFuture<'a, ()> {
+    use crate::util::mail;
+    Box::pin(async move {
+        let Ok(account) = db.fetch_account(&server.owner).await else {
+            return;
+        };
+        let app = config().await.hosts.app;
+        let mail = mail::account::mail_for(db, &server.owner, "vanity-ending").await;
+        let language = mail.language();
+        let mail = mail
+            .var("server", crate::util::team_texts::plain(&server.name))
+            .var("code", code)
+            .var("date", mail::date(language, ends_ms))
+            .var("members", mail::number(language, settings.min_members as i64))
+            .var("messages", mail::number(language, settings.active_messages as i64))
+            .var("authors", mail::number(language, settings.active_authors as i64))
+            .var("days", mail::number(language, settings.active_days as i64))
+            .button_url(app);
+        mail::send(account.email, mail).await;
+    })
+}
+
 /// Tell the owner of every link that stopped meeting the rule, once per
 /// drop, from the official Zrzur account: the link keeps working until its
 /// end date, then it is released. Wings links (their older timeline) get no
@@ -487,6 +516,7 @@ pub async fn send_vanity_notices(db: &Database, amqp: Option<&AMQP>, now: Timest
         {
             log::warn!("vanity notice to the owner of {} not sent: {:?}", server.id, error.error_type);
         }
+        vanity_ending_mail(db, &server, &vanity.code, crate::epoch_ms(ends), &settings).await;
         // marked as told either way: a failed message is not retried daily
         vanity.notice_sent_at = Some(now);
         server

@@ -1,5 +1,5 @@
-//! The e-mails the server sends, for Owners only: the templates it really
-//! uses (rendered with sample values), the log of what was sent (a masked
+//! The e-mails the server sends, for Owners only: the emails it really
+//! writes (`util::mail`, rendered in English with sample values), the log of what was sent (a masked
 //! address and the subject, never a body or a link) and whether sending
 //! works.
 //!
@@ -9,7 +9,7 @@
 use revolt_config::config;
 use revolt_database::{
     Database, EMAIL_KINDS, EmailLogEntry, staff_now,
-    util::email::{Template, email_templates},
+    util::mail,
 };
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -19,11 +19,11 @@ use super::StaffContext;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
-/// One template, rendered with sample values
+/// One email, rendered with sample values
 #[derive(Serialize)]
 pub struct EmailTemplateView {
     /// `verify`, `reset`, `reset_existing`, `deletion`, `suspension`,
-    /// `account_change`, `notice` or `statement`
+    /// `account_change`, `notice` or `statement` (the kinds of the log)
     pub key: String,
     /// The subject
     pub title: String,
@@ -86,31 +86,17 @@ pub struct EmailStatus {
     pub last_failure: Option<EmailFailure>,
 }
 
-/// The values a template is shown with: made up, never a real link
-fn sample_variables(app: &str) -> serde_json::Value {
-    serde_json::json!({
-        "url": format!("{app}/example"),
-        "email": "someone@example.com",
-        "title_ar": "عنوان تجريبي",
-        "title_en": "A sample title",
-        "title_de": "Ein Beispieltitel",
-        "body_ar": "نص تجريبي من فريق زرزور.",
-        "body_en": "A sample text from the Zrzur team.",
-        "body_de": "Ein Beispieltext vom Zrzur-Team.",
-        "body": "A sample text from the Zrzur team.",
-        "dir": "ltr",
-        "link": format!("{app}/example"),
-        "what": "two-factor authentication",
-        "what_ar": "المصادقة الثنائية",
-        "what_de": "Zwei-Faktor-Authentifizierung",
-        "reason": "A sample reason",
-        "list": "A sample reason",
-        "duration": 7,
-        "duration_display": "block",
-        "grace_days": 7,
-        "contact": "support@example.com",
-    })
-}
+/// The email each kind of the log is shown with
+const TEMPLATES: [(&str, &str); 8] = [
+    ("verify", "verify"),
+    ("reset", "reset"),
+    ("reset_existing", "reset-existing"),
+    ("deletion", "deletion-confirm"),
+    ("suspension", "suspension"),
+    ("account_change", "account-change"),
+    ("notice", "team-notice"),
+    ("statement", "message"),
+];
 
 /// # E-mail templates (Owner only)
 ///
@@ -123,35 +109,26 @@ pub async fn templates(
     staff.require_owner(db).await?;
     let config = config().await;
     let from = (!config.api.smtp.host.is_empty()).then(|| config.api.smtp.from_address.clone());
-    let variables = sample_variables(&config.hosts.app);
-    let all = email_templates().await;
-    let list: [(&str, &Template); 8] = [
-        ("verify", &all.verify),
-        ("reset", &all.reset),
-        ("reset_existing", &all.reset_existing),
-        ("deletion", &all.deletion),
-        ("suspension", &all.suspension),
-        ("account_change", &all.account_change),
-        ("notice", &all.notice),
-        ("statement", &all.statement),
-    ];
-    let mut views = Vec::with_capacity(list.len());
-    for (key, template) in list {
-        let (text, html) = template.render(&variables)?;
-        views.push(EmailTemplateView {
-            key: key.to_string(),
-            title: template.title.clone(),
-            from: from.clone(),
-            text,
-            html,
-        });
-    }
+    let views = TEMPLATES
+        .iter()
+        .map(|(kind, key)| {
+            let rendered = mail::sample(key, mail::LANGUAGES[0], &config.hosts.app).render();
+            EmailTemplateView {
+                key: kind.to_string(),
+                title: rendered.subject,
+                from: from.clone(),
+                text: rendered.text,
+                html: Some(rendered.html),
+            }
+        })
+        .collect();
     Ok(Json(views))
 }
 
 /// # The e-mail log (Owner only)
 ///
-/// Newest first. `kind` is one of the template keys; `before` is the `at`
+/// Newest first. `kind` is one of the kinds of the log or an email's key
+/// (`util::mail::KEYS`); `before` is the `at`
 /// of the last entry seen, for paging; `limit` is 100 at most (50 by
 /// default).
 #[get("/emails/log?<kind>&<before>&<limit>")]
@@ -163,7 +140,7 @@ pub async fn email_log(
     limit: Option<usize>,
 ) -> Result<Json<Vec<EmailLogView>>> {
     staff.require_owner(db).await?;
-    if kind.is_some_and(|k| !EMAIL_KINDS.contains(&k)) {
+    if kind.is_some_and(|k| !EMAIL_KINDS.contains(&k) && !mail::KEYS.contains(&k)) {
         return Err(create_error!(InvalidOperation));
     }
     let limit = limit.unwrap_or(50).clamp(1, 100);

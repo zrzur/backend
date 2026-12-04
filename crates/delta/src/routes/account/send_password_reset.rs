@@ -137,7 +137,19 @@ mod tests {
 
         assert_eq!(res.status(), Status::NoContent);
 
-        let (_, code) = harness.assert_email(&email).await;
+        let (mail, code) = harness.assert_email(&email).await;
+        TestHarness::assert_plain_token(&mail, "/login/reset/", &code);
+        // what is stored is the hash of the token, never the token
+        let stored = harness
+            .db
+            .fetch_account_by_normalised_email(&revolt_database::util::email::normalise_email(email.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.password_reset.map(|reset| reset.token),
+            Some(revolt_database::hash_one_time_secret(&code))
+        );
         let res = harness.client
             .patch("/auth/account/reset_password")
             .header(ContentType::JSON)

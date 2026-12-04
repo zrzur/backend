@@ -16,6 +16,7 @@ use super::{
     actions::revoke_action, admin_proof, clean_text, log, require, safety_permissions, save_case,
     validate, SYSTEM_ACTOR,
 };
+use crate::util::on_heap::on_heap;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -262,6 +263,8 @@ pub(crate) async fn decide_as(
         return Err(create_error!(InvalidOperation));
     }
     let action = db.fetch_safety_action(&appeal.action_id).await?;
+    // the decision as it stood, for the email (the action may be revoked below)
+    let decided = Box::new(action.clone());
     if action.actor_id == user.id {
         require(perms, PlatformPermission::SafetyManage)?;
     }
@@ -305,7 +308,7 @@ pub(crate) async fn decide_as(
         )
         .await?;
     }
-    crate::util::official::appeal_decided(db, &appeal.user_id, data.overturn, &note).await;
+    on_heap(|| crate::util::official::appeal_decided(db, &appeal.user_id, data.overturn, &note, &decided)).await;
     // the person who reported the content learns that the decision was reversed
     if data.overturn
         && let Some(case_id) = &appeal.case_id

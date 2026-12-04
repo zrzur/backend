@@ -1,7 +1,7 @@
 //! Verify an account
 //! POST /verify/<code>
 use rocket::{serde::json::Json, State};
-use revolt_database::{Database, EmailVerification, MFATicket, util::{email::normalise_email, password::{assert_safe, hash_password}}};
+use revolt_database::{Database, EmailVerification, MFATicket, util::{email::normalise_email, mail, password::{assert_safe, hash_password}}};
 use revolt_result::{create_error, Result};
 use revolt_models::v0;
 
@@ -62,7 +62,9 @@ pub async fn verify_email(
     account.provisional = None;
 
     // Update account email
+    let mut old_email = None;
     let response = if let EmailVerification::Moving { new_email, .. } = &account.verification {
+        old_email = Some(account.email.clone());
         account.email = new_email.clone();
         account.email_normalised = normalise_email(new_email.clone());
         v0::ResponseVerify::NoTicket
@@ -84,6 +86,13 @@ pub async fn verify_email(
 
     // Save to database
     account.save(db).await?;
+
+    // the old address hears that it no longer is the account's; a new
+    // account is welcomed
+    match old_email {
+        Some(old_email) => mail::account::email_changed(db, &account, old_email).await,
+        None => mail::account::welcome(db, &account).await,
+    }
     Ok(Json(response))
 }
 
