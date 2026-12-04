@@ -3502,8 +3502,8 @@
     },
     {
       "path": "crates/core/database/src/util/mail/render.rs",
-      "sha256": "fe6104bda97e8b8871fb4d93b420971e418be8df995a51492d79205c95324755",
-      "bytes": 19137,
+      "sha256": "63c870c41fcc11e3c5b36c03b11b0bb8c050b52d2e79446391e213087c93c316",
+      "bytes": 19139,
       "category": "product-source-or-build-manifest"
     },
     {
