@@ -2999,7 +2999,8 @@ mod test {
     #[rocket::async_test]
     async fn a_ticket_with_nothing_set_up_greets_its_opener() {
         let s = setup().await;
-        let (status, body) = settings(&s, &s.owner, json!({ "enabled": true })).await;
+        let (status, body) =
+            settings(&s, &s.owner, json!({ "enabled": true, "staff_roles": [s.staff_role.id] })).await;
         assert_eq!(status, Status::Ok, "{body}");
         let ticket = open(&s, &s.member_session).await;
         let shown = messages(&s, ticket.id()).await;
