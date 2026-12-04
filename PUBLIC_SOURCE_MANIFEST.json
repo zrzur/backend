@@ -220,14 +220,14 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "3747451e21336716e5cb5d9d846bd44ba68b23ec76f9a002c2b6d9f2a475fb13",
-      "bytes": 264532,
+      "sha256": "e1bf52499e2c96d1ecb3f3efa88a77bbf78f499ac4cddf6ffa08972dc6bb152e",
+      "bytes": 264531,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "4225c87ee02e19dc2a3947efcf892339b777295e49e5d34ec82c00ab6596f5f0",
-      "bytes": 4745,
+      "sha256": "f8dd673284b68d94da061c086b32131c9d90e145aa6a3d7c2819045f53fa9a52",
+      "bytes": 4744,
       "category": "product-source-or-build-manifest"
     },
     {
