@@ -135,6 +135,12 @@ mod tests {
         (status, res.into_json().await)
     }
 
+    async fn assert_waiting(harness: &TestHarness, handoff: &v0::SessionHandoff) {
+        let (status, body) = claim(harness, handoff).await;
+        assert_eq!(status, Status::Ok);
+        assert!(matches!(body, Some(v0::ResponseSessionHandoff::Waiting)));
+    }
+
     #[rocket::async_test]
     async fn an_allowed_handoff_gives_the_app_its_own_session() {
         let harness = TestHarness::new().await;
