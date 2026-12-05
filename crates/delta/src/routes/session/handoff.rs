@@ -135,6 +135,12 @@ mod tests {
         (status, res.into_json().await)
     }
 
+    async fn assert_waiting(harness: &TestHarness, handoff: &v0::SessionHandoff) {
+        let (status, body) = claim(harness, handoff).await;
+        assert_eq!(status, Status::Ok);
+        assert!(matches!(body, Some(v0::ResponseSessionHandoff::Waiting)));
+    }
+
     #[rocket::async_test]
     async fn an_allowed_handoff_gives_the_app_its_own_session() {
         let harness = TestHarness::new().await;
@@ -143,10 +149,7 @@ mod tests {
         assert_eq!(handoff.expires_in, 300);
 
         // waiting until the person allows it
-        assert!(matches!(
-            claim(&harness, &handoff).await,
-            (Status::Ok, Some(v0::ResponseSessionHandoff::Waiting))
-        ));
+        assert_waiting(&harness, &handoff).await;
 
         let res = harness
             .client
@@ -190,10 +193,7 @@ mod tests {
             .dispatch()
             .await;
         assert_eq!(res.status(), Status::Unauthorized);
-        assert!(matches!(
-            claim(&harness, &handoff).await,
-            (Status::Ok, Some(v0::ResponseSessionHandoff::Waiting))
-        ));
+        assert_waiting(&harness, &handoff).await;
     }
 
     #[rocket::async_test]
