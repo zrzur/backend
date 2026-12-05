@@ -50,6 +50,52 @@ auto_derived!(
         pub expires_at: i64,
     }
 
+    /// # Handoff Started
+    ///
+    /// A companion app (Zrzur Voice) asking to be signed in by a session the
+    /// person already has. Open `code` where they are signed in; keep
+    /// `secret` to yourself and claim with it.
+    pub struct SessionHandoff {
+        /// Public: goes in the link the person opens
+        pub code: String,
+        /// Known only to the app that asked; needed to claim the session
+        pub secret: String,
+        /// Seconds until the handoff stops working
+        pub expires_in: u64,
+    }
+
+    /// # Start Handoff
+    pub struct DataSessionHandoff {
+        /// Name of the session to make, shown on the Allow page
+        /// (e.g. `Zrzur Voice on MacBook`)
+        /// (1 to 64 characters)
+        pub name: String,
+    }
+
+    /// # Handoff Request
+    pub struct SessionHandoffInfo {
+        /// Name of the session the app asks for
+        pub name: String,
+        /// Whether the app asked from the network this request comes from;
+        /// only then can it be allowed
+        pub same_network: bool,
+    }
+
+    /// # Claim Handoff
+    pub struct DataClaimSessionHandoff {
+        /// The secret from starting the handoff
+        pub secret: String,
+    }
+
+    /// # Handoff Claim
+    #[serde(tag = "result")]
+    pub enum ResponseSessionHandoff {
+        /// Not allowed yet: ask again in a few seconds
+        Waiting,
+        /// Allowed: the app's own new session
+        Success(Session),
+    }
+
     pub struct SessionInfo {
         #[serde(rename = "_id")]
         pub id: String,

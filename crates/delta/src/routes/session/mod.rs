@@ -3,6 +3,7 @@ use rocket::Route;
 
 pub mod edit;
 pub mod fetch_all;
+pub mod handoff;
 pub mod login;
 pub mod logout;
 pub mod proxy_ticket;
@@ -17,6 +18,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         fetch_all::fetch_all,
         revoke::revoke,
         revoke_all::revoke_all,
-        edit::edit
+        edit::edit,
+        handoff::start,
+        handoff::fetch,
+        handoff::allow,
+        handoff::claim
     ]
 }
