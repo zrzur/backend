@@ -149,10 +149,7 @@ mod tests {
         assert_eq!(handoff.expires_in, 300);
 
         // waiting until the person allows it
-        assert!(matches!(
-            claim(&harness, &handoff).await,
-            (status, Some(v0::ResponseSessionHandoff::Waiting)) if status == Status::Ok
-        ));
+        assert_waiting(&harness, &handoff).await;
 
         let res = harness
             .client
@@ -196,10 +193,7 @@ mod tests {
             .dispatch()
             .await;
         assert_eq!(res.status(), Status::Unauthorized);
-        assert!(matches!(
-            claim(&harness, &handoff).await,
-            (status, Some(v0::ResponseSessionHandoff::Waiting)) if status == Status::Ok
-        ));
+        assert_waiting(&harness, &handoff).await;
     }
 
     #[rocket::async_test]
