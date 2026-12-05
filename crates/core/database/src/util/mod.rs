@@ -30,6 +30,7 @@ pub mod permissions;
 pub mod raid;
 pub mod reference;
 pub mod server_import;
+pub mod session_handoff;
 pub mod server_import_fetch;
 pub mod shield;
 pub mod signed_request;

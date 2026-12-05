@@ -1,0 +1,234 @@
+//! Sign a companion app (Zrzur Voice) in with a session you already have
+//! POST /session/handoff, GET /session/handoff/<code>,
+//! POST /session/handoff/<code>/allow, POST /session/handoff/<code>/claim
+//!
+//! How it works, and why it is safe: see `revolt_database::util::session_handoff`.
+use revolt_database::{
+    util::{mail, session_handoff},
+    Database, Session,
+};
+use revolt_models::v0;
+use revolt_result::{create_error, Result};
+use rocket::serde::json::Json;
+use rocket::State;
+use rocket_empty::EmptyResponse;
+
+use crate::routes::safety::public_report::ClientAddress;
+
+/// # Start Handoff
+///
+/// For a companion app: ask to be signed in by a session the person already
+/// has. Open `code` where they are signed in (`zrzur://voice-sign-in?code=…`
+/// or `/voice-sign-in?code=…` on the web app), then claim with `secret`
+/// every few seconds. Works for five minutes, from the same network only.
+#[openapi(tag = "Session")]
+#[post("/handoff", data = "<data>")]
+pub async fn start(
+    data: Json<v0::DataSessionHandoff>,
+    address: ClientAddress,
+) -> Result<Json<v0::SessionHandoff>> {
+    let name = data.into_inner().name.trim().to_string();
+    let length = name.chars().count();
+    if length == 0 || length > 64 || name.chars().any(char::is_control) {
+        return Err(create_error!(FailedValidation {
+            error: "name: 1 to 64 characters".to_string()
+        }));
+    }
+    let (code, secret) = session_handoff::start(&name, &address.0).await?;
+    Ok(Json(v0::SessionHandoff {
+        code,
+        secret,
+        expires_in: session_handoff::HANDOFF_SECONDS,
+    }))
+}
+
+/// # Fetch Handoff
+///
+/// What a waiting handoff asks for, for its Allow page.
+#[openapi(tag = "Session")]
+#[get("/handoff/<code>")]
+pub async fn fetch(
+    _session: Session,
+    code: String,
+    address: ClientAddress,
+) -> Result<Json<v0::SessionHandoffInfo>> {
+    let (name, same_network) = session_handoff::describe(&code, &address.0)
+        .await?
+        .ok_or_else(|| create_error!(NotFound))?;
+    Ok(Json(v0::SessionHandoffInfo { name, same_network }))
+}
+
+/// # Allow Handoff
+///
+/// Let the app that started this handoff have a session of its own on your
+/// account. Only from the network it was started from.
+#[openapi(tag = "Session")]
+#[post("/handoff/<code>/allow")]
+pub async fn allow(session: Session, code: String, address: ClientAddress) -> Result<EmptyResponse> {
+    session_handoff::allow(&code, &session.user_id, &address.0).await?;
+    Ok(EmptyResponse)
+}
+
+/// # Claim Handoff
+///
+/// For the app that started the handoff: `Waiting` until the person allows
+/// it, then its new session (once).
+#[openapi(tag = "Session")]
+#[post("/handoff/<code>/claim", data = "<data>")]
+pub async fn claim(
+    db: &State<Database>,
+    code: String,
+    data: Json<v0::DataClaimSessionHandoff>,
+) -> Result<Json<v0::ResponseSessionHandoff>> {
+    match session_handoff::claim(&code, &data.secret).await? {
+        session_handoff::Claim::Waiting => Ok(Json(v0::ResponseSessionHandoff::Waiting)),
+        session_handoff::Claim::Allowed { user, name } => {
+            let account = db.fetch_account(&user).await?;
+            // closed after allowing: no new session
+            if account.disabled {
+                return Err(create_error!(InvalidCredentials));
+            }
+            // as at sign-in: a device the account has no session for, while it
+            // has others, is told by email
+            let new_device = match db.fetch_sessions(&account.id).await {
+                Ok(sessions) => {
+                    !sessions.is_empty() && !sessions.iter().any(|session| session.name == name)
+                }
+                Err(_) => false,
+            };
+            let session = account.create_session(db, name.clone()).await?;
+            if new_device {
+                mail::account::new_sign_in(db, &account, name).await;
+            }
+            Ok(Json(v0::ResponseSessionHandoff::Success(session.into())))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{rocket, util::test::TestHarness};
+    use revolt_models::v0;
+    use rocket::http::{ContentType, Header, Status};
+
+    async fn begin(harness: &TestHarness) -> v0::SessionHandoff {
+        let res = harness
+            .client
+            .post("/auth/session/handoff")
+            .header(ContentType::JSON)
+            .body(r#"{"name":"Zrzur Voice on Mac"}"#)
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Ok);
+        res.into_json().await.unwrap()
+    }
+
+    async fn claim(harness: &TestHarness, handoff: &v0::SessionHandoff) -> (Status, Option<v0::ResponseSessionHandoff>) {
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/claim", handoff.code))
+            .header(ContentType::JSON)
+            .body(format!(r#"{{"secret":"{}"}}"#, handoff.secret))
+            .dispatch()
+            .await;
+        let status = res.status();
+        (status, res.into_json().await)
+    }
+
+    #[rocket::async_test]
+    async fn an_allowed_handoff_gives_the_app_its_own_session() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let handoff = begin(&harness).await;
+        assert_eq!(handoff.expires_in, 300);
+
+        // waiting until the person allows it
+        assert!(matches!(
+            claim(&harness, &handoff).await,
+            (Status::Ok, Some(v0::ResponseSessionHandoff::Waiting))
+        ));
+
+        let res = harness
+            .client
+            .get(format!("/auth/session/handoff/{}", handoff.code))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Ok);
+        let info: v0::SessionHandoffInfo = res.into_json().await.unwrap();
+        assert_eq!(info.name, "Zrzur Voice on Mac");
+        assert!(info.same_network);
+
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::NoContent);
+
+        let (status, body) = claim(&harness, &handoff).await;
+        assert_eq!(status, Status::Ok);
+        let Some(v0::ResponseSessionHandoff::Success(new)) = body else {
+            panic!("no session");
+        };
+        assert_eq!(new.user_id, user.id);
+        assert_eq!(new.name, "Zrzur Voice on Mac");
+        assert_ne!(new.token, session.token);
+
+        // used up
+        assert_eq!(claim(&harness, &handoff).await.0, Status::NotFound);
+    }
+
+    #[rocket::async_test]
+    async fn allowing_needs_a_session() {
+        let harness = TestHarness::new().await;
+        let handoff = begin(&harness).await;
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Unauthorized);
+        assert!(matches!(
+            claim(&harness, &handoff).await,
+            (Status::Ok, Some(v0::ResponseSessionHandoff::Waiting))
+        ));
+    }
+
+    #[rocket::async_test]
+    async fn a_wrong_secret_gets_nothing() {
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+        let handoff = begin(&harness).await;
+        harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/claim", handoff.code))
+            .header(ContentType::JSON)
+            .body(r#"{"secret":"guess"}"#)
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::NotFound);
+    }
+
+    #[rocket::async_test]
+    async fn a_name_must_be_short_and_plain() {
+        let harness = TestHarness::new().await;
+        for body in [r#"{"name":""}"#.to_string(), format!(r#"{{"name":"{}"}}"#, "a".repeat(65))] {
+            let res = harness
+                .client
+                .post("/auth/session/handoff")
+                .header(ContentType::JSON)
+                .body(body)
+                .dispatch()
+                .await;
+            assert_eq!(res.status(), Status::BadRequest);
+        }
+    }
+}
