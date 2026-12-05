@@ -145,7 +145,7 @@ mod tests {
         // waiting until the person allows it
         assert!(matches!(
             claim(&harness, &handoff).await,
-            (Status::Ok, Some(v0::ResponseSessionHandoff::Waiting))
+            (status, Some(v0::ResponseSessionHandoff::Waiting)) if status == Status::Ok
         ));
 
         let res = harness
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(res.status(), Status::Unauthorized);
         assert!(matches!(
             claim(&harness, &handoff).await,
-            (Status::Ok, Some(v0::ResponseSessionHandoff::Waiting))
+            (status, Some(v0::ResponseSessionHandoff::Waiting)) if status == Status::Ok
         ));
     }
 
