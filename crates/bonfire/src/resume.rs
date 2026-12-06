@@ -397,6 +397,12 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         MessageReact { channel_id, .. }
         | MessageUnreact { channel_id, .. }
         | MessageRemoveReaction { channel_id, .. } => Scope::Channel(channel_id),
+        // poll counts and a call's end are published to the channel (a
+        // member's own `MessagePollChoice` stays `Always`: it is theirs)
+        MessagePollVoteAdd { channel_id, .. }
+        | MessagePollVoteRemove { channel_id, .. }
+        | MessagePollEnd { channel_id, .. }
+        | VoiceRingEnd { channel_id, .. } => Scope::Channel(channel_id),
         ChannelStartTyping { id, .. } | ChannelStopTyping { id, .. } => Scope::Channel(id),
         ChannelCreate(channel) => Scope::Channel(channel.id()),
         ChannelUpdate { id, .. } => Scope::Channel(id),
@@ -472,6 +478,52 @@ mod tests {
             count: 1,
         };
         assert!(matches!(scope(&external), Scope::Server("s")));
+    }
+
+    #[test]
+    fn poll_counts_and_a_call_end_are_replayed_only_with_their_channel() {
+        use revolt_database::events::client::RingEndReason;
+        let events = [
+            EventV1::MessagePollVoteAdd {
+                id: "p".into(),
+                channel_id: "c".into(),
+                answer_id: 0,
+                answers: vec![],
+                total: 0,
+                version: 1,
+            },
+            EventV1::MessagePollVoteRemove {
+                id: "p".into(),
+                channel_id: "c".into(),
+                answer_id: 0,
+                answers: vec![],
+                total: 0,
+                version: 1,
+            },
+            EventV1::MessagePollEnd {
+                id: "p".into(),
+                channel_id: "c".into(),
+                answers: vec![],
+                total: 0,
+                version: 1,
+            },
+            EventV1::VoiceRingEnd {
+                channel_id: "c".into(),
+                user: "u".into(),
+                reason: RingEndReason::Missed,
+            },
+        ];
+        for event in &events {
+            assert!(matches!(scope(event), Scope::Channel("c")), "{event:?}");
+        }
+        // a member's own choice is theirs, whichever channel the poll is in
+        let own = EventV1::MessagePollChoice {
+            id: "p".into(),
+            channel_id: "c".into(),
+            answers: vec![],
+            version: 1,
+        };
+        assert!(matches!(scope(&own), Scope::Always));
     }
 
     /// A kept event, told apart by `n`
