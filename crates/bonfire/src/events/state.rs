@@ -51,6 +51,10 @@ pub struct Cache {
     /// People this user blocked or who blocked this user: activities are
     /// hidden between them both ways
     pub blocked_by: HashSet<String>,
+    /// People whose own topic is followed because they were in a voice room
+    /// at Ready, with the rooms: the topic is dropped once none of those
+    /// rooms is visible any more
+    pub voice_partners: HashMap<String, HashSet<String>>,
 
     pub seen_events: LruCache<String, ()>,
 }
@@ -78,6 +82,7 @@ impl Default for Cache {
             members: Default::default(),
             servers: Default::default(),
             blocked_by: Default::default(),
+            voice_partners: Default::default(),
 
             seen_events: LruCache::new(NonZeroUsize::new(2048).unwrap()),
         }

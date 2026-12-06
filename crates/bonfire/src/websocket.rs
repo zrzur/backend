@@ -30,6 +30,7 @@ use tokio::{
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 
 use crate::config::{ProtocolConfiguration, WebsocketHandshakeCallback};
+use crate::limits::{login_slots, PreAuthPermit};
 use crate::events::state::{State, SubscriptionStateChange};
 use crate::resume::{
     self, Attach, Control, ReplayBuffer, ResumeLimits, Sequenced, SessionHandle, WsWriter,
@@ -81,10 +82,27 @@ type Writer = Arc<Mutex<WsWriter>>;
 
 /// Start a new WebSocket client worker given access to the database,
 /// the relevant TCP stream and the remote address of the client.
-pub async fn client(db: &'static Database, stream: TcpStream, addr: SocketAddr) {
-    client_with_check(db, stream, addr, SESSION_CHECK_EVERY).await
+///
+/// `permit` is the socket's place among the ones that have not authenticated
+/// yet; it is given back once the socket has a valid token.
+pub async fn client(
+    db: &'static Database,
+    stream: TcpStream,
+    addr: SocketAddr,
+    permit: Option<PreAuthPermit>,
+) {
+    client_session(
+        db,
+        stream,
+        addr,
+        SESSION_CHECK_EVERY,
+        ResumeLimits::default(),
+        permit,
+    )
+    .await
 }
 
+#[allow(dead_code)]
 async fn client_with_check(
     db: &'static Database,
     stream: TcpStream,
@@ -92,6 +110,19 @@ async fn client_with_check(
     check_every: std::time::Duration,
 ) {
     client_with_limits(db, stream, addr, check_every, ResumeLimits::default()).await
+}
+
+/// How often a bot's socket looks at its owner's standing: a suspension
+/// is published once and a socket that was not yet listening misses it
+const BOT_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The close frame for a login that holds too many sockets
+fn too_many_sockets_close() -> async_tungstenite::tungstenite::Message {
+    use async_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+    async_tungstenite::tungstenite::Message::Close(Some(CloseFrame {
+        code: CloseCode::Policy,
+        reason: "Too many connections for this login".into(),
+    }))
 }
 
 /// What a new socket asked for first
@@ -215,12 +246,24 @@ async fn refuse_intents(
         .ok();
 }
 
+#[allow(dead_code)]
 async fn client_with_limits(
     db: &'static Database,
     stream: TcpStream,
     addr: SocketAddr,
     check_every: std::time::Duration,
     limits: ResumeLimits,
+) {
+    client_session(db, stream, addr, check_every, limits, None).await
+}
+
+async fn client_session(
+    db: &'static Database,
+    stream: TcpStream,
+    addr: SocketAddr,
+    check_every: std::time::Duration,
+    limits: ResumeLimits,
+    mut permit: Option<PreAuthPermit>,
 ) {
     // Upgrade the TCP connection to a WebSocket connection.
     // In this process, we also parse any additional parameters given.
@@ -293,6 +336,7 @@ async fn client_with_limits(
                     kill_worker,
                     auth_session_id,
                 } => {
+                    drop(permit.take());
                     info!("A session was resumed");
                     db.update_session_last_seen(&auth_session_id, Timestamp::now_utc())
                         .await
@@ -366,6 +410,22 @@ async fn client_with_limits(
             return;
         }
     };
+    // a valid token: the socket no longer counts among the unauthenticated
+    drop(permit.take());
+
+    // The owner's standing is read afresh (not from the few seconds it is
+    // kept): a bot of someone suspended a moment ago must not get in
+    if user.bot.is_some() && !bot_may_still_act(db, &user.id).await {
+        send(
+            &write,
+            &config,
+            &EventV1::Error {
+                data: create_error!(InvalidSession),
+            },
+        )
+        .await;
+        return;
+    }
 
     // Bots receive only what their intents allow; asking for a privileged
     // intent that is not on for this bot closes the connection (4014). The
@@ -401,6 +461,30 @@ async fn client_with_limits(
         .ok();
 
     let backend_config = revolt_config::config().await;
+
+    // One login (or one bot) holds only so many sockets: each is a Redis
+    // subscriber of its own
+    let (slot_key, slot_max) = if user.bot.is_some() {
+        (
+            format!("bot:{}", user.id),
+            backend_config.features.advanced.gateway_max_sockets_per_bot,
+        )
+    } else {
+        (
+            session_id.clone(),
+            backend_config.features.advanced.gateway_max_sockets_per_login,
+        )
+    };
+    let Some(_login_slot) = login_slots().take(&slot_key, slot_max as usize) else {
+        info!("{addr:?}: too many sockets for one login, refused");
+        write
+            .lock()
+            .await
+            .send(too_many_sockets_close())
+            .await
+            .ok();
+        return;
+    };
 
     // Create local state.
     let mut state = State::from(
@@ -1006,7 +1090,7 @@ async fn listen(
         // published to nobody, so look once now that nothing can be missed
         if !session_rechecked {
             session_rechecked = true;
-            if !session_still_open(db, &state.session_id, false, Timestamp::now_utc()).await {
+            if !socket_still_allowed(db, &state.cache.user_id, &state.session_id, false, Timestamp::now_utc()).await {
                 if let Some(outlet) = &delivery.outlet {
                     end_session_socket(addr, &outlet.config, &outlet.write).await;
                 }
@@ -1224,10 +1308,18 @@ async fn worker(
     }
     // The check runs on a timer: a client that never pings must not escape it.
     // Only pings count as use, so a silent socket lets its session expire.
+    // A bot has no session to expire, but its owner can be suspended: that
+    // is looked at far more often than an hour.
+    let check_every = if session_id.is_empty() {
+        check_every.min(BOT_CHECK_EVERY)
+    } else {
+        check_every
+    };
     let mut next_check = tokio::time::Instant::now() + check_every;
     let mut next_ping = tokio::time::Instant::now() + PING_EVERY;
     let mut pinged = false;
     let mut typing = crate::typing::TypingRights::default();
+    let mut typing_pace = crate::typing::TypingPace::default();
 
     loop {
         let t1 = read.try_next().fuse();
@@ -1244,7 +1336,7 @@ async fn worker(
             _ = t3 => {
                 next_check = tokio::time::Instant::now() + check_every;
                 let used = std::mem::take(&mut pinged);
-                if !session_still_open(db, &session_id, used, Timestamp::now_utc()).await {
+                if !socket_still_allowed(db, &user_id, &session_id, used, Timestamp::now_utc()).await {
                     end_session_socket(addr, config, write).await;
                     return WorkerEnd::SessionOver;
                 }
@@ -1287,6 +1379,12 @@ async fn worker(
                             continue;
                         }
 
+                        // each frame is a publish to everyone in the
+                        // channel: a socket sends only so many
+                        if !typing_pace.admit(&channel, std::time::Instant::now()) {
+                            continue;
+                        }
+
                         if !typing.allowed(db, &user_id, &channel).await {
                             continue;
                         }
@@ -1300,6 +1398,10 @@ async fn worker(
                     }
                     ClientMessage::EndTyping { channel } => {
                         if !subscribed.read().await.contains(&channel) {
+                            continue;
+                        }
+
+                        if !typing_pace.admit(&channel, std::time::Instant::now()) {
                             continue;
                         }
 
@@ -1383,6 +1485,36 @@ async fn session_still_open(
         Session::is_open(db, session_id, now).await
     };
     open.unwrap_or(true)
+}
+
+/// [`session_still_open`] for people; for a bot (it has no session) whether
+/// its owner may still have it act. The owner is read afresh, never from the
+/// few seconds this process keeps their standing: delta, which forgets it on
+/// a suspension, is another process.
+async fn socket_still_allowed(
+    db: &Database,
+    user_id: &str,
+    session_id: &str,
+    used: bool,
+    now: Timestamp,
+) -> bool {
+    if session_id.is_empty() {
+        return bot_may_still_act(db, user_id).await;
+    }
+    session_still_open(db, session_id, used, now).await
+}
+
+/// Whether a bot may still act (not disabled, owner not suspended or
+/// banned). A failing database ends nothing: the next look tries again.
+async fn bot_may_still_act(db: &Database, bot_id: &str) -> bool {
+    match db.fetch_bot(bot_id).await {
+        Ok(bot) => {
+            revolt_database::forget_owner_standing(&bot.owner);
+            revolt_database::bot_may_act(db, &bot).await.unwrap_or(true)
+        }
+        Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotFound) => false,
+        Err(_) => true,
+    }
 }
 
 /// What the subscriber's queue gave
@@ -2504,5 +2636,138 @@ mod resume_tests {
             invalid(&mut socket).await;
         }
         assert!(next_event(&mut socket).await.is_none(), "closed after the second");
+    }
+
+    /// A bot whose owner was suspended is cut off even though nothing told
+    /// its socket (the one-off Logout is not kept for a socket that was not
+    /// listening yet), and its token is refused at once
+    #[tokio::test]
+    async fn a_bot_of_a_suspended_owner_is_cut_off_without_a_logout() {
+        use revolt_database::{Bot, PartialUser};
+        let db = database().await;
+        let session = person(db).await;
+        let owner = db.fetch_user(&session.user_id).await.unwrap();
+        let (bot, _) = Bot::create(db, format!("b{}", &ulid::Ulid::new().to_string()[..12]), &owner, None)
+            .await
+            .unwrap();
+        let limits = ResumeLimits::default();
+        let query = format!("&token={}", bot.token);
+
+        let mut socket = connect_checking(db, &query, limits, StdDuration::from_secs(1)).await;
+        wait_for(&mut socket, "Ready").await;
+
+        // suspended in the database; no Logout is sent and no cache is cleared
+        db.update_user(
+            &owner.id,
+            &PartialUser {
+                flags: Some(v0::UserFlags::Banned as i32),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        // the standing is read afresh: a new socket is refused at once ...
+        let mut again = connect(db, &query, limits).await;
+        let event = next_event(&mut again).await.expect("an answer");
+        assert_eq!(event["type"], "Error", "{event}");
+
+        // ... and the open one ends on its next look
+        loop {
+            match next_event(&mut socket).await {
+                None => break,
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// One login holds only so many sockets (default 16)
+    #[tokio::test]
+    async fn one_login_holds_a_limited_number_of_sockets() {
+        let db = database().await;
+        let session = person(db).await;
+        let limits = ResumeLimits::default();
+        let query = format!("&token={}", session.token);
+        let max = revolt_config::config()
+            .await
+            .features
+            .advanced
+            .gateway_max_sockets_per_login as usize;
+        assert!(max > 0);
+
+        let mut open = vec![];
+        for _ in 0..max {
+            let mut socket = connect(db, &query, limits).await;
+            wait_for(&mut socket, "Authenticated").await;
+            open.push(socket);
+        }
+        let mut one_too_many = connect(db, &query, limits).await;
+        loop {
+            match next_event(&mut one_too_many).await {
+                None => break,
+                Some(event) => assert_ne!(event["type"], "Authenticated", "{event}"),
+            }
+        }
+        // another login is not affected
+        let other = person(db).await;
+        let mut socket = connect(db, &format!("&token={}", other.token), limits).await;
+        wait_for(&mut socket, "Authenticated").await;
+    }
+
+    /// Ready (and the server events) tell a server's channels as far as the
+    /// member sees them: the ids of the others say that they exist
+    #[tokio::test]
+    async fn ready_names_only_the_channels_a_member_sees() {
+        use revolt_database::{Member, PartialChannel, Server};
+        use revolt_permissions::OverrideField;
+        let db = database().await;
+        let owner_session = person(db).await;
+        let owner = db.fetch_user(&owner_session.user_id).await.unwrap();
+        let session = person(db).await;
+        let member = db.fetch_user(&session.user_id).await.unwrap();
+        let (server, channels) = Server::create(
+            db,
+            v0::DataCreateServer {
+                name: "Hidden".to_owned(),
+                ..Default::default()
+            },
+            &owner,
+            true,
+        )
+        .await
+        .unwrap();
+        Member::create(db, &server, &member, None).await.unwrap();
+        let mut hidden = channels[0].clone();
+        let view = revolt_permissions::ChannelPermission::ViewChannel as i64;
+        hidden
+            .update(
+                db,
+                PartialChannel {
+                    default_permissions: Some(OverrideField { a: 0, d: view }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let hidden_id = hidden.id().to_owned();
+
+        let mut socket = connect(db, &format!("&token={}", session.token), ResumeLimits::default()).await;
+        let ready = wait_for(&mut socket, "Ready").await;
+        let listed: Vec<&str> = ready["servers"][0]["channels"]
+            .as_array()
+            .expect("the server's channels")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!listed.contains(&hidden_id.as_str()), "{listed:?}");
+        let sent: Vec<&str> = ready["channels"]
+            .as_array()
+            .expect("channels")
+            .iter()
+            .filter_map(|channel| channel["_id"].as_str())
+            .collect();
+        assert!(!sent.contains(&hidden_id.as_str()), "{sent:?}");
     }
 }

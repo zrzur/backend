@@ -6,6 +6,12 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Security
 
+- Live updates no longer show people a block hides: the online state of someone who blocked you, the channels of a server you cannot see, or the profile changes of people from a group you left or a server whose voice rooms you left.
+- Polls and call endings are no longer replayed after a reconnect to someone who lost access to the channel.
+- Bots of a suspended or banned owner are cut off on the live connection even when the one-off sign-out was missed; typing signals, unauthenticated connections and the connections of one login are now limited.
+- Someone removed from a group (or who left it) can no longer start or join its call with an old voice pass; video size limits can no longer be bypassed with huge sizes.
+- Push notification text only names channels everyone in the server sees, and people of the same chat.
+- Rate limits: counters always expire with their window, and an address blocked for refused requests no longer locks out signed-in people sharing it.
 - Signing out everywhere, changing or resetting the password, and a closed or suspended account also end the access of apps that use "Sign in with Zrzur". A closed account answers no app.
 - Administrator can no longer be put into a server's default permissions, which would have made every member an administrator.
 - A reply can only point at a message of the same channel (or the message a thread started from); one in another channel no longer shows its text or pings its author.

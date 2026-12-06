@@ -1112,6 +1112,17 @@ process_message_delay_limit = 5
 # How many event ids to cache per bonfire connections.
 # Higher numbers result in more deduplication but more ram usage.
 seen_events_cache_size = 2048
+# Gateway connection limits (per bonfire process; 0 means no limit).
+# Sockets that have not yet sent a session token (each is closed after 25 s):
+gateway_max_unauthenticated = 4000
+# ... of which from one address. Behind a reverse proxy every client has the
+# proxy's address, so keep this well above one proxy's share of connections.
+gateway_max_unauthenticated_per_address = 1000
+# Sockets one login (a session token) may hold open at once: tabs and devices
+# of one person, plus old sockets not yet noticed as dead after a reconnect.
+gateway_max_sockets_per_login = 16
+# The same for one bot, which may run many shards.
+gateway_max_sockets_per_bot = 100
 
 [features.legal_links]
 # URLs for legal documents

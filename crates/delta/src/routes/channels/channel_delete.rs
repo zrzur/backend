@@ -2,7 +2,7 @@ use revolt_database::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
     voice::{
         delete_voice_channel, is_in_voice_channel, remove_user_from_voice_channel,
-        UserVoiceChannel, VoiceClient,
+        revoke_voice_reentry, UserVoiceChannel, VoiceClient,
     },
     AuditLogEntryAction, Channel, Database, PartialChannel, User, AMQP,
 };
@@ -59,6 +59,10 @@ pub async fn delete(
                     options.leave_silently.unwrap_or_default(),
                 )
                 .await?;
+
+            // a join token issued before stays valid for hours: it must not
+            // let someone who left start or join the call again
+            revoke_voice_reentry(channel.id(), &user.id).await?;
 
             let user_voice_channel = UserVoiceChannel::from_channel(&channel);
 

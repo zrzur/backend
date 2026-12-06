@@ -48,29 +48,42 @@ impl<'r> FromRequest<'r> for Ratelimiter {
                 request.local_cache(|| KnownBot(bot.is_some()));
 
                 // an address blocked for too many refused requests gets
-                // nothing, except a bot with a real token: many bots share one
-                // hosting address, and one guessing client there must not
-                // stop them all. Bots have their own limits by id.
+                // nothing, except a bot with a real token (many bots share one
+                // hosting address, and bots have their own limits by id) and
+                // a request with a valid session: the block answers token
+                // guessing, and people behind one address (a school, a mobile
+                // network) must not lose their accounts to one guesser.
+                let (bucket, resource) = storage.resolver.resolve_bucket(request);
+                let mut session = None;
+                let mut session_checked = false;
                 if crate::ratelimiter::address_block_applies(bot.is_some()) {
                     if let Some(seconds) = address_blocked(&ip).await {
-                        return Err(Ratelimiter {
-                            key: 0,
-                            limit: 0,
-                            remaining: 0,
-                            reset: seconds as u128 * 1000,
-                            global: false,
-                        });
+                        session = match request.guard::<Session>().await {
+                            Outcome::Success(session) => Some(session.id),
+                            _ => None,
+                        };
+                        session_checked = true;
+                        // sign-in and account routes are address-only: a
+                        // session never opens them for a blocked address
+                        let signed_in = session.is_some()
+                            && !crate::ratelimiter::is_address_only_bucket(bucket);
+                        if crate::ratelimiter::address_block_stops(false, signed_in) {
+                            return Err(Ratelimiter {
+                                key: 0,
+                                limit: 0,
+                                remaining: 0,
+                                reset: seconds as u128 * 1000,
+                                global: false,
+                            });
+                        }
                     }
                 }
-                let session = if bot.is_none() {
-                    match request.guard::<Session>().await {
+                if !session_checked && bot.is_none() {
+                    session = match request.guard::<Session>().await {
                         Outcome::Success(session) => Some(session.id),
                         _ => None,
-                    }
-                } else {
-                    None
-                };
-                let (bucket, resource) = storage.resolver.resolve_bucket(request);
+                    };
+                }
                 let identifier =
                     identifier_for_bucket(bucket, bot.as_deref(), session.as_deref(), &ip);
                 let limit = storage.resolver.resolve_bucket_limit(bucket);

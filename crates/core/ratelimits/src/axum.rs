@@ -53,8 +53,12 @@ where
             let limit = storage.resolver.resolve_bucket_limit(bucket);
 
             // a blocked address stops guessers, not a bot with a real token
-            // (many bots share one hosting address)
-            let blocked = if crate::ratelimiter::address_block_applies(bot.is_some()) {
+            // (many bots share one hosting address) and not a signed-in
+            // person who shares the address with a guesser
+            let blocked = if crate::ratelimiter::address_block_stops(
+                bot.is_some(),
+                user.is_some() && !crate::ratelimiter::is_address_only_bucket(bucket),
+            ) {
                 address_blocked(&ip).await
             } else {
                 None
