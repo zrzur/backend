@@ -72,7 +72,8 @@ pub async fn play_sound(
         sound_id: sound.id,
         user: user.id.clone(),
     }
-    .p_broadcast(listeners)
+    // their own topics: friends follow the public one
+    .private_broadcast(listeners)
     .await;
     Ok(EmptyResponse)
 }
