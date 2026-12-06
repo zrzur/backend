@@ -106,6 +106,9 @@ pub async fn answer(
                 account.delete_all_sessions(db, None).await?;
             } else if let Some(email) = request.changes.email.clone() {
                 account.start_email_move(db, email).await?;
+                // whoever holds the account now loses it, as with a reset
+                // (review 2026-12-06, lower 9)
+                account.delete_all_sessions(db, None).await?;
             }
             Ok(())
         }
