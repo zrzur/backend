@@ -24,6 +24,22 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Someone who loses sight of a voice room (a role taken away, an override, a timeout) is taken out of the call at once, and a voice pass given earlier no longer lets them back in.
 - Call rings and soundboard sounds reach only the people they are for, not their friends.
 - Signing Zrzur Voice in from another session (a handoff) makes a new session only while the session that allowed it still exists, so signing out, a password reset or "sign out everywhere" also cancels handoffs allowed before. An account made from an invite link cannot allow a handoff until its e-mail is confirmed.
+- Staff who may recover accounts can no longer recover the account of a staff member who holds permissions they lack.
+- Wrong answers to the two-step prompt now count at once, however many requests arrive together, so the limit of three tries per ticket and five per account holds.
+- Changing a password, e-mail address, age or two-step settings can no longer undo a ban or a closed account that was set while the change was running.
+- A suspended app (or one whose owner is suspended or banned) no longer answers with its OAuth tokens, gets no new ones and is not offered for approval; the redirect addresses of an app can only be changed by its owner, not by the bot's own token.
+- The address of a client is taken from the connection, and from a forwarding header only when it comes from the server's own proxy or Cloudflare (when set up), so a client can no longer pick the address that limits and handoffs are counted against.
+- The files and GIF services now ask for a declared age like the rest of the API.
+- A suspension that runs out no longer lifts a ban, and an earlier suspension no longer cuts a longer one short.
+- Money returned for an order while it is being delivered no longer leaves the Plus time or perks behind.
+- The data export lists at most the newest 50,000 uploaded files.
+- An app's interaction token stops working when its bot or the bot's owner is suspended or banned, and typing into a command option no longer lets a bot write in a chat nobody started.
+- A custom invite link of one server can no longer be removed or replaced by another server's claim of the same name.
+- Text embeds are checked for scam links in every part (author, fields, footer and picture addresses), not only the title link.
+- A release run refuses the public example mail login and Cloudflare's captcha test secrets.
+- Staff can no longer rename the account of the founder or another owner from the staff desk.
+- When the staff desk asks for a code for each change, confirming a change now uses up a code as well.
+- Reading security bug reports needs a two-step sign-in for staff, like the rest of the staff tools.
 ### Added
 
 - A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.
