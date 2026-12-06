@@ -240,6 +240,10 @@ pub(super) async fn refund_core(
     let data = validated(data)?;
     short_reason(&data.reason)?;
     let before = db.fetch_order(id).await?;
+    // nobody decides on their own purchase: another member of the team does
+    if before.user_id == staff.user.id {
+        return Err(create_error!(NotPrivileged));
+    }
     // what this refund gives back: the amount asked for, or all that was
     // left (never the order's whole amount after an earlier partial refund)
     let given = data
