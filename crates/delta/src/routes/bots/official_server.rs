@@ -44,13 +44,19 @@ pub async fn set_official_server(
     if db.fetch_member(&server.id, &bot.id).await.is_err() {
         return Err(create_error!(BotNotInServer));
     }
-    if db
-        .fetch_bots_by_official_server(&server.id)
-        .await?
-        .iter()
-        .any(|other| other.id != bot.id)
-    {
-        return Err(create_error!(OfficialServerTaken));
+    for other in db.fetch_bots_by_official_server(&server.id).await? {
+        if other.id == bot.id {
+            continue;
+        }
+        if other.owner == server.owner {
+            return Err(create_error!(OfficialServerTaken));
+        }
+        // a bot of someone who no longer owns the server (it changed hands)
+        // holds nothing here: its link ends, the server's link stays
+        let mut stale = other;
+        stale
+            .update(db, PartialBot::default(), vec![FieldsBot::OfficialServer])
+            .await?;
     }
 
     let bot_user = db.fetch_user(&bot.id).await?;
@@ -127,7 +133,15 @@ pub async fn remove_official_server(
     if let Some(server_id) = bot.official_server.clone() {
         bot.update(db, PartialBot::default(), vec![FieldsBot::OfficialServer])
             .await?;
-        revolt_database::release_official_server_link(db, &server_id).await?;
+        // only the server's owner frees the server's link: after the server
+        // changed hands the former owner just ends their bot's own link
+        let still_theirs = match db.fetch_server(&server_id).await {
+            Ok(server) => server.owner == user.id,
+            Err(_) => true,
+        };
+        if still_theirs {
+            revolt_database::release_official_server_link(db, &server_id).await?;
+        }
     }
     Ok(EmptyResponse)
 }
@@ -629,5 +643,93 @@ mod tests {
         bot.delete(&h.db).await.unwrap();
         assert!(h.db.fetch_server(&server.id).await.unwrap().vanity_invite.is_none());
         assert_eq!(fetch_invite(&h, "valk").await, Status::NotFound);
+    }
+
+    /// After the server changed hands the former owner has no say over its link
+    #[rocket::async_test]
+    async fn a_former_owner_cannot_unlink_the_new_owners_server() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let (bot, bot_user) = verified_bot(&h, &owner, "Valk").await;
+        let server = owned_server(&h, &owner).await;
+        join(&h, &server, &bot_user).await;
+        let (status, body) = link(&h, &session.token, &bot.id, &server.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+
+        // a staff transfer: the server has a new owner, the bot link stays
+        let (_, heir_session, heir) = h.new_user().await;
+        h.db.update_server(
+            &server.id,
+            &PartialServer {
+                owner: Some(heir.id.clone()),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        // the heir's own verified bot is not blocked by the former owner's
+        let (heir_bot, heir_bot_user) = verified_bot(&h, &heir, "Liro").await;
+        join(&h, &server, &heir_bot_user).await;
+        let (status, body) = link(&h, &heir_session.token, &heir_bot.id, &server.id).await;
+        assert_eq!(status, Status::Ok, "{body}");
+
+        // and the former owner unlinking their bot leaves the server's link alone
+        let before = h.db.fetch_server(&server.id).await.unwrap().vanity_invite;
+        assert!(before.is_some());
+        assert_eq!(unlink(&h, &session.token, &bot.id).await, Status::NoContent);
+        let after = h.db.fetch_server(&server.id).await.unwrap().vanity_invite;
+        assert_eq!(after.map(|v| v.code), before.map(|v| v.code));
+    }
+
+    /// A link record that names another server's invite never deletes it
+    #[rocket::async_test]
+    async fn removing_a_link_never_deletes_an_invite_of_another_server() {
+        let h = TestHarness::new().await;
+        let (_, session, owner) = h.new_user().await;
+        let mine = owned_server(&h, &owner).await;
+        let (_, _, other) = h.new_user().await;
+        let theirs = owned_server(&h, &other).await;
+        let channel = theirs.channels[0].clone();
+        h.db.insert_invite(&revolt_database::Invite::Server {
+            code: "theirs".to_string(),
+            server: theirs.id.clone(),
+            creator: other.id.clone(),
+            channel: channel.clone(),
+            max_uses: None,
+            uses: 0,
+            expires: None,
+            vanity: true,
+        })
+        .await
+        .unwrap();
+        // a stale record on my server that still names that code
+        h.db.update_server(
+            &mine.id,
+            &PartialServer {
+                vanity_invite: Some(v0::ServerVanityInvite {
+                    code: "theirs".to_string(),
+                    channel,
+                    claimed_at: iso8601_timestamp::Timestamp::now_utc(),
+                    below_level_since: None,
+                    via: None,
+                    notice_sent_at: None,
+                }),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        let response = h
+            .client
+            .delete(format!("/servers/{}/vanity", mine.id))
+            .header(Header::new("x-session-token", session.token.clone()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::NoContent);
+        assert_eq!(fetch_invite(&h, "theirs").await, Status::Ok);
     }
 }

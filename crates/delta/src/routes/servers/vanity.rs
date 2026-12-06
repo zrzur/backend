@@ -70,22 +70,33 @@ pub async fn store_vanity(
 
     // the unique invite code is what keeps two servers off one name
     if same_name {
-        db.delete_invite(&code).await.ok();
+        revolt_database::delete_own_vanity_invite(db, &server.id, &code).await;
     }
-    db.insert_invite(&Invite::Server {
-        code: code.clone(),
-        server: server.id.clone(),
-        creator: creator.to_string(),
-        channel: channel.clone(),
-        max_uses: None,
-        uses: 0,
-        expires: None,
-        vanity: true,
-    })
-    .await
-    .map_err(|_| create_error!(VanityTaken))?;
+    if db
+        .insert_invite(&Invite::Server {
+            code: code.clone(),
+            server: server.id.clone(),
+            creator: creator.to_string(),
+            channel: channel.clone(),
+            max_uses: None,
+            uses: 0,
+            expires: None,
+            vanity: true,
+        })
+        .await
+        .is_err()
+    {
+        // the old invite of this name is gone: the record must not keep
+        // naming a code this server no longer holds
+        if same_name {
+            server
+                .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
+                .await?;
+        }
+        return Err(create_error!(VanityTaken));
+    }
     if let Some(previous) = previous.as_ref().filter(|_| !same_name) {
-        db.delete_invite(&previous.code).await.ok();
+        revolt_database::delete_own_vanity_invite(db, &server.id, &previous.code).await;
     }
 
     let vanity = v0::ServerVanityInvite {
@@ -124,7 +135,7 @@ pub async fn remove(
     let mut server = server_id.as_server(db).await?;
     require_manage_server(db, &user, &server).await?;
     if let Some(vanity) = server.vanity_invite.clone() {
-        db.delete_invite(&vanity.code).await.ok();
+        revolt_database::delete_own_vanity_invite(db, &server.id, &vanity.code).await;
         server
             .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
             .await?;
