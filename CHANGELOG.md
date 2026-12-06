@@ -21,6 +21,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - New accounts accept the terms of 6 December 2026 and reports follow the guidelines of that date.
 - An invite preview no longer shows the name or description of a channel hidden from everyone, nor channels hidden through their category.
 - Leaving or being removed from a server, or losing sight of a channel, now also stops the live messages of its threads and forum posts; a new role order and the roles given on join count at once.
+- Someone who loses sight of a voice room (a role taken away, an override, a timeout) is taken out of the call at once, and a voice pass given earlier no longer lets them back in.
 
 ## [26.3.6] - 2026-12-04
 

@@ -784,6 +784,15 @@ pub async fn sync_user_voice_permissions(
         }
 
         let permissions = calculate_channel_permissions(&mut query).await;
+
+        // Lost sight of the room (a role taken away, an override, a timeout
+        // that hides it): out of the call, not only muted. The join checks
+        // this; a call already running must too.
+        if !permissions.has_channel_permission(ChannelPermission::ViewChannel) {
+            let _ = voice_client.remove_user(node, &user.id, channel_id).await;
+            return Ok(());
+        }
+
         let limits = user.limits().await;
 
         let mut update_event = PartialUserVoiceState {
