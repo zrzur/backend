@@ -886,6 +886,23 @@ pub(super) async fn rename_user_core(
     staff.require_step_up(db, RENAME_PERMISSION).await?;
     let reason = reason(&data.reason)?;
     let mut user = db.fetch_user(id).await?;
+    // the founder's and any other Owner's account is theirs alone, as for
+    // editing a user
+    if user.id != staff.user.id {
+        let founder = revolt_config::config().await.api.users.founder() == Some(user.id.as_str());
+        let owner = db
+            .fetch_staff_grant(&user.id)
+            .await?
+            .is_some_and(|grant| grant.is_owner(staff.now));
+        if founder || owner {
+            let mut record = staff.record("staff.user.rename", Some(RENAME_PERMISSION));
+            record.target_kind = Some("user".to_string());
+            record.target_id = Some(user.id.clone());
+            record.summary = Some("an owner's account".to_string());
+            record_platform_audit(db, record, AuditOutcome::Denied).await?;
+            return Err(create_error!(NotPrivileged));
+        }
+    }
     let plan = rename_plan(
         db,
         &user,

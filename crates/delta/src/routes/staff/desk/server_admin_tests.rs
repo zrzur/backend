@@ -1031,6 +1031,45 @@ async fn desk_user_rename_refuses_taken_names() {
     );
 }
 
+/// An Owner's account is theirs alone to rename, as it is to edit
+#[rocket::async_test]
+async fn desk_user_rename_leaves_another_owners_account_alone() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    let other = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_servers(&s).await;
+
+    let before = s.harness.db.fetch_user(&other.user.id).await.unwrap();
+    let c = card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "rename",
+        rename(&other.user.id, &[("username", "OmarRenamed")]),
+    )
+    .await;
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_ne!(status, Status::Ok, "{body}");
+    assert_eq!(error_type(&body), "NotPrivileged", "{body}");
+    let after = s.harness.db.fetch_user(&other.user.id).await.unwrap();
+    assert_eq!(after.username, before.username);
+
+    // their own account, an Owner may rename
+    card(
+        &s,
+        &owner,
+        &command,
+        "user",
+        "rename",
+        rename(&owner.user.id, &[("username", "OwnerRenamed")]),
+    )
+    .await;
+}
+
 /// Only an Owner renames: another staff member with the permission gets no
 /// card (the console's Denied record), and the core refuses them too
 #[rocket::async_test]
