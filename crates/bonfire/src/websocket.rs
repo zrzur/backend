@@ -1303,6 +1303,13 @@ async fn worker(
                             continue;
                         }
 
+                        // the same check as starting: a channel this person may
+                        // type in, never any other topic the socket listens to
+                        // (a server, a user) (review 2026-12-06, lower 8)
+                        if !typing.allowed(db, &user_id, &channel).await {
+                            continue;
+                        }
+
                         EventV1::ChannelStopTyping {
                             id: channel.clone(),
                             user: user_id.clone(),
