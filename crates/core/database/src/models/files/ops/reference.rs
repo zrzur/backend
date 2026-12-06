@@ -74,6 +74,14 @@ impl AbstractAttachments for ReferenceDb {
             .collect())
     }
 
+    /// Whether any record of this hash was reported
+    async fn is_file_hash_reported(&self, hash: &str) -> Result<bool> {
+        let files = self.files.lock().await;
+        Ok(files.values().any(|file| {
+            file.reported == Some(true) && file.hash.as_ref().is_some_and(|h| h == hash)
+        }))
+    }
+
     /// Count references to a given hash.
     async fn count_file_hash_references(&self, hash: &str) -> Result<usize> {
         let files = self.files.lock().await;

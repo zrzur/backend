@@ -39,6 +39,10 @@ pub trait AbstractAttachments: Sync + Send {
     /// Count references to a given hash.
     async fn count_file_hash_references(&self, hash: &str) -> Result<usize>;
 
+    /// Whether any record of this hash was reported. The bytes of a reported
+    /// file are kept as evidence and must not be handed out again.
+    async fn is_file_hash_reported(&self, hash: &str) -> Result<bool>;
+
     /// Find an attachment by its details and mark it as used by a given parent.
     async fn find_and_use_attachment(
         &self,

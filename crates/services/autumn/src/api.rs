@@ -684,27 +684,19 @@ async fn store_upload(
     }
 
     // Find an existing hash and use that if possible
-    let file_hash_exists = if let Ok(file_hash) = db
-        .fetch_attachment_hash(&format!("{original_hash:02x}"))
-        .await
+    let tag_name: &'static str = (&tag).into();
+    if crate::hash_store::reuse(
+        db,
+        &format!("{original_hash:02x}"),
+        &id,
+        tag_name,
+        &filename,
+        uploader,
+    )
+    .await?
     {
-        if !file_hash.iv.is_empty() {
-            let tag: &'static str = tag.into();
-            db.insert_attachment(&file_hash.into_file(
-                id.clone(),
-                tag.to_owned(),
-                filename,
-                uploader.to_string(),
-            ))
-            .await?;
-
-            return Ok(Json(UploadResponse { id }));
-        }
-
-        true
-    } else {
-        false
-    };
+        return Ok(Json(UploadResponse { id }));
+    }
 
     // Strip metadata. Designs are not re-encoded: that would flatten animated
     // PNGs (APNG) into a single frame. Their hidden data left above.
@@ -763,15 +755,18 @@ async fn store_upload(
         size: new_file_size as isize,
     };
 
-    // Add attachment hash if it doesn't exist
-    if !file_hash_exists {
-        db.insert_attachment_hash(&file_hash).await?;
-    }
-
-    // Upload the file to S3 and commit nonce to database
+    // Store the bytes, once, and note the nonce they were encrypted with.
+    // Uploads of the same bytes take turns, so the nonce on record is always
+    // the one of the object that is there.
     let upload_start = Instant::now();
-    let nonce = upload_to_s3(&file_hash.bucket_id, &file_hash.id, &buf).await?;
-    db.set_attachment_hash_nonce(&file_hash.id, &nonce).await?;
+    let file_hash = crate::hash_store::store_once(
+        db,
+        file_hash,
+        crate::hash_store::IN_FLIGHT_WAIT,
+        |bucket, path| async move { upload_to_s3(&bucket, &path, &buf).await },
+    )
+    .await?;
+    let nonce = file_hash.iv.clone();
 
     // Debug information
     let time_to_upload = Instant::now() - upload_start;

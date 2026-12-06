@@ -34,25 +34,29 @@ pub async fn task(db: Database, _: revolt_database::AMQP) -> Result<()> {
                 // adds it gets a new file of the same hash.
                 if count <= 1 && !revolt_database::sound_library::is_library_hash(hash) {
                     let file_hash = db.fetch_attachment_hash(hash).await?;
+                    // An upload of the same bytes may have reused the hash since
+                    // the count above: then it is not unused, and stays
+                    let still_unused = db.count_file_hash_references(hash).await? <= 1;
+                    if still_unused {
+                        // First the AAC copy autumn made of a voice message: it
+                        // can only be found through the original's hash
+                        delete_voice_copy(&db, &file_hash, &S3).await;
 
-                    // First the AAC copy autumn made of a voice message: it
-                    // can only be found through the original's hash
-                    delete_voice_copy(&db, &file_hash, &S3).await;
+                        // Delete from S3: only bytes stored under the hash's own
+                        // id (a copy record has its own namespace, see above)
+                        if owns_its_bytes(&file_hash) {
+                            delete_from_s3(&file_hash.bucket_id, &file_hash.path).await?;
+                        } else {
+                            warn!(
+                                "file hash {} points at {}: its bytes are left alone",
+                                file_hash.id, file_hash.path
+                            );
+                        }
 
-                    // Delete from S3: only bytes stored under the hash's own
-                    // id (a copy record has its own namespace, see above)
-                    if owns_its_bytes(&file_hash) {
-                        delete_from_s3(&file_hash.bucket_id, &file_hash.path).await?;
-                    } else {
-                        warn!(
-                            "file hash {} points at {}: its bytes are left alone",
-                            file_hash.id, file_hash.path
-                        );
+                        // Delete the hash
+                        db.delete_attachment_hash(&file_hash.id).await?;
+                        info!("Deleted file hash {}", file_hash.id);
                     }
-
-                    // Delete the hash
-                    db.delete_attachment_hash(&file_hash.id).await?;
-                    info!("Deleted file hash {}", file_hash.id);
                 }
             }
 

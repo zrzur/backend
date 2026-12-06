@@ -119,6 +119,18 @@ impl AbstractAttachments for MongoDb {
         )
     }
 
+    /// Whether any record of this hash was reported
+    async fn is_file_hash_reported(&self, hash: &str) -> Result<bool> {
+        self.col::<Document>(COL)
+            .find_one(doc! {
+                "hash": hash,
+                "reported": true
+            })
+            .await
+            .map(|found| found.is_some())
+            .map_err(|_| create_database_error!("find_one", COL))
+    }
+
     /// Count references to a given hash.
     async fn count_file_hash_references(&self, hash: &str) -> Result<usize> {
         query!(
