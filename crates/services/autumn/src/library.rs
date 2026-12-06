@@ -8,6 +8,8 @@ use std::{future::Future, time::Duration};
 
 use revolt_database::{sound_library::sound_library, Database};
 use revolt_files::upload_to_s3;
+
+use crate::hash_store::hash_turn;
 use revolt_result::Result;
 use tracing::{error, info};
 
@@ -46,6 +48,18 @@ where
     let stored = db.fetch_stored_attachment_hash_ids(&ids).await?;
     let mut count = 0;
     for sound in library.sounds.iter().filter(|sound| !stored.contains(&sound.sha256)) {
+        // one upload of a hash at a time in this process: the object and the
+        // nonce written for it must belong together
+        let _turn = hash_turn(&sound.sha256).await;
+        // another task may have finished it while this one waited
+        if db
+            .fetch_attachment_hash(&sound.sha256)
+            .await
+            .is_ok_and(|hash| !hash.iv.is_empty())
+        {
+            continue;
+        }
+
         // a hash saved before whose upload never finished is uploaded again
         // into its own bucket; a hash that is not there is saved first (if
         // another autumn saves it at the same moment, that one uploads it)
