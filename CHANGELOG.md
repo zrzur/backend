@@ -6,6 +6,17 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Security
 
+- Clearing a channel's default permissions through a channel edit needs Manage Permissions, like setting them.
+- AutoMod now reads the text of embeds in members' messages and edits.
+- A name that only looks like a member's name (other alphabets, full-width letters) can no longer be used as a masquerade name.
+- Your mentions inbox no longer shows messages from channels whose history you may not read.
+- A role picked in the server lobby no longer lifts a member above moderators, and a new role always ranks below existing ones.
+- Someone who left or was removed can no longer delete the custom emoji they uploaded.
+- Reports in urgent categories have a daily limit too, and a user report copies only the profile the reporter may see.
+- A month's recorded voice time counts every episode of a server.
+- A server's official-bot link follows the server's current owner, and removing a custom link never deletes another server's invite.
+- Steam now-playing names pass the same word list and blocks as other profile text.
+- Staff can no longer refund their own orders.
 - Signing out everywhere, changing or resetting the password, and a closed or suspended account also end the access of apps that use "Sign in with Zrzur". A closed account answers no app.
 - Administrator can no longer be put into a server's default permissions, which would have made every member an administrator.
 - A reply can only point at a message of the same channel (or the message a thread started from); one in another channel no longer shows its text or pings its author.
