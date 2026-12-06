@@ -13,6 +13,8 @@ jobs:
   # Owner, 2026-11-19 (audit step A): images are built only from a commit whose full CI passed.
   # On 26.2.0-beta.1 the images built while the full CI of the same commit failed.
   ci-passed:
+    # images come from main only, also when the run is started by hand
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -38,6 +40,7 @@ jobs:
           echo "::error::Full CI still running after 85 minutes."; exit 1
   backend:
     needs: ci-passed
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     permissions:
