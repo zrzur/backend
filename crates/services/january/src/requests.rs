@@ -485,6 +485,12 @@ impl Request {
     pub async fn url_is_blacklisted(url: &Url) -> Result<IPRequest> {
         let mut resolved_address: Option<IpAddr> = None;
 
+        // web pages and files only: another port could be used to probe
+        // services on public hosts (review 2026-12-06, lower 6)
+        if !url_port_is_allowed(url) {
+            return Err(create_error!(InvalidOperation));
+        }
+
         if let Some(host) = url.host() {
             match host {
                 Host::Ipv4(ipv4) => {
@@ -542,6 +548,12 @@ impl Request {
             blocked: false,
         })
     }
+}
+
+/// Only http and https on their usual ports (80 and 443)
+fn url_port_is_allowed(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && matches!(url.port_or_known_default(), Some(80 | 443))
 }
 
 /// Where a redirect goes: an absolute Location, or one relative to the page
@@ -608,6 +620,19 @@ mod tests {
             Some("ISO-8859-1")
         );
         assert_eq!(meta_charset(b"<html><head><title>x</title>"), None);
+    }
+
+    #[test]
+    fn only_the_usual_web_ports() {
+        let ok = |url: &str| super::url_port_is_allowed(&url::Url::parse(url).unwrap());
+        assert!(ok("https://example.com/a.png"));
+        assert!(ok("http://example.com/a.png"));
+        assert!(ok("https://example.com:443/a.png"));
+        assert!(ok("http://example.com:80/"));
+        assert!(!ok("https://example.com:8443/"));
+        assert!(!ok("http://example.com:22/"));
+        assert!(!ok("http://example.com:6379/"));
+        assert!(!ok("ftp://example.com/"));
     }
 
     fn allowed(ip: &str) -> bool {
