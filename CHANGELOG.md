@@ -11,6 +11,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - A reply can only point at a message of the same channel (or the message a thread started from); one in another channel no longer shows its text or pings its author.
 - Changing the roles given to everyone who joins needs Assign Roles as well as Manage Roles.
 - A lobby choice can no longer hand out a role that has extra rights through a category.
+- The member name search no longer loads a whole server's members at once; a search is 1 to 32 characters.
 
 ## [26.3.6] - 2026-12-04
 
