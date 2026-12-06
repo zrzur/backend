@@ -212,9 +212,12 @@ async fn gif_is_valid(bytes: Vec<u8>) -> Result<Option<Vec<u8>>> {
     .await
 }
 
+/// The size of a video and the bytes it was probed from
+type Probed = ((i64, i64), Vec<u8>);
+
 /// The size of a video, probed from a copy of the bytes on disk
-async fn probe_video(bytes: Vec<u8>) -> Result<Option<((i64, i64), Vec<u8>)>> {
-    blocking_decode(move || -> Result<Option<((i64, i64), Vec<u8>)>> {
+async fn probe_video(bytes: Vec<u8>) -> Result<Option<Probed>> {
+    blocking_decode(move || -> Result<Option<Probed>> {
         let mut file = report_internal_error!(tempfile::NamedTempFile::new())?;
         report_internal_error!(file.write_all(&bytes))?;
         Ok(video_size(&file).map(|size| (size, bytes)))

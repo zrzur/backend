@@ -24,6 +24,11 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Someone who loses sight of a voice room (a role taken away, an override, a timeout) is taken out of the call at once, and a voice pass given earlier no longer lets them back in.
 - Call rings and soundboard sounds reach only the people they are for, not their friends.
 - Signing Zrzur Voice in from another session (a handoff) makes a new session only while the session that allowed it still exists, so signing out, a password reset or "sign out everywhere" also cancels handoffs allowed before. An account made from an invite link cannot allow a handoff until its e-mail is confirmed.
+- A file removed after a report is no longer given back to a new upload of the same bytes, and uploads of the same file at the same moment can no longer leave it unreadable.
+- A file that is uploaded just as its last copy is cleaned up is stored again instead of being left without content.
+- The virus scan now follows the configured list of file types for every kind of file, not only for files of an unknown kind.
+- Link previews and the media proxy: one address can only use a share of the download places, a slow remote host can no longer hold a place for long, downloaded files count against the memory limit until they are checked, GIF and video checks use the same limited workers as images, a failed fetch is no longer remembered for a minute, and the link previews of the API are no longer limited together as one address.
+- The GIF search refuses over-long searches, and the trending GIFs are cached as intended.
 ### Added
 
 - A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.
