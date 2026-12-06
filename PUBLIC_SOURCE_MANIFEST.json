@@ -190,8 +190,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "10057fda6a02aa206dbd06da33fc851905187cf5d90bbe8e191d23aa523a16da",
-      "bytes": 202775,
+      "sha256": "41e5ae392809333496210d6f122224db5cca7a147f51219431c7cd48e329f511",
+      "bytes": 203107,
       "category": "public-documentation"
     },
     {
@@ -3586,8 +3586,8 @@
     },
     {
       "path": "crates/core/database/src/util/session_handoff.rs",
-      "sha256": "34782d6c92442df1fb4d4d92bb8d572ac586cea615b328113a7bdc82da9af2cb",
-      "bytes": 8865,
+      "sha256": "69d3cf01afb2a5109ff7bcb7be96fc293e5c2b49e26c055b117709216d0a270f",
+      "bytes": 10015,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6310,8 +6310,8 @@
     },
     {
       "path": "crates/delta/src/routes/session/handoff.rs",
-      "sha256": "13b9673e1c9b5ad0c6fe51950e02670b1ce882d205918fdb5e49425e88723048",
-      "bytes": 8578,
+      "sha256": "50f621c8517abc1006833a3cb49e0d61fe6a1b13448a38f3ee61753a1cb2ca62",
+      "bytes": 11476,
       "category": "product-source-or-build-manifest"
     },
     {
