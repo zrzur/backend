@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 108; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 109; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -103,6 +103,9 @@ const PENDING_EMAIL_LOG_INDEXES: i32 = 106;
 /// ordered by `_id`: an index `{ field, _id }` for each filter whose
 /// matches can be many. Indexes only, no data moves.
 const PENDING_DATA_BROWSER_INDEXES: i32 = 107;
+/// Create Polls is new: every existing server and group keeps polls, as new
+/// ones get the right by default (the coordinator gives the number at merge)
+const PENDING_CREATE_POLLS: i32 = 108;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2778,6 +2781,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_data_browser_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_CREATE_POLLS {
+        info!("Running migration [revision {PENDING_CREATE_POLLS} / 06-12-2026]: Create Polls in the defaults of every existing server and group");
+        grant_create_polls(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -5201,6 +5209,54 @@ pub async fn create_soundboard(db: &crate::mongodb::Database) {
         )
         .await
         .expect("Failed to give servers the soundboard");
+}
+
+const CREATE_POLLS_DONE: &str = "create_polls_default_done";
+
+/// Create Polls in the default permissions of every existing server, and of
+/// every group with its own permissions, as new ones get it: polls keep
+/// working where they did. Safe to run twice: the cutoff is saved once, so a
+/// second run never touches what was made later (or an owner's choice since).
+pub async fn grant_create_polls(db: &crate::mongodb::Database) {
+    let claims = db.collection::<Document>("migration_claims");
+    let _ = claims
+        .insert_one(doc! { "_id": CREATE_POLLS_DONE, "before": Ulid::new().to_string() })
+        .await;
+    let before = claims
+        .find_one(doc! { "_id": CREATE_POLLS_DONE })
+        .await
+        .expect("Failed to read the polls claim")
+        .and_then(|claim| claim.get_str("before").ok().map(str::to_string))
+        .expect("The polls claim was not saved");
+    let polls = ChannelPermission::CreatePolls as i64;
+
+    db.collection::<Document>("servers")
+        .update_many(
+            doc! { "_id": { "$lt": &before }, CREATE_POLLS_DONE: { "$ne": true } },
+            doc! {
+                "$bit": { "default_permissions": { "or": polls } },
+                "$set": { CREATE_POLLS_DONE: true },
+            },
+        )
+        .await
+        .expect("Failed to give servers Create Polls");
+
+    // a group without its own permissions uses the defaults, which have it
+    db.collection::<Document>("channels")
+        .update_many(
+            doc! {
+                "_id": { "$lt": &before },
+                "channel_type": "Group",
+                "permissions": { "$exists": true, "$ne": null },
+                CREATE_POLLS_DONE: { "$ne": true },
+            },
+            doc! {
+                "$bit": { "permissions": { "or": polls } },
+                "$set": { CREATE_POLLS_DONE: true },
+            },
+        )
+        .await
+        .expect("Failed to give groups Create Polls");
 }
 
 #[cfg(test)]

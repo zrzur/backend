@@ -64,6 +64,7 @@ pub static IMPORT_RIGHTS: Lazy<u64> = Lazy::new(|| {
         P::CreateThreads,
         P::SendMessageInThreads,
         P::CreateForumPosts,
+        P::CreatePolls,
     ]
     .into_iter()
     .fold(0, |rights, permission| rights | permission as u64)
@@ -130,7 +131,7 @@ const DISCORD_BITS: &[(u32, &str, Maps)] = &[
     (45, "USE_EXTERNAL_SOUNDS", Maps::Nothing),
     (46, "SEND_VOICE_MESSAGES", Maps::Nothing),
     (48, "SET_VOICE_CHANNEL_STATUS", Maps::Nothing),
-    (49, "SEND_POLLS", Maps::Nothing),
+    (49, "SEND_POLLS", Maps::To(&[P::CreatePolls])),
     (50, "USE_EXTERNAL_APPS", Maps::Nothing),
     // not Manage Messages: that would also hand out deleting
     (51, "PIN_MESSAGES", Maps::Nothing),
