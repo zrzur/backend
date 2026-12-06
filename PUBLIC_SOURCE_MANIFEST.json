@@ -190,8 +190,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "10057fda6a02aa206dbd06da33fc851905187cf5d90bbe8e191d23aa523a16da",
-      "bytes": 202775,
+      "sha256": "e94fd85920372d0d698a5cdd81da1469e38ed25ab2395a47e9b1c64ee006876f",
+      "bytes": 203021,
       "category": "public-documentation"
     },
     {
@@ -2020,8 +2020,8 @@
     },
     {
       "path": "crates/core/database/src/models/channels/model.rs",
-      "sha256": "408c957f47a1552d5746de4d4d1741570d8cd212e2e4cfb26c7b09cdbd891649",
-      "bytes": 53271,
+      "sha256": "4cb52314e01e38332f63158f30bc26fde61fa52c3c32b20adbfc2f21ed85857b",
+      "bytes": 55015,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3394,8 +3394,8 @@
     },
     {
       "path": "crates/core/database/src/util/bridge/v0.rs",
-      "sha256": "eaa19fd318831d6b62021b3a342652e954d1dcc9d482acf29bed5b0d4b8ef165",
-      "bytes": 95335,
+      "sha256": "238f4b9600aae10f90f636a25e348d7e9483ccbc4eb26b84d42325f04ee10a21",
+      "bytes": 95395,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3916,8 +3916,8 @@
     },
     {
       "path": "crates/core/models/src/v0/channels.rs",
-      "sha256": "87e359169f1ab528293658348e0b70ae385d3ee3a8976601de94e55cfe71c95d",
-      "bytes": 31722,
+      "sha256": "4c5ceb3720667ce3ea4a7329c0c97b07c6742c67180ce0dac953d80c12779fbc",
+      "bytes": 32521,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5134,8 +5134,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/channel_edit.rs",
-      "sha256": "97e90a700ce777fafd4f79440392c58dd761623cec5d996d6dbde5b39a18c2f5",
-      "bytes": 19974,
+      "sha256": "72d8441e79f3d920297308e8c4f232f7cdb84b8b2564a543814d4fc295b16041",
+      "bytes": 21740,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5302,8 +5302,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/mod.rs",
-      "sha256": "315e941aef95781cedb5f83df8e8ffaf2289bc297736bacfb167f654bdf17d19",
-      "bytes": 3890,
+      "sha256": "6b83f604f46020af24b1ac8acb089b632c2a1bee7cc3fdcd4e806c9f75502e7c",
+      "bytes": 3925,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5409,6 +5409,12 @@
       "category": "product-source-or-build-manifest"
     },
     {
+      "path": "crates/delta/src/routes/channels/voice_chat_tests.rs",
+      "sha256": "c16773af76f49d5ab6fd83ba879fb86bd5ffad0d404a6d20bff3f4db79c74568",
+      "bytes": 10935,
+      "category": "product-source-or-build-manifest"
+    },
+    {
       "path": "crates/delta/src/routes/channels/voice_join.rs",
       "sha256": "eaf1623f71da35a513238989290d43e3d197bff2d763cb35d40c68b092ce1933",
       "bytes": 22984,
@@ -5416,8 +5422,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/voice_rooms.rs",
-      "sha256": "33c5db4905146fb43e627d6a38d2746c88397f95cef7671ab3fd0d10f57c0004",
-      "bytes": 60683,
+      "sha256": "18756ac7fd579bde922f85cd086adc85d750410816942d637144cdcf6174efac",
+      "bytes": 60800,
       "category": "product-source-or-build-manifest"
     },
     {
