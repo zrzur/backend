@@ -326,7 +326,12 @@ pub async fn edit(
                 let mut new_voice = stored_voice.clone().unwrap_or_default();
                 match edit.max_users {
                     Some(0) => new_voice.max_users = None,
-                    Some(max_users) => new_voice.max_users = Some(max_users),
+                    // never above what a room can hold
+                    Some(max_users) => {
+                        new_voice.max_users = Some(max_users.min(
+                            revolt_database::voice::VOICE_ROOM_MAX_USERS,
+                        ))
+                    }
                     None => {}
                 }
                 if let Some(stage) = edit.stage {

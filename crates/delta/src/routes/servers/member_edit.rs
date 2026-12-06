@@ -12,8 +12,9 @@ use revolt_database::{
     voice::{
         UserVoiceChannel, VoiceClient, clear_voice_reentry, delete_voice_state, get_channel_node,
         get_user_voice_channel_in_server, get_voice_channel_members,
-        remove_user_from_voice_channel, revoke_voice_reentry, set_channel_node,
+        claim_channel_node, remove_user_from_voice_channel, revoke_voice_reentry,
         set_user_moved_from_voice, set_user_moved_to_voice, sync_user_voice_permissions,
+        voice_room_limit, VOICE_ROOM_MAX_USERS,
     },
 };
 use revolt_models::v0;
@@ -200,7 +201,7 @@ pub async fn edit(
             Some(_) => {}
         };
 
-        if let Some(max_users) = channel.voice().and_then(|voice| voice.max_users) {
+        {
             let occupancy = get_voice_channel_members(&UserVoiceChannel::from_channel(&channel))
                 .await?
                 .map(|members| {
@@ -211,6 +212,11 @@ pub async fn edit(
                 })
                 .unwrap_or(0);
 
+            // a full room (VOICE_ROOM_MAX_USERS) takes nobody, moved or not
+            if occupancy >= VOICE_ROOM_MAX_USERS {
+                return Err(create_error!(CannotJoinCall));
+            }
+            let max_users = voice_room_limit(channel.voice().and_then(|voice| voice.max_users));
             if occupancy >= max_users
                 && !channel_permissions.has(ChannelPermission::ManageChannel as u64)
             {
@@ -358,10 +364,7 @@ pub async fn edit(
 
             let new_node = match get_channel_node(new_voice_channel.id()).await? {
                 Some(node) => node,
-                None => {
-                    set_channel_node(new_voice_channel.id(), &old_node).await?;
-                    old_node.clone()
-                }
+                None => claim_channel_node(new_voice_channel.id(), &old_node).await?,
             };
 
             let new_user_voice_channel = UserVoiceChannel::from_channel(&new_voice_channel);

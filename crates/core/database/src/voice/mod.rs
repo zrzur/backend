@@ -31,6 +31,28 @@ pub use rooms::*;
 pub use stage::*;
 pub use voice_client::VoiceClient;
 
+/// The most people one voice room holds, whatever its own limit says and
+/// whoever joins (owner, 2026-12-06). A room's limit can be lower.
+pub const VOICE_ROOM_MAX_USERS: usize = 99;
+
+/// The limit a room really has: its own, never above the hard maximum
+pub fn voice_room_limit(max_users: Option<usize>) -> usize {
+    max_users.map_or(VOICE_ROOM_MAX_USERS, |m| m.min(VOICE_ROOM_MAX_USERS))
+}
+
+#[cfg(test)]
+mod room_limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_room_holds_99_at_most() {
+        assert_eq!(voice_room_limit(None), 99);
+        assert_eq!(voice_room_limit(Some(5)), 5);
+        assert_eq!(voice_room_limit(Some(99)), 99);
+        assert_eq!(voice_room_limit(Some(500)), 99);
+    }
+}
+
 async fn get_connection() -> Result<Conn> {
     _get_connection()
         .await
@@ -65,6 +87,18 @@ pub async fn set_channel_node(channel_id: &str, node: &str) -> Result<()> {
         .set(format!("node:{channel_id}"), node)
         .await
         .to_internal_error()
+}
+
+/// The voice node of a channel, claimed by the first join: two first joins
+/// at the same moment with different nodes would otherwise split one room
+/// across two voice servers (each hearing only half). Returns the node the
+/// channel is on, the given one or the one that was there first.
+pub async fn claim_channel_node(channel_id: &str, node: &str) -> Result<String> {
+    let mut conn = get_connection().await?;
+    let key = format!("node:{channel_id}");
+    let _: bool = conn.set_nx(&key, node).await.to_internal_error()?;
+    let stored: Option<String> = conn.get(&key).await.to_internal_error()?;
+    Ok(stored.unwrap_or_else(|| node.to_string()))
 }
 
 pub async fn get_channel_node(channel_id: &str) -> Result<Option<String>> {

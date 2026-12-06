@@ -4,6 +4,15 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+
+- A voice room holds 99 people at most. A room's own limit can be lower, never higher, and the voice server enforces the same cap.
+- Servers at level 3 can share screens at up to 120 FPS (`video_framerate = 120` in the level 3 billing plan).
+
+### Fixed
+
+- Two people joining an empty voice room at the same moment always land on the same voice server.
+
 ## [26.3.6] - 2026-12-04
 
 Tickets with forms and a ticket bot, Ignore, official servers for verified bots, the staff admin panel, redesigned emails in every reader's language, sign-in hardening, and a self-hosted install that starts from the public images.
