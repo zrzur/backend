@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- Create polls, a channel permission (bit 50): starting a poll needs it on top of Send Messages and Send Embeds. It is in the default permissions, and migration 108 adds it to every existing server's default permissions and to group permissions, so nothing changes until a server takes it away. Imported Discord servers map SEND_POLLS to it. Deploy this before a client that hides Create poll without it.
+
 ## [26.3.6] - 2026-12-04
 
 Tickets with forms and a ticket bot, Ignore, official servers for verified bots, the staff admin panel, redesigned emails in every reader's language, sign-in hardening, and a self-hosted install that starts from the public images.

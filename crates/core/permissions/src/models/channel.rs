@@ -134,8 +134,13 @@ pub enum ChannelPermission {
     /// in the default permissions; Manage Server implies it)
     ManageEvents = 1 << 49,
 
+    // * Polls
+    /// Start a poll in a channel (on top of Send Messages and Send Embeds;
+    /// in the defaults, so a server's owner takes it away from whom they choose)
+    CreatePolls = 1 << 50,
+
     // * Misc. permissions
-    // % Bits 50 to 52: free area
+    // % Bits 51 to 52: free area
     // % Bits 53 to 64: do not use
 
     // * Grant all permissions
@@ -200,6 +205,7 @@ pub static DEFAULT_PERMISSION: Lazy<u64> = Lazy::new(|| {
             + ChannelPermission::Speak
             + ChannelPermission::Listen
             + ChannelPermission::Video
+            + ChannelPermission::CreatePolls
     )
 });
 

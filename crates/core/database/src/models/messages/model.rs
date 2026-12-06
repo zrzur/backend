@@ -472,7 +472,7 @@ impl Message {
 
         // Polls: from people and bots under their own account only (a
         // webhook or a forwarded copy could never be ended by its author),
-        // with Send Embeds, and only emoji the author may use
+        // with Send Embeds and Create Polls, and only emoji the author may use
         let poll = if let Some(data_poll) = data.poll.clone() {
             if !config.features.polls_enabled {
                 return Err(create_error!(FeatureDisabled {
@@ -493,6 +493,8 @@ impl Message {
             let mut query = DatabasePermissionQuery::new(db, &owned_user).channel(&channel);
             let permissions = calculate_channel_permissions(&mut query).await;
             permissions.throw_if_lacking_channel_permission(ChannelPermission::SendEmbeds)?;
+            // who may start one is the server's choice (Create Polls)
+            permissions.throw_if_lacking_channel_permission(ChannelPermission::CreatePolls)?;
 
             let emojis: Vec<String> = data_poll
                 .answers
