@@ -2235,3 +2235,216 @@ async fn a_new_role_order_is_followed() {
     assert_eq!(state.cache.servers[SERVER].roles[MUTED].rank, 0);
     assert!(!subscribed(&state, CHANNEL).await);
 }
+
+// Security fixes (26.4.0): what is told after something is lost or hidden
+
+fn presence(online: bool) -> v0::PartialUser {
+    v0::PartialUser {
+        online: Some(online),
+        ..Default::default()
+    }
+}
+
+fn user_update(id: &str, data: v0::PartialUser) -> EventV1 {
+    EventV1::UserUpdate {
+        id: id.to_string(),
+        data,
+        clear: vec![],
+        event_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_viewer_gets_no_online_changes() {
+    let db = db().await;
+    let server = server(false);
+    let mut state = state("member", &server, &[]).await;
+    state.cache.blocked_by.insert(OWNER.to_string());
+    for online in [true, false] {
+        let mut event = user_update(OWNER, presence(online));
+        assert!(!state.handle_incoming_event_v1(&db, &mut event, SERVER).await, "online {online}");
+    }
+    // a status text is presence too; the rest of a change still arrives
+    let mut event = user_update(
+        OWNER,
+        v0::PartialUser {
+            online: Some(true),
+            display_name: Some("Layla".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(state.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+    let EventV1::UserUpdate { data, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(data.online, None);
+    assert_eq!(data.display_name.as_deref(), Some("Layla"));
+
+    // control: someone not blocked still hears it
+    let mut state = state_for_control().await;
+    let mut event = user_update(OWNER, presence(true));
+    assert!(state.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+    let EventV1::UserUpdate { data, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(data.online, Some(true));
+}
+
+async fn state_for_control() -> State {
+    state("member", &server(false), &[]).await
+}
+
+#[tokio::test]
+async fn a_server_update_names_only_the_channels_the_member_sees() {
+    let db = db().await;
+    let server = server(false);
+    let mut state = state("member", &server, &[]).await;
+    follow(&mut state, &channel(HashMap::new(), None)).await;
+    let mut hidden = channel(HashMap::new(), Some(OverrideField { a: 0, d: view() }));
+    if let Channel::TextChannel { id, .. } = &mut hidden {
+        *id = "hidden".to_string();
+    }
+    db.insert_channel(&hidden).await.unwrap();
+
+    let mut event = EventV1::ServerUpdate {
+        id: SERVER.to_string(),
+        data: v0::PartialServer {
+            channels: Some(vec![CHANNEL.to_string(), "hidden".to_string()]),
+            ..Default::default()
+        },
+        clear: vec![],
+    };
+    assert!(state.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+    let EventV1::ServerUpdate { data, .. } = event else {
+        panic!("not a ServerUpdate")
+    };
+    assert_eq!(data.channels, Some(vec![CHANNEL.to_string()]));
+    // the connection itself keeps the whole list: permission checks need it
+    assert!(state.cache.servers[SERVER].channels.contains(&"hidden".to_string()));
+}
+
+fn group(recipients: &[&str]) -> Channel {
+    serde_json::from_value(serde_json::json!({
+        "channel_type": "Group",
+        "_id": "group",
+        "name": "friends",
+        "owner": recipients[0],
+        "recipients": recipients,
+    }))
+    .expect("valid group")
+}
+
+/// A session of "a" in a group with "b" and "c", following all their topics
+async fn in_a_group() -> State {
+    let server = server(false);
+    let mut state = state("a", &server, &[]).await;
+    state.cache.channels.insert("group".to_string(), group(&["a", "b", "c"]));
+    state.insert_subscription("group".to_string()).await;
+    for person in ["b", "c"] {
+        state.insert_subscription(person.to_string()).await;
+    }
+    state
+}
+
+#[tokio::test]
+async fn someone_who_leaves_a_group_is_no_longer_followed() {
+    let db = db().await;
+    let mut state = in_a_group().await;
+    let mut event = EventV1::ChannelGroupLeave {
+        id: "group".to_string(),
+        user: "c".to_string(),
+    };
+    assert!(state.handle_incoming_event_v1(&db, &mut event, "group").await);
+    assert!(!subscribed(&state, "c").await);
+    assert!(subscribed(&state, "b").await);
+}
+
+#[tokio::test]
+async fn leaving_a_group_stops_following_the_others() {
+    let db = db().await;
+    let mut state = in_a_group().await;
+    let mut event = EventV1::ChannelGroupLeave {
+        id: "group".to_string(),
+        user: "a".to_string(),
+    };
+    assert!(state.handle_incoming_event_v1(&db, &mut event, "group").await);
+    for topic in ["group", "b", "c"] {
+        assert!(!subscribed(&state, topic).await, "{topic}");
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_group_stops_following_its_people_but_not_friends() {
+    let db = db().await;
+    let mut state = in_a_group().await;
+    // b is also a friend: that is a reason of its own
+    state.cache.users.get_mut("a").unwrap().relations = Some(vec![Relationship {
+        id: "b".to_string(),
+        status: RelationshipStatus::Friend,
+    }]);
+    let mut event = EventV1::ChannelDelete {
+        id: "group".to_string(),
+    };
+    assert!(state.handle_incoming_event_v1(&db, &mut event, "group").await);
+    assert!(!subscribed(&state, "c").await);
+    assert!(subscribed(&state, "b").await);
+}
+
+#[tokio::test]
+async fn leaving_a_server_stops_following_the_people_of_its_voice_rooms() {
+    let db = db().await;
+    let server = server(false);
+    let mut state = state("a", &server, &[]).await;
+    follow(&mut state, &channel(HashMap::new(), None)).await;
+    state
+        .cache
+        .voice_partners
+        .insert("p".to_string(), [CHANNEL.to_string()].into());
+    state.insert_subscription("p".to_string()).await;
+
+    let mut leave = EventV1::ServerMemberLeave {
+        id: SERVER.to_string(),
+        user: "a".to_string(),
+        reason: v0::RemovalIntention::Leave,
+    };
+    assert!(state.handle_incoming_event_v1(&db, &mut leave, SERVER).await);
+    assert!(!subscribed(&state, "p").await);
+}
+
+#[tokio::test]
+async fn a_message_does_not_show_an_author_who_blocked_the_viewer_as_online() {
+    let db = db().await;
+    let server = server(false);
+    let mut state = state("member", &server, &[]).await;
+    follow(&mut state, &channel(HashMap::new(), None)).await;
+    let message = |author: &str| {
+        EventV1::Message(
+            serde_json::from_value(serde_json::json!({
+                "_id": ulid::Ulid::new().to_string(),
+                "channel": CHANNEL,
+                "author": author,
+                "content": "hello",
+                "user": {
+                    "_id": author,
+                    "username": author,
+                    "discriminator": "0001",
+                    "relationship": "None",
+                    "online": true,
+                },
+            }))
+            .expect("valid message"),
+        )
+    };
+    let online = |event: &EventV1| match event {
+        EventV1::Message(message) => message.user.as_ref().map(|user| user.online),
+        _ => None,
+    };
+    state.cache.blocked_by.insert("pest".to_string());
+    let mut event = message("pest");
+    assert!(state.handle_incoming_event_v1(&db, &mut event, CHANNEL).await);
+    assert_eq!(online(&event), Some(false));
+    // control: an author who did not block shows as online
+    let mut event = message("friend");
+    assert!(state.handle_incoming_event_v1(&db, &mut event, CHANNEL).await);
+    assert_eq!(online(&event), Some(true));
+}

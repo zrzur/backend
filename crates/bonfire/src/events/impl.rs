@@ -278,10 +278,65 @@ impl Cache {
             false
         }
     }
+
+    /// Of a server's channel ids, the ones this user may see (the others are
+    /// not told: an id alone shows that a hidden channel exists, and when)
+    pub async fn visible_channel_ids(&self, db: &Database, ids: Vec<String>) -> Vec<String> {
+        let mut visible: HashSet<String> = HashSet::new();
+        let mut unknown = vec![];
+        for id in &ids {
+            match self.channels.get(id) {
+                Some(channel) => {
+                    if self.can_view_channel(db, channel).await {
+                        visible.insert(id.clone());
+                    }
+                }
+                None => unknown.push(id.clone()),
+            }
+        }
+        if !unknown.is_empty() {
+            if let Ok(channels) = db.fetch_channels(&unknown).await {
+                for channel in self.filter_accessible_channels(db, channels).await {
+                    visible.insert(channel.id().to_string());
+                }
+            }
+        }
+        ids.into_iter().filter(|id| visible.contains(id)).collect()
+    }
+
+    /// Whether the topic of another user is still justified: a relationship,
+    /// a shared DM or group, or a voice room this user still sees
+    pub fn keeps_user_topic(&self, user_id: &str) -> bool {
+        self.can_subscribe_to_user(user_id)
+            || self
+                .voice_partners
+                .get(user_id)
+                .is_some_and(|rooms| rooms.iter().any(|room| self.channels.contains_key(room)))
+    }
+
+    /// People who are followed through these rooms (see `voice_partners`)
+    pub fn voice_partners_of(&self, rooms: &HashSet<String>) -> Vec<String> {
+        self.voice_partners
+            .iter()
+            .filter(|(_, theirs)| theirs.iter().any(|room| rooms.contains(room)))
+            .map(|(user, _)| user.clone())
+            .collect()
+    }
 }
 
 /// State Manager
 impl State {
+    /// Stop following the topics of people this session reached only through
+    /// something it has lost (a group it left, a server whose voice rooms it
+    /// saw): their presence and profile changes are not theirs to get any more
+    pub async fn drop_partner_topics(&mut self, candidates: impl IntoIterator<Item = String>) {
+        for user in candidates {
+            if user != self.cache.user_id && !self.cache.keeps_user_topic(&user) {
+                self.remove_subscription(&user).await;
+            }
+        }
+    }
+
     /// Generate a Ready packet for the current user
     pub async fn generate_ready_payload(
         &mut self,
@@ -348,6 +403,7 @@ impl State {
             }
         }
 
+        self.cache.voice_partners.clear();
         let voice_states = if self.wants_voice_states(fields) {
             let mut voice_state_server_members: HashMap<String, HashSet<String>> = HashMap::new();
 
@@ -382,6 +438,13 @@ impl State {
                         .unwrap_or_default(),
                 ));
                 if let Ok(Some(voice_state)) = voice_state {
+                    for participant in &voice_state.participants {
+                        self.cache
+                            .voice_partners
+                            .entry(participant.id.clone())
+                            .or_default()
+                            .insert(channel.id().to_string());
+                    }
                     if let Some(server) = channel.server() {
                         let set = voice_state_server_members
                             .entry(server.to_string())
@@ -548,14 +611,18 @@ impl State {
             self.insert_subscription(channel.id().to_string()).await;
         }
 
+        // the channels of a server are told as far as this user sees them
+        let accessible: HashSet<String> = channels.iter().map(|c| c.id().to_string()).collect();
         let mut ready = EventV1::Ready {
             users: if fields.users { Some(users) } else { None },
             servers: if fields.servers {
                 let cache = &self.cache;
+                let accessible = &accessible;
                 Some(
                     join_all(servers.into_iter().map(|server| async move {
                         let categories = cache.categories_for(db, &server.id).await;
                         let mut server = server.into(db).await;
+                        server.channels.retain(|id| accessible.contains(id));
                         if let Some(categories) = categories {
                             server.categories = categories;
                         }
@@ -686,11 +753,13 @@ impl State {
                 .filter(|(_, channel)| channel.server() == Some(id))
                 .map(|(channel_id, _)| channel_id.clone()),
         );
+        let partners = self.cache.voice_partners_of(&channels);
         for channel in channels {
             self.remove_subscription(&channel).await;
             self.cache.channels.remove(&channel);
         }
         self.cache.members.remove(id);
+        self.drop_partner_topics(partners).await;
     }
 
     /// Re-determine the currently accessible server channels
@@ -721,12 +790,15 @@ impl State {
                 self.insert_subscription(id).await;
             }
 
+            let hidden: HashSet<String> = removed_channels.iter().cloned().collect();
+            let partners = self.cache.voice_partners_of(&hidden);
             for id in removed_channels {
                 self.remove_subscription(&id).await;
                 self.cache.channels.remove(&id);
 
                 bulk_events.push(EventV1::ChannelDelete { id });
             }
+            self.drop_partner_topics(partners).await;
 
             // * NOTE: currently all channels should be cached
             // * provided that a server was loaded from payload
@@ -963,14 +1035,23 @@ impl State {
         // (this connection's servers are the viewer's side; only the
         // owner's membership is looked up, cached)
         if let EventV1::UserUpdate { id, data, clear, .. } = event {
-            // what someone is doing is hidden from people they blocked, as
-            // their being online is
-            if data.activities.is_some() && id != &self.cache.user_id {
-                if self.cache.blocked_by.contains(id) {
-                    data.activities = None;
-                    if *data == v0::PartialUser::default() && clear.is_empty() {
-                        return false;
-                    }
+            // what someone is doing, and whether they are online, is hidden
+            // between people who blocked each other, as in their profile
+            if id != &self.cache.user_id && self.cache.blocked_by.contains(id) {
+                let presence = data.activities.is_some()
+                    || data.online.is_some()
+                    || data.status.is_some()
+                    || clear.iter().any(|field| {
+                        matches!(field, v0::FieldsUser::StatusText | v0::FieldsUser::StatusPresence)
+                    });
+                data.activities = None;
+                data.online = None;
+                data.status = None;
+                clear.retain(|field| {
+                    !matches!(field, v0::FieldsUser::StatusText | v0::FieldsUser::StatusPresence)
+                });
+                if presence && *data == v0::PartialUser::default() && clear.is_empty() {
+                    return false;
                 }
             }
             if id != &self.cache.user_id {
@@ -1158,16 +1239,38 @@ impl State {
             }
             EventV1::ChannelDelete { id } => {
                 self.remove_subscription(id).await;
-                self.cache.channels.remove(id);
+                let gone = self.cache.channels.remove(id);
+                let mut partners = self
+                    .cache
+                    .voice_partners_of(&HashSet::from([id.clone()]));
+                if let Some(Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. }) = gone {
+                    partners.extend(recipients);
+                }
+                self.drop_partner_topics(partners).await;
             }
-            EventV1::ChannelGroupJoin { user, .. } => {
+            EventV1::ChannelGroupJoin { id, user, .. } => {
+                if let Some(Channel::Group { recipients, .. }) = self.cache.channels.get_mut(id) {
+                    if !recipients.contains(user) {
+                        recipients.push(user.clone());
+                    }
+                }
                 self.insert_subscription(user.clone()).await;
             }
             EventV1::ChannelGroupLeave { id, user, .. } => {
+                // the cached group follows its members: who may still be
+                // followed through it is read from there
                 if user == &self.cache.user_id {
                     self.remove_subscription(id).await;
-                } else if !self.cache.can_subscribe_to_user(user) {
-                    self.remove_subscription(user).await;
+                    let mut partners = self.cache.voice_partners_of(&HashSet::from([id.clone()]));
+                    if let Some(Channel::Group { recipients, .. }) = self.cache.channels.remove(id) {
+                        partners.extend(recipients);
+                    }
+                    self.drop_partner_topics(partners).await;
+                } else {
+                    if let Some(Channel::Group { recipients, .. }) = self.cache.channels.get_mut(id) {
+                        recipients.retain(|recipient| recipient != user);
+                    }
+                    self.drop_partner_topics([user.clone()]).await;
                 }
             }
 
@@ -1212,6 +1315,9 @@ impl State {
                     server.categories = categories;
                 }
 
+                // the channels of the event are the ones this user sees
+                server.channels.retain(|id| channels.iter().any(|channel| channel.id() == id));
+
                 queue_server = Some(id.clone());
             }
             EventV1::ServerUpdate {
@@ -1223,6 +1329,12 @@ impl State {
                     }
 
                     server.apply_options(data.clone().into());
+                }
+
+                // the cache keeps the whole list; this user is told the
+                // channels they see
+                if let Some(channels) = data.channels.take() {
+                    data.channels = Some(self.cache.visible_channel_ids(db, channels).await);
                 }
 
                 // category permissions decide what synced channels show
@@ -1382,7 +1494,15 @@ impl State {
 
                 // Since Message events are fanned out to many clients,
                 // we must reconstruct the relationship value at this end.
+                let author_blocked = self.cache.blocked_by.contains(&message.author);
                 if let Some(user) = &mut message.user {
+                    // built for everyone in the channel with the author's live
+                    // presence: not shown to someone with a block between them
+                    // and the author (as in the profile)
+                    if author_blocked {
+                        user.online = false;
+                        user.status = None;
+                    }
                     user.relationship = self
                         .cache
                         .users
