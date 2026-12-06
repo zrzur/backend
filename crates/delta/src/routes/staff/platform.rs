@@ -1001,6 +1001,16 @@ pub struct ServerDetail {
     pub discoverable: bool,
     /// The server's channels, in its order ([CHANNEL_LIST_MAX] at most)
     pub channel_list: Vec<ChannelSummary>,
+    /// The server's categories (title and the channels in each), in order
+    pub categories: Vec<CategorySummary>,
+}
+
+/// A server category as a list shows it
+#[derive(Serialize)]
+pub struct CategorySummary {
+    pub id: String,
+    pub title: String,
+    pub channels: Vec<String>,
 }
 
 /// Most channels a server's page lists
@@ -1015,6 +1025,8 @@ pub struct ChannelSummary {
     pub kind: &'static str,
     /// Marked 18+
     pub nsfw: bool,
+    /// Hidden from everyone by default (members need a role to see it)
+    pub private: bool,
 }
 
 /// A server channel for a list; `None` for anything that is no server
@@ -1024,6 +1036,7 @@ pub(super) fn channel_summary(channel: &Channel) -> Option<ChannelSummary> {
         id,
         name,
         nsfw,
+        default_permissions,
         announcement,
         thread,
         forum,
@@ -1051,6 +1064,9 @@ pub(super) fn channel_summary(channel: &Channel) -> Option<ChannelSummary> {
         name: name.clone(),
         kind,
         nsfw: *nsfw,
+        private: default_permissions.as_ref().is_some_and(|p| {
+            p.d & (revolt_permissions::ChannelPermission::ViewChannel as i64) != 0
+        }),
     })
 }
 
@@ -1132,6 +1148,17 @@ async fn server_view(db: &Database, id: &str) -> Result<ServerDetail> {
         banner: server.banner.as_ref().map(|f| f.id.clone()),
         discoverable: server.discoverable,
         channel_list: ordered_channels(&server, &channels),
+        categories: server
+            .categories
+            .iter()
+            .flatten()
+            .take(CHANNEL_LIST_MAX)
+            .map(|c| CategorySummary {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                channels: c.channels.iter().take(CHANNEL_LIST_MAX).cloned().collect(),
+            })
+            .collect(),
         server: server_row(&server, &owners),
     })
 }

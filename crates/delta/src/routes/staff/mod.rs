@@ -19,6 +19,7 @@ mod creators;
 mod data;
 mod deletion;
 mod desk;
+mod detail;
 mod discover;
 mod emails;
 mod guard;
@@ -89,6 +90,10 @@ pub fn routes() -> Vec<Route> {
         platform::edit_user,
         platform::servers,
         platform::server,
+        detail::invites,
+        detail::census,
+        detail::server_reports,
+        detail::user_overview,
         platform::edit_server,
         platform::health,
         platform::monthly,
