@@ -83,13 +83,14 @@ impl Tenor {
             .query(query)
             .send()
             .await
-            .inspect_err(|e| {
-                revolt_config::capture_error(e);
-            })
-            .map_err(|_| TenorError::HttpError)?;
+            .map_err(|e| {
+                // the URL carries the Tenor key: never report it
+                revolt_config::capture_error(&e.without_url());
+                TenorError::HttpError
+            })?;
 
         let text = response.text().await.map_err(|e| {
-            revolt_config::capture_error(&e);
+            revolt_config::capture_error(&e.without_url());
             TenorError::HttpError
         })?;
 

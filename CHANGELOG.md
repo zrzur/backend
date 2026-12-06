@@ -14,6 +14,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - The member name search no longer loads a whole server's members at once; a search is 1 to 32 characters.
 - A webhook moved to another channel can no longer edit or delete the messages it sent in the old one.
 - The link preview and media proxy fetches http and https on their usual ports only.
+- The GIF search no longer sends its Tenor key to the error tracker when a request fails.
 
 ## [26.3.6] - 2026-12-04
 
