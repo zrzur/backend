@@ -44,6 +44,13 @@ pub trait AbstractAccounts: Sync + Send {
     // Save account
     async fn save_account(&self, account: &Account) -> Result<()>;
 
+    /// Save what the person changes themselves (password, address, age,
+    /// two-step sign-in) from an account read earlier, leaving `disabled`
+    /// and `deletion` as they are stored now (staff and the system set
+    /// those, possibly after the account was read), and never making an
+    /// account that is gone again
+    async fn save_account_own_changes(&self, account: &Account) -> Result<()>;
+
     async fn bump_lockout_count(&self, id: &str) -> Result<Account>;
 
     /// Remove one recovery code (`code_hash`, exactly as stored) from the

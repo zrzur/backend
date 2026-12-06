@@ -20,7 +20,7 @@ pub async fn totp_disable(
     account.mfa.totp_token = Totp::Disabled;
 
     // Save model to database
-    account.save(db).await?;
+    account.save_own_changes(db).await?;
 
     mail::account::security_notice(db, &account, "mfa-off").await;
     Ok(EmptyResponse)

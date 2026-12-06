@@ -10,7 +10,7 @@ use revolt_database::{
         email::normalise_email,
         login_limit::{clear_login_failures, count_login_failure, login_gate, LoginGate},
         mail,
-        mfa_limit::{clear_mfa_failures, count_mfa_failure, mfa_is_paused},
+        mfa_limit::{clear_mfa_failures, mfa_is_paused, release_mfa_attempt, reserve_mfa_attempt},
     },
     Account, Database, EmailVerification, MFATicket,
 };
@@ -134,7 +134,13 @@ pub async fn login(
             // Too many wrong answers for this account, here or at
             // PUT /auth/mfa/ticket (five in fifteen minutes): pause,
             // whichever ticket is asking
-            if mfa_is_paused(&account.id).await {
+            // The answer is taken before it is checked, so answers at once
+            // cannot get past the limit together
+            if mfa_response.is_none() {
+                if mfa_is_paused(&account.id).await {
+                    return Err(create_error!(LockedOut));
+                }
+            } else if !reserve_mfa_attempt(&account.id).await {
                 return Err(create_error!(LockedOut));
             }
 
@@ -144,8 +150,8 @@ pub async fn login(
                     .consume_mfa_response(db, mfa_response, Some(ticket))
                     .await
                 {
-                    if !matches!(err.error_type, ErrorType::DisallowedMFAMethod) {
-                        count_mfa_failure(&account.id).await;
+                    if matches!(err.error_type, ErrorType::DisallowedMFAMethod) {
+                        release_mfa_attempt(&account.id).await;
                     }
                     return Err(err);
                 }
@@ -182,7 +188,8 @@ pub async fn login(
             .is_some_and(|until| until <= Timestamp::now_utc())
     {
         user.unsuspend(db).await?;
-        account.disabled = false;
+        // a banned account stays closed: read what the lift left
+        account.disabled = db.fetch_account(&account.id).await?.disabled;
     }
 
     // Prevent disabled accounts from logging in
@@ -708,6 +715,35 @@ mod tests {
         format!("nobody_{}@validemail.com", TestHarness::rand_string().to_lowercase())
     }
 
+    /// A header from someone on the open internet does not pick the address
+    /// the wrong passwords are counted against
+    #[rocket::async_test]
+    async fn a_forged_forwarding_header_does_not_dodge_the_pause() {
+        let harness = TestHarness::new().await;
+        let (account, _, _) = harness.new_user().await;
+        // a network of its own, so earlier runs leave nothing behind
+        let peer: std::net::SocketAddr = format!("198.51.{}.23:40000", rand::random::<u8>()).parse().unwrap();
+        let from = |header: String, password: &str| {
+            harness
+                .client
+                .post("/auth/session/login")
+                .remote(peer)
+                .header(rocket::http::Header::new("X-Forwarded-For", header))
+                .header(ContentType::JSON)
+                .body(json!({ "email": account.email.clone(), "password": password }).to_string())
+        };
+
+        for number in 0..LOGIN_STEP_UP_AFTER {
+            let res = from(format!("10.0.{number}.7"), "wrong_password").dispatch().await;
+            assert_eq!(res.status(), Status::Unauthorized);
+        }
+        // the right password waits too, whatever the header says now
+        let res = from("10.9.9.9".to_string(), "password_insecure").dispatch().await;
+        assert_eq!(res.status(), Status::Forbidden);
+
+        clear_login_failures(&normalise_email(account.email.clone())).await;
+    }
+
     /// Ten wrong passwords pause the address for a minute, and an address
     /// without an account answers exactly like one with an account.
     #[rocket::async_test]
@@ -860,6 +896,44 @@ mod tests {
         let (status, error) = wrong_code(&harness, &ticket).await;
         assert_eq!(status, Status::Forbidden);
         assert!(matches!(error, Some(ErrorType::LockedOut)));
+
+        clear_mfa_failures(&account.id).await;
+    }
+
+    /// Requests that all read the ticket before any of them wrote it (as
+    /// parallel requests do) still share the three tries of the ticket: the
+    /// try is taken in the database before the code is looked at
+    #[rocket::async_test]
+    async fn parallel_requests_share_the_three_tries_of_a_ticket() {
+        use revolt_database::AbstractMFATickets;
+        const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+        let harness = TestHarness::new().await;
+        let (mut account, _, _) = harness.new_user().await;
+        account.mfa.totp_token = Totp::Enabled {
+            secret: SECRET.to_string(),
+        };
+        account.save(&harness.db).await.unwrap();
+        let token = mfa_ticket(&harness, &account.email).await;
+
+        // every request read the ticket with no tries used
+        let mut stale = Vec::new();
+        for _ in 0..12 {
+            stale.push(harness.db.fetch_ticket_by_token(&token).await.unwrap());
+        }
+        let wrong = || v0::MFAResponse::Totp { totp_code: "000000".to_string() };
+        let mut last = stale.pop().unwrap();
+        for ticket in stale.iter_mut() {
+            let mut account = harness.db.fetch_account(&account.id).await.unwrap();
+            let result = account.consume_mfa_response(&harness.db, wrong(), Some(ticket)).await;
+            assert!(result.is_err());
+        }
+        // the twelfth request has the right code, but the ticket is spent
+        let code = account.mfa.totp_token.generate_code().unwrap();
+        let mut account = harness.db.fetch_account(&account.id).await.unwrap();
+        let result = account
+            .consume_mfa_response(&harness.db, v0::MFAResponse::Totp { totp_code: code }, Some(&mut last))
+            .await;
+        assert!(result.is_err(), "a ticket takes three tries, however the requests overlap");
 
         clear_mfa_failures(&account.id).await;
     }

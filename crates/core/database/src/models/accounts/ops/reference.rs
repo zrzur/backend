@@ -151,6 +151,17 @@ impl AbstractAccounts for ReferenceDb {
         Ok(())
     }
 
+    async fn save_account_own_changes(&self, account: &Account) -> Result<()> {
+        let mut accounts = self.accounts.lock().await;
+        if let Some(stored) = accounts.get(&account.id) {
+            let mut next = account.clone();
+            next.disabled = stored.disabled;
+            next.deletion = stored.deletion.clone();
+            accounts.insert(account.id.to_string(), next);
+        }
+        Ok(())
+    }
+
     async fn take_recovery_code(&self, id: &str, code_hash: &str) -> Result<bool> {
         let mut accounts = self.accounts.lock().await;
         let Some(account) = accounts.get_mut(id) else {
@@ -266,14 +277,19 @@ impl AbstractAccounts for ReferenceDb {
                 .filter(|m| m.author == user_id)
                 .filter_map(|m| serde_json::to_value(m).ok())
                 .collect(),
-            ExportSource::Files => self
-                .files
-                .lock()
-                .await
-                .values()
-                .filter(|f| f.uploader_id.as_deref() == Some(user_id) && f.deleted != Some(true))
-                .filter_map(|f| serde_json::to_value(f).ok())
-                .collect(),
+            ExportSource::Files => {
+                // the newest first, at most DATA_EXPORT_MAX_FILES, as in MongoDB
+                let files = self.files.lock().await;
+                let mut mine: Vec<_> = files
+                    .values()
+                    .filter(|f| f.uploader_id.as_deref() == Some(user_id) && f.deleted != Some(true))
+                    .collect();
+                mine.sort_by(|a, b| b.id.cmp(&a.id));
+                mine.into_iter()
+                    .take(crate::DATA_EXPORT_MAX_FILES as usize)
+                    .filter_map(|f| serde_json::to_value(f).ok())
+                    .collect()
+            }
             ExportSource::Memberships => self
                 .server_members
                 .lock()

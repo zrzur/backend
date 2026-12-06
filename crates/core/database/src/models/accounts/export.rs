@@ -27,6 +27,8 @@ pub const DATA_EXPORT_COOLDOWN_HOURS: i64 = 24;
 pub const DATA_EXPORT_VALID_DAYS: i64 = 7;
 /// Most messages written into one export (the newest first)
 pub const DATA_EXPORT_MAX_MESSAGES: i64 = 50_000;
+/// Most uploaded files listed in one export (the newest first)
+pub const DATA_EXPORT_MAX_FILES: i64 = 50_000;
 /// Size of one stored piece of a ZIP (MongoDB documents stop at 16 MB)
 pub const DATA_EXPORT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 /// Largest ZIP built (it is built in memory); a bigger one counts as failed
@@ -407,9 +409,9 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
         })
         .collect();
 
-    let files: Vec<Value> = db
-        .export_documents(&user.id, ExportSource::Files)
-        .await?
+    let files_listed = db.export_documents(&user.id, ExportSource::Files).await?;
+    let files_truncated = files_listed.len() as i64 >= DATA_EXPORT_MAX_FILES;
+    let files: Vec<Value> = files_listed
         .into_iter()
         .map(|mut file| {
             if let Some(o) = file.as_object_mut() {
@@ -564,7 +566,7 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
         })
         .collect();
 
-    let cap_note = if truncated {
+    let mut cap_note = if truncated {
         format!(
             "messages.json holds the newest {DATA_EXPORT_MAX_MESSAGES} messages you sent. For the rest, write to {ACCOUNT_CONTACT_EMAIL}; we answer within one month.
 "
@@ -572,6 +574,12 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
     } else {
         String::new()
     };
+    if files_truncated {
+        cap_note.push_str(&format!(
+            "files.json lists the newest {DATA_EXPORT_MAX_FILES} files you uploaded. For the rest, write to {ACCOUNT_CONTACT_EMAIL}; we answer within one month.
+"
+        ));
+    }
     let readme = format!(
         "Zrzur data export
 Created: {}
@@ -808,5 +816,47 @@ mod tests {
         assert_eq!(&end[0..4], &[0x50, 0x4b, 0x05, 0x06]);
         assert_eq!(u16::from_le_bytes([end[10], end[11]]), 2);
         assert!(zip.windows(6).any(|w| w == b"a.json"));
+    }
+
+    /// A person's files are listed newest first and never without a limit
+    #[tokio::test]
+    async fn the_list_of_files_has_a_limit() {
+        let db = crate::Database::Reference(Default::default());
+        let user = format!("U{}", ulid::Ulid::new());
+        let count = DATA_EXPORT_MAX_FILES as usize + 5;
+        {
+            let crate::Database::Reference(reference) = &db else { unreachable!() };
+            let mut files = reference.files.lock().await;
+            for number in 0..count {
+                let id = format!("{number:042}");
+                files.insert(
+                    id.clone(),
+                    crate::File {
+                        id,
+                        tag: "attachments".into(),
+                        filename: "a.png".into(),
+                        hash: None,
+                        uploaded_at: None,
+                        uploader_id: Some(user.clone()),
+                        used_for: None,
+                        deleted: None,
+                        reported: None,
+                        purged: None,
+                        metadata: Default::default(),
+                        content_type: "image/png".into(),
+                        size: 3,
+                        message_id: None,
+                        user_id: None,
+                        server_id: None,
+                        object_id: None,
+                        forwarded_from: None,
+                    },
+                );
+            }
+        }
+        let listed = db.export_documents(&user, ExportSource::Files).await.unwrap();
+        assert_eq!(listed.len() as i64, DATA_EXPORT_MAX_FILES);
+        // the newest are kept
+        assert_eq!(listed[0]["_id"], json!(format!("{:042}", count - 1)));
     }
 }

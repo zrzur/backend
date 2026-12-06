@@ -34,6 +34,14 @@ impl AbstractMFATickets for ReferenceDb {
         Ok(())
     }
 
+    /// Take one try of the ticket
+    async fn take_ticket_attempt(&self, id: &str) -> Result<u8> {
+        let mut tickets = self.tickets.lock().await;
+        let ticket = tickets.get_mut(id).ok_or_else(|| create_error!(InvalidToken))?;
+        ticket.attempts = ticket.attempts.saturating_add(1);
+        Ok(ticket.attempts)
+    }
+
     /// Delete ticket
     async fn delete_ticket(&self, id: &str) -> Result<()> {
         let mut tickets = self.tickets.lock().await;
