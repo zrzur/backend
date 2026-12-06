@@ -141,6 +141,13 @@ pub async fn token(
 ) -> Result<TokenResponse, OAuthError> {
     let client = authenticate_client(db, form.client_id, form.client_secret).await?;
 
+    // a suspended app (or one whose owner is suspended or banned) gets no
+    // new tokens: neither for a code nor for a refresh token
+    match db.fetch_bot(&client.id).await {
+        Ok(bot) if revolt_database::bot_may_receive(db, &bot).await => {}
+        _ => return Err(oauth_error("invalid_client", "this application is not available")),
+    }
+
     match form.grant_type {
         "authorization_code" => {
             let code = form
