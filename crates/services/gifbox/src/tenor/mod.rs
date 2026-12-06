@@ -30,6 +30,8 @@ pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_LOCALE_CHARS: usize = 32;
 /// Longest pagination position taken (Tenor's own are short tokens)
 pub const MAX_POSITION_CHARS: usize = 256;
+/// Most results asked of Tenor in one page
+pub const MAX_LIMIT: u32 = 50;
 
 /// Whether the text a user sent is short enough to cache and forward
 fn fits(text: &str, max_chars: usize) -> bool {
@@ -140,7 +142,8 @@ impl Tenor {
         {
             return Err(TenorError::Invalid);
         }
-        let unique_key = format!("s:{query}:{locale}:{is_category}:{position}");
+        let limit = limit.clamp(1, MAX_LIMIT);
+        let unique_key = format!("s:{query}:{locale}:{limit}:{is_category}:{position}");
 
         if self.cache.read().await.contains_key(&unique_key) {
             if let Some(response) = self.cache.write().await.get(&unique_key) {
@@ -161,7 +164,7 @@ impl Tenor {
                         Some(("locale", locale)),
                         Some(("contentfilter", "high")),
                         Some(("limit", &limit.to_string())),
-                        position.is_empty().then_some(("pos", position)),
+                        (!position.is_empty()).then_some(("pos", position)),
                         is_category.then_some(("component", "categories")),
                     ],
                 )
@@ -230,6 +233,7 @@ impl Tenor {
         if !fits(locale, MAX_LOCALE_CHARS) || !fits(position, MAX_POSITION_CHARS) {
             return Err(TenorError::Invalid);
         }
+        let limit = limit.clamp(1, MAX_LIMIT);
         let unique_key = format!("f-{locale}-{limit}-{position}");
 
         if self.featured.read().await.contains_key(&unique_key) {
@@ -250,7 +254,7 @@ impl Tenor {
                         Some(("locale", locale)),
                         Some(("contentfilter", "high")),
                         Some(("limit", &limit.to_string())),
-                        position.is_empty().then_some(("pos", position)),
+                        (!position.is_empty()).then_some(("pos", position)),
                     ],
                 )
                 .await
@@ -280,6 +284,9 @@ mod tests {
     };
 
     use super::*;
+
+    /// Both tests point the process-wide base URL at their own fixture
+    static BASE_URL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// A stand-in for Tenor on loopback: counts requests, records the path
     /// and query line of the last one, answers an empty page
@@ -322,8 +329,9 @@ mod tests {
     /// One test body: the base URL comes from a process-wide variable
     #[tokio::test]
     async fn featured_is_cached_and_long_input_never_leaves() {
+        let _one_at_a_time = BASE_URL.lock().await;
         let (base, count, last) = fixture().await;
-        // SAFETY: the only test in this crate that touches this variable
+        // SAFETY: the tests that touch this variable take turns (above)
         unsafe { std::env::set_var("GIFBOX_TENOR_BASE_URL", &base) };
         let tenor = Tenor::new("dummy-test-key");
 
@@ -349,5 +357,26 @@ mod tests {
         let edge = "b".repeat(MAX_QUERY_CHARS);
         tenor.search(&edge, "en_US", 1, false, "").await.unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    /// The page to continue from is sent when there is one, and a page is
+    /// never bigger than Tenor allows
+    #[tokio::test]
+    async fn position_is_forwarded_and_limit_is_clamped() {
+        let _one_at_a_time = BASE_URL.lock().await;
+        let (base, _count, last) = fixture().await;
+        // SAFETY: the tests that touch this variable take turns (above)
+        unsafe { std::env::set_var("GIFBOX_TENOR_BASE_URL", &base) };
+        let tenor = Tenor::new("dummy-test-key");
+
+        tenor.search("wave", "en_US", 5000, false, "next-token").await.unwrap();
+        let line = last.lock().unwrap().clone();
+        assert!(line.contains("pos=next-token"), "{line}");
+        assert!(line.contains("limit=50"), "{line}");
+
+        tenor.featured("en_US", 0, "").await.unwrap();
+        let line = last.lock().unwrap().clone();
+        assert!(!line.contains("pos="), "{line}");
+        assert!(line.contains("limit=1"), "{line}");
     }
 }
