@@ -959,7 +959,12 @@ impl Account {
         }
     }
 
-    /// Delete all sessions for an account
+    /// Delete all sessions for an account, and revoke the tokens apps got
+    /// through "Sign in with Zrzur" (OAuth): every caller is a security
+    /// event (a new or reset password, "sign out everywhere", a closed,
+    /// suspended or deleted account), after which an app must ask again
+    /// (review 2026-12-06, M4). The apps stay authorised; their next token
+    /// needs the person again.
     pub async fn delete_all_sessions(
         &self,
         db: &Database,
@@ -967,6 +972,7 @@ impl Account {
     ) -> Result<()> {
         db.delete_all_sessions(&self.id, exclude_session_id.clone())
             .await?;
+        db.revoke_all_oauth_tokens(&self.id).await?;
 
         // Create and push event
         EventV1::DeleteAllSessions {

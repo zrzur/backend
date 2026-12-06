@@ -828,3 +828,33 @@ async fn manageable_takes_only_true_or_false() {
         assert_eq!(status, Status::Ok, "{value}: {body}");
     }
 }
+
+/// Signing out everywhere (a password change, a reset, "log out other
+/// sessions") also takes every app's access away, and a disabled account
+/// answers no app even with a token that is still live.
+#[rocket::async_test]
+async fn security_events_end_app_access() {
+    let s = setup().await;
+    let db = &s.harness.db;
+
+    let access = s.servers_token(&s.owner_session).await;
+    let (status, _) = s.bearer_json("/oauth2/@me/servers", &access).await;
+    assert_eq!(status, Status::Ok);
+
+    let account = db.fetch_account(&s.owner.id).await.unwrap();
+    account.delete_all_sessions(db, None).await.unwrap();
+    let (status, _) = s.bearer_json("/oauth2/@me/servers", &access).await;
+    assert_eq!(status, Status::Unauthorized);
+
+    // a second person, whose token is live but whose account gets disabled
+    let (_, session, user) = s.harness.new_user().await;
+    let access = s.servers_token(&session.token).await;
+    let (status, _) = s.bearer_json("/oauth2/@me/servers", &access).await;
+    assert_eq!(status, Status::Ok);
+
+    let mut account = db.fetch_account(&user.id).await.unwrap();
+    account.disabled = true;
+    account.save(db).await.unwrap();
+    let (status, _) = s.bearer_json("/oauth2/@me/servers", &access).await;
+    assert_eq!(status, Status::Unauthorized);
+}
