@@ -22,6 +22,19 @@ async fn own_message(db: &Database, webhook: &Webhook, message_id: Reference<'_>
     if message.author != webhook.id {
         return Err(create_error!(CannotEditMessage));
     }
+    // a webhook moved to another channel lets go of what it sent before: its
+    // token only reaches its channel and that channel's threads (review
+    // 2026-12-06, lower 4)
+    if message.channel != webhook.channel_id {
+        let in_a_thread = matches!(
+            db.fetch_channel(&message.channel).await?,
+            revolt_database::Channel::TextChannel { parent: Some(ref parent), .. }
+                if *parent == webhook.channel_id
+        );
+        if !in_a_thread {
+            return Err(create_error!(CannotEditMessage));
+        }
+    }
     Ok(message)
 }
 
@@ -230,10 +243,13 @@ async fn delete_message(
 ) -> Result<EmptyResponse> {
     let webhook = caller.authorise(db, webhook_id, token).await?;
 
-    let message = message_id.as_message(db).await?;
-    if message.author != webhook.id {
-        return Err(create_error!(CannotDeleteMessage));
-    }
+    // its own message, in its own channel (or a thread of it)
+    let message = own_message(db, &webhook, message_id)
+        .await
+        .map_err(|error| match error.error_type {
+            revolt_result::ErrorType::CannotEditMessage => create_error!(CannotDeleteMessage),
+            _ => error,
+        })?;
 
     message.delete(db).await.map(|_| EmptyResponse)
 }
