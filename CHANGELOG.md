@@ -17,6 +17,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - The GIF search no longer sends its Tenor key to the error tracker when a request fails.
 - A "stopped typing" event is only sent for a channel where the person may type.
 - Turning on two-factor authentication signs out your other sessions, and an e-mail address changed through a support request signs out every session.
+- Signing up no longer tells whether an e-mail address already has an account.
 
 ## [26.3.6] - 2026-12-04
 
