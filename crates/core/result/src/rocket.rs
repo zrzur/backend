@@ -137,6 +137,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::ServerEventFull => Status::Conflict,
             ErrorType::ServerEventOverCapacity { .. } => Status::Conflict,
             ErrorType::ServerEventInvalid { .. } => Status::BadRequest,
+            ErrorType::LevelRequired { .. } => Status::Forbidden,
             ErrorType::TooManyRoles { .. } => Status::BadRequest,
 
             ErrorType::ReachedMaximumBots => Status::BadRequest,
