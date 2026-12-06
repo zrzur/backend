@@ -245,6 +245,30 @@ impl Server {
             .is_some_and(|until| until > Timestamp::now_utc())
     }
 
+    /// A role a member may pick for themselves in the lobby and that holds
+    /// nothing beyond the ordinary member permissions, here or in a category
+    pub fn is_self_assignable_role(&self, id: &str) -> bool {
+        let Some(role) = self.roles.get(id) else {
+            return false;
+        };
+        let offered = self.lobby.as_ref().is_some_and(|lobby| {
+            lobby
+                .onboarding
+                .iter()
+                .flat_map(|question| &question.options)
+                .any(|option| option.role == id)
+        });
+        let ordinary = |p: &OverrideField| (p.a as u64 & !*DEFAULT_PERMISSION_SERVER) == 0;
+        offered
+            && !role.is_managed()
+            && ordinary(&role.permissions)
+            && self
+                .categories
+                .iter()
+                .flatten()
+                .all(|category| category.role_permissions.get(id).is_none_or(ordinary))
+    }
+
     /// Shown on Discover: listed, and anyone can join (a server listed before
     /// it was locked or set to approval stays off the list)
     pub fn is_listed(&self) -> bool {
@@ -1037,8 +1061,14 @@ impl Role {
         let role = Role {
             id: Ulid::new().to_string(),
             name,
-            // Rank of the new role should be below the lowest role
-            rank: server.roles.len() as i64,
+            // Rank of the new role should be below the lowest role; ranks
+            // keep gaps after a deletion, so count from the highest number
+            rank: server
+                .roles
+                .values()
+                .map(|role| role.rank.saturating_add(1))
+                .max()
+                .unwrap_or(0),
             colour: None,
             hoist: false,
             permissions: Default::default(),

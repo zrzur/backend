@@ -331,11 +331,15 @@ impl Member {
     }
 
     /// Get this user's current ranking
+    ///
+    /// A role anybody may pick for themselves in the lobby (it holds nothing
+    /// beyond the ordinary member permissions) puts nobody above anyone: it
+    /// is a label, not a place in the hierarchy.
     pub fn get_ranking(&self, server: &Server) -> i64 {
         let mut value = i64::MAX;
-        for role in &self.roles {
-            if let Some(role) = server.roles.get(role) {
-                if role.rank < value {
+        for id in &self.roles {
+            if let Some(role) = server.roles.get(id) {
+                if role.rank < value && !server.is_self_assignable_role(id) {
                     value = role.rank;
                 }
             }

@@ -30,6 +30,8 @@ mod category_permissions;
 mod permissions_set;
 mod permissions_set_default;
 mod roles_create;
+#[cfg(test)]
+mod role_rank_tests;
 mod roles_delete;
 mod roles_edit;
 mod roles_edit_positions;
