@@ -7521,6 +7521,7 @@ dependencies = [
  "revolt-database",
  "revolt-models",
  "revolt-parser",
+ "revolt-permissions",
  "revolt-presence",
  "revolt-result",
  "revolt_a2",
