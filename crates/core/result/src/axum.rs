@@ -123,6 +123,7 @@ impl IntoResponse for Error {
             ErrorType::ServerEventFull => StatusCode::CONFLICT,
             ErrorType::ServerEventOverCapacity { .. } => StatusCode::CONFLICT,
             ErrorType::ServerEventInvalid { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::LevelRequired { .. } => StatusCode::FORBIDDEN,
             ErrorType::TooManyRoles { .. } => StatusCode::BAD_REQUEST,
 
             ErrorType::ReachedMaximumBots => StatusCode::BAD_REQUEST,
