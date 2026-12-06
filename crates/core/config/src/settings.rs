@@ -1622,6 +1622,22 @@ pub struct FeaturesAdvanced {
     pub process_message_delay_limit: u16,
     #[serde(default)]
     pub seen_events_cache_size: u32,
+    /// Most gateway sockets one bonfire process holds before they sent a
+    /// session token (each lasts at most 25 seconds). 0 means no limit.
+    #[serde(default)]
+    pub gateway_max_unauthenticated: u32,
+    /// Most of those from one address. Behind a reverse proxy every client
+    /// has the proxy's address: raise it, or set 0 for no limit.
+    #[serde(default)]
+    pub gateway_max_unauthenticated_per_address: u32,
+    /// Most gateway sockets one login (session token) holds open at once
+    /// in one bonfire process: tabs and devices of one person. 0 means no
+    /// limit.
+    #[serde(default)]
+    pub gateway_max_sockets_per_login: u32,
+    /// The same for a bot (by its id), which may run many shards.
+    #[serde(default)]
+    pub gateway_max_sockets_per_bot: u32,
 }
 
 impl Default for FeaturesAdvanced {
@@ -1629,6 +1645,10 @@ impl Default for FeaturesAdvanced {
         Self {
             process_message_delay_limit: 5,
             seen_events_cache_size: 20,
+            gateway_max_unauthenticated: 4000,
+            gateway_max_unauthenticated_per_address: 1000,
+            gateway_max_sockets_per_login: 16,
+            gateway_max_sockets_per_bot: 100,
         }
     }
 }
