@@ -24,6 +24,9 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Someone who loses sight of a voice room (a role taken away, an override, a timeout) is taken out of the call at once, and a voice pass given earlier no longer lets them back in.
 - Call rings and soundboard sounds reach only the people they are for, not their friends.
 - Signing Zrzur Voice in from another session (a handoff) makes a new session only while the session that allowed it still exists, so signing out, a password reset or "sign out everywhere" also cancels handoffs allowed before. An account made from an invite link cannot allow a handoff until its e-mail is confirmed.
+### Added
+
+- A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.
 
 ## [26.3.6] - 2026-12-04
 

@@ -2031,6 +2031,7 @@ impl From<crate::VoiceInformation> for VoiceInformation {
             locked: value.locked,
             hidden: value.hidden,
             room_name: value.room_name,
+            chat: value.chat,
         }
     }
 }
@@ -2045,6 +2046,7 @@ impl From<VoiceInformation> for crate::VoiceInformation {
             locked: value.locked,
             hidden: value.hidden,
             room_name: value.room_name,
+            chat: value.chat,
         }
     }
 }
