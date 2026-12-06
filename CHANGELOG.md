@@ -23,6 +23,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Leaving or being removed from a server, or losing sight of a channel, now also stops the live messages of its threads and forum posts; a new role order and the roles given on join count at once.
 - Someone who loses sight of a voice room (a role taken away, an override, a timeout) is taken out of the call at once, and a voice pass given earlier no longer lets them back in.
 - Call rings and soundboard sounds reach only the people they are for, not their friends.
+- Signing Zrzur Voice in from another session (a handoff) makes a new session only while the session that allowed it still exists, so signing out, a password reset or "sign out everywhere" also cancels handoffs allowed before. An account made from an invite link cannot allow a handoff until its e-mail is confirmed.
 
 ## [26.3.6] - 2026-12-04
 

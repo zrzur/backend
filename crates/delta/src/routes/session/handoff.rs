@@ -61,11 +61,23 @@ pub async fn fetch(
 /// # Allow Handoff
 ///
 /// Let the app that started this handoff have a session of its own on your
-/// account. Only from the network it was started from.
+/// account. Only from the network it was started from, and not before the
+/// account's e-mail is confirmed.
 #[openapi(tag = "Session")]
 #[post("/handoff/<code>/allow")]
-pub async fn allow(session: Session, code: String, address: ClientAddress) -> Result<EmptyResponse> {
-    session_handoff::allow(&code, &session.user_id, &address.0).await?;
+pub async fn allow(
+    db: &State<Database>,
+    session: Session,
+    code: String,
+    address: ClientAddress,
+) -> Result<EmptyResponse> {
+    // an account made from an invite link, e-mail not confirmed yet: its
+    // session must not spread to other apps
+    let account = db.fetch_account(&session.user_id).await?;
+    if account.provisional.is_some() {
+        return Err(create_error!(InvalidOperation));
+    }
+    session_handoff::allow(&code, &session.user_id, &session.id, &address.0).await?;
     Ok(EmptyResponse)
 }
 
@@ -82,10 +94,20 @@ pub async fn claim(
 ) -> Result<Json<v0::ResponseSessionHandoff>> {
     match session_handoff::claim(&code, &data.secret).await? {
         session_handoff::Claim::Waiting => Ok(Json(v0::ResponseSessionHandoff::Waiting)),
-        session_handoff::Claim::Allowed { user, name } => {
+        session_handoff::Claim::Allowed {
+            user,
+            session: allowed_by,
+            name,
+        } => {
+            // the session that allowed it was ended since (signed out, a
+            // password reset, "sign out everywhere"): no new session
+            match db.fetch_session(&allowed_by).await {
+                Ok(session) if session.user_id == user => {}
+                _ => return Err(create_error!(InvalidCredentials)),
+            }
             let account = db.fetch_account(&user).await?;
-            // closed after allowing: no new session
-            if account.disabled {
+            // closed after allowing, or not confirmed: no new session
+            if account.disabled || account.provisional.is_some() {
                 return Err(create_error!(InvalidCredentials));
             }
             // as at sign-in: a device the account has no session for, while it
@@ -123,7 +145,10 @@ mod tests {
         res.into_json().await.unwrap()
     }
 
-    async fn claim(harness: &TestHarness, handoff: &v0::SessionHandoff) -> (Status, Option<v0::ResponseSessionHandoff>) {
+    async fn claim(
+        harness: &TestHarness,
+        handoff: &v0::SessionHandoff,
+    ) -> (Status, Option<v0::ResponseSessionHandoff>) {
         let res = harness
             .client
             .post(format!("/auth/session/handoff/{}/claim", handoff.code))
@@ -217,10 +242,69 @@ mod tests {
         assert_eq!(res.status(), Status::NotFound);
     }
 
+    async fn allow(harness: &TestHarness, handoff: &v0::SessionHandoff, token: &str) -> Status {
+        harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .header(Header::new("x-session-token", token.to_string()))
+            .dispatch()
+            .await
+            .status()
+    }
+
+    #[rocket::async_test]
+    async fn an_ended_session_cannot_hand_off_any_more() {
+        // a stolen session allows a handoff, then its owner resets the
+        // password ("sign out everywhere"): the handoff makes no session
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+        let handoff = begin(&harness).await;
+        assert_eq!(
+            allow(&harness, &handoff, &session.token).await,
+            Status::NoContent
+        );
+
+        harness
+            .db
+            .delete_all_sessions(&session.user_id, None)
+            .await
+            .unwrap();
+
+        let (status, body) = claim(&harness, &handoff).await;
+        assert_eq!(status, Status::Unauthorized);
+        assert!(!matches!(
+            body,
+            Some(v0::ResponseSessionHandoff::Success(_))
+        ));
+        // and it is used up: no second try
+        assert_eq!(claim(&harness, &handoff).await.0, Status::NotFound);
+    }
+
+    #[rocket::async_test]
+    async fn an_unconfirmed_invite_account_cannot_hand_off() {
+        let harness = TestHarness::new().await;
+        let (mut account, session, _) = harness.new_user().await;
+        account.provisional = Some(revolt_database::ProvisionalAccount {
+            since: iso8601_timestamp::Timestamp::now_utc(),
+            password_unset: true,
+        });
+        account.save(&harness.db).await.unwrap();
+
+        let handoff = begin(&harness).await;
+        assert_eq!(
+            allow(&harness, &handoff, &session.token).await,
+            Status::BadRequest
+        );
+        assert_waiting(&harness, &handoff).await;
+    }
+
     #[rocket::async_test]
     async fn a_name_must_be_short_and_plain() {
         let harness = TestHarness::new().await;
-        for body in [r#"{"name":""}"#.to_string(), format!(r#"{{"name":"{}"}}"#, "a".repeat(65))] {
+        for body in [
+            r#"{"name":""}"#.to_string(),
+            format!(r#"{{"name":"{}"}}"#, "a".repeat(65)),
+        ] {
             let res = harness
                 .client
                 .post("/auth/session/handoff")
