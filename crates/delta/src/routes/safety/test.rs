@@ -1704,3 +1704,90 @@ async fn a_reported_activity_is_kept_and_staff_can_clear_and_block_it() {
     assert_eq!(status, Status::Ok, "{body}");
     assert!(activity::list(&s.author.id).await.is_empty());
 }
+
+#[rocket::async_test]
+async fn urgent_reports_have_a_daily_cap_too() {
+    let harness = TestHarness::new().await;
+    let s = scene(&harness).await;
+
+    // a report the reporter calls urgent is not exempt: it has a higher cap
+    let mut refused_at = None;
+    for n in 1..=125 {
+        let message = Message {
+            id: Ulid::new().to_string(),
+            channel: s.channel.id().to_string(),
+            author: s.author.id.clone(),
+            content: Some(format!("message {n}")),
+            ..Default::default()
+        };
+        harness.db.insert_message(&message).await.unwrap();
+        let (status, body) = post(
+            &harness,
+            &s.reporter_session,
+            "/safety/reports",
+            serde_json::json!({
+                "target": { "kind": "Message", "id": message.id },
+                "category": "SelfHarm",
+                "description": "dummy report text for the test"
+            }),
+        )
+        .await;
+        if status != Status::Ok {
+            assert!(body.contains("TooManyReports"), "{status}: {body}");
+            refused_at = Some(n);
+            break;
+        }
+    }
+    let refused_at = refused_at.expect("the cap never applied");
+    // far above the 30 of other reports, so a real emergency is never refused
+    assert!(refused_at > 60, "refused already at {refused_at}");
+}
+
+#[rocket::async_test]
+async fn a_user_report_copies_only_the_profile_the_reporter_may_see() {
+    let harness = TestHarness::new().await;
+    let s = scene(&harness).await;
+    // the reported person shows their profile to friends only
+    harness
+        .db
+        .update_user(
+            &s.author.id,
+            &revolt_database::PartialUser {
+                profile: Some(revolt_database::UserProfile {
+                    content: Some("private words about me".to_string()),
+                    links: vec!["https://example.com/private".to_string()],
+                    ..Default::default()
+                }),
+                privacy: Some(revolt_models::v0::UserPrivacy {
+                    profile: revolt_models::v0::PrivacyAudience::Friends,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = post(
+        &harness,
+        &s.reporter_session,
+        "/safety/reports",
+        serde_json::json!({
+            "target": { "kind": "User", "id": s.author.id },
+            "category": "Harassment",
+            "description": "dummy report text for the test"
+        }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let receipt: SafetyReceipt = serde_json::from_str(&body).unwrap();
+    let evidence = harness.db.fetch_safety_evidence(&receipt.id).await.unwrap();
+    assert!(!evidence.is_empty());
+    for item in &evidence {
+        assert!(item.content.is_none(), "profile text copied: {:?}", item.content);
+        assert!(!item.metadata.contains_key("links"), "links copied");
+        assert!(!item.metadata.contains_key("interests"));
+        assert!(!item.metadata.contains_key("steam"));
+    }
+}

@@ -1,4 +1,6 @@
-use revolt_database::{safety_now, Database, User, SAFETY_DAILY_REPORT_LIMIT};
+use revolt_database::{
+    safety_now, Database, User, SAFETY_DAILY_REPORT_LIMIT, SAFETY_URGENT_DAILY_REPORT_LIMIT,
+};
 use revolt_models::v0::{
     safety_categories, safety_needs_description, safety_priority, safety_reason_options,
     safety_reference, safety_subcategories, DataCreateSafetyReport, DataSafetyReporterInfo,
@@ -91,16 +93,20 @@ pub(crate) async fn file_report(
     let now = safety_now();
     let mut priority = safety_priority(data.category, subcategory);
 
-    // A daily cap stops report spam; urgent reports are never blocked
-    if priority != SafetyPriority::Urgent
-        && db
-            .count_safety_cases_since(&user.id, now - 24 * 60 * 60 * 1000)
-            .await?
-            >= SAFETY_DAILY_REPORT_LIMIT
+    // A daily cap stops report spam. Urgent reports get a much higher one, so
+    // a real emergency is not blocked, but the category is the reporter's own
+    // choice and cannot lift the cap altogether.
+    let limit = if priority == SafetyPriority::Urgent {
+        SAFETY_URGENT_DAILY_REPORT_LIMIT
+    } else {
+        SAFETY_DAILY_REPORT_LIMIT
+    };
+    if db
+        .count_safety_cases_since(&user.id, now - 24 * 60 * 60 * 1000)
+        .await?
+        >= limit
     {
-        return Err(create_error!(TooManyReports {
-            max: SAFETY_DAILY_REPORT_LIMIT
-        }));
+        return Err(create_error!(TooManyReports { max: limit }));
     }
 
     let resolved = targets::resolve(db, user, &data.target, now).await?;
