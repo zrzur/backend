@@ -716,9 +716,9 @@ async fn store_upload(
     };
 
     // Virus scan files if ClamAV is configured
-    if matches!(metadata, Metadata::File)
-        && (config.files.scan_mime_types.is_empty()
-            || config.files.scan_mime_types.iter().any(|v| v == mime_type))
+    // (the configured list of types decides, whatever kind the file is)
+    if (config.files.scan_mime_types.is_empty()
+        || config.files.scan_mime_types.iter().any(|v| v == mime_type))
         && crate::clamav::is_malware(&buf).await?
     {
         return Err(create_error!(InternalError));
