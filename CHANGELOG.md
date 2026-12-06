@@ -7,6 +7,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Security
 
 - Signing out everywhere, changing or resetting the password, and a closed or suspended account also end the access of apps that use "Sign in with Zrzur". A closed account answers no app.
+- Administrator can no longer be put into a server's default permissions, which would have made every member an administrator.
 
 ## [26.3.6] - 2026-12-04
 

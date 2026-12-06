@@ -208,3 +208,25 @@ async fn an_administrator_cannot_be_timed_out() {
         .await;
     assert_eq!(status, Status::Ok, "{body}");
 }
+
+/// Administrator is never a default: not even the owner can give it to
+/// everyone through the server's default permissions (review 2026-12-06, L1)
+#[rocket::async_test]
+async fn administrator_is_never_a_default() {
+    let setup = setup().await;
+    let path = format!("/servers/{}/permissions/default", setup.server.id);
+    for as_ in [&setup.owner, &setup.admin.0] {
+        let (status, body) = setup
+            .send("PUT", as_, &path, Some(json!({ "permissions": ADMIN | VIEW })))
+            .await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+    }
+    let server = setup.harness.db.fetch_server(&setup.server.id).await.unwrap();
+    assert_eq!(server.default_permissions & ADMIN, 0);
+
+    // the rest still works
+    let (status, body) = setup
+        .send("PUT", &setup.owner, &path, Some(json!({ "permissions": VIEW })))
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
