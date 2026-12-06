@@ -20,6 +20,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Signing up no longer tells whether an e-mail address already has an account.
 - New accounts accept the terms of 6 December 2026 and reports follow the guidelines of that date.
 - An invite preview no longer shows the name or description of a channel hidden from everyone, nor channels hidden through their category.
+- Leaving or being removed from a server, or losing sight of a channel, now also stops the live messages of its threads and forum posts; a new role order and the roles given on join count at once.
 
 ## [26.3.6] - 2026-12-04
 
