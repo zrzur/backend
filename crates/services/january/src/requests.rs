@@ -21,7 +21,9 @@ use std::{
 use tokio::sync::OwnedSemaphorePermit;
 use url::{Host, Url};
 
-use crate::limits::{DECODES, FETCHES, MAX_BODY_BYTES, QUEUE_WAIT, read_capped, wait_for};
+use crate::limits::{
+    DECODES, FETCH_BUDGET, FETCHES, MAX_BODY_BYTES, QUEUE_WAIT, client_slot, read_capped, wait_for,
+};
 use crate::specialty;
 
 lazy_static! {
@@ -151,30 +153,99 @@ pub struct Request {
     pub mime: Mime,
     /// Place among the downloads running at once, kept until the body is read
     permit: OwnedSemaphorePermit,
+    /// The caller's own share of those places
+    client: Option<OwnedSemaphorePermit>,
+}
+
+/// The places a downloaded body counts against, kept while it is in memory
+pub struct Held {
+    _fetch: OwnedSemaphorePermit,
+    _client: Option<OwnedSemaphorePermit>,
+}
+
+/// Whether an answer may be remembered for the next caller of the same URL.
+/// What the file is (too big, not an image) stays true for a minute; a full
+/// queue or a connection that broke says nothing about the file.
+fn is_cacheable<T>(result: &Result<T>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(error) => !matches!(
+            error.error_type,
+            revolt_result::ErrorType::ProxyError | revolt_result::ErrorType::InternalError
+        ),
+    }
+}
+
+/// Run decoding or probing away from the threads that answer requests, one of
+/// [`crate::limits::MAX_DECODES`] at a time. The place goes with the work into
+/// the blocking task, so a request that is dropped doesn't free it early.
+async fn blocking_decode<T, F>(work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let permit = wait_for(&DECODES, QUEUE_WAIT).await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| create_error!(ProxyError))
 }
 
 /// Make the preview of a remote image, one of [`crate::limits::MAX_DECODES`]
 /// at a time and away from the threads that answer requests
 async fn thumbnail(bytes: Vec<u8>, mime: Mime) -> Result<Vec<u8>> {
-    let _permit = wait_for(&DECODES, QUEUE_WAIT).await?;
     let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+    blocking_decode(move || -> Result<Vec<u8>> {
         let image = decode_image(&mut Cursor::new(&bytes), mime.as_ref())?;
         Ok(runtime.block_on(create_thumbnail(image, "attachments")))
     })
+    .await?
+}
+
+/// Whether these bytes are a GIF the decoder can read
+async fn gif_is_valid(bytes: Vec<u8>) -> Result<Option<Vec<u8>>> {
+    blocking_decode(move || {
+        is_valid_image(&mut Cursor::new(&bytes), "image/gif").then_some(bytes)
+    })
     .await
-    .map_err(|_| create_error!(ProxyError))?
+}
+
+/// The size of a video, probed from a copy of the bytes on disk
+async fn probe_video(bytes: Vec<u8>) -> Result<Option<((i64, i64), Vec<u8>)>> {
+    blocking_decode(move || -> Result<Option<((i64, i64), Vec<u8>)>> {
+        let mut file = report_internal_error!(tempfile::NamedTempFile::new())?;
+        report_internal_error!(file.write_all(&bytes))?;
+        Ok(video_size(&file).map(|size| (size, bytes)))
+    })
+    .await?
 }
 
 impl Request {
     /// Read the body, at most [`MAX_BODY_BYTES`], and give up the download place
     pub async fn read_body(self) -> Result<Vec<u8>> {
+        self.read_body_held().await.map(|(body, _held)| body)
+    }
+
+    /// Read the body, at most [`MAX_BODY_BYTES`], and keep the download place
+    /// for as long as the caller keeps the returned [`Held`]: a body that waits
+    /// for its decode is still one of the bodies the download limit counts
+    pub async fn read_body_held(self) -> Result<(Vec<u8>, Held)> {
         let Request {
-            response, permit, ..
+            response,
+            permit,
+            client,
+            ..
         } = self;
-        let body = read_capped(response, MAX_BODY_BYTES).await;
-        drop(permit);
-        body
+        let body = read_capped(response, MAX_BODY_BYTES).await?;
+        Ok((
+            body,
+            Held {
+                _fetch: permit,
+                _client: client,
+            },
+        ))
     }
 
     /// Proxy a given URL
@@ -186,16 +257,17 @@ impl Request {
             let mime = request.mime.clone();
 
             if matches!(mime.type_(), mime::IMAGE | mime::VIDEO) {
-                let bytes = request.read_body().await;
+                // the download place is kept until the body is decoded
+                let bytes = request.read_body_held().await;
 
                 let result = match bytes {
-                    Ok(bytes) => {
+                    Ok((bytes, _held)) => {
                         if matches!(mime.type_(), mime::IMAGE) {
                             if matches!(mime.subtype(), mime::GIF) {
-                                if is_valid_image(&mut Cursor::new(&bytes), "image/gif") {
-                                    Ok(("image/gif".to_owned(), bytes))
-                                } else {
-                                    Err(create_error!(FileTypeNotAllowed))
+                                match gif_is_valid(bytes).await {
+                                    Ok(Some(bytes)) => Ok(("image/gif".to_owned(), bytes)),
+                                    Ok(None) => Err(create_error!(FileTypeNotAllowed)),
+                                    Err(err) => Err(err),
                                 }
                             } else {
                                 thumbnail(bytes, mime.clone())
@@ -203,20 +275,19 @@ impl Request {
                                     .map(|data| ("image/webp".to_owned(), data))
                             }
                         } else {
-                            let mut file = report_internal_error!(tempfile::NamedTempFile::new())?;
-                            report_internal_error!(file.write_all(&bytes))?;
-
-                            if video_size(&file).is_some() {
-                                Ok((mime.to_string(), bytes))
-                            } else {
-                                Err(create_error!(FileTypeNotAllowed))
+                            match probe_video(bytes).await {
+                                Ok(Some((_, bytes))) => Ok((mime.to_string(), bytes)),
+                                Ok(None) => Err(create_error!(FileTypeNotAllowed)),
+                                Err(err) => Err(err),
                             }
                         }
                     }
                     Err(err) => Err(err),
                 };
 
-                PROXY_CACHE.insert(url.to_owned(), result.clone()).await;
+                if is_cacheable(&result) {
+                    PROXY_CACHE.insert(url.to_owned(), result.clone()).await;
+                }
                 result
             } else {
                 Err(create_error!(FileTypeNotAllowed))
@@ -285,10 +356,8 @@ impl Request {
                 }
             };
 
-            let mut file = report_internal_error!(tempfile::NamedTempFile::new())?;
-            report_internal_error!(file.write_all(&request.read_body().await?))?;
-
-            if let Some((width, height)) = video_size(&file) {
+            let (bytes, _held) = request.read_body_held().await?;
+            if let Some(((width, height), _)) = probe_video(bytes).await? {
                 Ok(Some(Video {
                     url: url.to_owned(),
                     width: width as usize,
@@ -389,9 +458,27 @@ impl Request {
 
     /// Send a new request to a service
     pub async fn new(url: Url) -> Result<Request> {
+        url.host_str().ok_or(create_error!(ProxyError))?;
+        // the caller's own share first, so a caller over its share waits on
+        // itself and not in the line of everybody else
+        let client = client_slot().await?;
+        let permit = wait_for(&FETCHES, QUEUE_WAIT).await?;
+
+        // looking up the name, connecting and redirects are all inside the
+        // time the places are held
+        tokio::time::timeout(FETCH_BUDGET, Request::connect(url, permit, client))
+            .await
+            .map_err(|_| create_error!(ProxyError))?
+    }
+
+    /// Check the address, send the request and follow redirects
+    async fn connect(
+        url: Url,
+        permit: OwnedSemaphorePermit,
+        client: Option<OwnedSemaphorePermit>,
+    ) -> Result<Request> {
         let mut url = url;
         let url_host_str = url.host_str().ok_or(create_error!(ProxyError))?.to_string();
-        let permit = wait_for(&FETCHES, QUEUE_WAIT).await?;
 
         let mut blocker = Request::url_is_blacklisted(&url).await?;
 
@@ -459,6 +546,7 @@ impl Request {
                 response,
                 mime,
                 permit,
+                client,
             });
         }
     }
@@ -583,7 +671,7 @@ fn meta_charset(body: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ip_is_allowed, meta_charset, redirect_target};
+    use super::{ip_is_allowed, is_cacheable, meta_charset, redirect_target};
     use std::net::IpAddr;
     use url::Url;
 
@@ -691,5 +779,37 @@ mod tests {
         ] {
             assert!(allowed(ip), "{ip} must be allowed");
         }
+    }
+
+    #[test]
+    fn a_full_queue_or_a_broken_connection_is_not_remembered() {
+        use revolt_result::create_error;
+        let mut answer: revolt_result::Result<Vec<u8>> = Ok(vec![1]);
+        assert!(is_cacheable(&answer));
+        // what the file is stays true for the minute
+        answer = Err(create_error!(FileTypeNotAllowed));
+        assert!(is_cacheable(&answer));
+        answer = Err(create_error!(FileTooLarge { max: 1 }));
+        assert!(is_cacheable(&answer));
+        // what happened to this one request does not
+        answer = Err(create_error!(ProxyError));
+        assert!(!is_cacheable(&answer));
+        answer = Err(create_error!(InternalError));
+        assert!(!is_cacheable(&answer));
+    }
+
+    #[tokio::test]
+    async fn decoding_waits_for_a_place_and_gives_up() {
+        use crate::limits::{DECODES, MAX_DECODES};
+        let _all = DECODES
+            .clone()
+            .acquire_many_owned(MAX_DECODES as u32)
+            .await
+            .unwrap();
+        // GIF and video checks use the same pool as thumbnails now
+        let started = std::time::Instant::now();
+        let gif = super::gif_is_valid(vec![0u8; 16]).await;
+        assert!(matches!(gif, Err(ref e) if matches!(e.error_type, revolt_result::ErrorType::ProxyError)));
+        assert!(started.elapsed() >= std::time::Duration::from_secs(4));
     }
 }

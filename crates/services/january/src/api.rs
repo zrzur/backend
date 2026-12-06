@@ -20,7 +20,7 @@ pub async fn router() -> Router {
             "/embed",
             get(embed)
                 .layer(from_fn(limits::embed_key))
-                .layer(from_fn(limits::per_address)),
+                .layer(from_fn(limits::embed_per_address)),
         )
 }
 
