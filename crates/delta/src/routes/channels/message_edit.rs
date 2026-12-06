@@ -60,17 +60,23 @@ pub async fn edit(
     revolt_database::util::link_safety::check_links(texts).await?;
 
     // AutoMod checks the new text too
-    if let (Some(content), Some(server_id)) = (&edit.content, channel.server()) {
+    if let (true, Some(server_id)) = (edit.content.is_some() || edit.embeds.is_some(), channel.server()) {
         let server = db.fetch_server(server_id).await?;
         if server.automod.as_ref().is_some_and(|rules| !rules.is_empty()) {
             let member = db.fetch_member(server_id, &user.id).await.ok();
+            // the new text and what the new embeds show
+            let mut text = edit.content.clone().unwrap_or_default();
+            for embed in edit.embeds.as_deref().unwrap_or_default() {
+                text.push('\n');
+                text.push_str(&embed.visible_text());
+            }
             revolt_database::util::automod::check_message(
                 db,
                 &server,
                 channel.id(),
                 &user,
                 member.as_ref(),
-                content,
+                &text,
                 revolt_database::util::automod::Check::Edit,
             )
             .await?;

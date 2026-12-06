@@ -5,6 +5,8 @@ mod channel_ack;
 mod channel_delete;
 mod channel_edit;
 #[cfg(test)]
+mod automod_embed_tests;
+#[cfg(test)]
 mod channel_default_permissions_tests;
 mod channel_fetch;
 mod group_add_member;
