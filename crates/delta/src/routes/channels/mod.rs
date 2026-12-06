@@ -4,6 +4,8 @@ use rocket::Route;
 mod channel_ack;
 mod channel_delete;
 mod channel_edit;
+#[cfg(test)]
+mod channel_default_permissions_tests;
 mod channel_fetch;
 mod group_add_member;
 mod group_create;

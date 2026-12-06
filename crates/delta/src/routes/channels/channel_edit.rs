@@ -5,7 +5,9 @@ use revolt_database::{
     User, AMQP,
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_permissions::{
+    calculate_channel_permissions, ChannelPermission, Override, PermissionQuery,
+};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use validator::Validate;
@@ -34,9 +36,29 @@ pub async fn edit(
 
     let mut channel = target.as_channel(db).await?;
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
-    calculate_channel_permissions(&mut query)
-        .await
-        .throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
+
+    // Clearing the default override is the same act as setting it to nothing:
+    // it needs ManagePermissions and may not lift a deny the editor lacks.
+    if data.remove.contains(&v0::FieldsChannel::DefaultPermissions)
+        && matches!(channel, Channel::TextChannel { .. })
+    {
+        query.set_server_from_channel().await;
+        let server = query.server_ref().as_deref().cloned();
+        if let Some((Some(current), _)) = channel.effective_overrides(server.as_ref()) {
+            permissions.throw_if_lacking_channel_permission(ChannelPermission::ManagePermissions)?;
+            permissions
+                .throw_permission_override(
+                    Some(current.into()),
+                    &Override {
+                        allow: 0,
+                        deny: 0,
+                    },
+                )
+                .await?;
+        }
+    }
 
     // A member's temporary room: its owner renames it and sets its user
     // limit, nothing more. The rest stays with the server's moderators.
