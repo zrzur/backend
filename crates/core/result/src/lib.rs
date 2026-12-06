@@ -309,6 +309,12 @@ pub enum ErrorType {
         field: String,
         reason: String,
     },
+    /// The server needs this Wings level for `feature` (a key of the
+    /// server's perks, `GET /servers/<id>/perks`)
+    LevelRequired {
+        level: usize,
+        feature: String,
+    },
     TooManyChannels {
         max: usize,
     },
