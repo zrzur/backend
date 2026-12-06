@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Security
+
+- Signing Zrzur Voice in from another session (a handoff) makes a new session only while the session that allowed it still exists, so signing out, a password reset or "sign out everywhere" also cancels handoffs allowed before. An account made from an invite link cannot allow a handoff until its e-mail is confirmed.
+
 ## [26.3.6] - 2026-12-04
 
 Tickets with forms and a ticket bot, Ignore, official servers for verified bots, the staff admin panel, redesigned emails in every reader's language, sign-in hardening, and a self-hosted install that starts from the public images.

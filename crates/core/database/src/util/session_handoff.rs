@@ -13,6 +13,12 @@
 //! IPv6 /64, as the rate limits see it): the app and the Zrzur app run on the
 //! same computer, while a code someone sends from elsewhere is of no use to
 //! them. Kept in Redis; without Redis there are no handoffs.
+//!
+//! A handoff is only as good as the session that allowed it: it remembers
+//! that session, and the claim makes no session once it is gone (signed
+//! out, a password reset, "sign out everywhere"). Otherwise someone holding
+//! a stolen session could keep handoffs running and get a fresh session
+//! back after its owner reset the password.
 
 use redis_kiss::{get_connection, redis};
 use revolt_result::{create_error, Result};
@@ -35,6 +41,9 @@ struct Handoff {
     /// The person who allowed it
     #[serde(default)]
     user: Option<String>,
+    /// The session they allowed it from (its id)
+    #[serde(default)]
+    session: Option<String>,
 }
 
 fn key(code: &str) -> String {
@@ -87,6 +96,7 @@ pub async fn start(name: &str, network: &str) -> Result<(String, String)> {
         name: name.to_string(),
         network: network.to_string(),
         user: None,
+        session: None,
     };
     let mut conn = get_connection()
         .await
@@ -120,9 +130,10 @@ pub async fn describe(code: &str, network: &str) -> Result<Option<(String, bool)
         }))
 }
 
-/// Allow a waiting handoff for `user`, asked from `network`. Fails when it
-/// is not waiting any more, or was started from another network.
-pub async fn allow(code: &str, user: &str, network: &str) -> Result<()> {
+/// Allow a waiting handoff for `user`, from their session `session`, asked
+/// from `network`. Fails when it is not waiting any more, or was started
+/// from another network.
+pub async fn allow(code: &str, user: &str, session: &str, network: &str) -> Result<()> {
     let Some((mut handoff, left)) = read(code).await? else {
         return Err(create_error!(NotFound));
     };
@@ -137,6 +148,7 @@ pub async fn allow(code: &str, user: &str, network: &str) -> Result<()> {
         return Err(create_error!(NotFound));
     }
     handoff.user = Some(user.to_string());
+    handoff.session = Some(session.to_string());
     let mut conn = get_connection()
         .await
         .map_err(|_| create_error!(InternalError))?
@@ -162,9 +174,14 @@ pub async fn allow(code: &str, user: &str, network: &str) -> Result<()> {
 pub enum Claim {
     /// Not allowed yet
     Waiting,
-    /// Allowed by this person, for a session with this name; the handoff is
-    /// gone now, so this is answered once
-    Allowed { user: String, name: String },
+    /// Allowed by this person from their session `session`, for a new
+    /// session with this name; the handoff is gone now, so this is answered
+    /// once. The caller makes the new session only while `session` exists.
+    Allowed {
+        user: String,
+        session: String,
+        name: String,
+    },
 }
 
 /// Claim a handoff with its secret. NotFound for a wrong secret, an unknown
@@ -192,8 +209,13 @@ pub async fn claim(code: &str, secret: &str) -> Result<Claim> {
     if deleted != 1 {
         return Err(create_error!(NotFound));
     }
+    // allowed before handoffs remembered the session: allow it again
+    let Some(session) = handoff.session else {
+        return Err(create_error!(NotFound));
+    };
     Ok(Claim::Allowed {
         user,
+        session,
         name: handoff.name,
     })
 }
@@ -212,15 +234,20 @@ mod tests {
         );
         assert_eq!(claim(&code, &secret).await.unwrap(), Claim::Waiting);
 
-        allow(&code, "user-a", "10.0.0.1").await.unwrap();
+        allow(&code, "user-a", "session-a", "10.0.0.1")
+            .await
+            .unwrap();
         // allowed: no longer shown, and cannot be allowed again
         assert_eq!(describe(&code, "10.0.0.1").await.unwrap(), None);
-        assert!(allow(&code, "user-b", "10.0.0.1").await.is_err());
+        assert!(allow(&code, "user-b", "session-b", "10.0.0.1")
+            .await
+            .is_err());
 
         assert_eq!(
             claim(&code, &secret).await.unwrap(),
             Claim::Allowed {
                 user: "user-a".to_string(),
+                session: "session-a".to_string(),
                 name: "Zrzur Voice on Mac".to_string()
             }
         );
@@ -230,7 +257,9 @@ mod tests {
     #[tokio::test]
     async fn only_the_secret_claims_it() {
         let (code, secret) = start("Zrzur Voice", "10.0.0.2").await.unwrap();
-        allow(&code, "user-a", "10.0.0.2").await.unwrap();
+        allow(&code, "user-a", "session-a", "10.0.0.2")
+            .await
+            .unwrap();
         assert!(claim(&code, "not-the-secret").await.is_err());
         assert!(claim(&code, &secret).await.is_ok());
     }
@@ -242,7 +271,9 @@ mod tests {
             describe(&code, "192.0.2.9").await.unwrap(),
             Some(("Zrzur Voice".to_string(), false))
         );
-        assert!(allow(&code, "user-a", "192.0.2.9").await.is_err());
+        assert!(allow(&code, "user-a", "session-a", "192.0.2.9")
+            .await
+            .is_err());
         assert_eq!(claim(&code, &secret).await.unwrap(), Claim::Waiting);
     }
 
@@ -251,7 +282,9 @@ mod tests {
         assert!(!is_code("short"));
         assert!(!is_code("handoff:*:*:*:*:*:*:*:*:*:"));
         assert_eq!(describe("short", "10.0.0.1").await.unwrap(), None);
-        assert!(allow("short", "user-a", "10.0.0.1").await.is_err());
+        assert!(allow("short", "user-a", "session-a", "10.0.0.1")
+            .await
+            .is_err());
         assert!(claim("short", "x").await.is_err());
     }
 }
