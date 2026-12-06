@@ -20,6 +20,33 @@ fn tenor_api_base_url() -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TenorError {
     HttpError,
+    /// A query, locale or position longer than any real one
+    Invalid,
+}
+
+/// Longest search query taken (the KLIPY side refuses over 200 as well)
+pub const MAX_QUERY_CHARS: usize = 200;
+/// Longest locale tag taken
+pub const MAX_LOCALE_CHARS: usize = 32;
+/// Longest pagination position taken (Tenor's own are short tokens)
+pub const MAX_POSITION_CHARS: usize = 256;
+
+/// Whether the text a user sent is short enough to cache and forward
+fn fits(text: &str, max_chars: usize) -> bool {
+    // bytes first: cheap, and a text this long in bytes can still be short in
+    // characters, so only count characters when the bytes could pass
+    text.len() <= max_chars.saturating_mul(4) && text.chars().count() <= max_chars
+}
+
+impl From<TenorError> for revolt_result::Error {
+    fn from(error: TenorError) -> Self {
+        match error {
+            TenorError::Invalid => revolt_result::failed_validation(vec![
+                revolt_result::ValidationProblem::new("query", "too_long"),
+            ]),
+            TenorError::HttpError => revolt_result::create_error!(InternalError),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -107,6 +134,12 @@ impl Tenor {
         is_category: bool,
         position: &str,
     ) -> Result<Arc<types::PaginatedMediaResponse>, TenorError> {
+        if !fits(query, MAX_QUERY_CHARS)
+            || !fits(locale, MAX_LOCALE_CHARS)
+            || !fits(position, MAX_POSITION_CHARS)
+        {
+            return Err(TenorError::Invalid);
+        }
         let unique_key = format!("s:{query}:{locale}:{is_category}:{position}");
 
         if self.cache.read().await.contains_key(&unique_key) {
@@ -149,6 +182,9 @@ impl Tenor {
         &self,
         locale: &str,
     ) -> Result<Arc<types::CategoriesResponse>, TenorError> {
+        if !fits(locale, MAX_LOCALE_CHARS) {
+            return Err(TenorError::Invalid);
+        }
         let unique_key = format!("c-{locale}");
 
         if self.categories.read().await.contains_key(&unique_key) {
@@ -191,9 +227,12 @@ impl Tenor {
         limit: u32,
         position: &str,
     ) -> Result<Arc<types::PaginatedMediaResponse>, TenorError> {
+        if !fits(locale, MAX_LOCALE_CHARS) || !fits(position, MAX_POSITION_CHARS) {
+            return Err(TenorError::Invalid);
+        }
         let unique_key = format!("f-{locale}-{limit}-{position}");
 
-        if self.categories.read().await.contains_key(&unique_key) {
+        if self.featured.read().await.contains_key(&unique_key) {
             if let Some(response) = self.featured.write().await.get(&unique_key) {
                 return Ok(response.clone());
             }
@@ -225,5 +264,90 @@ impl Tenor {
         }
 
         (*res).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    /// A stand-in for Tenor on loopback: counts requests, records the path
+    /// and query line of the last one, answers an empty page
+    async fn fixture() -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let last = Arc::new(std::sync::Mutex::new(String::new()));
+        let (counter, seen) = (count.clone(), last.clone());
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (counter, seen) = (counter.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let mut request = vec![0u8; 65536];
+                    let n = socket.read(&mut request).await.unwrap_or(0);
+                    let line = String::from_utf8_lossy(&request[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    *seen.lock().unwrap() = line;
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let body = r#"{"results":[],"next":""}"#;
+                    let _ = socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        (base, count, last)
+    }
+
+    /// One test body: the base URL comes from a process-wide variable
+    #[tokio::test]
+    async fn featured_is_cached_and_long_input_never_leaves() {
+        let (base, count, last) = fixture().await;
+        // SAFETY: the only test in this crate that touches this variable
+        unsafe { std::env::set_var("GIFBOX_TENOR_BASE_URL", &base) };
+        let tenor = Tenor::new("dummy-test-key");
+
+        // the second identical call is answered from the cache
+        tenor.featured("en_US", 50, "").await.unwrap();
+        tenor.featured("en_US", 50, "").await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1, "featured must be cached");
+
+        // a query of 100 KB is refused before it is cached or forwarded
+        let long = "a".repeat(100_000);
+        assert_eq!(
+            tenor.search(&long, "en_US", 1, false, "").await.unwrap_err(),
+            TenorError::Invalid
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(tenor.cache.read().await.is_empty());
+
+        // a normal query still goes through
+        tenor.search("wave", "en_US", 1, false, "").await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert!(last.lock().unwrap().contains("q=wave"));
+        // and exactly at the limit
+        let edge = "b".repeat(MAX_QUERY_CHARS);
+        tenor.search(&edge, "en_US", 1, false, "").await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 3);
     }
 }
