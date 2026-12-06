@@ -22,6 +22,8 @@ pub trait AbstractOAuth: Sync + Send {
     async fn revoke_oauth_token(&self, id: &str) -> Result<bool>;
     async fn revoke_oauth_token_family(&self, family: &str) -> Result<()>;
     async fn revoke_oauth_tokens(&self, user_id: &str, application_id: &str) -> Result<()>;
+    /// Every app's tokens for this person (a security event on the account)
+    async fn revoke_all_oauth_tokens(&self, user_id: &str) -> Result<()>;
 
     async fn save_oauth_grant(&self, grant: &OAuthGrant) -> Result<()>;
     async fn fetch_oauth_grants(&self, user_id: &str) -> Result<Vec<OAuthGrant>>;

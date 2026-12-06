@@ -2077,3 +2077,161 @@ async fn a_room_that_comes_into_sight_comes_with_the_people_inside() {
         .await
         .is_empty());
 }
+
+// Threads and forum posts follow their server and their parent (permission
+// audit 2026-12-06, H-A, H-B, M-A)
+
+const THREAD: &str = "thread";
+
+/// A thread of the test channel, followed as Ready would
+async fn follow_thread(state: &mut State, parent: &Channel) {
+    let mut thread = parent.clone();
+    if let Channel::TextChannel {
+        id, parent, name, ..
+    } = &mut thread
+    {
+        *id = THREAD.to_string();
+        *parent = Some(CHANNEL.to_string());
+        *name = "a thread".to_string();
+    }
+    state.cache.channels.insert(THREAD.to_string(), thread);
+    state.insert_subscription(THREAD.to_string()).await;
+}
+
+fn thread_message() -> EventV1 {
+    EventV1::Message(
+        serde_json::from_value(serde_json::json!({
+            "_id": "message",
+            "channel": THREAD,
+            "author": OWNER,
+            "content": "still here?",
+        }))
+        .expect("valid message"),
+    )
+}
+
+#[tokio::test]
+async fn a_kicked_member_stops_receiving_the_servers_threads() {
+    let db = db().await;
+    let server = server(false);
+    let mut state = state("member", &server, &[]).await;
+    let channel = channel(HashMap::new(), None);
+    follow(&mut state, &channel).await;
+    follow_thread(&mut state, &channel).await;
+
+    let mut event = EventV1::ServerMemberLeave {
+        id: SERVER.to_string(),
+        user: "member".to_string(),
+        reason: v0::RemovalIntention::Kick,
+    };
+    state.handle_incoming_event_v1(&db, &mut event, "member!").await;
+
+    assert!(!subscribed(&state, THREAD).await);
+    assert!(!subscribed(&state, CHANNEL).await);
+    // unsubscribed and gone from the cache: nothing of it arrives any more
+    // (a thread still cached is dropped by the second guard, see
+    // a_thread_of_a_server_no_longer_cached_is_dropped)
+    assert!(!state.cache.channels.contains_key(THREAD));
+}
+
+#[tokio::test]
+async fn a_deleted_server_takes_its_threads() {
+    let db = db().await;
+    let server = server(false);
+    let mut state = state("member", &server, &[]).await;
+    let channel = channel(HashMap::new(), None);
+    follow(&mut state, &channel).await;
+    follow_thread(&mut state, &channel).await;
+
+    let mut event = EventV1::ServerDelete {
+        id: SERVER.to_string(),
+    };
+    state.handle_incoming_event_v1(&db, &mut event, SERVER).await;
+
+    assert!(!subscribed(&state, THREAD).await);
+    assert!(!state.cache.channels.contains_key(THREAD));
+}
+
+#[tokio::test]
+async fn a_thread_of_a_server_no_longer_cached_is_dropped() {
+    let db = db().await;
+    let server = server(false);
+    let mut state = state("member", &server, &[]).await;
+    let channel = channel(HashMap::new(), None);
+    follow(&mut state, &channel).await;
+    follow_thread(&mut state, &channel).await;
+    // as if the leave had been missed: the thread is still cached
+    state.cache.servers.remove(SERVER);
+
+    let mut event = thread_message();
+    assert!(!state.handle_incoming_event_v1(&db, &mut event, THREAD).await);
+}
+
+#[tokio::test]
+async fn hiding_a_channel_hides_its_threads() {
+    let db = db().await;
+    let server = server(true);
+    let mut state = state("member", &server, &[STAFF]).await;
+    let channel = channel(staff_can_view(), None);
+    follow(&mut state, &channel).await;
+    follow_thread(&mut state, &channel).await;
+
+    // the staff override is taken away
+    let mut event = permissions_update(PartialChannel {
+        role_permissions: Some(HashMap::new()),
+        ..Default::default()
+    });
+    assert!(state.handle_incoming_event_v1(&db, &mut event, CHANNEL).await);
+
+    let EventV1::Bulk { v } = &event else {
+        panic!("expected a bulk of deletes, got {event:?}");
+    };
+    let deleted: Vec<&str> = v
+        .iter()
+        .filter_map(|event| match event {
+            EventV1::ChannelDelete { id } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(deleted.contains(&THREAD));
+    assert!(deleted.contains(&CHANNEL));
+    assert!(!subscribed(&state, THREAD).await);
+    assert!(!state.cache.channels.contains_key(THREAD));
+}
+
+#[tokio::test]
+async fn a_new_role_order_is_followed() {
+    const MUTED: &str = "muted";
+    let db = db().await;
+    let mut server = server(true);
+    server.roles.get_mut(STAFF).unwrap().rank = 1;
+    server.roles.insert(
+        MUTED.to_string(),
+        Role {
+            id: MUTED.to_string(),
+            name: "Muted".to_string(),
+            permissions: OverrideField { a: 0, d: 0 },
+            colour: None,
+            hoist: false,
+            rank: 2,
+            icon: None,
+            owner: None,
+        },
+    );
+    let mut state = state("member", &server, &[STAFF, MUTED]).await;
+    // staff may see it, muted may not: the higher role (lower rank) wins
+    let mut overrides = staff_can_view();
+    overrides.insert(MUTED.to_string(), OverrideField { a: 0, d: view() });
+    let channel = channel(overrides, None);
+    assert!(state.cache.can_view_channel(&db, &channel).await);
+    follow(&mut state, &channel).await;
+
+    let mut event = EventV1::ServerRoleRanksUpdate {
+        id: SERVER.to_string(),
+        ranks: vec![MUTED.to_string(), STAFF.to_string()],
+    };
+    state.handle_incoming_event_v1(&db, &mut event, SERVER).await;
+
+    assert_eq!(state.cache.servers[SERVER].roles[MUTED].rank, 0);
+    assert!(!subscribed(&state, CHANNEL).await);
+}

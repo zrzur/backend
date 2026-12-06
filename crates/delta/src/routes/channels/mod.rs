@@ -55,6 +55,8 @@ mod bot_api_tests;
 #[cfg(test)]
 mod masquerade_tests;
 #[cfg(test)]
+mod reply_scope_tests;
+#[cfg(test)]
 mod official_tests;
 #[cfg(test)]
 mod forward_tests;

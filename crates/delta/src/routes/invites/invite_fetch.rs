@@ -31,6 +31,18 @@ pub async fn fetch(db: &State<Database>, target: Reference<'_>) -> Result<Json<v
                     ..
                 } => {
                     let server = db.fetch_server(&server).await?;
+                    // an invite can point at a channel hidden from everyone
+                    // (a staff room): the preview must not name it
+                    let shown = db
+                        .fetch_channel(&id)
+                        .await
+                        .map(|channel| everyone_sees(&channel, &server))
+                        .unwrap_or(false);
+                    let (name, description) = if shown {
+                        (name, description)
+                    } else {
+                        (String::new(), None)
+                    };
                     let inside = if revolt_config::config().await.features.join_by_link_enabled {
                         inside_channels(db, &server).await
                     } else {
@@ -108,23 +120,12 @@ async fn inside_channels(
         .channels
         .iter()
         .filter_map(|id| channels.iter().find(|channel| channel.id() == id))
+        .filter(|channel| everyone_sees(channel, server))
         .filter_map(|channel| match channel {
-            Channel::TextChannel {
-                name,
-                default_permissions,
-                nsfw,
-                voice,
-                ..
-            } if !nsfw
-                && default_permissions
-                    .as_ref()
-                    .is_none_or(|field| field.d & VIEW == 0) =>
-            {
-                Some(v0::InviteInsideChannel {
-                    name: name.clone(),
-                    voice: voice.is_some(),
-                })
-            }
+            Channel::TextChannel { name, voice, .. } => Some(v0::InviteInsideChannel {
+                name: name.clone(),
+                voice: voice.is_some(),
+            }),
             _ => None,
         })
         .take(4)
@@ -445,5 +446,88 @@ mod test {
             InviteResponse::Server { invites_paused, .. } => assert!(invites_paused),
             _ => unreachable!(),
         }
+    }
+
+    #[rocket::async_test]
+    async fn an_invite_to_a_hidden_channel_does_not_name_it() {
+        use revolt_database::PartialChannel;
+        use revolt_permissions::{ChannelPermission, OverrideField};
+
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, channels) = harness.new_server(&user).await;
+        let channel = channels.first().expect("Server Channel");
+        // a staff room: @everyone may not see it
+        harness
+            .db
+            .update_channel(
+                channel.id(),
+                &PartialChannel {
+                    default_permissions: Some(OverrideField {
+                        a: 0,
+                        d: ChannelPermission::ViewChannel as i64,
+                    }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .expect("hide the channel");
+
+        let create_response = TestHarness::with_session(
+            session,
+            harness
+                .client
+                .post(format!("/channels/{}/invites", channel.id()))
+                .json(&DataCreateInvite {
+                    max_uses: None,
+                    expires: None,
+                    never_expires: false,
+                }),
+        )
+        .await;
+        assert_eq!(create_response.status(), Status::Ok);
+        let Invite::Server { code, .. } = create_response.into_json().await.expect("`Invite`")
+        else {
+            unreachable!()
+        };
+        let response = harness
+            .client
+            .get(format!("/invites/{code}"))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let InviteResponse::Server {
+            channel_name,
+            channel_description,
+            inside,
+            ..
+        } = response.into_json().await.expect("`FetchInvite`")
+        else {
+            unreachable!()
+        };
+        assert_eq!(channel_name, "");
+        assert_eq!(channel_description, None);
+        assert!(inside.is_empty());
+    }
+}
+
+/// Whether everyone in the server sees this channel: not mature, not a
+/// temporary room, and nobody's view taken away by the channel or by the
+/// category it follows
+fn everyone_sees(channel: &Channel, server: &revolt_database::Server) -> bool {
+    const VIEW: i64 = revolt_permissions::ChannelPermission::ViewChannel as i64;
+    if server.default_permissions & VIEW == 0 {
+        return false;
+    }
+    match channel {
+        Channel::TextChannel { nsfw, voice, .. } => {
+            !nsfw
+                && voice.as_ref().is_none_or(|voice| voice.temporary.is_none())
+                && channel
+                    .effective_overrides(Some(server))
+                    .is_some_and(|(default, _)| default.is_none_or(|field| field.d & VIEW == 0))
+        }
+        _ => false,
     }
 }

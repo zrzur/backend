@@ -41,8 +41,13 @@ impl<'r> FromRequest<'r> for Bearer {
             return Outcome::Error((Status::Unauthorized, create_error!(NotAuthenticated)));
         };
         let db = request.rocket().state::<Database>().expect("database");
-        match db.fetch_oauth_token_by_access(&hash_secret(token)).await {
-            Ok(Some(token)) if token.is_access_valid() => Outcome::Success(Bearer(token)),
+        let token = match db.fetch_oauth_token_by_access(&hash_secret(token)).await {
+            Ok(Some(token)) if token.is_access_valid() => token,
+            _ => return Outcome::Error((Status::Unauthorized, create_error!(InvalidSession))),
+        };
+        // a closed or suspended account answers no app, whatever its tokens
+        match db.fetch_account(&token.user_id).await {
+            Ok(account) if !account.disabled => Outcome::Success(Bearer(token)),
             _ => Outcome::Error((Status::Unauthorized, create_error!(InvalidSession))),
         }
     }

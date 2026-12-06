@@ -605,3 +605,34 @@ async fn avatar_urls_are_checked_and_never_fetched_here() {
     assert_eq!(reply.body["masquerade"]["avatar"], json!("https://example.com/a.png"));
     assert_eq!(reply.body["masquerade"]["name"], json!("Bot"));
 }
+
+/// A webhook moved to another channel lets go of what it sent in the old
+/// one: its token reaches its own channel only (review 2026-12-06)
+#[rocket::async_test]
+async fn a_moved_webhook_lets_go_of_its_old_messages() {
+    let harness = TestHarness::new().await;
+    let scene = scene(&harness).await;
+    let (id, token) = webhook(&harness, &scene, "Deploys").await;
+    let sent = post(&harness, &id, &token, json!({ "content": "before" })).await;
+    let message = sent.body["_id"].as_str().unwrap().to_string();
+    let path = format!("/webhooks/{id}/{token}/messages/{message}");
+
+    let server = harness.db.fetch_server(&scene.server.id).await.unwrap();
+    let elsewhere = harness.new_channel(&server).await.id().to_string();
+    let mut moved = harness.db.fetch_webhook(&id).await.unwrap();
+    moved
+        .update(
+            &harness.db,
+            PartialWebhook { channel_id: Some(elsewhere), ..Default::default() },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    use rocket::http::Method::{Delete, Get, Patch};
+    assert!(call(&harness, Get, &path, None, None, None).await.status.class().is_client_error());
+    let edit = call(&harness, Patch, &path, None, Some(json!({ "content": "x" })), None).await;
+    assert!(edit.status.class().is_client_error(), "{}", edit.text);
+    assert!(call(&harness, Delete, &path, None, None, None).await.status.class().is_client_error());
+    assert!(harness.db.fetch_message(&message).await.is_ok());
+}

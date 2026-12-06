@@ -747,13 +747,34 @@ impl Message {
 
             replies.reserve(entries.len());
 
+            // A reply points at a message of this channel, or at the message a
+            // thread was started from. Any other is treated as not found: it
+            // would show its author and words, and ping them, to people who
+            // can't see its channel (review 2026-12-06, lower 3).
+            let starter = match &channel {
+                Channel::TextChannel {
+                    thread: Some(thread),
+                    ..
+                } => thread.starter_message.clone(),
+                _ => None,
+            };
+
             for ReplyIntent {
                 id,
                 mention,
                 fail_if_not_exists,
             } in entries
             {
-                match db.fetch_message(&id).await {
+                let found = db.fetch_message(&id).await.and_then(|message| {
+                    if message.channel == channel.id()
+                        || starter.as_deref() == Some(message.id.as_str())
+                    {
+                        Ok(message)
+                    } else {
+                        Err(create_error!(NotFound))
+                    }
+                });
+                match found {
                     // Referenced message exists
                     Ok(message) => {
                         // official messages are answered in a ticket only

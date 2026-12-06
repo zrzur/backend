@@ -14,6 +14,14 @@ pub(super) async fn check_public_role(db: &Database, server: &Server, id: &str) 
     if role.is_managed() || (role.permissions.a as u64 & !*DEFAULT_PERMISSION_SERVER) != 0 {
         return Err(create_error!(InvalidOperation));
     }
+    // a channel synced with its category takes the category's overrides, so
+    // a role must not get more there either (review 2026-12-06, lower 1)
+    let more = |p: &revolt_permissions::OverrideField| (p.a as u64 & !*DEFAULT_PERMISSION_SERVER) != 0;
+    for category in server.categories.iter().flatten() {
+        if category.role_permissions.get(id).is_some_and(more) {
+            return Err(create_error!(InvalidOperation));
+        }
+    }
     for channel_id in &server.channels {
         if let Channel::TextChannel { role_permissions, .. } = db.fetch_channel(channel_id).await? {
             if role_permissions.get(id).is_some_and(|p| (p.a as u64 & !*DEFAULT_PERMISSION_SERVER) != 0) {
@@ -154,9 +162,23 @@ mod tests {
         let mut lobby = server.lobby.clone().unwrap(); lobby.enabled = false;
         server.update(&h.db, PartialServer { lobby: Some(lobby), ..Default::default() }, vec![]).await.unwrap();
         let response = h.client.post(&path).header(ContentType::JSON)
-            .header(Header::new("x-session-token", session.token))
+            .header(Header::new("x-session-token", session.token.clone()))
             .body(json!({"question":"interests","option":"art"}).to_string()).dispatch().await;
         assert_eq!(response.status(), Status::Ok);
+
+        // Rights given through a category count too: its synced channels take them.
+        let category = revolt_database::Category {
+            id: "cat".into(),
+            title: "Staff".into(),
+            channels: server.channels.clone(),
+            role_permissions: [(second.id.clone(), OverrideField { a: ChannelPermission::ManageMessages as i64, d: 0 })].into(),
+            ..Default::default()
+        };
+        server.update(&h.db, PartialServer { categories: Some(vec![category]), ..Default::default() }, vec![]).await.unwrap();
+        let response = h.client.post(&path).header(ContentType::JSON)
+            .header(Header::new("x-session-token", session.token))
+            .body(json!({"question":"interests","option":"art"}).to_string()).dispatch().await;
+        assert_eq!(response.status(), Status::BadRequest);
     }
 
     /// Members change their mind: removing an answer drops only that answer's role,

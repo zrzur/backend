@@ -36,7 +36,7 @@ pub const NEW_ACCOUNT_HOURS: i64 = 24;
 /// Version of the Terms of Service a new account accepts: the `version` of
 /// the terms page on zrzur.com (`website/src/policies`, the date of the text).
 /// Change it together with the terms (T-6).
-pub const TERMS_VERSION: &str = "2026-11-15";
+pub const TERMS_VERSION: &str = "2026-12-06";
 
 /// One-time secrets that are e-mailed or shown to the person (the tokens in
 /// verification, password reset and deletion links, and recovery codes) are
@@ -529,11 +529,20 @@ impl Account {
             .fetch_account_by_normalised_email(&email_normalised)
             .await?
         {
+            // Answer like a new sign-up, so the form does not tell whether
+            // the address has an account: the password is hashed all the
+            // same (the time it takes) and a mail that cannot go out is not
+            // an error here (review 2026-12-06, lower 10)
+            let _ = hash_password(plaintext_password);
+
             // Resend account verification or send password reset
-            if let EmailVerification::Pending { .. } = &account.verification {
-                account.start_email_verification(db).await?;
+            let sent = if let EmailVerification::Pending { .. } = &account.verification {
+                account.start_email_verification(db).await
             } else {
-                account.start_password_reset(db, true).await?;
+                account.start_password_reset(db, true).await
+            };
+            if let Err(error) = sent {
+                log::warn!("sign-up for an existing account: mail not sent: {error:?}");
             }
 
             Ok(account)
@@ -959,7 +968,12 @@ impl Account {
         }
     }
 
-    /// Delete all sessions for an account
+    /// Delete all sessions for an account, and revoke the tokens apps got
+    /// through "Sign in with Zrzur" (OAuth): every caller is a security
+    /// event (a new or reset password, "sign out everywhere", a closed,
+    /// suspended or deleted account), after which an app must ask again
+    /// (review 2026-12-06, M4). The apps stay authorised; their next token
+    /// needs the person again.
     pub async fn delete_all_sessions(
         &self,
         db: &Database,
@@ -967,6 +981,7 @@ impl Account {
     ) -> Result<()> {
         db.delete_all_sessions(&self.id, exclude_session_id.clone())
             .await?;
+        db.revoke_all_oauth_tokens(&self.id).await?;
 
         // Create and push event
         EventV1::DeleteAllSessions {

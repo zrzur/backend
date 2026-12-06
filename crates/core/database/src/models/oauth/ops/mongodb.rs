@@ -142,6 +142,17 @@ impl AbstractOAuth for MongoDb {
             .map_err(|_| create_database_error!("update_many", TOKENS))
     }
 
+    async fn revoke_all_oauth_tokens(&self, user_id: &str) -> Result<()> {
+        self.col::<OAuthToken>(TOKENS)
+            .update_many(
+                doc! { "user_id": user_id, "revoked": { "$ne": true } },
+                doc! { "$set": { "revoked": true } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", TOKENS))
+    }
+
     async fn save_oauth_grant(&self, grant: &OAuthGrant) -> Result<()> {
         self.upsert(GRANTS, &grant.id, grant).await
     }

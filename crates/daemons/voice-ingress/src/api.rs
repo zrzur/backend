@@ -358,7 +358,9 @@ pub async fn ingress(
                             started_at: Some(joined_at),
                             ended: false,
                         }
-                        .p_broadcast(call_recipients)
+                        // each person's own topic: their friends follow the
+                        // public one and must not learn who calls them
+                        .private_broadcast(call_recipients)
                         .await
                     }
 

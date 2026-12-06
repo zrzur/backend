@@ -4,6 +4,26 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Security
+
+- Signing out everywhere, changing or resetting the password, and a closed or suspended account also end the access of apps that use "Sign in with Zrzur". A closed account answers no app.
+- Administrator can no longer be put into a server's default permissions, which would have made every member an administrator.
+- A reply can only point at a message of the same channel (or the message a thread started from); one in another channel no longer shows its text or pings its author.
+- Changing the roles given to everyone who joins needs Assign Roles as well as Manage Roles.
+- A lobby choice can no longer hand out a role that has extra rights through a category.
+- The member name search no longer loads a whole server's members at once; a search is 1 to 32 characters.
+- A webhook moved to another channel can no longer edit or delete the messages it sent in the old one.
+- The link preview and media proxy fetches http and https on their usual ports only.
+- The GIF search no longer sends its Tenor key to the error tracker when a request fails.
+- A "stopped typing" event is only sent for a channel where the person may type.
+- Turning on two-factor authentication signs out your other sessions, and an e-mail address changed through a support request signs out every session.
+- Signing up no longer tells whether an e-mail address already has an account.
+- New accounts accept the terms of 6 December 2026 and reports follow the guidelines of that date.
+- An invite preview no longer shows the name or description of a channel hidden from everyone, nor channels hidden through their category.
+- Leaving or being removed from a server, or losing sight of a channel, now also stops the live messages of its threads and forum posts; a new role order and the roles given on join count at once.
+- Someone who loses sight of a voice room (a role taken away, an override, a timeout) is taken out of the call at once, and a voice pass given earlier no longer lets them back in.
+- Call rings and soundboard sounds reach only the people they are for, not their friends.
+
 ## [26.3.6] - 2026-12-04
 
 Tickets with forms and a ticket bot, Ignore, official servers for verified bots, the staff admin panel, redesigned emails in every reader's language, sign-in hardening, and a self-hosted install that starts from the public images.

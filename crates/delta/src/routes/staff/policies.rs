@@ -52,7 +52,6 @@ pub const LEGAL_PAGES: &[&str] = &[
     "server-owner-rules",
     "discover-guidelines",
     "developer-terms",
-    "plugin-policy",
     "creator-terms",
     "imprint",
     "contact",

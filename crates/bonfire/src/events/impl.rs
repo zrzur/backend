@@ -666,6 +666,33 @@ impl State {
         }
     }
 
+    /// Stop following a server this user left or that was deleted, with
+    /// every channel of it: threads and forum posts are not in
+    /// `server.channels`, so they are found by their server
+    pub async fn forget_server(&mut self, id: &str) {
+        self.remove_subscription(id).await;
+        self.remove_subscription(&format!("{id}u")).await;
+
+        let mut channels: HashSet<String> = self
+            .cache
+            .servers
+            .remove(id)
+            .map(|server| server.channels.into_iter().collect())
+            .unwrap_or_default();
+        channels.extend(
+            self.cache
+                .channels
+                .iter()
+                .filter(|(_, channel)| channel.server() == Some(id))
+                .map(|(channel_id, _)| channel_id.clone()),
+        );
+        for channel in channels {
+            self.remove_subscription(&channel).await;
+            self.cache.channels.remove(&channel);
+        }
+        self.cache.members.remove(id);
+    }
+
     /// Re-determine the currently accessible server channels
     pub async fn recalculate_server(&mut self, db: &Database, id: &str, event: &mut EventV1) {
         if let Some(server) = self.cache.servers.get(id) {
@@ -979,6 +1006,31 @@ impl State {
         let mut queue_add = None;
         let mut queue_remove = None;
 
+        // Second line of defence behind the subscriptions: nothing from a
+        // channel of a server this user has left (a thread or forum post
+        // still cached would otherwise keep streaming)
+        let channel_of_event = match &*event {
+            EventV1::Message(message) => Some(message.channel.as_str()),
+            EventV1::MessageUpdate { channel, .. }
+            | EventV1::MessageAppend { channel, .. }
+            | EventV1::MessageDelete { channel, .. }
+            | EventV1::BulkMessageDelete { channel, .. } => Some(channel.as_str()),
+            EventV1::MessageReact { channel_id, .. }
+            | EventV1::MessageUnreact { channel_id, .. }
+            | EventV1::MessageRemoveReaction { channel_id, .. } => Some(channel_id.as_str()),
+            EventV1::ChannelStartTyping { id, .. } | EventV1::ChannelStopTyping { id, .. } => {
+                Some(id.as_str())
+            }
+            _ => None,
+        };
+        if let Some(Channel::TextChannel { server, .. }) =
+            channel_of_event.and_then(|id| self.cache.channels.get(id))
+        {
+            if !self.cache.servers.contains_key(server) {
+                return false;
+            }
+        }
+
         match event {
             EventV1::ChannelCreate(channel) => {
                 // Server channels are announced to the whole server, so only
@@ -1077,6 +1129,31 @@ impl State {
                     // one left behind would be "known" to recalculate_server,
                     // which then never announces it when a role reopens it.
                     self.cache.channels.remove(&channel_id);
+
+                    // Its threads and forum posts use its permissions, so they
+                    // go out of sight with it (a role change re-checks them in
+                    // recalculate_server; an override on the channel did not)
+                    let threads: Vec<String> = self
+                        .cache
+                        .channels
+                        .iter()
+                        .filter(|(_, channel)| {
+                            matches!(channel, Channel::TextChannel { parent: Some(parent), .. } if parent == &channel_id)
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    if !threads.is_empty() {
+                        let mut v = Vec::with_capacity(threads.len() + 1);
+                        for thread in threads {
+                            self.remove_subscription(&thread).await;
+                            self.cache.channels.remove(&thread);
+                            v.push(EventV1::ChannelDelete { id: thread });
+                        }
+                        v.push(EventV1::ChannelDelete {
+                            id: channel_id.clone(),
+                        });
+                        *event = EventV1::Bulk { v };
+                    }
                 }
             }
             EventV1::ChannelDelete { id } => {
@@ -1108,12 +1185,18 @@ impl State {
                 }
 
                 self.cache.servers.insert(id.clone(), server.clone().into());
-                let member = Member {
-                    id: MemberCompositeKey {
-                        server: server.id.clone(),
-                        user: self.cache.user_id.clone(),
+                // The member already has its join roles (and Plus roles), and
+                // no update is sent for them: a role-less member here would
+                // ignore their channel denies until reconnect
+                let member = match db.fetch_member(id, &self.cache.user_id).await {
+                    Ok(member) => member,
+                    Err(_) => Member {
+                        id: MemberCompositeKey {
+                            server: server.id.clone(),
+                            user: self.cache.user_id.clone(),
+                        },
+                        ..Default::default()
                     },
-                    ..Default::default()
                 };
                 self.cache.members.insert(id.clone(), member);
 
@@ -1157,28 +1240,12 @@ impl State {
             }
             EventV1::ServerMemberLeave { id, user, .. } => {
                 if user == &self.cache.user_id {
-                    self.remove_subscription(id).await;
                     self.remove_active_server(id).await;
-
-                    if let Some(server) = self.cache.servers.remove(id) {
-                        for channel in &server.channels {
-                            self.remove_subscription(channel).await;
-                            self.cache.channels.remove(channel);
-                        }
-                    }
-                    self.cache.members.remove(id);
+                    self.forget_server(id).await;
                 }
             }
             EventV1::ServerDelete { id } => {
-                self.remove_subscription(id).await;
-
-                if let Some(server) = self.cache.servers.remove(id) {
-                    for channel in &server.channels {
-                        self.remove_subscription(channel).await;
-                        self.cache.channels.remove(channel);
-                    }
-                }
-                self.cache.members.remove(id);
+                self.forget_server(id).await;
             }
             EventV1::ServerMemberUpdate { id, data, clear } => {
                 if id.user == self.cache.user_id {
@@ -1235,6 +1302,25 @@ impl State {
                             queue_server = Some(id.clone());
                         }
                     }
+                }
+            }
+            EventV1::ServerRoleRanksUpdate { id, ranks } => {
+                // A higher role's override wins, so a new order can show or
+                // hide channels
+                if let Some(server) = self.cache.servers.get_mut(id) {
+                    for (rank, role_id) in ranks.iter().enumerate() {
+                        if let Some(role) = server.roles.get_mut(role_id) {
+                            role.rank = rank as i64;
+                        }
+                    }
+                }
+                if self
+                    .cache
+                    .members
+                    .get(id)
+                    .is_some_and(|member| !member.roles.is_empty())
+                {
+                    queue_server = Some(id.clone());
                 }
             }
             EventV1::ServerRoleDelete { id, role_id } => {

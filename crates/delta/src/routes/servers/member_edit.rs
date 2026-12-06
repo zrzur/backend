@@ -302,6 +302,12 @@ pub async fn edit(
         voice_channel: _,
     } = data;
 
+    // roles and a timeout change what this member may do in a call too
+    let voice_rights_changed = roles.is_some()
+        || timeout.is_some()
+        || remove.contains(&v0::FieldsMember::Roles)
+        || remove.contains(&v0::FieldsMember::Timeout);
+
     let mut partial = PartialMember {
         nickname,
         pronouns,
@@ -410,7 +416,8 @@ pub async fn edit(
             .p(target_user.id.clone())
             .await;
         };
-    } else if (can_publish.is_some()
+    } else if (voice_rights_changed
+        || can_publish.is_some()
         || can_receive.is_some()
         || remove.contains(FieldsMember::CanPublish)
         || remove.contains(FieldsMember::CanReceive))
