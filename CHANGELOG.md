@@ -8,6 +8,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 - Signing out everywhere, changing or resetting the password, and a closed or suspended account also end the access of apps that use "Sign in with Zrzur". A closed account answers no app.
 - Administrator can no longer be put into a server's default permissions, which would have made every member an administrator.
+- A reply can only point at a message of the same channel (or the message a thread started from); one in another channel no longer shows its text or pings its author.
 
 ## [26.3.6] - 2026-12-04
 
