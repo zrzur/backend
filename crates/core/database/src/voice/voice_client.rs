@@ -127,6 +127,8 @@ impl VoiceClient {
                 channel.id(),
                 CreateRoomOptions {
                     empty_timeout: 5 * 60, // 5 minutes,
+                    // the voice server holds the same maximum as join_call
+                    max_participants: super::VOICE_ROOM_MAX_USERS as u32,
                     metadata: serde_json::to_string(&metadata).to_internal_error()?,
                     ..Default::default()
                 },

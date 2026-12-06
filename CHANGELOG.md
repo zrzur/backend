@@ -27,6 +27,14 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Added
 
 - A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.
+### Changed
+
+- A voice room holds 99 people at most. A room's own limit can be lower, never higher, and the voice server enforces the same cap.
+- Servers at level 3 can share screens at up to 120 FPS (`video_framerate = 120` in the level 3 billing plan).
+
+### Fixed
+
+- Two people joining an empty voice room at the same moment always land on the same voice server.
 
 ## [26.3.6] - 2026-12-04
 
