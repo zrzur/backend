@@ -37,6 +37,8 @@ mod stream_preview;
 mod stream_preview_tests;
 #[cfg(test)]
 mod stage_tests;
+#[cfg(test)]
+mod voice_chat_tests;
 mod threads;
 mod typing;
 mod voice_capture;

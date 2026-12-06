@@ -44,7 +44,10 @@ pub async fn edit(
         && !super::voice_rooms::is_room_moderator(db, &user, &channel).await
     {
         let only_limit = data.voice.as_ref().is_none_or(|voice| {
-            voice.stage.is_none() && voice.maker.is_none() && voice.room_name.is_none()
+            voice.stage.is_none()
+                && voice.maker.is_none()
+                && voice.room_name.is_none()
+                && voice.chat.is_none()
         });
         if data.description.is_some()
             || data.icon.is_some()
@@ -236,6 +239,7 @@ pub async fn edit(
         }
         Channel::TextChannel {
             id,
+            server,
             name,
             description,
             icon,
@@ -338,6 +342,18 @@ pub async fn edit(
                 if let Some(room_name) = edit.room_name {
                     let room_name = room_name.trim().to_string();
                     new_voice.room_name = (!room_name.is_empty()).then_some(room_name);
+                }
+                if let Some(chat) = edit.chat {
+                    // a temporary room follows its room maker's chat
+                    if new_voice.temporary.is_some() {
+                        return Err(create_error!(InvalidOperation));
+                    }
+                    let chat = chat.trim().to_string();
+                    new_voice.chat = if chat.is_empty() {
+                        None
+                    } else {
+                        Some(check_voice_chat(db, &user, id, server, &chat).await?)
+                    };
                 }
                 // only a room maker names rooms
                 if !new_voice.maker {
@@ -453,6 +469,43 @@ pub async fn edit(
     };
 
     Ok(Json(channel.into()))
+}
+
+/// The chat a voice room links to: a text channel of the same server that is
+/// neither a voice room nor a thread, not the room itself, and one the editor
+/// can see. A channel of another server is as unknown as a missing one.
+async fn check_voice_chat(
+    db: &Database,
+    user: &User,
+    room: &str,
+    server: &str,
+    chat: &str,
+) -> Result<String> {
+    let target = db
+        .fetch_channel(chat)
+        .await
+        .map_err(|_| create_error!(NotFound))?;
+    let Channel::TextChannel {
+        id,
+        server: target_server,
+        voice,
+        parent,
+        ..
+    } = &target
+    else {
+        return Err(create_error!(NotFound));
+    };
+    if target_server != server {
+        return Err(create_error!(NotFound));
+    }
+    if id == room || voice.is_some() || parent.is_some() {
+        return Err(create_error!(InvalidOperation));
+    }
+    let mut query = DatabasePermissionQuery::new(db, user).channel(&target);
+    calculate_channel_permissions(&mut query)
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    Ok(id.clone())
 }
 
 /// A forum tag's emoji: a custom emoji id (a ULID) or one Unicode emoji,

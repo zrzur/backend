@@ -368,6 +368,12 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(max = 32)))]
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub room_name: Option<String>,
+        /// The text channel of the same server whose messages show beside
+        /// the call (in Zrzur Voice); none: the room's own messages. Set
+        /// through `PATCH /channels/{target}` (`voice.chat`); a room made by
+        /// a room maker gets the maker's
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub chat: Option<String>,
     }
 
     /// Change of a voice channel's voice information
@@ -391,6 +397,12 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(max = 32)))]
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub room_name: Option<String>,
+        /// Link a text channel of the same server as the chat beside the
+        /// call (not a voice room, not a thread, one you can see); an empty
+        /// text goes back to the room's own messages. Not for a temporary
+        /// room: it follows its room maker
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub chat: Option<String>,
     }
 
     /// What changed on a stage (sent as `StageUpdate`)

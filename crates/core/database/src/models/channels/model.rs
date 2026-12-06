@@ -247,6 +247,10 @@ auto_derived!(
         /// Room maker: how its rooms are named (`{name}` = the member)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub room_name: Option<String>,
+        /// The linked text channel shown beside the call; none: the room's
+        /// own messages
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub chat: Option<String>,
     }
 );
 
@@ -303,10 +307,12 @@ auto_derived!(
 );
 
 /// Voice information as a client may set it: `temporary` is the server's to
-/// set, and a stage is never a room maker
+/// set, a stage is never a room maker, and the linked chat is checked only
+/// when a room is edited
 fn client_voice(voice: v0::VoiceInformation) -> VoiceInformation {
     let mut voice: VoiceInformation = voice.into();
     voice.temporary = None;
+    voice.chat = None;
     voice.locked = false;
     voice.hidden = false;
     if voice.stage {
@@ -317,6 +323,36 @@ fn client_voice(voice: v0::VoiceInformation) -> VoiceInformation {
         .map(|name| name.trim().to_string())
         .filter(|name| voice.maker && !name.is_empty());
     voice
+}
+
+/// Every voice room of a server whose chat is `deleted` gets no chat again,
+/// published as a `ChannelUpdate` with its voice information without `chat`
+async fn clear_voice_chat_links(db: &Database, server: &str, deleted: &str) -> Result<()> {
+    let server = match db.fetch_server(server).await {
+        Ok(server) => server,
+        // the server itself is going away
+        Err(_) => return Ok(()),
+    };
+    for mut room in db.fetch_channels(&server.channels).await? {
+        let Some(voice) = room.voice() else {
+            continue;
+        };
+        if voice.chat.as_deref() != Some(deleted) {
+            continue;
+        }
+        let mut voice = voice.into_owned();
+        voice.chat = None;
+        room.update(
+            db,
+            PartialChannel {
+                voice: Some(voice),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -1442,6 +1478,23 @@ impl Channel {
                 self.id(),
             )
             .await?;
+        }
+
+        // voice rooms that show this channel beside the call go back to
+        // their own messages
+        if let Channel::TextChannel {
+            server,
+            voice: None,
+            parent: None,
+            ..
+        } = self
+        {
+            if let Err(error) = clear_voice_chat_links(db, server, self.id()).await {
+                log::error!(
+                    "clearing the voice rooms' chat after deleting {}: {error:?}",
+                    self.id()
+                );
+            }
         }
 
         let id = self.id().to_string();
