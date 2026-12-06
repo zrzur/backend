@@ -3,7 +3,7 @@ use livekit_protocol::TrackType;
 use revolt_database::{
     events::client::{EventV1, RingEndReason},
     iso8601_timestamp::{Duration, Timestamp},
-    util::reference::Reference,
+    util::{permissions::DatabasePermissionQuery, reference::Reference},
     voice::{
         capture_after_leave, create_voice_state, delete_channel_voice_state, delete_voice_state,
         get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
@@ -16,15 +16,49 @@ use revolt_database::{
         UserVoiceChannel, VoiceClient, announce_ring_end, is_current_ring, mark_call_answered,
         note_ring_deadline, start_ringing, stop_ringing, take_ringing, RING_TIMEOUT_SECS,
     },
-    Channel, Database, SystemMessage, AMQP,
+    Channel, Database, SystemMessage, User, AMQP,
 };
 use revolt_models::v0;
-use revolt_result::{Result, ToRevoltError};
+use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_result::{ErrorType, Result, ToRevoltError};
 use rocket::{post, State};
 use rocket_empty::EmptyResponse;
 use ulid::Ulid;
 
 use crate::guard::AuthHeader;
+
+/// Whether someone may be in a room: still a member of its group or server,
+/// and still sees it. A join token stays valid for hours, so this is checked
+/// when they connect, before the join is stored, told to anyone or rung.
+async fn may_be_in_room(db: &Database, user: &User, channel: &Channel) -> Result<bool> {
+    let server = match channel.server() {
+        Some(id) => Some(Reference::from_unchecked(id).as_server(db).await?),
+        None => None,
+    };
+    let member = match &server {
+        Some(server) => match db.fetch_member(&server.id, &user.id).await {
+            Ok(member) => Some(member),
+            Err(error) if matches!(error.error_type, ErrorType::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
+    let mut query = DatabasePermissionQuery::new(db, user)
+        .channel(channel)
+        .user(user);
+    if let (Some(server), Some(member)) = (&server, &member) {
+        query = query.member(member).server(server);
+    }
+    Ok(calculate_channel_permissions(&mut query)
+        .await
+        .has_channel_permission(ChannelPermission::ViewChannel))
+}
+
+/// The number of pixels of a frame. Wide enough that no size wraps around
+/// (a product of two `u32` does, and a wrapped one passes any limit).
+fn pixels(width: u32, height: u32) -> u64 {
+    u64::from(width) * u64::from(height)
+}
 
 #[post("/<node>", data = "<body>")]
 pub async fn ingress(
@@ -90,6 +124,10 @@ pub async fn ingress(
                 .unwrap();
 
             let joined_user = Reference::from_unchecked(user_id).as_user(db).await?;
+            if !may_be_in_room(db, &joined_user, &channel).await? {
+                let _ = voice_client.remove_user(node, user_id, channel_id).await;
+                return Ok(EmptyResponse);
+            }
             let moved_from = get_user_moved_to_voice(channel_id, user_id).await?;
 
             // One voice room per user (bots excepted). join_call already
@@ -488,8 +526,8 @@ pub async fn ingress(
                     if let Some(resolution) =
                         revolt_database::server_supercharge_video(db, server_id).await
                     {
-                        if resolution[0] * resolution[1]
-                            > user_limits.video_resolution[0] * user_limits.video_resolution[1]
+                        if pixels(resolution[0], resolution[1])
+                            > pixels(user_limits.video_resolution[0], user_limits.video_resolution[1])
                         {
                             user_limits.video_resolution = resolution;
                         }
@@ -506,8 +544,8 @@ pub async fn ingress(
                 if track.r#type == TrackType::Video as i32 {
                     if user_limits.video_resolution[0] != 0
                         && user_limits.video_resolution[1] != 0
-                        && track.width * track.height
-                            > user_limits.video_resolution[0] * user_limits.video_resolution[1]
+                        && pixels(track.width, track.height)
+                            > pixels(user_limits.video_resolution[0], user_limits.video_resolution[1])
                     {
                         log::debug!("User published video with out of bounds resolution");
                         disconnect = true;
@@ -622,4 +660,21 @@ pub fn now_millis() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::pixels;
+
+    #[test]
+    fn a_huge_frame_does_not_wrap_to_a_small_one() {
+        // what the product of two u32 gave before: 0, under every limit
+        assert_eq!(std::hint::black_box(65536u32).wrapping_mul(65536), 0);
+        let limit = pixels(1920, 1080);
+        // 65536 x 65536 is 2^32 pixels: in 32 bits that is 0
+        assert!(pixels(65536, 65536) > limit);
+        assert!(pixels(u32::MAX, u32::MAX) > limit);
+        assert!(pixels(1920, 1081) > limit);
+        assert!(pixels(1920, 1080) <= limit);
+    }
 }
