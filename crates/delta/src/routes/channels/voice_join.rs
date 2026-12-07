@@ -106,6 +106,9 @@ pub async fn call(
     // their own seat. As on Discord, members with Move Members in this channel
     // may exceed the limit; the server owner and Administrators hold it
     // through GrantAllSafe.
+    // in a tournament's commentary room: the commentator's screen share
+    // limits, and whether a listener takes the screen share
+    let mut commentary = revolt_database::CommentaryJoin::default();
     {
         let others: Vec<String> = get_voice_channel_members(&user_voice_channel)
             .await?
@@ -117,7 +120,14 @@ pub async fn call(
 
         // a tournament's commentary room holds a set number of listeners
         if channel.server().is_some() {
-            revolt_database::check_commentary_listener(db, channel.id(), &user, &others).await?;
+            commentary = revolt_database::check_commentary_listener(
+                db,
+                channel.id(),
+                &user,
+                &others,
+                None,
+            )
+            .await?;
         }
 
         // a room never holds more than VOICE_ROOM_MAX_USERS, for anyone
@@ -181,6 +191,9 @@ pub async fn call(
     Ok(Json(v0::CreateVoiceUserResponse {
         token,
         url: node_host.clone(),
+        screen_quality: commentary.screen_quality,
+        screen_max_bitrate: commentary.screen_max_bitrate,
+        video: commentary.video,
     }))
 }
 

@@ -182,6 +182,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         tournaments::resolve,
         tournaments::stream,
         tournaments::commentary_match,
+        tournaments::commentary_open,
         tournaments::log,
         perks::perks,
         events::list,

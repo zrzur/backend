@@ -153,7 +153,7 @@ pub fn next_stamp(previous: Timestamp) -> Timestamp {
 
 /// Tournaments are on for this instance
 pub async fn tournaments_feature_on() -> bool {
-    config().await.features.tournaments
+    config().await.features.tournaments.enabled
 }
 
 /// Tournaments are on in this server
@@ -268,6 +268,24 @@ pub async fn change_tournament(
         let mut tournament = db.fetch_tournament(id).await?;
         change(&mut tournament)?;
         if save_tournament(db, &mut tournament).await? {
+            return Ok(tournament);
+        }
+    }
+    Err(conflict("busy"))
+}
+
+/// `change_tournament` without telling the members (bookkeeping fields)
+async fn change_tournament_quietly(
+    db: &Database,
+    id: &str,
+    mut change: impl FnMut(&mut Tournament) -> Result<()>,
+) -> Result<Tournament> {
+    for _ in 0..8 {
+        let mut tournament = db.fetch_tournament(id).await?;
+        change(&mut tournament)?;
+        let previous = tournament.updated_at;
+        tournament.updated_at = next_stamp(previous);
+        if db.update_tournament(&tournament, previous).await? {
             return Ok(tournament);
         }
     }
@@ -516,6 +534,12 @@ pub async fn delete_tournaments_of_server(db: &Database, server: &str) -> Result
         }
         for tournament in page {
             db.delete_tournament(&tournament.id).await?;
+            EventV1::TournamentDelete {
+                id: tournament.id.clone(),
+                server: server.to_string(),
+            }
+            .p(server.to_string())
+            .await;
         }
     }
 }
@@ -1027,6 +1051,10 @@ pub fn tournament_standings(
     matches: &[TournamentMatch],
     participants: &[TournamentParticipant],
 ) -> Vec<Vec<TournamentStanding>> {
+    // an archived tournament has no matches left: its final tables stay
+    if tournament.archived {
+        return tournament.final_standings.clone();
+    }
     let mut seeded: Vec<&TournamentParticipant> =
         participants.iter().filter(|p| p.seed.is_some()).collect();
     seeded.sort_by_key(|p| p.seed);
@@ -1470,47 +1498,430 @@ pub async fn sync_commentators(db: &Database, tournament: &Tournament, old: &[St
     }
 }
 
+/// What a person joining a commentary room learns
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommentaryJoin {
+    /// A commentator: the screen share quality (720 or 1080)
+    pub screen_quality: Option<u32>,
+    /// A commentator: the screen share's highest bitrate (bps)
+    pub screen_max_bitrate: Option<u32>,
+    /// Anyone in a commentary room: whether to take the screen share
+    pub video: Option<bool>,
+}
+
+/// Listeners and screen viewers in every commentary room now
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommentaryCounts {
+    pub listeners: usize,
+    pub viewers: usize,
+}
+
+/// Highest screen share bitrate (bps) for a quality
+pub fn screen_bitrate(quality: u32) -> u32 {
+    if quality >= 1080 {
+        3_000_000
+    } else {
+        1_500_000
+    }
+}
+
 /// Joining a voice channel: when it is a commentary room, listeners are
-/// let in up to the server's `tournament_listeners`; commentators,
-/// organisers and referees always get in. `others` is who is in the room
-/// now, without the person joining.
+/// let in up to the server's `tournament_listeners` and the instance's
+/// `max_listeners_total`, and get the screen share while the instance has
+/// fewer than `max_screen_viewers_total` viewers (`counts`: what is in every
+/// commentary room now; None: counted here). Commentators, organisers and
+/// referees always get in, with video. `others` is who is in the room now,
+/// without the person joining. A commentator joining a room that is not on
+/// air (and not closed) starts the broadcast if the server has time left
+/// today and the instance has room; otherwise the room closes until it is
+/// opened.
 pub async fn check_commentary_listener(
     db: &Database,
     channel: &str,
     user: &User,
     others: &[String],
-) -> Result<()> {
+    counts: Option<CommentaryCounts>,
+) -> Result<CommentaryJoin> {
     let Some(tournament) = db.fetch_tournament_by_commentary_channel(channel).await? else {
-        return Ok(());
+        return Ok(CommentaryJoin::default());
     };
     let staff = |id: &str| {
         is_commentator(&tournament, id)
             || is_named_referee(&tournament, id)
             || tournament.creator == id
     };
+    let limits = limits_of(db, &tournament.server).await;
+    let with_video = CommentaryJoin {
+        video: Some(true),
+        ..Default::default()
+    };
+    if is_commentator(&tournament, &user.id) {
+        let commentary = tournament.commentary.as_ref();
+        if commentary.is_some_and(|c| c.closed_at.is_some()) {
+            // closed: in as a listener until it is opened
+            return Ok(with_video);
+        }
+        if commentary.is_some_and(|c| c.on_air_since.is_none()) {
+            let now = Timestamp::now_utc();
+            if go_on_air(db, &tournament.id, now).await.is_err() {
+                let _ = close_commentary(db, &tournament.id, now).await;
+                return Ok(with_video);
+            }
+        }
+        let quality = screen_quality(&limits);
+        return Ok(CommentaryJoin {
+            screen_quality: Some(quality),
+            screen_max_bitrate: Some(screen_bitrate(quality)),
+            video: Some(true),
+        });
+    }
     if staff(&user.id) {
-        return Ok(());
+        return Ok(with_video);
     }
     if let (Ok(server), Ok(member)) = (
         db.fetch_server(&tournament.server).await,
         db.fetch_member(&tournament.server, &user.id).await,
     ) {
         if can_manage_tournaments(db, user, &server, &member).await {
-            return Ok(());
+            return Ok(with_video);
         }
     }
-    let max = limits_of(db, &tournament.server)
-        .await
-        .size("tournament_listeners");
+    let max = limits.size("tournament_listeners");
     let listeners = others.iter().filter(|id| !staff(id)).count();
     if listeners >= max {
-        return Err(create_error!(CommentaryRoomFull { max }));
+        return Err(create_error!(CommentaryRoomFull {
+            max,
+            instance: false
+        }));
+    }
+    let caps = config().await.features.tournaments;
+    let measured = counts.is_none();
+    let counts = match counts {
+        Some(counts) => counts,
+        None if caps.max_listeners_total > 0 || caps.max_screen_viewers_total > 0 => {
+            commentary_counts(db, &user.id).await
+        }
+        None => CommentaryCounts::default(),
+    };
+    if caps.max_listeners_total > 0 && counts.listeners >= caps.max_listeners_total {
+        return Err(create_error!(CommentaryRoomFull {
+            max: caps.max_listeners_total,
+            instance: true
+        }));
+    }
+    let video =
+        caps.max_screen_viewers_total == 0 || counts.viewers < caps.max_screen_viewers_total;
+    if measured {
+        note_viewer(channel, &user.id, video).await;
+    }
+    Ok(CommentaryJoin {
+        video: Some(video),
+        ..Default::default()
+    })
+}
+
+/// Remember whether a listener was given the screen share (counted as a
+/// viewer only then)
+#[allow(unused_variables)]
+async fn note_viewer(channel: &str, user: &str, video: bool) {
+    #[cfg(feature = "voice")]
+    if let Err(error) = crate::voice::set_commentary_viewer(channel, user, video).await {
+        log::warn!("commentary viewer in {channel}: {error:?}");
+    }
+}
+
+/// Listeners and screen viewers in every commentary room on air now, without
+/// `except` (someone rejoining)
+#[allow(unused_variables)]
+pub async fn commentary_counts(db: &Database, except: &str) -> CommentaryCounts {
+    let mut counts = CommentaryCounts::default();
+    #[cfg(feature = "voice")]
+    if let Ok(on_air) = db.fetch_tournaments_on_air().await {
+        for t in on_air {
+            let (Some(room), Some(c)) = (&t.commentary_channel, &t.commentary) else {
+                continue;
+            };
+            let listener = |id: &String| {
+                id.as_str() != except
+                    && !c.commentators.contains(id)
+                    && !t.referees.contains(id)
+                    && t.creator != *id
+            };
+            let seat = crate::voice::UserVoiceChannel {
+                id: room.clone(),
+                server_id: Some(t.server.clone()),
+            };
+            if let Ok(Some(members)) = crate::voice::get_voice_channel_members(&seat).await {
+                counts.listeners += members.iter().filter(|id| listener(id)).count();
+            }
+            if let Ok(viewers) = crate::voice::get_commentary_viewers(&seat).await {
+                counts.viewers += viewers.iter().filter(|id| listener(id)).count();
+            }
+        }
+    }
+    counts
+}
+
+/// Minutes before the time limit that the closing notice goes out
+pub const COMMENTARY_NOTICE_MINUTES: i64 = 10;
+
+/// Screen share quality of a server's commentators: 1080 (1080p/60) or 720
+/// (720p/30)
+pub fn screen_quality(limits: &PerkLimits) -> u32 {
+    if limits.count("tournament_screen_quality") >= 1080 {
+        1080
+    } else {
+        720
+    }
+}
+
+/// The video size a commentator may publish in their tournament's
+/// commentary room (voice-ingress lets it through); None for anyone else
+pub async fn commentary_video(db: &Database, channel: &str, user: &str) -> Option<[u32; 2]> {
+    let tournament = db
+        .fetch_tournament_by_commentary_channel(channel)
+        .await
+        .ok()??;
+    if !is_commentator(&tournament, user) {
+        return None;
+    }
+    Some(match screen_quality(&limits_of(db, &tournament.server).await) {
+        1080 => [1920, 1080],
+        _ => [1280, 720],
+    })
+}
+
+/// `YYYY-MM-DD` of a time (UTC)
+pub fn utc_day(time: Timestamp) -> String {
+    serde_json::to_value(time)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.chars().take(10).collect()))
+        .unwrap_or_default()
+}
+
+/// The start of the UTC day a time is in
+fn day_start(time: Timestamp) -> Timestamp {
+    Timestamp::parse(&format!("{}T00:00:00Z", utc_day(time))).unwrap_or(time)
+}
+
+/// Seconds a server's commentary may still be on air today (None: no
+/// limit). Counts what crond has counted so far.
+pub async fn air_seconds_left(
+    db: &Database,
+    server: &str,
+    limits: &PerkLimits,
+    now: Timestamp,
+) -> Result<Option<i64>> {
+    let hours = limits.count("tournament_commentary_hours");
+    if hours == 0 {
+        return Ok(None);
+    }
+    let used = db.fetch_commentary_seconds(server, &utc_day(now)).await? as i64;
+    Ok(Some(hours as i64 * 3600 - used))
+}
+
+/// Count a broadcast's time on air up to `now` into its server's days.
+/// Moving `counted_until` is a compare-and-set on the tournament, so two
+/// crond instances never count the same seconds twice.
+async fn count_air_time(db: &Database, id: &str, now: Timestamp) -> Result<()> {
+    let mut from = None;
+    // stored quietly: nothing the clients show changes (`closes_at` is
+    // published when it moves)
+    let saved = change_tournament_quietly(db, id, |t| {
+        let Some(c) = &mut t.commentary else {
+            return Err(conflict("status"));
+        };
+        let Some(since) = c.on_air_since else {
+            return Err(conflict("status"));
+        };
+        let start = c.counted_until.unwrap_or(since);
+        if start >= now {
+            return Err(conflict("counted"));
+        }
+        from = Some(start);
+        c.counted_until = Some(now);
+        Ok(())
+    })
+    .await?;
+    let Some(mut from) = from else {
+        return Ok(());
+    };
+    while from < now {
+        let end = (day_start(from) + Duration::days(1)).min(now);
+        let seconds = end.duration_since(from).whole_seconds().max(0) as u64;
+        db.add_commentary_seconds(&saved.server, &utc_day(from), seconds)
+            .await?;
+        from = end;
     }
     Ok(())
 }
 
+/// Put the commentary room on air now, if the server has time left today
+/// and the instance has room (`daily_limit`, `instance_busy`)
+async fn go_on_air(db: &Database, id: &str, now: Timestamp) -> Result<Tournament> {
+    let tournament = db.fetch_tournament(id).await?;
+    let limits = limits_of(db, &tournament.server).await;
+    let left = air_seconds_left(db, &tournament.server, &limits, now).await?;
+    if left.is_some_and(|left| left <= 0) {
+        return Err(conflict("daily_limit"));
+    }
+    let cap = config().await.features.tournaments.max_live_broadcasts;
+    if cap > 0 {
+        let live = db
+            .fetch_tournaments_on_air()
+            .await?
+            .into_iter()
+            .filter(|t| t.id != id)
+            .count();
+        if live >= cap {
+            return Err(conflict("instance_busy"));
+        }
+    }
+    change_tournament(db, id, |t| {
+        let Some(c) = &mut t.commentary else {
+            return Err(conflict("commentary_off"));
+        };
+        if c.on_air_since.is_none() {
+            c.on_air_since = Some(now);
+            c.counted_until = Some(now);
+            c.closes_at = left.map(|left| now + Duration::seconds(left));
+            c.closing_notified = false;
+        }
+        c.closed_at = None;
+        Ok(())
+    })
+    .await
+}
+
+/// Bring the voice permissions of everyone in the room in line with the
+/// channel (a commentator who lost Speak stops publishing at once)
+#[allow(unused_variables)]
+async fn refresh_voice(db: &Database, channel: &str, server: &str) {
+    #[cfg(feature = "voice")]
+    if let (Ok(channel), Ok(server)) = (db.fetch_channel(channel).await, db.fetch_server(server).await) {
+        let client = crate::voice::VoiceClient::from_revolt_config().await;
+        if let Err(error) =
+            crate::voice::sync_voice_permissions(db, &client, &channel, Some(&server), None).await
+        {
+            log::warn!("commentary room {}: {error:?}", channel.id());
+        }
+    }
+}
+
+/// Open the commentary room: a new broadcast starts now and the
+/// commentators get their rights back. Refused with `daily_limit` while the
+/// server has no time left today, and with `instance_busy` when the instance
+/// has as many rooms on air as it may.
+pub async fn open_commentary(db: &Database, id: &str, now: Timestamp) -> Result<Tournament> {
+    let before = db.fetch_tournament(id).await?;
+    if !before.commentary.as_ref().is_some_and(|c| c.enabled) {
+        return Err(conflict("commentary_off"));
+    }
+    if before.commentary_channel.is_none() {
+        return Err(conflict("no_room"));
+    }
+    let saved = go_on_air(db, id, now).await?;
+    if before
+        .commentary
+        .as_ref()
+        .is_some_and(|c| c.closed_at.is_some())
+    {
+        sync_commentators(db, &saved, &[]).await;
+        if let Some(channel) = &saved.commentary_channel {
+            refresh_voice(db, channel, &saved.server).await;
+        }
+    }
+    Ok(saved)
+}
+
+/// Close the commentary room (the day's time is used up, or it could not go
+/// on air): its time is counted, the commentators lose Speak and screen
+/// share, and it stays closed until it is opened
+pub async fn close_commentary(db: &Database, id: &str, now: Timestamp) -> Result<Tournament> {
+    let _ = count_air_time(db, id, now).await;
+    let saved = change_tournament(db, id, |t| {
+        let Some(c) = &mut t.commentary else {
+            return Err(conflict("commentary_off"));
+        };
+        if c.closed_at.is_some() {
+            // closed already (another crond, or a join at the same time)
+            return Err(conflict("status"));
+        }
+        c.on_air_since = None;
+        c.counted_until = None;
+        c.closes_at = None;
+        c.closed_at = Some(now);
+        c.closing_notified = false;
+        Ok(())
+    })
+    .await?;
+    if let Some(channel) = &saved.commentary_channel {
+        if let Ok(found) = db.fetch_channel(channel).await {
+            for user in saved
+                .commentary
+                .as_ref()
+                .map(|c| c.commentators.clone())
+                .unwrap_or_default()
+            {
+                let _ = found
+                    .clone()
+                    .set_member_permission(db, &user, OverrideField { a: 0, d: 0 })
+                    .await;
+            }
+        }
+        refresh_voice(db, channel, &saved.server).await;
+    }
+    log_tournament(
+        db,
+        id,
+        "",
+        TournamentLogAction::Commentary,
+        None,
+        Some("time_limit".into()),
+    )
+    .await;
+    Ok(saved)
+}
+
+/// Prune a finished tournament's history: keep the final tables in the
+/// document, then remove its matches, log and votes. Entries (team records,
+/// trophies) stay.
+pub async fn archive_tournament(db: &Database, id: &str) -> Result<Tournament> {
+    let tournament = db.fetch_tournament(id).await?;
+    if tournament.archived {
+        return Ok(tournament);
+    }
+    let matches = db.fetch_tournament_matches(id).await?;
+    let participants = all_participants(db, id).await?;
+    let standings = tournament_standings(&tournament, &matches, &participants);
+    let saved = change_tournament(db, id, |t| {
+        // archived by another crond meanwhile
+        if t.archived {
+            return Err(conflict("archived"));
+        }
+        t.archived = true;
+        t.final_standings = standings.clone();
+        Ok(())
+    })
+    .await?;
+    db.delete_tournament_history(id).await?;
+    Ok(saved)
+}
+
+/// The shortest history any level keeps (0: every level keeps it all)
+async fn shortest_history_days() -> u64 {
+    let billing = config().await.features.billing;
+    (0..=billing.levels.len().max(3))
+        .map(|level| billing.limits_at(level).count("tournament_history_days"))
+        .filter(|days| *days > 0)
+        .min()
+        .unwrap_or(0)
+}
+
 /// Remove the commentary room
 pub async fn remove_commentary_room(db: &Database, id: &str) {
+    // its time on air so far counts into the server's day
+    let _ = count_air_time(db, id, Timestamp::now_utc()).await;
     let Ok(tournament) = db.fetch_tournament(id).await else {
         return;
     };
@@ -1524,6 +1935,11 @@ pub async fn remove_commentary_room(db: &Database, id: &str) {
     }
     let _ = change_tournament(db, id, |t| {
         t.commentary_channel = None;
+        if let Some(c) = &mut t.commentary {
+            c.on_air_since = None;
+            c.counted_until = None;
+            c.closes_at = None;
+        }
         Ok(())
     })
     .await;
@@ -1579,6 +1995,9 @@ pub struct TournamentPassReport {
     pub rooms_removed: usize,
     pub repeated: usize,
     pub mvps: usize,
+    pub commentary_notices: usize,
+    pub commentary_closed: usize,
+    pub archived: usize,
 }
 
 /// Whether crond may act for this tournament's server
@@ -1826,6 +2245,115 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
         }
     }
 
+    // a server's rooms are on air `tournament_commentary_hours` a UTC day
+    // together (0: no limit): their time is counted, `closes_at` follows the
+    // time left, a notice goes out ten minutes before, then they close
+    let mut on_air: HashMap<String, Vec<Tournament>> = HashMap::new();
+    for t in db.fetch_tournaments_on_air().await? {
+        if !server_on(db, &mut on, &t.server).await {
+            continue;
+        }
+        if count_air_time(db, &t.id, now).await.is_ok() {
+            if let Ok(fresh) = db.fetch_tournament(&t.id).await {
+                on_air.entry(fresh.server.clone()).or_default().push(fresh);
+                continue;
+            }
+        }
+        on_air.entry(t.server.clone()).or_default().push(t);
+    }
+    for (server, rooms) in on_air {
+        let limits = limits_of(db, &server).await;
+        let Some(left) = air_seconds_left(db, &server, &limits, now).await? else {
+            continue;
+        };
+        if left <= 0 {
+            for t in rooms {
+                match close_commentary(db, &t.id, now).await {
+                    Ok(_) => report.commentary_closed += 1,
+                    Err(error) => log::warn!("commentary of {}: {error:?}", t.id),
+                }
+            }
+            continue;
+        }
+        // the rooms on air share what is left
+        let closes_at = now + Duration::seconds(left / rooms.len() as i64);
+        let notice = now >= closes_at - Duration::minutes(COMMENTARY_NOTICE_MINUTES);
+        for t in rooms {
+            let current = t.commentary.as_ref();
+            let drift = current
+                .and_then(|c| c.closes_at)
+                .map(|at| {
+                    (at.duration_since(closes_at).whole_seconds()).abs() > 60
+                })
+                .unwrap_or(true);
+            let notify = notice && !current.is_some_and(|c| c.closing_notified);
+            if !drift && !notify {
+                continue;
+            }
+            let since = current.and_then(|c| c.on_air_since);
+            let saved = change_tournament(db, &t.id, |t| match &mut t.commentary {
+                Some(c) if c.on_air_since.is_some() && c.on_air_since == since => {
+                    if notify && c.closing_notified {
+                        return Err(conflict("status"));
+                    }
+                    c.closes_at = Some(closes_at);
+                    if notify {
+                        c.closing_notified = true;
+                    }
+                    Ok(())
+                }
+                _ => Err(conflict("status")),
+            })
+            .await;
+            if notify && saved.is_ok() {
+                EventV1::TournamentCommentaryClosing {
+                    id: t.id.clone(),
+                    server: t.server.clone(),
+                    closes_at,
+                }
+                .p(t.server.clone())
+                .await;
+                report.commentary_notices += 1;
+            }
+        }
+    }
+
+    // finished tournaments keep their history `tournament_history_days`
+    // (0: kept); then the matches, log and votes go. Looked at once an hour.
+    if archive_due(now) {
+        let shortest = shortest_history_days().await;
+        if shortest > 0 {
+            let mut after: Option<String> = None;
+            loop {
+                let page = db
+                    .fetch_tournaments_to_archive(
+                        now - Duration::days(shortest as i64),
+                        after.as_deref(),
+                        200,
+                    )
+                    .await?;
+                let done = page.len() < 200;
+                after = page.last().map(|t| t.id.clone());
+                for t in page {
+                    let days = limits_of(db, &t.server)
+                        .await
+                        .count("tournament_history_days");
+                    let Some(ended) = t.ended_at else { continue };
+                    if days == 0 || ended + Duration::days(days as i64) > now {
+                        continue;
+                    }
+                    match archive_tournament(db, &t.id).await {
+                        Ok(_) => report.archived += 1,
+                        Err(error) => log::warn!("archiving {}: {error:?}", t.id),
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+        }
+    }
+
     for t in db.fetch_tournaments_to_repeat().await? {
         if !server_on(db, &mut on, &t.server).await {
             continue;
@@ -1837,6 +2365,14 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
         }
     }
     Ok(report)
+}
+
+/// Once an hour (the first pass of each hour of `now`)
+fn archive_due(now: Timestamp) -> bool {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(i64::MIN);
+    let hour = now.duration_since(Timestamp::UNIX_EPOCH).whole_hours();
+    LAST.swap(hour, Ordering::Relaxed) != hour
 }
 
 /// Days the MVP vote stays open after the final
@@ -1895,12 +2431,19 @@ pub fn new_edition(t: &Tournament, shift: Duration, creator: &str, now: Timestam
     copy.commentary_channel = None;
     if let Some(commentary) = &mut copy.commentary {
         commentary.r#match = None;
+        commentary.on_air_since = None;
+        commentary.closed_at = None;
+        commentary.closes_at = None;
+        commentary.counted_until = None;
+        commentary.closing_notified = false;
     }
     copy.ended_at = None;
     copy.copied_from = Some(t.id.clone());
     copy.next_edition = None;
     copy.mvp = None;
     copy.mvp_closed = false;
+    copy.archived = false;
+    copy.final_standings = vec![];
     copy.created_at = now;
     copy.updated_at = now;
     copy

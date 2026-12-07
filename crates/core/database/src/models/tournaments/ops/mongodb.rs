@@ -18,6 +18,7 @@ static PARTICIPANTS: &str = "tournament_participants";
 static MATCHES: &str = "tournament_matches";
 static LOG: &str = "tournament_log";
 static VOTES: &str = "tournament_votes";
+static AIR_TIME: &str = "tournament_air_time";
 
 /// A value as the driver stores it in a document. `to_bson` is
 /// human-readable and would turn a Timestamp into an ISO string, while the
@@ -197,6 +198,75 @@ impl AbstractTournaments for MongoDb {
             Some(100),
         )
         .await
+    }
+
+    async fn fetch_tournaments_on_air(&self) -> Result<Vec<Tournament>> {
+        self.find_tournament_docs(
+            TOURNAMENTS,
+            doc! { "commentary.on_air_since": { "$exists": true } },
+            Some(doc! { "_id": 1_i32 }),
+            Some(1000),
+        )
+        .await
+    }
+
+    async fn fetch_tournaments_to_archive(
+        &self,
+        before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Tournament>> {
+        let mut filter = doc! {
+            "status": { "$in": ["Finished", "Cancelled"] },
+            "archived": { "$ne": true },
+            "ended_at": { "$lte": bson_of(&before, TOURNAMENTS)? },
+        };
+        if let Some(after) = after {
+            filter.insert("_id", doc! { "$gt": after });
+        }
+        self.find_tournament_docs(TOURNAMENTS, filter, Some(doc! { "_id": 1_i32 }), Some(limit))
+            .await
+    }
+
+    async fn add_commentary_seconds(&self, server: &str, day: &str, seconds: u64) -> Result<()> {
+        self.col::<Document>(AIR_TIME)
+            .update_one(
+                doc! { "_id": format!("{server}:{day}") },
+                doc! {
+                    "$inc": { "seconds": seconds as i64 },
+                    "$setOnInsert": { "server": server, "day": day },
+                },
+            )
+            .upsert(true)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", AIR_TIME))
+    }
+
+    async fn fetch_commentary_seconds(&self, server: &str, day: &str) -> Result<u64> {
+        let found = self
+            .col::<Document>(AIR_TIME)
+            .find_one(doc! { "_id": format!("{server}:{day}") })
+            .await
+            .map_err(|_| create_database_error!("find_one", AIR_TIME))?;
+        Ok(found
+            .and_then(|doc| match doc.get("seconds") {
+                Some(Bson::Int64(n)) => Some(*n),
+                Some(Bson::Int32(n)) => Some(*n as i64),
+                _ => None,
+            })
+            .unwrap_or(0)
+            .max(0) as u64)
+    }
+
+    async fn delete_tournament_history(&self, id: &str) -> Result<()> {
+        for collection in [MATCHES, LOG, VOTES] {
+            self.col::<Document>(collection)
+                .delete_many(doc! { "tournament": id })
+                .await
+                .map_err(|_| create_database_error!("delete_many", collection))?;
+        }
+        Ok(())
     }
 
     async fn fetch_tournament_by_commentary_channel(

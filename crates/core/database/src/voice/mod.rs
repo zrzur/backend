@@ -643,6 +643,39 @@ pub async fn get_voice_channel_members(channel: &UserVoiceChannel) -> Result<Opt
         .map(|opt| opt.and_then(|v| if v.is_empty() { None } else { Some(v) }))
 }
 
+/// Listeners of a commentary room who were given the screen share
+fn commentary_viewers_key(channel: &str) -> String {
+    format!("commentary_video:{channel}")
+}
+
+/// Note whether a listener of a commentary room gets the screen share
+pub async fn set_commentary_viewer(channel: &str, user_id: &str, video: bool) -> Result<()> {
+    let mut connection = get_connection().await?;
+    if video {
+        connection
+            .sadd::<_, _, ()>(commentary_viewers_key(channel), user_id)
+            .await
+            .to_internal_error()
+    } else {
+        connection
+            .srem::<_, _, ()>(commentary_viewers_key(channel), user_id)
+            .await
+            .to_internal_error()
+    }
+}
+
+/// Listeners of a commentary room given the screen share who are still in it
+pub async fn get_commentary_viewers(channel: &UserVoiceChannel) -> Result<Vec<String>> {
+    let given: Vec<String> = get_connection()
+        .await?
+        .smembers::<_, Option<Vec<String>>>(commentary_viewers_key(&channel.id))
+        .await
+        .to_internal_error()?
+        .unwrap_or_default();
+    let present = get_voice_channel_members(channel).await?.unwrap_or_default();
+    Ok(given.into_iter().filter(|id| present.contains(id)).collect())
+}
+
 pub async fn get_voice_state(
     channel: &UserVoiceChannel,
     user_id: &str,

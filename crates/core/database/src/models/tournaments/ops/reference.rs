@@ -127,6 +127,81 @@ impl AbstractTournaments for ReferenceDb {
             .collect())
     }
 
+    async fn fetch_tournaments_on_air(&self) -> Result<Vec<Tournament>> {
+        Ok(self
+            .tournaments
+            .lock()
+            .await
+            .values()
+            .filter(|t| {
+                t.commentary
+                    .as_ref()
+                    .is_some_and(|c| c.on_air_since.is_some())
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn fetch_tournaments_to_archive(
+        &self,
+        before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Tournament>> {
+        let mut found: Vec<Tournament> = self
+            .tournaments
+            .lock()
+            .await
+            .values()
+            .filter(|t| {
+                !t.status.is_open()
+                    && !t.archived
+                    && t.ended_at.is_some_and(|at| at <= before)
+                    && after.is_none_or(|after| t.id.as_str() > after)
+            })
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        found.truncate(limit.max(0) as usize);
+        Ok(found)
+    }
+
+    async fn add_commentary_seconds(&self, server: &str, day: &str, seconds: u64) -> Result<()> {
+        *self
+            .tournament_air_time
+            .lock()
+            .await
+            .entry(format!("{server}:{day}"))
+            .or_default() += seconds;
+        Ok(())
+    }
+
+    async fn fetch_commentary_seconds(&self, server: &str, day: &str) -> Result<u64> {
+        Ok(self
+            .tournament_air_time
+            .lock()
+            .await
+            .get(&format!("{server}:{day}"))
+            .copied()
+            .unwrap_or(0))
+    }
+
+    async fn delete_tournament_history(&self, id: &str) -> Result<()> {
+        self.tournament_matches
+            .lock()
+            .await
+            .retain(|_, m| m.tournament != id);
+        self.tournament_log
+            .lock()
+            .await
+            .retain(|_, e| e.tournament != id);
+        self.tournament_votes
+            .lock()
+            .await
+            .retain(|_, v| v.tournament != id);
+        Ok(())
+    }
+
     async fn fetch_tournament_by_commentary_channel(
         &self,
         channel: &str,

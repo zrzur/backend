@@ -231,6 +231,11 @@ impl T {
     }
 }
 
+/// What is in every commentary room, for the instance caps
+fn counts(listeners: usize, viewers: usize) -> Option<revolt_database::CommentaryCounts> {
+    Some(revolt_database::CommentaryCounts { listeners, viewers })
+}
+
 fn at(minutes: i64) -> Value {
     serde_json::to_value(Timestamp::now_utc() + Duration::minutes(minutes)).unwrap()
 }
@@ -307,7 +312,7 @@ async fn off_until_switched_on_and_switching_needs_manage_server() {
 
 #[rocket::async_test]
 async fn the_instance_switch_turns_everything_off() {
-    overwrite_config(|c| c.features.tournaments = false).await;
+    overwrite_config(|c| c.features.tournaments.enabled = false).await;
     let harness = TestHarness::new().await;
     let (_, owner_session, owner) = harness.new_user().await;
     let (server, _) = harness.new_server(&owner).await;
@@ -895,7 +900,7 @@ async fn discover_lists_public_tournaments_and_counts_them() {
         .owner_call(Method::Get, "/discover/tournaments?game=chess", None)
         .await;
     assert_eq!(status, Status::Ok, "{list}");
-    let ids: Vec<&str> = list
+    let ids: Vec<&str> = list["tournaments"]
         .as_array()
         .unwrap()
         .iter()
@@ -903,6 +908,7 @@ async fn discover_lists_public_tournaments_and_counts_them() {
         .collect();
     assert!(ids.contains(&public.as_str()));
     assert_eq!(ids.len(), 1);
+    assert!(list.get("next").is_none(), "one page: {list}");
 
     let (a, b) = (t.person().await, t.person().await);
     t.registered(&public, &a).await;
@@ -1203,14 +1209,14 @@ async fn the_commentary_room_lets_commentators_speak_and_listeners_listen() {
 
     // a listener over the limit is refused; commentators always get in
     let others: Vec<String> = (0..1000).map(|i| format!("listener{i}")).collect();
-    let error = revolt_database::check_commentary_listener(&t.harness.db, &room, &b.user, &others)
+    let error = revolt_database::check_commentary_listener(&t.harness.db, &room, &b.user, &others, counts(0, 0))
         .await
         .unwrap_err();
     assert!(matches!(
         error.error_type,
-        revolt_result::ErrorType::CommentaryRoomFull { max: 1000 }
+        revolt_result::ErrorType::CommentaryRoomFull { max: 500, .. }
     ));
-    revolt_database::check_commentary_listener(&t.harness.db, &room, &c1.user, &others)
+    revolt_database::check_commentary_listener(&t.harness.db, &room, &c1.user, &others, counts(0, 0))
         .await
         .unwrap();
 
@@ -2104,4 +2110,438 @@ async fn every_team_member_accepts_the_rules_for_themselves() {
         .await;
     assert_eq!(status, Status::Ok, "{body}");
     assert!(body.get("rules_accepted_by").is_none(), "{body}");
+}
+
+/// A running tournament with a commentary room and one commentator
+async fn on_air(t: &T) -> (String, String, Person) {
+    let commentator = t.person().await;
+    let id = t.open(json!({})).await;
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "commentary": { "enabled": true, "commentators": [commentator.user.id] } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+    let room = t
+        .harness
+        .db
+        .fetch_tournament(&id)
+        .await
+        .unwrap()
+        .commentary_channel
+        .expect("a commentary room");
+    (id, room, commentator)
+}
+
+#[rocket::async_test]
+async fn a_free_server_has_three_hours_on_air_a_day() {
+    let t = free_server().await;
+    let (id, room, commentator) = on_air(&t).await;
+    let db = &t.harness.db;
+    assert!(db.fetch_tournament(&id).await.unwrap().commentary.unwrap().on_air_since.is_none());
+
+    // the commentator joining starts the broadcast and learns the quality
+    let quality =
+        revolt_database::check_commentary_listener(db, &room, &commentator.user, &[], counts(0, 0))
+            .await
+            .unwrap();
+    assert_eq!(quality.screen_quality, Some(720));
+    assert_eq!(quality.screen_max_bitrate, Some(1_500_000));
+    assert_eq!(
+        revolt_database::commentary_video(db, &room, &commentator.user.id).await,
+        Some([1280, 720])
+    );
+    let live = db.fetch_tournament(&id).await.unwrap().commentary.unwrap();
+    assert!(live.on_air_since.is_some());
+    assert!(live.closes_at.is_some(), "a limited server knows when it closes");
+
+    // 25 listeners at most
+    let listener = t.person().await;
+    let others: Vec<String> = (0..25).map(|i| format!("listener{i}")).collect();
+    let error =
+        revolt_database::check_commentary_listener(db, &room, &listener.user, &others, counts(0, 0))
+            .await
+            .unwrap_err();
+    assert!(matches!(
+        error.error_type,
+        revolt_result::ErrorType::CommentaryRoomFull { max: 25, instance: false }
+    ));
+
+    // count from the start of today (UTC)
+    let day = Timestamp::parse(&format!(
+        "{}T00:00:00Z",
+        revolt_database::utc_day(Timestamp::now_utc())
+    ))
+    .unwrap();
+    revolt_database::change_tournament(db, &id, |t| {
+        let c = t.commentary.as_mut().unwrap();
+        c.on_air_since = Some(day);
+        c.counted_until = None;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    // the notice goes out once, ten minutes before
+    let report = revolt_database::run_tournament_pass(db, day + Duration::minutes(171))
+        .await
+        .unwrap();
+    assert_eq!(report.commentary_notices, 1, "{report:?}");
+    assert_eq!(report.commentary_closed, 0);
+    let closes = db
+        .fetch_tournament(&id)
+        .await
+        .unwrap()
+        .commentary
+        .unwrap()
+        .closes_at
+        .unwrap();
+    assert_eq!(closes, day + Duration::minutes(180));
+    let report = revolt_database::run_tournament_pass(db, day + Duration::minutes(172))
+        .await
+        .unwrap();
+    assert_eq!(report.commentary_notices, 0, "{report:?}");
+
+    // the day's three hours are used: closed, the commentator lost Speak
+    let report = revolt_database::run_tournament_pass(db, day + Duration::minutes(181))
+        .await
+        .unwrap();
+    assert_eq!(report.commentary_closed, 1, "{report:?}");
+    let closed = db.fetch_tournament(&id).await.unwrap().commentary.unwrap();
+    assert!(closed.on_air_since.is_none());
+    assert!(closed.closed_at.is_some());
+    assert!(closed.closes_at.is_none());
+    let speaks = |channel: Channel| {
+        let db = db.clone();
+        let user = commentator.user.clone();
+        async move {
+            let mut query =
+                revolt_database::util::permissions::DatabasePermissionQuery::new(&db, &user)
+                    .channel(&channel);
+            calculate_channel_permissions(&mut query)
+                .await
+                .has_channel_permission(ChannelPermission::Speak)
+        }
+    };
+    assert!(!speaks(db.fetch_channel(&room).await.unwrap()).await, "no Speak");
+    // rejoining does not start a new broadcast
+    let quality =
+        revolt_database::check_commentary_listener(db, &room, &commentator.user, &[], counts(0, 0))
+            .await
+            .unwrap();
+    assert_eq!(quality.screen_quality, None);
+
+    // a listener may not open it; today nothing is left
+    let path = t.path(&format!("/{id}/commentary/open"));
+    let (status, _) = t.call(Method::Post, &path, &listener.session, None).await;
+    assert_eq!(status, Status::Forbidden);
+    let (status, error) = t
+        .call(Method::Post, &path, &commentator.session, None)
+        .await;
+    assert_eq!(status, Status::Conflict, "{error}");
+    assert_eq!(error["reason"], "daily_limit");
+
+    // the next UTC day it opens again, with Speak back
+    let tomorrow = day + Duration::days(1) + Duration::minutes(1);
+    let opened = revolt_database::open_commentary(db, &id, tomorrow)
+        .await
+        .unwrap();
+    let c = opened.commentary.unwrap();
+    assert_eq!(c.on_air_since, Some(tomorrow));
+    assert!(c.closed_at.is_none());
+    assert_eq!(c.closes_at, Some(tomorrow + Duration::hours(3)));
+    assert!(speaks(db.fetch_channel(&room).await.unwrap()).await, "Speak is back");
+}
+
+#[rocket::async_test]
+async fn the_instance_caps_broadcasts_and_listeners() {
+    let t = T::with(|c| {
+        c.features.tournaments.max_live_broadcasts = 1;
+        c.features.tournaments.max_listeners_total = 3;
+    })
+    .await;
+    let (first, room, commentator) = on_air(&t).await;
+    let (second, other_room, other_commentator) = on_air(&t).await;
+    let db = &t.harness.db;
+    // the first broadcast takes the only place
+    let quality =
+        revolt_database::check_commentary_listener(db, &room, &commentator.user, &[], counts(0, 0))
+            .await
+            .unwrap();
+    assert_eq!(quality.screen_quality, Some(1080));
+    assert_eq!(quality.screen_max_bitrate, Some(3_000_000));
+    assert!(db.fetch_tournament(&first).await.unwrap().commentary.unwrap().on_air_since.is_some());
+    // the second cannot go on air: its room stays closed
+    revolt_database::check_commentary_listener(
+        db,
+        &other_room,
+        &other_commentator.user,
+        &[],
+        counts(0, 0),
+    )
+    .await
+    .unwrap();
+    let waiting = db.fetch_tournament(&second).await.unwrap().commentary.unwrap();
+    assert!(waiting.on_air_since.is_none());
+    assert!(waiting.closed_at.is_some());
+    let (status, error) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{second}/commentary/open")),
+            &other_commentator.session,
+            None,
+        )
+        .await;
+    assert_eq!(status, Status::Conflict, "{error}");
+    assert_eq!(error["reason"], "instance_busy");
+
+    // listeners: three across the instance at most; staff always get in
+    let listener = t.person().await;
+    let error =
+        revolt_database::check_commentary_listener(db, &room, &listener.user, &[], counts(3, 0))
+            .await
+            .unwrap_err();
+    assert!(matches!(
+        error.error_type,
+        revolt_result::ErrorType::CommentaryRoomFull { max: 3, instance: true }
+    ));
+    revolt_database::check_commentary_listener(db, &room, &listener.user, &[], counts(2, 0))
+        .await
+        .unwrap();
+    revolt_database::check_commentary_listener(db, &room, &commentator.user, &[], counts(100, 0))
+        .await
+        .unwrap();
+    let (status, _) = t
+        .owner_call(
+            Method::Get,
+            &t.path(&format!("/{first}")),
+            None,
+        )
+        .await;
+    assert_eq!(status, Status::Ok);
+}
+
+#[rocket::async_test]
+async fn level_three_commentary_has_1080p_and_no_time_limit() {
+    let t = T::new().await;
+    let (id, room, commentator) = on_air(&t).await;
+    let db = &t.harness.db;
+    let quality = revolt_database::check_commentary_listener(db, &room, &commentator.user, &[], counts(0, 0))
+        .await
+        .unwrap();
+    assert_eq!(quality.screen_quality, Some(1080));
+    assert_eq!(quality.screen_max_bitrate, Some(3_000_000));
+    assert_eq!(
+        revolt_database::commentary_video(db, &room, &commentator.user.id).await,
+        Some([1920, 1080])
+    );
+    let report =
+        revolt_database::run_tournament_pass(db, Timestamp::now_utc() + Duration::hours(10))
+            .await
+            .unwrap();
+    assert_eq!(report.commentary_closed, 0, "{report:?}");
+    assert_eq!(report.commentary_notices, 0);
+    assert!(db
+        .fetch_tournament(&id)
+        .await
+        .unwrap()
+        .commentary
+        .unwrap()
+        .on_air_since
+        .is_some());
+
+    // the perks show the values of both levels
+    let (_, perks) = t
+        .owner_call(Method::Get, &format!("/servers/{}/perks", t.server.id), None)
+        .await;
+    assert_eq!(perks["limits"]["tournament_screen_quality"], 1080, "{perks}");
+    assert_eq!(perks["top"]["tournament_commentary_hours"], 0, "{perks}");
+}
+
+#[rocket::async_test]
+async fn a_free_tournament_keeps_its_summary_after_ninety_days() {
+    let t = free_server().await;
+    let id = t.open(json!({ "format": "RoundRobin", "public": true })).await;
+    let mut players = vec![];
+    for _ in 0..3 {
+        let p = t.person().await;
+        t.registered(&id, &p).await;
+        players.push(p);
+    }
+    t.step(&id, "start").await;
+    t.play_out(&id).await;
+    let finished = t.tournament(&id).await;
+    assert_eq!(finished["status"], "Finished", "{finished}");
+    let champion = finished["champion"].as_str().unwrap().to_string();
+    let path = t.path(&format!("/{id}/matches"));
+    let (_, before) = t.owner_call(Method::Get, &path, None).await;
+    let standings = before["standings"].clone();
+    assert!(!standings[0].as_array().unwrap().is_empty(), "{before}");
+
+    let db = &t.harness.db;
+    let ended = db.fetch_tournament(&id).await.unwrap().ended_at.unwrap();
+    let report = revolt_database::run_tournament_pass(db, ended + Duration::days(89))
+        .await
+        .unwrap();
+    assert_eq!(report.archived, 0, "kept for 90 days");
+    let report = revolt_database::run_tournament_pass(db, ended + Duration::days(91))
+        .await
+        .unwrap();
+    assert_eq!(report.archived, 1, "{report:?}");
+
+    let archived = t.tournament(&id).await;
+    assert_eq!(archived["archived"], true, "{archived}");
+    assert_eq!(archived["champion"], champion.as_str());
+    assert!(db.fetch_tournament_matches(&id).await.unwrap().is_empty());
+    assert!(db.fetch_tournament_log(&id, None, 10).await.unwrap().is_empty());
+    let (status, after) = t.owner_call(Method::Get, &path, None).await;
+    assert_eq!(status, Status::Ok, "{after}");
+    assert_eq!(after["standings"], standings, "the final table stays");
+    let (status, _) = t
+        .owner_call(Method::Get, &t.path(&format!("/{id}/participants")), None)
+        .await;
+    assert_eq!(status, Status::Ok);
+    let (status, log) = t
+        .owner_call(Method::Get, &t.path(&format!("/{id}/log")), None)
+        .await;
+    assert_eq!(status, Status::Ok, "{log}");
+
+    // the public page and the trophies stay
+    let response = t
+        .harness
+        .client
+        .get(format!("/discover/tournaments/{id}"))
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    let page: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
+    assert_eq!(page["standings"], standings);
+    let winner = db.fetch_tournament_participant(&champion).await.unwrap();
+    let (_, profile) = t
+        .call(
+            Method::Get,
+            &format!("/users/{}/tournaments", winner.captain),
+            &players[0].session,
+            None,
+        )
+        .await;
+    assert!(
+        !profile["trophies"].as_array().unwrap().is_empty(),
+        "{profile}"
+    );
+}
+
+#[rocket::async_test]
+async fn the_public_bracket_page_may_be_cached_for_a_minute() {
+    let t = T::new().await;
+    let id = t.open(json!({ "public": true })).await;
+    let response = t
+        .harness
+        .client
+        .get(format!("/discover/tournaments/{id}"))
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    assert_eq!(
+        response.headers().get_one("Cache-Control"),
+        Some("public, max-age=60")
+    );
+}
+
+#[rocket::async_test]
+async fn listeners_get_the_screen_share_while_the_instance_has_room() {
+    let t = T::with(|c| {
+        c.features.tournaments.max_screen_viewers_total = 2;
+    })
+    .await;
+    let (_, room, commentator) = on_air(&t).await;
+    let db = &t.harness.db;
+    let listener = t.person().await;
+    let join = revolt_database::check_commentary_listener(db, &room, &listener.user, &[], counts(1, 1))
+        .await
+        .unwrap();
+    assert_eq!(join.video, Some(true), "one viewer of two");
+    assert_eq!(join.screen_quality, None);
+    let join = revolt_database::check_commentary_listener(db, &room, &listener.user, &[], counts(5, 2))
+        .await
+        .unwrap();
+    assert_eq!(join.video, Some(false), "at the cap: audio only");
+    // the commentator and the organiser always get video
+    let join =
+        revolt_database::check_commentary_listener(db, &room, &commentator.user, &[], counts(5, 2))
+            .await
+            .unwrap();
+    assert_eq!(join.video, Some(true));
+    let join = revolt_database::check_commentary_listener(db, &room, &t.owner, &[], counts(5, 2))
+        .await
+        .unwrap();
+    assert_eq!(join.video, Some(true));
+    // another voice channel says nothing about video
+    let join = revolt_database::check_commentary_listener(db, "elsewhere", &listener.user, &[], counts(5, 2))
+        .await
+        .unwrap();
+    assert_eq!(join, revolt_database::CommentaryJoin::default());
+}
+
+#[rocket::async_test]
+async fn discover_pages_follow_the_start_order() {
+    let t = T::new().await;
+    let mut made = vec![];
+    for minutes in [120, 130, 140] {
+        made.push(
+            t.open(json!({ "public": true, "game_name": "Paging", "starts_at": at(minutes) }))
+                .await,
+        );
+    }
+    let (status, first) = t
+        .owner_call(Method::Get, "/discover/tournaments?game=paging&limit=2", None)
+        .await;
+    assert_eq!(status, Status::Ok, "{first}");
+    assert_eq!(first["tournaments"].as_array().unwrap().len(), 2, "{first}");
+    let next = first["next"].as_str().expect("a next page").to_string();
+    assert_eq!(next, made[1]);
+    let (_, second) = t
+        .owner_call(
+            Method::Get,
+            &format!("/discover/tournaments?game=paging&limit=2&after={next}"),
+            None,
+        )
+        .await;
+    let ids: Vec<&str> = second["tournaments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|card| card["tournament"]["_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![made[2].as_str()], "{second}");
+    assert!(second.get("next").is_none(), "{second}");
+}
+
+#[rocket::async_test]
+async fn the_public_page_has_no_account_ids() {
+    let t = T::new().await;
+    let commentator = t.person().await;
+    let id = t.open(json!({ "public": true })).await;
+    t.owner_call(
+        Method::Patch,
+        &t.path(&format!("/{id}")),
+        Some(json!({ "commentary": { "enabled": true, "commentators": [commentator.user.id] } })),
+    )
+    .await;
+    let response = t
+        .harness
+        .client
+        .get(format!("/discover/tournaments/{id}"))
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    let text = response.into_string().await.unwrap();
+    assert!(!text.contains(&commentator.user.id), "{text}");
+    assert!(!text.contains(&t.owner.id), "{text}");
 }

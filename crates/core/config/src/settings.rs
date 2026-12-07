@@ -745,8 +745,79 @@ pub struct GlobalLimits {
 /// Defaults follow Discord's published caps where it has one (friends,
 /// invites, categories); the creation paces are Zrzur's own, since Discord
 /// publishes none
-fn tournaments_default() -> bool {
-    true
+/// Tournaments on this instance (`[features.tournaments]`; a plain
+/// `tournaments = true | false` still works and keeps the default caps)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeaturesTournaments {
+    /// Tournaments are on; each server still turns them on for itself
+    pub enabled: bool,
+    /// Commentary rooms on air at once across the instance (0: no cap)
+    pub max_live_broadcasts: usize,
+    /// Listeners in all commentary rooms at once (0: no cap)
+    pub max_listeners_total: usize,
+    /// Listeners who also get the commentators' screen share, across the
+    /// instance (0: no cap); past it listeners get audio only
+    pub max_screen_viewers_total: usize,
+}
+
+impl Default for FeaturesTournaments {
+    fn default() -> Self {
+        FeaturesTournaments {
+            enabled: true,
+            max_live_broadcasts: 5,
+            max_listeners_total: 500,
+            max_screen_viewers_total: 150,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FeaturesTournaments {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fn on() -> bool {
+            true
+        }
+        fn broadcasts() -> usize {
+            FeaturesTournaments::default().max_live_broadcasts
+        }
+        fn listeners() -> usize {
+            FeaturesTournaments::default().max_listeners_total
+        }
+        fn viewers() -> usize {
+            FeaturesTournaments::default().max_screen_viewers_total
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Switch(bool),
+            Table {
+                #[serde(default = "on")]
+                enabled: bool,
+                #[serde(default = "broadcasts")]
+                max_live_broadcasts: usize,
+                #[serde(default = "listeners")]
+                max_listeners_total: usize,
+                #[serde(default = "viewers")]
+                max_screen_viewers_total: usize,
+            },
+        }
+        Ok(match Raw::deserialize(deserializer)? {
+            Raw::Switch(enabled) => FeaturesTournaments {
+                enabled,
+                ..Default::default()
+            },
+            Raw::Table {
+                enabled,
+                max_live_broadcasts,
+                max_listeners_total,
+                max_screen_viewers_total,
+            } => FeaturesTournaments {
+                enabled,
+                max_live_broadcasts,
+                max_listeners_total,
+                max_screen_viewers_total,
+            },
+        })
+    }
 }
 
 fn default_bot_creations_per_week() -> usize {
@@ -1802,8 +1873,8 @@ pub struct Features {
     pub server_events_enabled: bool,
     /// Tournaments (`/servers/{target}/tournaments`, Discover, profiles).
     /// On by default; each server still turns them on for itself.
-    #[serde(default = "tournaments_default")]
-    pub tournaments: bool,
+    #[serde(default)]
+    pub tournaments: FeaturesTournaments,
     /// The short path from an invite link: the invite page says what is
     /// inside the server, and `POST /auth/account/join` makes an account
     /// that enters the invited server before its e-mail is confirmed.
@@ -2769,6 +2840,51 @@ mod vanity_level_tests {
             let _ = billing.limits_at(level);
         }
         assert!(billing.limits_at(3).0.len() >= billing.limits_at(0).0.len());
+        // what costs the servers (0007 "Server cost")
+        let (free, top) = (billing.limits_at(0), billing.limits_at(3));
+        assert_eq!(free.count("tournament_listeners"), 25);
+        assert_eq!(top.count("tournament_listeners"), 500);
+        assert_eq!(free.count("tournament_screen_quality"), 720);
+        assert_eq!(top.count("tournament_screen_quality"), 1080);
+        assert_eq!(free.count("tournament_commentary_hours"), 3);
+        assert_eq!(top.count("tournament_commentary_hours"), 0);
+        assert_eq!(free.count("tournament_history_days"), 90);
+        assert_eq!(top.count("tournament_history_days"), 0);
+    }
+
+    #[test]
+    fn tournaments_read_as_a_switch_or_a_table() {
+        use config::{Config, File, FileFormat};
+        let read = |text: &str| -> super::FeaturesTournaments {
+            #[derive(serde::Deserialize)]
+            struct Wrap {
+                tournaments: super::FeaturesTournaments,
+            }
+            Config::builder()
+                .add_source(File::from_str(text, FileFormat::Toml))
+                .build()
+                .unwrap()
+                .try_deserialize::<Wrap>()
+                .unwrap()
+                .tournaments
+        };
+        let off = read("tournaments = false");
+        assert!(!off.enabled);
+        assert_eq!(off.max_live_broadcasts, 5);
+        assert_eq!(off.max_screen_viewers_total, 150);
+        let table = read("[tournaments]
+max_live_broadcasts = 5
+max_listeners_total = 0");
+        assert!(table.enabled);
+        assert_eq!(table.max_live_broadcasts, 5);
+        assert_eq!(table.max_listeners_total, 0);
+        let shipped: super::Settings = Config::builder()
+            .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap();
+        assert_eq!(shipped.features.tournaments, super::FeaturesTournaments::default());
     }
 
     #[test]

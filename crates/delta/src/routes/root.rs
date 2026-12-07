@@ -293,7 +293,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             forwarding: config.features.message_forwarding_enabled,
             polls: config.features.polls_enabled,
             server_events: config.features.server_events_enabled,
-            tournaments: config.features.tournaments,
+            tournaments: config.features.tournaments.enabled,
             join_by_link: config.features.join_by_link_enabled
                 && !config.api.smtp.host.is_empty(),
             bot_dms: config.features.bot_dms_enabled,

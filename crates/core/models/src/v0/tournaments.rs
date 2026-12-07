@@ -233,6 +233,40 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub r#match: Option<String>,
+        /// On air since (set by the server: the first commentator joining, or
+        /// opening the room; ignored in requests)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub on_air_since: Option<Timestamp>,
+        /// Closed by the time limit (`tournament_commentary_hours`) at this
+        /// time; reopening clears it (set by the server)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub closed_at: Option<Timestamp>,
+        /// When the room closes while on air on a server with a daily limit
+        /// (`tournament_commentary_hours`): now + the time the server has
+        /// left today, shared by its rooms on air (set by the server)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub closes_at: Option<Timestamp>,
+        /// Time on air counted into the server's day up to here (server only)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub counted_until: Option<Timestamp>,
+        /// The closing notice went out for the current broadcast (server only)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub closing_notified: bool,
     }
 
     /// Pointing the commentary at a match
@@ -434,6 +468,20 @@ auto_derived!(
         /// The MVP vote is over
         #[cfg_attr(feature = "serde", serde(default))]
         pub mvp_closed: bool,
+        /// Its history is pruned (`tournament_history_days`): the matches,
+        /// log and votes are gone; the summary, `final_standings`, entries
+        /// and trophies stay
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub archived: bool,
+        /// The league or group tables as they stood when it was archived
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub final_standings: Vec<Vec<TournamentStanding>>,
         pub created_at: Timestamp,
         pub updated_at: Timestamp,
     }
@@ -843,6 +891,19 @@ auto_derived!(
         pub standings: Vec<Vec<TournamentStanding>>,
     }
 
+    /// A page of Discover tournaments
+    pub struct DiscoverTournamentPage {
+        /// Featured ones first, then by start
+        pub tournaments: Vec<DiscoverTournament>,
+        /// Pass as `after` for the next page (absent: the last page). It
+        /// follows the start order, not the featured-first order of the page.
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub next: Option<String>,
+    }
+
     /// A tournament on Discover
     pub struct DiscoverTournament {
         pub tournament: Tournament,
@@ -1192,6 +1253,8 @@ auto_derived!(
         pub status: Option<String>,
         /// Tournaments created before this one (id), newest first
         pub before: Option<String>,
+        /// Page size (at most the default page)
+        pub limit: Option<i64>,
     }
 
     /// Listing entries
@@ -1200,6 +1263,8 @@ auto_derived!(
         pub status: Option<String>,
         /// Entries after this one (id)
         pub after: Option<String>,
+        /// Page size (at most the default page)
+        pub limit: Option<i64>,
     }
 
     /// Reading the log
@@ -1207,6 +1272,8 @@ auto_derived!(
     pub struct OptionsTournamentLog {
         /// Entries before this one (id), newest first
         pub before: Option<String>,
+        /// Page size (at most the default page)
+        pub limit: Option<i64>,
     }
 
     /// Discover's tournament list
@@ -1219,6 +1286,8 @@ auto_derived!(
         pub status: Option<String>,
         /// Tournaments after this one (id), soonest first
         pub after: Option<String>,
+        /// Page size (at most the default page)
+        pub limit: Option<i64>,
     }
 
     /// A person's tournaments
@@ -1226,6 +1295,8 @@ auto_derived!(
     pub struct OptionsUserTournaments {
         /// Entries after this one (participant id)
         pub after: Option<String>,
+        /// Page size (at most the default page)
+        pub limit: Option<i64>,
     }
 );
 

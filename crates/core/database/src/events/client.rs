@@ -469,6 +469,14 @@ pub enum EventV1 {
         server: String,
     },
 
+    /// The commentary room of a tournament closes at `closes_at` (its
+    /// time on air ends; sent ten minutes before)
+    TournamentCommentaryClosing {
+        id: String,
+        server: String,
+        closes_at: iso8601_timestamp::Timestamp,
+    },
+
     /// An entry of a tournament is new or changed
     TournamentParticipantUpdate {
         server: String,

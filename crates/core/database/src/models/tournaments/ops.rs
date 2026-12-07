@@ -63,6 +63,27 @@ pub trait AbstractTournaments: Sync + Send {
     /// Finished tournaments that repeat weekly and have no next edition yet
     async fn fetch_tournaments_to_repeat(&self) -> Result<Vec<Tournament>>;
 
+    /// Tournaments whose commentary room is on air
+    async fn fetch_tournaments_on_air(&self) -> Result<Vec<Tournament>>;
+
+    /// Finished or cancelled tournaments, not archived, that ended at or
+    /// before `before`, by id after `after`
+    async fn fetch_tournaments_to_archive(
+        &self,
+        before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Tournament>>;
+
+    /// Remove a tournament's matches, log and MVP votes (archiving)
+    async fn delete_tournament_history(&self, id: &str) -> Result<()>;
+
+    /// Add seconds on air to a server's day (`YYYY-MM-DD`, UTC)
+    async fn add_commentary_seconds(&self, server: &str, day: &str, seconds: u64) -> Result<()>;
+
+    /// Seconds a server's commentary rooms were on air on a day
+    async fn fetch_commentary_seconds(&self, server: &str, day: &str) -> Result<u64>;
+
     /// The tournament whose commentary room this channel is
     async fn fetch_tournament_by_commentary_channel(
         &self,

@@ -463,7 +463,7 @@ pub async fn list(
     };
     let organiser = organiser(db, &user, &server, &member).await;
     let list = db
-        .fetch_tournaments_of_server(&server.id, status, options.before.as_deref(), PAGE)
+        .fetch_tournaments_of_server(&server.id, status, options.before.as_deref(), options.limit.unwrap_or(PAGE).clamp(1, PAGE))
         .await?
         .into_iter()
         .filter(|t| {
@@ -569,9 +569,18 @@ pub async fn create(
         next_edition: None,
         mvp: None,
         mvp_closed: false,
+        archived: false,
+        final_standings: vec![],
         created_at: now,
         updated_at: now,
     };
+    if let Some(c) = &mut tournament.commentary {
+        c.on_air_since = None;
+        c.closed_at = None;
+        c.closes_at = None;
+        c.counted_until = None;
+        c.closing_notified = false;
+    }
     // a default the server no longer has is left out
     if tournament
         .announce_channel
@@ -831,7 +840,16 @@ pub async fn edit(
             t.manual_seeding,
             t.updated_at,
         );
+        // the broadcast's state is the server's, never the request's
+        let live = t.commentary.clone();
         *t = wanted.clone();
+        if let Some(c) = &mut t.commentary {
+            c.on_air_since = live.as_ref().and_then(|l| l.on_air_since);
+            c.closed_at = live.as_ref().and_then(|l| l.closed_at);
+            c.closes_at = live.as_ref().and_then(|l| l.closes_at);
+            c.counted_until = live.as_ref().and_then(|l| l.counted_until);
+            c.closing_notified = live.as_ref().is_some_and(|l| l.closing_notified);
+        }
         t.status = status;
         t.champion = champion;
         t.room_category = room;
@@ -1327,7 +1345,7 @@ pub async fn participants(
         None => vec![],
     };
     let list = db
-        .fetch_tournament_participants(id, &statuses, options.after.as_deref(), PAGE * 2)
+        .fetch_tournament_participants(id, &statuses, options.after.as_deref(), options.limit.unwrap_or(PAGE * 2).clamp(1, PAGE * 2))
         .await?
         .into_iter()
         // pending entries and invitations are for the organisers and the entry
@@ -2444,6 +2462,42 @@ pub async fn commentary_match(
     Ok(Json(saved))
 }
 
+/// # Open Commentary
+///
+/// Put the commentary room on air: after it closed (the server's daily
+/// `tournament_commentary_hours` were used up) or before a commentator
+/// joined. A new broadcast starts now and the commentators get Speak and
+/// screen share back. Organisers, referees and the commentators. Conflict
+/// `daily_limit` while the server has no time left today (UTC), and
+/// `instance_busy` when the instance has `max_live_broadcasts` on air.
+#[openapi(tag = "Tournaments")]
+#[post("/<target>/tournaments/<id>/commentary/open")]
+pub async fn commentary_open(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    id: &str,
+) -> Result<Json<Tournament>> {
+    let a = access(db, &user, &target, id).await?;
+    if !a.organiser
+        && !is_commentator(&a.tournament, &user.id)
+        && !is_named_referee(&a.tournament, &user.id)
+    {
+        return Err(missing_permission());
+    }
+    let saved = revolt_database::open_commentary(db, id, Timestamp::now_utc()).await?;
+    log_tournament(
+        db,
+        id,
+        &user.id,
+        TournamentLogAction::Commentary,
+        None,
+        Some("open".into()),
+    )
+    .await;
+    Ok(Json(saved))
+}
+
 /// # Fetch Tournament Log
 ///
 /// Every organiser and referee decision, newest first (organisers and
@@ -2462,7 +2516,7 @@ pub async fn log(
         return Err(missing_permission());
     }
     Ok(Json(
-        db.fetch_tournament_log(id, options.before.as_deref(), PAGE * 2)
+        db.fetch_tournament_log(id, options.before.as_deref(), options.limit.unwrap_or(PAGE * 2).clamp(1, PAGE * 2))
             .await?,
     ))
 }

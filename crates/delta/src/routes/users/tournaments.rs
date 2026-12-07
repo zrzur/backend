@@ -50,7 +50,7 @@ pub async fn tournaments(
     let mut member_of: std::collections::HashMap<String, bool> = Default::default();
     let mut entries = vec![];
     for participant in db
-        .fetch_tournament_entries_of_user(&target.id, options.after.as_deref(), PAGE)
+        .fetch_tournament_entries_of_user(&target.id, options.after.as_deref(), options.limit.unwrap_or(PAGE).clamp(1, PAGE))
         .await?
     {
         let Ok(tournament) = db.fetch_tournament(&participant.tournament).await else {
