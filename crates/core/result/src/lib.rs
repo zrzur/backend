@@ -382,6 +382,13 @@ pub enum ErrorType {
     TeamFull {
         max: usize,
     },
+    /// The team logo is larger than the team's plan allows (`max` bytes).
+    /// `plus_max`: the limit with the captain's Plus, when that would be
+    /// higher and the captain does not have it
+    TeamLogoTooLarge {
+        max: usize,
+        plus_max: Option<usize>,
+    },
     TooManyChannels {
         max: usize,
     },

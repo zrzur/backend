@@ -5,6 +5,7 @@ use revolt_database::{
     team_plan, Database, File, PartialChannel, Team, TeamMembership, User,
 };
 use revolt_models::v0::{self, FieldsTeam, TeamRecord, TeamRecruiting, TeamRole};
+use revolt_config::PerkLimits;
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
@@ -24,10 +25,25 @@ fn validation(error: &validator::ValidationErrors) -> revolt_result::Error {
     revolt_database::util::validation::validation_failed(error)
 }
 
-/// Refuse an animated logo the plan does not allow (the claimed file is
-/// given back)
-async fn check_logo(db: &Database, file: &File, animated_ok: bool) -> Result<()> {
-    if file.is_animated() && !animated_ok {
+/// Refuse a logo the plan does not allow, too large (`team_logo_size`
+/// bytes; 0 = no limit beyond the upload limit) or animated (the claimed
+/// file is given back)
+async fn check_logo(db: &Database, file: &File, limits: &PerkLimits) -> Result<()> {
+    let max = limits.size("team_logo_size");
+    let size = usize::try_from(file.size).unwrap_or(usize::MAX);
+    if max > 0 && size > max {
+        db.mark_attachment_as_deleted(&file.id).await.ok();
+        let plus_max = revolt_config::config()
+            .await
+            .features
+            .teams
+            .limits(true)
+            .size("team_logo_size");
+        // only when Plus raises the limit (a team on Plus already has it)
+        let plus_max = (plus_max == 0 || plus_max > max).then_some(plus_max);
+        return Err(create_error!(TeamLogoTooLarge { max, plus_max }));
+    }
+    if file.is_animated() && !limits.flag("team_animated_logo") {
         db.mark_attachment_as_deleted(&file.id).await.ok();
         return Err(refuse_by_plan(
             "team_animated_logo",
@@ -78,7 +94,7 @@ pub async fn create(
     let logo = match &data.logo {
         Some(logo) => {
             let file = File::use_team_logo(db, logo, &id, &user.id).await?;
-            check_logo(db, &file, limits.flag("team_animated_logo")).await?;
+            check_logo(db, &file, &limits).await?;
             Some(file)
         }
         None => None,
@@ -245,7 +261,7 @@ pub async fn edit(
 
     if let Some(logo) = &data.logo {
         let file = File::use_team_logo(db, logo, &team.id, &user.id).await?;
-        check_logo(db, &file, limits.flag("team_animated_logo")).await?;
+        check_logo(db, &file, &limits).await?;
         if let Some(old) = team.logo.replace(file) {
             released.push(old.id);
         }
