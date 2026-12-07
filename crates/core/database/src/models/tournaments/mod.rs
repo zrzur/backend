@@ -45,7 +45,7 @@ pub use bracket::BestOf;
 pub use ops::*;
 
 /// Invitations a team may have open at once
-pub const MAX_INVITED: usize = 10;
+pub const MAX_TEAM_INVITED: usize = 10;
 /// A match room stays this long after its match was decided
 pub const ROOM_HOURS: i64 = 1;
 /// Entries read at once
@@ -500,6 +500,22 @@ pub async fn all_participants(
         all.extend(page);
         if done {
             return Ok(all);
+        }
+    }
+}
+
+/// Delete every tournament of a server with its entries, matches, log and
+/// votes (the server is being deleted; its rooms are its channels)
+pub async fn delete_tournaments_of_server(db: &Database, server: &str) -> Result<()> {
+    loop {
+        let page = db
+            .fetch_tournaments_of_server(server, None, None, 100)
+            .await?;
+        if page.is_empty() {
+            return Ok(());
+        }
+        for tournament in page {
+            db.delete_tournament(&tournament.id).await?;
         }
     }
 }

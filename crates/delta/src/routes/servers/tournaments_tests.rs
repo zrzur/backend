@@ -1945,3 +1945,163 @@ async fn a_captain_swaps_in_a_substitute_between_matches() {
         .await;
     assert_eq!(status, Status::NoContent);
 }
+
+#[rocket::async_test]
+async fn deleting_the_server_deletes_its_tournaments() {
+    let t = T::new().await;
+    let commentator = t.person().await;
+    let id = t.open(json!({})).await;
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "commentary": { "enabled": true, "commentators": [commentator.user.id] } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+    let m = t.matches(&id).await.remove(0);
+    for p in [&a, &b] {
+        t.call(
+            Method::Post,
+            &report_path(&t, &id, &m),
+            &p.session,
+            Some(json!({ "score_a": 1, "score_b": 0 })),
+        )
+        .await;
+    }
+    let (status, tally) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/mvp")),
+            &a.session,
+            Some(json!({ "user": b.user.id })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{tally}");
+    // a second tournament, still a draft
+    let draft = t.create(json!({ "name": "Autumn Cup" })).await;
+
+    let db = &t.harness.db;
+    let room = db
+        .fetch_tournament(&id)
+        .await
+        .unwrap()
+        .commentary_channel
+        .expect("a commentary room");
+    assert!(!db.fetch_tournament_log(&id, None, 10).await.unwrap().is_empty());
+
+    let server = db.fetch_server(&t.server.id).await.unwrap();
+    server.delete(db).await.expect("delete");
+
+    for tournament in [&id, &draft] {
+        assert!(db.fetch_tournament(tournament).await.is_err());
+        assert!(db
+            .fetch_tournament_participants(tournament, &[], None, 100)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db.fetch_tournament_matches(tournament).await.unwrap().is_empty());
+        assert!(db
+            .fetch_tournament_log(tournament, None, 100)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db.fetch_tournament_votes(tournament).await.unwrap().is_empty());
+    }
+    assert!(db.fetch_channel(&room).await.is_err(), "the commentary room");
+    assert!(db
+        .fetch_tournaments_of_server(&t.server.id, None, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[rocket::async_test]
+async fn every_team_member_accepts_the_rules_for_themselves() {
+    let t = T::new().await;
+    let id = t
+        .open(json!({ "team_size": 2, "rules": "Be kind.", "rules_acceptance": true }))
+        .await;
+    let (captain, mate) = (t.person().await, t.person().await);
+    let (status, team) = t
+        .register(
+            &id,
+            &captain,
+            json!({ "team_name": "Falcons", "accept_rules": true }),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{team}");
+    assert_eq!(team["rules_accepted_by"], json!([captain.user.id]));
+    let pid = team["_id"].as_str().unwrap().to_string();
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/teams/{pid}/invite")),
+            &captain.session,
+            Some(json!({ "user": mate.user.id })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    let accept = t.path(&format!("/{id}/teams/{pid}/accept"));
+    // the captain's acceptance does not cover the mate
+    let (status, error) = t.call(Method::Post, &accept, &mate.session, None).await;
+    assert_eq!(status, Status::BadRequest, "{error}");
+    assert_eq!(error["field"], "accept_rules");
+    let (status, error) = t
+        .call(
+            Method::Post,
+            &accept,
+            &mate.session,
+            Some(json!({ "accept_rules": false })),
+        )
+        .await;
+    assert_eq!(status, Status::BadRequest, "{error}");
+    let still = t.harness.db.fetch_tournament_participant(&pid).await.unwrap();
+    assert_eq!(still.members.len(), 1, "no member joined");
+    assert!(still.invited.contains(&mate.user.id));
+
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &accept,
+            &mate.session,
+            Some(json!({ "accept_rules": true })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["status"], "Registered");
+    assert_eq!(
+        body["rules_accepted_by"],
+        json!([captain.user.id, mate.user.id])
+    );
+
+    // without rules acceptance an invite is accepted with no body
+    let plain = t.open(json!({ "team_size": 2, "name": "Open Cup" })).await;
+    let (c2, m2) = (t.person().await, t.person().await);
+    let (_, team) = t
+        .register(&plain, &c2, json!({ "team_name": "Owls" }))
+        .await;
+    let pid = team["_id"].as_str().unwrap().to_string();
+    t.call(
+        Method::Post,
+        &t.path(&format!("/{plain}/teams/{pid}/invite")),
+        &c2.session,
+        Some(json!({ "user": m2.user.id })),
+    )
+    .await;
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{plain}/teams/{pid}/accept")),
+            &m2.session,
+            None,
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body.get("rules_accepted_by").is_none(), "{body}");
+}

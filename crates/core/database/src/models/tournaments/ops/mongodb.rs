@@ -270,7 +270,7 @@ impl AbstractTournaments for MongoDb {
     }
 
     async fn delete_tournament(&self, id: &str) -> Result<()> {
-        for collection in [PARTICIPANTS, MATCHES, LOG] {
+        for collection in [PARTICIPANTS, MATCHES, LOG, VOTES] {
             self.col::<Document>(collection)
                 .delete_many(doc! { "tournament": id })
                 .await

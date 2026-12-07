@@ -211,6 +211,10 @@ impl AbstractTournaments for ReferenceDb {
             .lock()
             .await
             .retain(|_, e| e.tournament != id);
+        self.tournament_votes
+            .lock()
+            .await
+            .retain(|_, v| v.tournament != id);
         Ok(())
     }
 

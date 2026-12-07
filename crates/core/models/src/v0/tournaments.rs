@@ -523,6 +523,13 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub rules_accepted_at: Option<Timestamp>,
+        /// Members who accepted the rules, each for themselves (the captain
+        /// when registering, every other member when accepting the invite)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub rules_accepted_by: Vec<String>,
         /// Substitutes (up to 2), swapped in by the captain between matches
         #[cfg_attr(
             feature = "serde",
@@ -1100,6 +1107,15 @@ auto_derived!(
         #[cfg_attr(feature = "serde", serde(default))]
         pub answers: Vec<TournamentAnswer>,
         /// "I accept the rules" (needed when the tournament asks for it)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub accept_rules: bool,
+    }
+
+    /// Accepting a team invitation
+    #[derive(Default)]
+    pub struct DataTournamentAccept {
+        /// "I accept the rules" (needed when the tournament asks for it;
+        /// the captain's acceptance covers only the captain)
         #[cfg_attr(feature = "serde", serde(default))]
         pub accept_rules: bool,
     }
