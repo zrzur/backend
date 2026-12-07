@@ -33,6 +33,7 @@ mod support_tickets;
 mod email_log;
 mod team_applications;
 mod team_volunteers;
+mod teams;
 mod plugins;
 mod policy_changes;
 mod ratelimit_events;
@@ -87,6 +88,7 @@ pub use support_tickets::*;
 pub use email_log::*;
 pub use team_applications::*;
 pub use team_volunteers::*;
+pub use teams::*;
 pub use plugins::*;
 pub use policy_changes::*;
 pub use ratelimit_events::*;
@@ -164,6 +166,7 @@ pub trait AbstractDatabase:
     + email_log::AbstractEmailLog
     + team_applications::AbstractTeamApplications
     + team_volunteers::AbstractTeamVolunteers
+    + teams::AbstractTeams
     + linked_accounts::AbstractLinkedAccounts
     + saved_reminders::AbstractSavedReminders
     + desk_pending::AbstractDeskPending
