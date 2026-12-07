@@ -114,8 +114,23 @@ pub fn invalid(field: &str, reason: &str) -> Error {
 
 pub fn ineligible(reason: &str) -> Error {
     create_error!(TournamentIneligible {
-        reason: reason.to_string()
+        reason: reason.to_string(),
+        user: None
     })
+}
+
+/// A rostered player of a Zrzur team may not play: the same refusal, naming
+/// them
+pub fn ineligible_player(error: Error, user: &str) -> Error {
+    match error.error_type {
+        revolt_result::ErrorType::TournamentIneligible { reason, .. } => {
+            create_error!(TournamentIneligible {
+                reason,
+                user: Some(user.to_string())
+            })
+        }
+        _ => error,
+    }
 }
 
 /// Bracket order: groups and league, winners, losers, grand final; then
@@ -1126,7 +1141,71 @@ async fn crown(
             .await;
         }
     }
+    record_teams(db, &tournament).await;
     Ok(tournament)
+}
+
+/// Matches won and lost by an entry (byes are not matches)
+pub fn team_score(matches: &[TournamentMatch], entry: &str) -> (u32, u32) {
+    let (mut won, mut lost) = (0, 0);
+    for m in matches {
+        let Some(result) = &m.result else { continue };
+        if result.decided == TournamentDecision::Bye || m.a.is_none() || m.b.is_none() {
+            continue;
+        }
+        if m.a.as_deref() != Some(entry) && m.b.as_deref() != Some(entry) {
+            continue;
+        }
+        if result.winner == entry {
+            won += 1;
+        } else {
+            lost += 1;
+        }
+    }
+    (won, lost)
+}
+
+/// Every Zrzur team that played (proposal 0008) gets the tournament in its
+/// record, the champion its trophy too. Runs once: only the step to
+/// Finished calls it. A failure is logged, never undoes the finish.
+async fn record_teams(db: &Database, tournament: &Tournament) {
+    let entries = match all_participants(db, &tournament.id).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            log::warn!("team records of {}: {error:?}", tournament.id);
+            return;
+        }
+    };
+    let entries: Vec<TournamentParticipant> = entries
+        .into_iter()
+        .filter(|p| p.team.is_some() && p.seed.is_some())
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    let matches = db.fetch_tournament_matches(&tournament.id).await.unwrap_or_default();
+    let server_name = db
+        .fetch_server(&tournament.server)
+        .await
+        .map(|s| s.name)
+        .unwrap_or_default();
+    for entry in entries {
+        let Some(team) = &entry.team else { continue };
+        let (won, lost) = team_score(&matches, &entry.id);
+        let trophy = (tournament.champion.as_deref() == Some(entry.id.as_str())).then(|| {
+            v0::TeamTrophy {
+                tournament: tournament.id.clone(),
+                tournament_name: tournament.name.clone(),
+                server: tournament.server.clone(),
+                server_name: server_name.clone(),
+                placed: 1,
+                at: tournament.ended_at.unwrap_or_else(Timestamp::now_utc),
+            }
+        });
+        if let Err(error) = crate::record_team_result(db, team, won, lost, trophy).await {
+            log::warn!("team record of {team} for {}: {error:?}", tournament.id);
+        }
+    }
 }
 
 /// An entry still in play is out (its status only; a write at the same

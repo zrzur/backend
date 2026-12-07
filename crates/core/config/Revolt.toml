@@ -1163,16 +1163,6 @@ ticket_custom_messages = false
 ticket_bot = false
 ticket_archive = false
 
-[features.billing.free]
-# Feature limits of a server without a Wings level (proposal 0007), by key:
-# a switch (true/false), a number or a list of names. Levels 1 and 2 keep
-# these unless their [[features.billing.levels]] entry sets the same key;
-# each level entry may raise any key. While the store is closed (self-hosted,
-# or billing off) every server gets the level 3 values. Losing a level never
-# deletes anything: what is above the level stops working until it is back.
-# A key nobody set reads as off / 0 / empty. Clients read the values of their
-# server from GET /servers/{id}/perks.
-
 [features.teams]
 # Teams (proposal 0008): lasting groups of players across Zrzur with a name,
 # a tag beside their members' names, a captain, a team chat and a record.

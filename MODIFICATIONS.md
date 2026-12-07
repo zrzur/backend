@@ -11,6 +11,7 @@ Size of the change against that commit, before publication cleaning: 671 files c
 - New: tournaments (`/servers/{id}/tournaments`, crond lifecycle, Discover, profiles) and feature limits by Wings level (`[features.billing.free]`, `GET /servers/{id}/perks`), 2026-12-07; review hardening the same day (result corrections, entry revisions, paged crond pass, crond indexes); game catalogue (`/games`, IGDB or Steam store, server-side, proxied pictures).
 - Security: webhook and proxy request hardening, fail-closed configuration, no default upstream hosts.
 - 2026-12-07: Teams of players (proposal 0008): teams, memberships and requests, team chat on group channels, `shown_team` on users, Discover, staff actions and team reports.
+- 2026-12-07: Tournaments take Zrzur teams: team registration with a roster, `team` on entries, team records and trophies on finish.
 - 2026-12-07: Team Wings and tags (proposal 0008): supercharges can be placed on a team (`team_id`), team levels and limits by level (`[[features.teams.levels]]`), the tag badge and the `team_tag` pill on users.
 
 Individual files generally carry no upstream header, so this file is the record of changes.

@@ -151,6 +151,15 @@ impl T {
         body
     }
 
+    /// The caller's own entry, as the tournament view shows it
+    async fn registered_entry(&self, id: &str, p: &Person) -> Value {
+        let (status, view) = self
+            .call(Method::Get, &self.path(&format!("/{id}")), &p.session, None)
+            .await;
+        assert_eq!(status, Status::Ok, "{view}");
+        view["entry"].clone()
+    }
+
     async fn matches(&self, id: &str) -> Vec<Value> {
         let (status, body) = self
             .owner_call(Method::Get, &self.path(&format!("/{id}/matches")), None)
@@ -533,6 +542,261 @@ async fn eligibility_rules_hold() {
     let draft = t.create(json!({})).await;
     let (status, _) = t.register(&draft, &p, json!({})).await;
     assert_eq!(status, Status::NotFound);
+}
+
+/// A Zrzur team (proposal 0008) led by `captain`, with `others` put
+/// straight in under their roles; its id
+async fn zrzur_team(t: &T, captain: &Person, others: &[(&Person, v0::TeamRole)]) -> String {
+    let code: String = TestHarness::rand_string()
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_uppercase())
+        .take(4)
+        .collect();
+    let (status, team) = t
+        .call(
+            Method::Post,
+            "/teams",
+            &captain.session,
+            Some(json!({ "name": format!("Team {code}"), "tag": code })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{team}");
+    let team = team["_id"].as_str().unwrap().to_string();
+    for (person, role) in others {
+        t.harness
+            .db
+            .save_team_membership(&revolt_database::TeamMembership::new(
+                &team,
+                &person.user.id,
+                role.clone(),
+            ))
+            .await
+            .unwrap();
+    }
+    t.harness.db.refresh_team_member_count(&team).await.unwrap();
+    team
+}
+
+#[rocket::async_test]
+async fn a_zrzur_team_registers_through_its_captain_or_a_co_captain() {
+    let t = T::new().await;
+    let id = t.open(json!({ "team_size": 2 })).await;
+    let (captain, co, mate, sub, spare) = (
+        t.person().await,
+        t.person().await,
+        t.person().await,
+        t.person().await,
+        t.person().await,
+    );
+    let stranger = t.person().await;
+    let team = zrzur_team(
+        &t,
+        &captain,
+        &[
+            (&co, v0::TeamRole::CoCaptain),
+            (&mate, v0::TeamRole::Member),
+            (&sub, v0::TeamRole::Member),
+            (&spare, v0::TeamRole::Member),
+        ],
+    )
+    .await;
+
+    // a plain member does not register the team
+    let (status, error) = t
+        .register(&id, &mate, json!({ "team": team, "roster": [mate.user.id, sub.user.id] }))
+        .await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    assert_eq!(error["type"], "TeamRoleRequired");
+    // a roster with someone outside the team
+    let (status, error) = t
+        .register(&id, &captain, json!({ "team": team, "roster": [captain.user.id, stranger.user.id] }))
+        .await;
+    assert_eq!(status, Status::Conflict, "{error}");
+    assert_eq!(error["reason"], "not_member");
+    // `team_size` players, the caller among them
+    let (status, error) = t
+        .register(&id, &captain, json!({ "team": team, "roster": [captain.user.id] }))
+        .await;
+    assert_eq!(status, Status::BadRequest, "{error}");
+    assert_eq!(error["field"], "roster");
+    let (status, error) = t
+        .register(&id, &captain, json!({ "team": team, "roster": [mate.user.id, sub.user.id] }))
+        .await;
+    assert_eq!(status, Status::BadRequest, "{error}");
+    assert_eq!(error["reason"], "without_you");
+    // a roster needs a team
+    let (status, _) = t
+        .register(&id, &captain, json!({ "team_name": "X", "roster": [captain.user.id, mate.user.id] }))
+        .await;
+    assert_eq!(status, Status::BadRequest);
+
+    // the captain registers: the entry carries the team, the others accept
+    let (status, entry) = t
+        .register(
+            &id,
+            &captain,
+            json!({ "team": team, "roster": [captain.user.id, mate.user.id], "subs": [sub.user.id] }),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{entry}");
+    let stored = t.harness.db.fetch_team(&team).await.unwrap();
+    assert_eq!(entry["team"], team.as_str());
+    assert_eq!(entry["name"], stored.name.as_str());
+    assert_eq!(entry["team_tag"], stored.tag.as_str());
+    assert_eq!(entry["status"], "Pending", "not complete until the mate accepts");
+    assert_eq!(entry["invited"], json!([mate.user.id]));
+    assert_eq!(entry["invited_substitutes"], json!([sub.user.id]));
+    let pid = entry["_id"].as_str().unwrap().to_string();
+
+    // one entry per team, whoever leads it
+    let (status, error) = t
+        .register(&id, &co, json!({ "team": team, "roster": [co.user.id, spare.user.id] }))
+        .await;
+    assert_eq!(status, Status::Conflict, "{error}");
+    assert_eq!(error["reason"], "team_registered");
+
+    for p in [&mate, &sub] {
+        let (status, body) = t
+            .call(
+                Method::Post,
+                &t.path(&format!("/{id}/teams/{pid}/accept")),
+                &p.session,
+                None,
+            )
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+    let view = t.registered_entry(&id, &captain).await;
+    assert_eq!(view["status"], "Registered", "{view}");
+    assert_eq!(view["substitutes"], json!([sub.user.id]));
+
+    // a co-captain registers the team elsewhere
+    let other = t.open(json!({ "team_size": 2 })).await;
+    let (status, entry) = t
+        .register(&other, &co, json!({ "team": team, "roster": [co.user.id, spare.user.id] }))
+        .await;
+    assert_eq!(status, Status::Ok, "{entry}");
+    assert_eq!(entry["captain"], co.user.id.as_str());
+    assert_eq!(entry["team"], team.as_str());
+}
+
+#[rocket::async_test]
+async fn every_rostered_player_meets_the_rules() {
+    let t = T::new().await;
+    let id = t
+        .open(json!({ "team_size": 2, "eligibility": { "members_only": true } }))
+        .await;
+    let captain = t.person().await;
+    // in the team, not in the server
+    let away = t.outsider().await;
+    let team = zrzur_team(&t, &captain, &[(&away, v0::TeamRole::Member)]).await;
+    let (status, error) = t
+        .register(&id, &captain, json!({ "team": team, "roster": [captain.user.id, away.user.id] }))
+        .await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    assert_eq!(error["type"], "TournamentIneligible");
+    assert_eq!(error["reason"], "members_only");
+    assert_eq!(error["user"], away.user.id.as_str());
+    // as a substitute too
+    let mate = t.person().await;
+    let team = zrzur_team(
+        &t,
+        &mate,
+        &[(&captain, v0::TeamRole::Member), (&away, v0::TeamRole::Member)],
+    )
+    .await;
+    let (status, error) = t
+        .register(
+            &id,
+            &mate,
+            json!({ "team": team, "roster": [mate.user.id, captain.user.id], "subs": [away.user.id] }),
+        )
+        .await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    assert_eq!(error["user"], away.user.id.as_str());
+    // nothing was made
+    let (_, view) = t
+        .call(Method::Get, &t.path(&format!("/{id}")), &mate.session, None)
+        .await;
+    assert!(view["entry"].is_null(), "{view}");
+}
+
+#[rocket::async_test]
+async fn the_final_writes_the_team_records_and_the_champions_trophy() {
+    let t = T::new().await;
+    let id = t.open(json!({ "team_size": 2 })).await;
+    let mut teams = vec![];
+    for _ in 0..2 {
+        let (captain, mate) = (t.person().await, t.person().await);
+        let team = zrzur_team(&t, &captain, &[(&mate, v0::TeamRole::Member)]).await;
+        let (status, entry) = t
+            .register(&id, &captain, json!({ "team": team, "roster": [captain.user.id, mate.user.id] }))
+            .await;
+        assert_eq!(status, Status::Ok, "{entry}");
+        let pid = entry["_id"].as_str().unwrap().to_string();
+        let (status, body) = t
+            .call(
+                Method::Post,
+                &t.path(&format!("/{id}/teams/{pid}/accept")),
+                &mate.session,
+                None,
+            )
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        teams.push((team, pid));
+    }
+    // a typed-name team plays alongside them and gets no record
+    let (captain, mate) = (t.person().await, t.person().await);
+    let (status, entry) = t
+        .register(&id, &captain, json!({ "team_name": "Walk-ins" }))
+        .await;
+    assert_eq!(status, Status::Ok, "{entry}");
+    assert!(entry["team"].is_null());
+    let pid = entry["_id"].as_str().unwrap();
+    t.call(Method::Post, &t.path(&format!("/{id}/teams/{pid}/invite")), &captain.session, Some(json!({ "user": mate.user.id }))).await;
+    let (status, body) = t
+        .call(Method::Post, &t.path(&format!("/{id}/teams/{pid}/accept")), &mate.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    t.step(&id, "start").await;
+    t.play_out(&id).await;
+    let tournament = t.tournament(&id).await;
+    assert_eq!(tournament["status"], "Finished", "{tournament}");
+    let champion = tournament["champion"].as_str().unwrap().to_string();
+    let matches = t.matches(&id).await;
+
+    for (team, pid) in &teams {
+        let stored = t.harness.db.fetch_team(team).await.unwrap();
+        assert_eq!(stored.record.tournaments, 1, "{team}");
+        // what the bracket says this entry won and lost (byes left out)
+        let (mut won, mut lost) = (0, 0);
+        for m in &matches {
+            let (Some(a), Some(b)) = (m["a"].as_str(), m["b"].as_str()) else { continue };
+            if (a != pid && b != pid) || m["result"]["decided"] == "Bye" || m["result"].is_null() {
+                continue;
+            }
+            if m["result"]["winner"] == pid.as_str() {
+                won += 1;
+            } else {
+                lost += 1;
+            }
+        }
+        assert_eq!((stored.record.matches_won, stored.record.matches_lost), (won, lost), "{team}");
+        if pid == &champion {
+            assert_eq!(stored.record.wins, 1);
+            assert_eq!(stored.trophies.len(), 1);
+            let trophy = &stored.trophies[0];
+            assert_eq!(trophy.tournament, id);
+            assert_eq!(trophy.tournament_name, "Spring Cup");
+            assert_eq!(trophy.server, t.server.id);
+            assert_eq!(trophy.placed, 1);
+        } else {
+            assert_eq!(stored.record.wins, 0);
+            assert!(stored.trophies.is_empty());
+        }
+    }
 }
 
 #[rocket::async_test]

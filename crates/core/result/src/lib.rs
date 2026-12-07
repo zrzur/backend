@@ -322,14 +322,18 @@ pub enum ErrorType {
     /// The request does not fit where the tournament, entry or match
     /// stands. `reason`, for example: `status`, `already_registered`,
     /// `not_registered`, `team_full`, `team_incomplete`, `not_invited`,
-    /// `not_enough_participants`, `matches_open`, `not_captain`
+    /// `not_enough_participants`, `matches_open`, `not_captain`,
+    /// `team_registered` (that Zrzur team already has an entry)
     TournamentConflict {
         reason: String,
     },
     /// You may not register: `members_only`, `account_age`, `banned`,
-    /// `bot`, `closed`
+    /// `bot`, `closed`. `user`: the rostered player who may not play, when
+    /// a Zrzur team registers
     TournamentIneligible {
         reason: String,
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        user: Option<String>,
     },
     /// The commentary room of a tournament has as many listeners as it may
     /// hold (commentators, organisers and referees always get in)
