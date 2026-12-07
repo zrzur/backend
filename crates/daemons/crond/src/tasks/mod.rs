@@ -13,6 +13,7 @@ pub mod data_exports;
 pub mod expire_sessions;
 pub mod end_polls;
 pub mod server_events;
+pub mod tournaments;
 pub mod message_reminders;
 pub mod expire_statuses;
 pub mod server_insights;
