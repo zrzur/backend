@@ -242,9 +242,12 @@ auto_derived!(
     /// A new team
     #[cfg_attr(feature = "validator", derive(Validate))]
     pub struct DataCreateTeam {
-        #[cfg_attr(feature = "validator", validate(length(min = 2, max = 32)))]
+        /// 2 to 32 characters after spaces are collapsed (checked by the
+        /// route, which answers `TeamInvalid`)
+        #[cfg_attr(feature = "validator", validate(length(max = 100)))]
         pub name: String,
-        #[cfg_attr(feature = "validator", validate(length(min = 2, max = 4)))]
+        /// 2 to 4 letters or digits (checked by the route)
+        #[cfg_attr(feature = "validator", validate(length(max = 16)))]
         pub tag: String,
         #[cfg_attr(feature = "validator", validate(length(max = 500)))]
         #[cfg_attr(feature = "serde", serde(default))]
@@ -279,10 +282,10 @@ auto_derived!(
     #[cfg_attr(feature = "validator", derive(Validate))]
     #[derive(Default)]
     pub struct DataEditTeam {
-        #[cfg_attr(feature = "validator", validate(length(min = 2, max = 32)))]
+        #[cfg_attr(feature = "validator", validate(length(max = 100)))]
         #[cfg_attr(feature = "serde", serde(default))]
         pub name: Option<String>,
-        #[cfg_attr(feature = "validator", validate(length(min = 2, max = 4)))]
+        #[cfg_attr(feature = "validator", validate(length(max = 16)))]
         #[cfg_attr(feature = "serde", serde(default))]
         pub tag: Option<String>,
         #[cfg_attr(feature = "validator", validate(length(max = 500)))]

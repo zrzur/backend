@@ -3546,3 +3546,6 @@ async fn owner_gives_program_badges_from_the_panel() {
         .iter()
         .any(|g| g["badge"] == "partner" && g["held"] == true));
 }
+
+#[path = "test_player_teams.rs"]
+mod player_teams_tests;

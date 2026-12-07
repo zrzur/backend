@@ -1,0 +1,869 @@
+//! Teams (proposal 0008) through the API: creating, joining, roles, the
+//! captaincy, the caps of the captain's plan, blocks, the team chat, the tag
+//! beside names, Discover and the check tournaments call. Staff actions
+//! are in `staff/test_player_teams.rs`.
+
+use iso8601_timestamp::{Duration, Timestamp};
+use revolt_database::{
+    Channel, Database, PartialUser, RelationshipStatus, Session, TeamMembership, User, UserPlus,
+};
+use revolt_models::v0::{self, TeamRole};
+use rocket::http::{ContentType, Header, Method, Status};
+use serde_json::{json, Value};
+
+use crate::util::test::TestHarness;
+
+// ----- helpers ---------------------------------------------------------------
+
+async fn call(
+    harness: &TestHarness,
+    session: Option<&Session>,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> (Status, Value) {
+    let mut request = harness.client.req(method, path.to_string());
+    if let Some(session) = session {
+        request = request.header(Header::new("x-session-token", session.token.clone()));
+    }
+    if let Some(body) = body {
+        request = request.header(ContentType::JSON).body(body.to_string());
+    }
+    let response = request.dispatch().await;
+    let status = response.status();
+    let text = response.into_string().await.unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn get(harness: &TestHarness, session: &Session, path: &str) -> (Status, Value) {
+    call(harness, Some(session), Method::Get, path, None).await
+}
+
+async fn post(harness: &TestHarness, session: &Session, path: &str, body: Value) -> (Status, Value) {
+    call(harness, Some(session), Method::Post, path, Some(body)).await
+}
+
+async fn patch(harness: &TestHarness, session: &Session, path: &str, body: Value) -> (Status, Value) {
+    call(harness, Some(session), Method::Patch, path, Some(body)).await
+}
+
+async fn delete(
+    harness: &TestHarness,
+    session: &Session,
+    path: &str,
+    body: Option<Value>,
+) -> (Status, Value) {
+    call(harness, Some(session), Method::Delete, path, body).await
+}
+
+fn error_type(body: &Value) -> &str {
+    body["type"].as_str().unwrap_or("")
+}
+
+/// A team made through the API; its id
+async fn new_team(harness: &TestHarness, session: &Session, name: &str, tag: &str) -> String {
+    let (status, body) = post(harness, session, "/teams", json!({ "name": name, "tag": tag })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    body["_id"].as_str().unwrap().to_string()
+}
+
+/// Invite and accept through the API
+async fn bring_in(
+    harness: &TestHarness,
+    leader: &Session,
+    team: &str,
+    session: &Session,
+    user: &User,
+) {
+    let (status, body) =
+        post(harness, leader, &format!("/teams/{team}/invites"), json!({ "user": user.id })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let id = body["_id"].as_str().unwrap().to_string();
+    let (status, body) = post(harness, session, &format!("/team-requests/{id}/accept"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
+
+/// `n` people put straight into a team (no chat, no requests): for caps
+async fn fill(harness: &TestHarness, team: &str, n: usize) {
+    for _ in 0..n {
+        let (_, _, user) = harness.new_user().await;
+        harness
+            .db
+            .save_team_membership(&TeamMembership::new(team, &user.id, TeamRole::Member))
+            .await
+            .unwrap();
+    }
+    harness.db.refresh_team_member_count(team).await.unwrap();
+}
+
+/// Plus given by staff (counts while the store is closed)
+async fn give_plus(db: &Database, user: &str, days: i64) {
+    db.update_user(
+        user,
+        &PartialUser {
+            plus: Some(UserPlus {
+                until: Some(Timestamp::now_utc() + Duration::days(days)),
+                grant: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        vec![],
+    )
+    .await
+    .unwrap();
+}
+
+async fn block(db: &Database, blocker: &User, blocked: &User) {
+    let mut blocker = db.fetch_user(&blocker.id).await.unwrap();
+    let mut blocked = db.fetch_user(&blocked.id).await.unwrap();
+    #[allow(clippy::disallowed_methods)]
+    blocker
+        .apply_relationship(
+            db,
+            &mut blocked,
+            RelationshipStatus::Blocked,
+            RelationshipStatus::BlockedOther,
+        )
+        .await
+        .unwrap();
+}
+
+async fn chat_people(db: &Database, team: &str) -> Vec<String> {
+    let team = db.fetch_team(team).await.unwrap();
+    match db.fetch_channel(team.chat.as_deref().unwrap()).await.unwrap() {
+        Channel::Group { recipients, .. } => recipients,
+        other => panic!("not a group: {other:?}"),
+    }
+}
+
+async fn role_of(db: &Database, team: &str, user: &str) -> Option<TeamRole> {
+    db.fetch_team_membership(team, user).await.ok().map(|m| m.role)
+}
+
+// ----- creating ---------------------------------------------------------------
+
+#[rocket::async_test]
+async fn a_team_has_a_unique_name_and_no_reserved_words() {
+    let harness = TestHarness::new().await;
+    let (_, alice_s, alice) = harness.new_user().await;
+    let (_, bob_s, _) = harness.new_user().await;
+
+    let (status, team) = post(
+        &harness,
+        &alice_s,
+        "/teams",
+        json!({
+            "name": "  Desert   Falcons ",
+            "tag": "fal",
+            "description": "We play every evening",
+            "games": ["Valorant", "valorant", "EA FC"],
+            "languages": ["ar", "en"],
+            "region": "Levant"
+        }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{team}");
+    assert_eq!(team["name"], "Desert Falcons");
+    assert_eq!(team["tag"], "FAL");
+    assert_eq!(team["captain"], alice.id.as_str());
+    assert_eq!(team["games"], json!(["Valorant", "EA FC"]));
+    assert_eq!(team["member_count"], 1);
+    assert_eq!(team["perks"]["plus"], false);
+    assert_eq!(team["perks"]["team_members"], 10);
+    assert_eq!(team["perks"]["team_cocaptains"], 1);
+    let id = team["_id"].as_str().unwrap();
+    assert!(team["chat"].is_string(), "the captain sees the chat");
+    assert_eq!(role_of(&harness.db, id, &alice.id).await, Some(TeamRole::Captain));
+    assert_eq!(chat_people(&harness.db, id).await, vec![alice.id.clone()]);
+
+    // the same name in other capitals and spacing is taken
+    let (status, body) =
+        post(&harness, &bob_s, "/teams", json!({ "name": "DESERT falcons", "tag": "FAL" })).await;
+    assert_eq!(status, Status::Conflict, "{body}");
+    assert_eq!(error_type(&body), "TeamNameTaken");
+
+    // tags may repeat
+    let (status, body) =
+        post(&harness, &bob_s, "/teams", json!({ "name": "Night Owls", "tag": "FAL" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    // names and tags kept for Zrzur, and broken ones
+    for (name, tag, field, reason) in [
+        ("Zrzur Esports", "ZE", "name", "reserved"),
+        ("Official Squad", "OS", "name", "reserved"),
+        ("زرزور", "ZZ", "name", "reserved"),
+        ("Good Name", "ZRZ", "tag", "reserved"),
+        ("Good Name", "A", "tag", "length"),
+        ("Good Name", "A-B", "tag", "characters"),
+        ("<b>Bold</b>", "BB", "name", "characters"),
+    ] {
+        let (status, body) =
+            post(&harness, &bob_s, "/teams", json!({ "name": name, "tag": tag })).await;
+        assert_eq!(status, Status::BadRequest, "{name} / {tag}: {body}");
+        assert_eq!(error_type(&body), "TeamInvalid", "{body}");
+        assert_eq!(body["field"], field, "{body}");
+        assert_eq!(body["reason"], reason, "{body}");
+    }
+
+    // others see the page, but not the chat
+    let (status, seen) = get(&harness, &bob_s, &format!("/teams/{id}")).await;
+    assert_eq!(status, Status::Ok);
+    assert!(seen.get("chat").is_none(), "{seen}");
+    assert_eq!(seen["name"], "Desert Falcons");
+
+    // bots read teams but never make one
+    let (bot, _) = harness.new_bot(&alice).await;
+    let response = harness
+        .client
+        .get(format!("/teams/{id}"))
+        .header(Header::new("x-bot-token", bot.token.clone()))
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    let response = harness
+        .client
+        .post("/teams")
+        .header(ContentType::JSON)
+        .header(Header::new("x-bot-token", bot.token.clone()))
+        .body(json!({ "name": "Bot Team", "tag": "BOT1" }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::BadRequest);
+}
+
+// ----- joining ------------------------------------------------------------------
+
+#[rocket::async_test]
+async fn invites_and_applications_with_a_week_after_a_refusal() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, _) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let (_, cleo_s, cleo) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Sand Storm", "SND").await;
+
+    // an invite shows in the person's list and they decline it
+    let (status, invite) =
+        post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": bob.id, "message": "Join us" })).await;
+    assert_eq!(status, Status::Ok, "{invite}");
+    assert_eq!(invite["kind"], "Invite");
+    assert_eq!(invite["status"], "Pending");
+    let invite_id = invite["_id"].as_str().unwrap().to_string();
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": bob.id })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("pending")), "{body}");
+    let (_, mine) = get(&harness, &bob_s, "/users/@me/team-requests").await;
+    assert_eq!(mine["requests"][0]["_id"], invite_id.as_str(), "{mine}");
+    assert_eq!(mine["teams"][0]["_id"], team.as_str());
+    let (status, body) = post(&harness, &bob_s, &format!("/team-requests/{invite_id}/decline"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["status"], "Refused");
+
+    // the team cannot invite them again for 7 days
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": bob.id })).await;
+    assert_eq!(status, Status::Conflict, "{body}");
+    assert_eq!(body["reason"], "refused_recently");
+    let mut declined = harness.db.fetch_team_request(&invite_id).await.unwrap();
+    declined.decided_at = Some(Timestamp::now_utc() - Duration::days(8));
+    harness.db.save_team_request(&declined).await.unwrap();
+    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
+    assert_eq!(role_of(&harness.db, &team, &bob.id).await, Some(TeamRole::Member));
+    // a used invite cannot be answered again
+    let (status, _) = post(&harness, &bob_s, &format!("/team-requests/{invite_id}/accept"), json!({})).await;
+    assert_eq!(status, Status::Conflict);
+
+    // applications only while recruiting, with one answer per question
+    let (status, body) = post(&harness, &cleo_s, &format!("/teams/{team}/apply"), json!({ "message": "Hi" })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("not_recruiting")), "{body}");
+    let (status, body) = patch(
+        &harness,
+        &cap_s,
+        &format!("/teams/{team}"),
+        json!({ "recruiting": { "open": true, "games": ["Valorant"], "questions": ["Your rank?"] } }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = post(&harness, &cleo_s, &format!("/teams/{team}/apply"), json!({ "answers": [] })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::BadRequest, Some("count")), "{body}");
+    let (status, application) = post(
+        &harness,
+        &cleo_s,
+        &format!("/teams/{team}/apply"),
+        json!({ "message": "I main Jett", "answers": ["Diamond"] }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{application}");
+    let application_id = application["_id"].as_str().unwrap().to_string();
+
+    // a member cannot see or decide applications; the captain can
+    let (status, _) = get(&harness, &bob_s, &format!("/teams/{team}/requests")).await;
+    assert_eq!(status, Status::Forbidden);
+    let (status, list) = get(&harness, &cap_s, &format!("/teams/{team}/requests")).await;
+    assert_eq!(status, Status::Ok, "{list}");
+    assert_eq!(list["requests"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["requests"][0]["answers"], json!(["Diamond"]));
+    assert!(list["users"].as_array().unwrap().iter().any(|u| u["_id"] == cleo.id.as_str()));
+
+    let (status, body) = post(
+        &harness,
+        &cap_s,
+        &format!("/teams/{team}/requests/{application_id}/refuse"),
+        json!({ "reason": "We need a support player" }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["reason"], "We need a support player");
+    let (status, body) = post(&harness, &cleo_s, &format!("/teams/{team}/apply"), json!({ "answers": ["Diamond"] })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("refused_recently")), "{body}");
+
+    // after the week they apply again and are accepted
+    let mut refused = harness.db.fetch_team_request(&application_id).await.unwrap();
+    refused.decided_at = Some(Timestamp::now_utc() - Duration::days(8));
+    harness.db.save_team_request(&refused).await.unwrap();
+    let (status, again) = post(&harness, &cleo_s, &format!("/teams/{team}/apply"), json!({ "answers": ["Immortal"] })).await;
+    assert_eq!(status, Status::Ok, "{again}");
+    let again_id = again["_id"].as_str().unwrap();
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/requests/{again_id}/accept"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["role"], "Member");
+    assert_eq!(harness.db.fetch_team(&team).await.unwrap().member_count, 3);
+
+    // a request that ran out (14 days) cannot be accepted
+    let (_, _, dan) = harness.new_user().await;
+    let (status, late) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": dan.id })).await;
+    assert_eq!(status, Status::Ok, "{late}");
+    let late_id = late["_id"].as_str().unwrap().to_string();
+    let mut stored = harness.db.fetch_team_request(&late_id).await.unwrap();
+    stored.created_at = Timestamp::now_utc() - Duration::days(15);
+    harness.db.save_team_request(&stored).await.unwrap();
+    let (_, dan_s) = harness.account_from_user(dan.id.clone()).await;
+    let (status, body) = post(&harness, &dan_s, &format!("/team-requests/{late_id}/accept"), json!({})).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("expired")), "{body}");
+    // and someone else's invite is not yours to answer
+    let (status, _) = post(&harness, &bob_s, &format!("/team-requests/{late_id}/decline"), json!({})).await;
+    assert_eq!(status, Status::NotFound);
+}
+
+// ----- roles ----------------------------------------------------------------------
+
+#[rocket::async_test]
+async fn what_the_captain_co_captains_and_members_may_do() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let (_, co_s, co) = harness.new_user().await;
+    let (_, mem_s, mem) = harness.new_user().await;
+    let (_, other_s, other) = harness.new_user().await;
+    let (_, _, outsider) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Red Lions", "RDL").await;
+    bring_in(&harness, &cap_s, &team, &co_s, &co).await;
+    bring_in(&harness, &cap_s, &team, &mem_s, &mem).await;
+    bring_in(&harness, &cap_s, &team, &other_s, &other).await;
+
+    // only the captain changes roles
+    let (status, body) = patch(&harness, &mem_s, &format!("/teams/{team}/members/{}", co.id), json!({ "role": "CoCaptain" })).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "TeamRoleRequired"), "{body}");
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}/members/{}", co.id), json!({ "role": "CoCaptain" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["role"], "CoCaptain");
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}/members/{}", co.id), json!({ "role": "Captain" })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("use_captain_route")), "{body}");
+
+    // a free team has one co-captain; a second needs the captain's Plus
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}/members/{}", other.id), json!({ "role": "CoCaptain" })).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "PlusRequired");
+    assert_eq!(body["feature"], "team_cocaptains");
+
+    // a member does not invite or edit
+    let (status, body) = post(&harness, &mem_s, &format!("/teams/{team}/invites"), json!({ "user": outsider.id })).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "TeamRoleRequired"), "{body}");
+    let (status, _) = patch(&harness, &mem_s, &format!("/teams/{team}"), json!({ "description": "hi" })).await;
+    assert_eq!(status, Status::Forbidden);
+
+    // a co-captain invites, but edits nothing
+    let (status, body) = post(&harness, &co_s, &format!("/teams/{team}/invites"), json!({ "user": outsider.id })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, _) = patch(&harness, &co_s, &format!("/teams/{team}"), json!({ "description": "hi" })).await;
+    assert_eq!(status, Status::Forbidden);
+
+    // a co-captain removes plain members, never the captain
+    let (status, _) = delete(&harness, &co_s, &format!("/teams/{team}/members/{}", cap.id), None).await;
+    assert_eq!(status, Status::Forbidden);
+    let (status, body) = delete(&harness, &co_s, &format!("/teams/{team}/members/{}", mem.id), None).await;
+    assert_eq!(status, Status::NoContent, "{body}");
+    assert_eq!(role_of(&harness.db, &team, &mem.id).await, None);
+
+    // a member cannot remove anyone, but leaves
+    let (status, _) = delete(&harness, &other_s, &format!("/teams/{team}/members/{}", co.id), None).await;
+    assert_eq!(status, Status::Forbidden);
+    let (status, _) = delete(&harness, &other_s, &format!("/teams/{team}/members/@me"), None).await;
+    assert_eq!(status, Status::NoContent);
+    assert_eq!(role_of(&harness.db, &team, &other.id).await, None);
+
+    // with Plus, a second co-captain; a co-captain cannot remove another
+    give_plus(&harness.db, &cap.id, 30).await;
+    bring_in(&harness, &cap_s, &team, &other_s, &other).await;
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}/members/{}", other.id), json!({ "role": "CoCaptain" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, _) = delete(&harness, &co_s, &format!("/teams/{team}/members/{}", other.id), None).await;
+    assert_eq!(status, Status::Forbidden);
+    // the captain may
+    let (status, _) = delete(&harness, &cap_s, &format!("/teams/{team}/members/{}", other.id), None).await;
+    assert_eq!(status, Status::NoContent);
+
+    // members list, for anyone signed in
+    let (status, list) = get(&harness, &mem_s, &format!("/teams/{team}/members")).await;
+    assert_eq!(status, Status::Ok, "{list}");
+    assert_eq!(list["members"].as_array().unwrap().len(), 2);
+    assert_eq!(list["users"].as_array().unwrap().len(), 2);
+
+    // leaving with your own id works as `@me` does
+    let (status, body) = delete(&harness, &co_s, &format!("/teams/{team}/members/{}", co.id), None).await;
+    assert_eq!(status, Status::NoContent, "{body}");
+    assert_eq!(role_of(&harness.db, &team, &co.id).await, None);
+    assert!(!chat_people(&harness.db, &team).await.contains(&co.id));
+    // and someone not in the team cannot "leave" it
+    let (status, body) = delete(&harness, &co_s, &format!("/teams/{team}/members/@me"), None).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("not_member")), "{body}");
+}
+
+#[rocket::async_test]
+async fn the_captain_hands_over_and_disbands() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Blue Wave", "BLU").await;
+    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
+
+    // the captain cannot just leave
+    let (status, body) = delete(&harness, &cap_s, &format!("/teams/{team}/members/@me"), None).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("captain_must_hand_over")), "{body}");
+    // only the captain hands over, to a member
+    let (status, _) = post(&harness, &bob_s, &format!("/teams/{team}/captain"), json!({ "user": bob.id })).await;
+    assert_eq!(status, Status::Forbidden);
+    let (_, _, stranger) = harness.new_user().await;
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/captain"), json!({ "user": stranger.id })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("not_member")), "{body}");
+
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/captain"), json!({ "user": bob.id })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["captain"], bob.id.as_str());
+    assert_eq!(role_of(&harness.db, &team, &bob.id).await, Some(TeamRole::Captain));
+    assert_eq!(role_of(&harness.db, &team, &cap.id).await, Some(TeamRole::CoCaptain));
+    let stored = harness.db.fetch_team(&team).await.unwrap();
+    match harness.db.fetch_channel(stored.chat.as_deref().unwrap()).await.unwrap() {
+        Channel::Group { owner, .. } => assert_eq!(owner, bob.id, "the chat follows the captaincy"),
+        other => panic!("{other:?}"),
+    }
+
+    // the old captain may leave now
+    let (status, _) = delete(&harness, &cap_s, &format!("/teams/{team}/members/@me"), None).await;
+    assert_eq!(status, Status::NoContent);
+    assert!(!chat_people(&harness.db, &team).await.contains(&cap.id));
+
+    // disbanding asks for the name
+    let (status, body) = delete(&harness, &bob_s, &format!("/teams/{team}"), Some(json!({ "name": "Blue" }))).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("confirm_name")), "{body}");
+    let (status, body) = delete(&harness, &bob_s, &format!("/teams/{team}"), Some(json!({ "name": "blue wave" }))).await;
+    assert_eq!(status, Status::NoContent, "{body}");
+    let (status, _) = get(&harness, &bob_s, &format!("/teams/{team}")).await;
+    assert_eq!(status, Status::NotFound);
+    assert!(harness.db.fetch_channel(stored.chat.as_deref().unwrap()).await.is_err(), "the chat went too");
+    assert!(harness.db.fetch_user_team_memberships(&bob.id).await.unwrap().is_empty());
+}
+
+// ----- limits ------------------------------------------------------------------------
+
+#[rocket::async_test]
+async fn a_person_is_in_at_most_three_teams() {
+    let harness = TestHarness::new().await;
+    let (_, ana_s, ana) = harness.new_user().await;
+    let (_, cap_s, _) = harness.new_user().await;
+    for (name, tag) in [("One Team", "ONE"), ("Two Team", "TWO"), ("Three Team", "THR")] {
+        new_team(&harness, &ana_s, name, tag).await;
+    }
+    let (status, body) = post(&harness, &ana_s, "/teams", json!({ "name": "Four Team", "tag": "FOR" })).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(error_type(&body), "TooManyTeams");
+    assert_eq!(body["max"], 3);
+
+    // nor by an invite or an application
+    let other = new_team(&harness, &cap_s, "Other Team", "OTH").await;
+    let (status, invite) = post(&harness, &cap_s, &format!("/teams/{other}/invites"), json!({ "user": ana.id })).await;
+    assert_eq!(status, Status::Ok, "{invite}");
+    let id = invite["_id"].as_str().unwrap();
+    let (status, body) = post(&harness, &ana_s, &format!("/team-requests/{id}/accept"), json!({})).await;
+    assert_eq!((status, error_type(&body)), (Status::BadRequest, "TooManyTeams"), "{body}");
+    patch(&harness, &cap_s, &format!("/teams/{other}"), json!({ "recruiting": { "open": true } })).await;
+    let (status, body) = post(&harness, &ana_s, &format!("/teams/{other}/apply"), json!({})).await;
+    assert_eq!((status, error_type(&body)), (Status::BadRequest, "TooManyTeams"), "{body}");
+}
+
+#[rocket::async_test]
+async fn member_caps_free_and_plus_and_losing_plus_keeps_members() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Cap Test", "CAP").await;
+    fill(&harness, &team, 9).await; // 10 with the captain: the free cap
+
+    let (_, eve_s, eve) = harness.new_user().await;
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": eve.id })).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "PlusRequired");
+    assert_eq!(body["feature"], "team_members");
+
+    // the banner and the tag colour are Plus too
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag_colour": "#ff8800" })).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "PlusRequired"), "{body}");
+    assert_eq!(body["feature"], "team_banner");
+    // and more than one application question
+    let (status, body) = patch(
+        &harness,
+        &cap_s,
+        &format!("/teams/{team}"),
+        json!({ "recruiting": { "questions": ["One?", "Two?"] } }),
+    )
+    .await;
+    assert_eq!((status, body["feature"].as_str()), (Status::Forbidden, Some("team_questions")), "{body}");
+
+    // with Plus: 50 members, the colour shows
+    give_plus(&harness.db, &cap.id, 30).await;
+    bring_in(&harness, &cap_s, &team, &eve_s, &eve).await;
+    assert_eq!(harness.db.fetch_team(&team).await.unwrap().member_count, 11);
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag_colour": "#FF8800" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["tag_colour"], "#ff8800");
+    assert_eq!(body["perks"]["plus"], true);
+    assert_eq!(body["perks"]["team_members"], 50);
+
+    // Plus runs out: nobody is removed, nothing is added, the colour pauses
+    give_plus(&harness.db, &cap.id, -1).await;
+    let (status, seen) = get(&harness, &eve_s, &format!("/teams/{team}")).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(seen["member_count"], 11);
+    assert!(seen.get("tag_colour").is_none(), "{seen}");
+    assert_eq!(seen["perks"]["plus"], false);
+    assert_eq!(
+        harness.db.fetch_team(&team).await.unwrap().tag_colour.as_deref(),
+        Some("#ff8800"),
+        "kept for when Plus is back"
+    );
+    let (_, _, fay) = harness.new_user().await;
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": fay.id })).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "PlusRequired"), "{body}");
+
+    // and with Plus the cap is 50, then full whatever the plan
+    give_plus(&harness.db, &cap.id, 30).await;
+    fill(&harness, &team, 39).await;
+    assert_eq!(harness.db.fetch_team(&team).await.unwrap().member_count, 50);
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": fay.id })).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "TeamFull");
+    assert_eq!(body["max"], 50);
+}
+
+// ----- blocks --------------------------------------------------------------------------
+
+#[rocket::async_test]
+async fn blocked_people_cannot_invite_or_apply() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let (_, cleo_s, cleo) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Block Test", "BLK").await;
+    patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "recruiting": { "open": true } })).await;
+
+    // bob blocked the captain: no invite to him, no application from him
+    block(&harness.db, &bob, &cap).await;
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": bob.id })).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "BlockedByOther"), "{body}");
+    let (status, body) = post(&harness, &bob_s, &format!("/teams/{team}/apply"), json!({})).await;
+    assert_eq!((status, error_type(&body)), (Status::Conflict, "Blocked"), "{body}");
+
+    // the captain blocked cleo: she cannot apply, and is not invited
+    block(&harness.db, &cap, &cleo).await;
+    let (status, body) = post(&harness, &cleo_s, &format!("/teams/{team}/apply"), json!({})).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "BlockedByOther"), "{body}");
+    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": cleo.id })).await;
+    assert_eq!((status, error_type(&body)), (Status::Conflict, "Blocked"), "{body}");
+}
+
+// ----- the team chat --------------------------------------------------------------------
+
+#[rocket::async_test]
+async fn the_team_chat_follows_the_roster() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let (_, cleo_s, cleo) = harness.new_user().await;
+    let (_, _, outsider) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Chat Test", "CHT").await;
+    let chat = harness.db.fetch_team(&team).await.unwrap().chat.unwrap();
+
+    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
+    bring_in(&harness, &cap_s, &team, &cleo_s, &cleo).await;
+    let people = chat_people(&harness.db, &team).await;
+    assert!(people.contains(&bob.id) && people.contains(&cleo.id), "{people:?}");
+
+    // the group routes do not change a team chat
+    let (status, body) = call(&harness, Some(&cap_s), Method::Put, &format!("/channels/{chat}/recipients/{}", outsider.id), None).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("team_chat")), "{body}");
+    let (status, body) = delete(&harness, &cap_s, &format!("/channels/{chat}/recipients/{}", bob.id), None).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("team_chat")), "{body}");
+    let (status, body) = delete(&harness, &bob_s, &format!("/channels/{chat}"), None).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("team_chat")), "{body}");
+    let (status, body) = post(&harness, &cap_s, &format!("/channels/{chat}/invites"), json!({})).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("team_chat")), "{body}");
+    let (status, body) = patch(&harness, &cap_s, &format!("/channels/{chat}"), json!({ "owner": bob.id })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("team_chat")), "{body}");
+
+    // leaving and removal take people out of it
+    delete(&harness, &bob_s, &format!("/teams/{team}/members/@me"), None).await;
+    delete(&harness, &cap_s, &format!("/teams/{team}/members/{}", cleo.id), None).await;
+    assert_eq!(chat_people(&harness.db, &team).await, vec![cap.id.clone()]);
+
+    // the chat is renamed with the team
+    patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "name": "Chat Renamed" })).await;
+    match harness.db.fetch_channel(&chat).await.unwrap() {
+        Channel::Group { name, .. } => assert_eq!(name, "Chat Renamed"),
+        other => panic!("{other:?}"),
+    }
+
+    // a team chat holds the team's whole cap (it is not limited by
+    // `limits.global.group_size`, 10 in production; the test config has 100)
+    give_plus(&harness.db, &cap.id, 30).await;
+    let stored = harness.db.fetch_team(&team).await.unwrap();
+    for _ in 0..49 {
+        let (_, _, user) = harness.new_user().await;
+        revolt_database::join_team(&harness.db, &stored, &user, &cap.id).await.unwrap();
+    }
+    assert_eq!(chat_people(&harness.db, &team).await.len(), 50);
+    let (_, _, late) = harness.new_user().await;
+    let full = revolt_database::join_team(&harness.db, &stored, &late, &cap.id).await.unwrap_err();
+    assert!(format!("{:?}", full.error_type).contains("TeamFull"));
+}
+
+// ----- the tag beside names --------------------------------------------------------------
+
+#[rocket::async_test]
+async fn only_a_team_you_are_in_shows_beside_your_name() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, _) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Tag Test", "TAG").await;
+
+    let (status, body) = patch(&harness, &bob_s, "/users/@me", json!({ "shown_team": team })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("not_member")), "{body}");
+
+    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
+    let (status, me) = patch(&harness, &bob_s, "/users/@me", json!({ "shown_team": team })).await;
+    assert_eq!(status, Status::Ok, "{me}");
+    assert_eq!(me["shown_team"], json!({ "id": team, "tag": "TAG" }));
+    // others see it on the user object
+    let (_, seen) = get(&harness, &cap_s, &format!("/users/{}", bob.id)).await;
+    assert_eq!(seen["shown_team"]["tag"], "TAG", "{seen}");
+
+    // a new tag reaches everyone showing it
+    patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag": "TG2" })).await;
+    let stored = harness.db.fetch_user(&bob.id).await.unwrap();
+    assert_eq!(stored.shown_team.unwrap().tag, "TG2");
+
+    // hiding it, showing it again, then leaving the team clears it
+    let (status, me) = patch(&harness, &bob_s, "/users/@me", json!({ "remove": ["ShownTeam"] })).await;
+    assert_eq!(status, Status::Ok, "{me}");
+    assert!(me.get("shown_team").is_none(), "{me}");
+    patch(&harness, &bob_s, "/users/@me", json!({ "shown_team": team })).await;
+    delete(&harness, &bob_s, &format!("/teams/{team}/members/@me"), None).await;
+    assert!(harness.db.fetch_user(&bob.id).await.unwrap().shown_team.is_none());
+}
+
+// ----- Discover and profiles ---------------------------------------------------------------
+
+#[rocket::async_test]
+async fn discover_lists_recruiting_teams_page_by_page() {
+    let harness = TestHarness::new().await;
+    let mut recruiting = vec![];
+    for i in 0..5 {
+        let (_, session, user) = harness.new_user().await;
+        let team = new_team(&harness, &session, &format!("Recruit {i}"), &format!("RC{i}")).await;
+        let region = if i == 0 { "Gulf" } else { "Levant" };
+        let (status, body) = patch(
+            &harness,
+            &session,
+            &format!("/teams/{team}"),
+            json!({ "region": region, "recruiting": { "open": true, "games": ["Valorant"] } }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        if i == 1 {
+            give_plus(&harness.db, &user.id, 30).await;
+        }
+        recruiting.push(team);
+    }
+    let (_, session, _) = harness.new_user().await;
+    let closed = new_team(&harness, &session, "Not Recruiting", "NRC").await;
+
+    // public, newest first, two at a time
+    let mut seen: Vec<String> = vec![];
+    let mut after: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let path = match &after {
+            Some(after) => format!("/discover/teams?game=Valorant&limit=2&after={after}"),
+            None => "/discover/teams?game=Valorant&limit=2".to_string(),
+        };
+        let (status, page) = call(&harness, None, Method::Get, &path, None).await;
+        assert_eq!(status, Status::Ok, "{page}");
+        pages += 1;
+        for team in page["teams"].as_array().unwrap() {
+            seen.push(team["_id"].as_str().unwrap().to_string());
+            assert!(team.get("chat").is_none());
+            let featured = team["featured"].as_bool().unwrap_or(false);
+            assert_eq!(featured, team["_id"] == recruiting[1].as_str(), "{team}");
+        }
+        match page["next"].as_str() {
+            Some(next) => after = Some(next.to_string()),
+            None => break,
+        }
+        assert!(pages < 5, "paging must end");
+    }
+    assert_eq!(pages, 3);
+    let mut expected = recruiting.clone();
+    expected.reverse();
+    assert_eq!(seen, expected, "newest first, each once");
+    assert!(!seen.contains(&closed));
+
+    let (_, page) = call(&harness, None, Method::Get, "/discover/teams?region=Gulf", None).await;
+    assert_eq!(page["teams"].as_array().unwrap().len(), 1);
+    assert_eq!(page["teams"][0]["_id"], recruiting[0].as_str());
+    let (_, page) = call(&harness, None, Method::Get, "/discover/teams?game=Chess", None).await;
+    assert!(page["teams"].as_array().unwrap().is_empty());
+}
+
+#[rocket::async_test]
+async fn a_persons_teams_follow_their_profile_privacy() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let (_, friend_s, friend) = harness.new_user().await;
+    let (_, stranger_s, _) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Profile Test", "PRF").await;
+    {
+        let mut a = harness.db.fetch_user(&cap.id).await.unwrap();
+        let mut b = harness.db.fetch_user(&friend.id).await.unwrap();
+        #[allow(clippy::disallowed_methods)]
+        a.apply_relationship(
+            &harness.db,
+            &mut b,
+            RelationshipStatus::Friend,
+            RelationshipStatus::Friend,
+        )
+        .await
+        .unwrap();
+    }
+
+    // a friend sees the profile, so the teams, without the chat
+    let (status, body) = get(&harness, &friend_s, &format!("/users/{}/teams", cap.id)).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["teams"][0]["_id"], team.as_str(), "{body}");
+    assert_eq!(body["memberships"][0]["role"], "Captain");
+    assert!(body["teams"][0].get("chat").is_none(), "not a member: no chat");
+    let (_, mine) = get(&harness, &cap_s, "/users/@me/teams").await;
+    assert!(mine["teams"][0]["chat"].is_string(), "{mine}");
+
+    // nothing in common: no profile, no teams
+    let (status, body) = get(&harness, &stranger_s, &format!("/users/{}/teams", cap.id)).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body["teams"].as_array().unwrap().is_empty(), "{body}");
+
+    // a profile kept from everyone hides them from friends too
+    let (status, body) = patch(&harness, &cap_s, "/users/@me/privacy", json!({ "profile": "Nobody" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (_, body) = get(&harness, &friend_s, &format!("/users/{}/teams", cap.id)).await;
+    assert!(body["teams"].as_array().unwrap().is_empty(), "{body}");
+}
+
+// ----- tournaments and closed accounts ------------------------------------------------------
+
+#[rocket::async_test]
+async fn the_roster_check_for_tournaments() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let (_, _, outsider) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Roster Test", "RST").await;
+    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
+    let db = &harness.db;
+
+    let ok = revolt_database::check_team_roster(db, &team, &cap.id, &[cap.id.clone(), bob.id.clone()], &[])
+        .await
+        .unwrap();
+    assert_eq!(ok.id, team);
+    let not_member = revolt_database::check_team_roster(db, &team, &cap.id, &[cap.id.clone(), outsider.id.clone()], &[])
+        .await
+        .unwrap_err();
+    assert!(format!("{:?}", not_member.error_type).contains("not_member"));
+    let twice = revolt_database::check_team_roster(db, &team, &cap.id, &[bob.id.clone()], &[bob.id.clone()])
+        .await
+        .unwrap_err();
+    assert!(format!("{:?}", twice.error_type).contains("duplicate"));
+    let by_member = revolt_database::check_team_roster(db, &team, &bob.id, &[bob.id.clone()], &[])
+        .await
+        .unwrap_err();
+    assert!(format!("{:?}", by_member.error_type).contains("TeamRoleRequired"));
+
+    // the result tournaments write, with the names kept on the trophy
+    revolt_database::record_team_result(
+        db,
+        &team,
+        4,
+        1,
+        Some(v0::TeamTrophy {
+            tournament: "T1".to_string(),
+            tournament_name: "Ramadan Cup".to_string(),
+            server: "S1".to_string(),
+            server_name: "Levant Gamers".to_string(),
+            placed: 1,
+            at: Timestamp::now_utc(),
+        }),
+    )
+    .await
+    .unwrap();
+    let (_, seen) = get(&harness, &bob_s, &format!("/teams/{team}")).await;
+    assert_eq!(seen["record"]["tournaments"], 1, "{seen}");
+    assert_eq!(seen["record"]["wins"], 1);
+    assert_eq!(seen["record"]["matches_won"], 4);
+    assert_eq!(seen["trophies"][0]["tournament_name"], "Ramadan Cup");
+    assert_eq!(seen["trophies"][0]["server_name"], "Levant Gamers");
+}
+
+#[rocket::async_test]
+async fn a_closed_account_leaves_its_teams() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let (_, solo_s, solo) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Closing Test", "CLS").await;
+    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
+    let alone = new_team(&harness, &solo_s, "Alone Test", "ALN").await;
+
+    revolt_database::leave_all_teams(&harness.db, &cap).await.unwrap();
+    assert_eq!(role_of(&harness.db, &team, &bob.id).await, Some(TeamRole::Captain));
+    assert_eq!(role_of(&harness.db, &team, &cap.id).await, None);
+    assert_eq!(harness.db.fetch_team(&team).await.unwrap().captain, bob.id);
+
+    revolt_database::leave_all_teams(&harness.db, &solo).await.unwrap();
+    assert!(harness.db.fetch_team(&alone).await.is_err(), "nobody left: the team ends");
+}
+
+/// The free and Plus numbers come from the config (proposal 0008 defaults)
+#[rocket::async_test]
+async fn the_limits_come_from_the_config() {
+    let free = revolt_database::team_limits(false).await;
+    let plus = revolt_database::team_limits(true).await;
+    assert_eq!((free.count("team_members"), plus.count("team_members")), (10, 50));
+    assert_eq!(free.count("teams_per_user"), 3);
+    let perks = revolt_database::team_perks(true, &plus);
+    let value = serde_json::to_value(&perks).unwrap();
+    assert_eq!(value["team_members"], 50);
+    assert_eq!(value["team_banner"], true);
+    let _: v0::TeamPerks = serde_json::from_value(value).unwrap();
+}
