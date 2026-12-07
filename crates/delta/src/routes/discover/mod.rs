@@ -18,6 +18,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         list_servers::fetch_server,
         list_servers::promoted,
         list_servers::server_event,
+        crate::routes::teams::profile::discover,
         list_bots::list_bots,
         list_bots::fetch_bot,
         list_bots::promoted_bots,

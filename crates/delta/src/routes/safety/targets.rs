@@ -146,6 +146,31 @@ pub(crate) fn server_evidence(server: &Server, kind: SafetyTargetKind, now: i64)
     snap
 }
 
+/// A team's page as it is now: name, tag, description, logo and banner
+pub(crate) fn team_evidence(team: &revolt_database::Team, now: i64) -> SafetyEvidence {
+    let mut snap = evidence(SafetyTargetKind::Team, &team.id, now);
+    snap.author_id = Some(team.captain.clone());
+    snap.title = Some(truncate(&format!("[{}] {}", team.tag, team.name), 64));
+    snap.content = team.description.as_deref().map(|d| truncate(d, CONTENT_MAX));
+    snap.files = [team.logo.as_ref(), team.banner.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(file_ref)
+        .collect();
+    snap.metadata.insert("tag".into(), team.tag.clone());
+    snap.metadata.insert("members".into(), team.member_count.to_string());
+    if let Some(note) = &team.recruiting.note {
+        snap.metadata.insert("recruiting_note".into(), truncate(note, 200));
+    }
+    if !team.recruiting.questions.is_empty() {
+        snap.metadata.insert(
+            "recruiting_questions".into(),
+            truncate(&team.recruiting.questions.join(" | "), 400),
+        );
+    }
+    snap
+}
+
 /// The public profile of a bot and its listing details
 pub(crate) fn bot_evidence(bot: &Bot, bot_user: &User, kind: SafetyTargetKind, now: i64) -> SafetyEvidence {
     let mut snap = user_evidence(bot_user, None, now);
@@ -452,6 +477,16 @@ pub async fn resolve(
             let mut snap = server_evidence(&server, input.kind, now);
             snap.metadata.insert("reporter_is_member".into(), member.to_string());
             resolved.evidence.push(snap);
+        }
+
+        SafetyTargetKind::Team => {
+            // teams are public pages: anyone signed in may report one
+            let team = db.fetch_team(id).await.map_err(not_found)?;
+            if team.captain == reporter.id {
+                return Err(create_error!(CannotReportYourself));
+            }
+            resolved.owner_id = Some(team.captain.clone());
+            resolved.evidence.push(team_evidence(&team, now));
         }
 
         SafetyTargetKind::Channel => {

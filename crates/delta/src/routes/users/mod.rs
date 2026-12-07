@@ -63,6 +63,9 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         reminders::delete,
         // Your events across your servers
         crate::routes::servers::events::mine,
+        // Teams you are in and invites waiting for you
+        crate::routes::teams::profile::user_teams,
+        crate::routes::teams::requests::mine,
         privacy::fetch_privacy,
         privacy::edit_privacy,
         // Linked accounts

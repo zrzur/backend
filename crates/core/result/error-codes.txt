@@ -121,6 +121,7 @@ OfficialServerTaken
 OperationFailed
 PayloadTooLarge
 PluginsDisabled
+PlusRequired
 PollEnded
 ProfileTextFiltered
 PromotionSlotsFull
@@ -139,6 +140,13 @@ ShortPassword
 SignedDeliveryRejected
 SoundAlreadyAdded
 SoundLibraryUnavailable
+TeamConflict
+TeamFull
+TeamInvalid
+TeamLogoTooLarge
+TeamNameTaken
+TeamRoleRequired
+TeamsDisabled
 ThreadsDisabled
 TooManyAttachments
 TooManyBotCreations
@@ -168,6 +176,7 @@ TooManyServers
 TooManySounds
 TooManySpeakers
 TooManySupercharges
+TooManyTeams
 TooManyTournaments
 TooManyVoiceClips
 TotpAlreadyEnabled

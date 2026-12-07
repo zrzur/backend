@@ -50,6 +50,8 @@ pub async fn delete(
                 .await?
         }
         Channel::Group { .. } => {
+            // people leave a team chat by leaving the team
+            revolt_database::refuse_team_chat(db, &channel).await?;
             channel
                 .remove_user_from_group(
                     db,

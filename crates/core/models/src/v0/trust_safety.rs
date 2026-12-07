@@ -53,6 +53,9 @@ auto_derived!(
         DiscoverServer,
         /// A bot's Discover listing
         DiscoverBot,
+        /// A team of players (proposal 0008): its name, tag, logo, banner
+        /// and description
+        Team,
     }
 
     /// Which part of a user's profile a report is about
@@ -861,7 +864,7 @@ pub fn safety_categories(kind: SafetyTargetKind) -> &'static [SafetyCategory] {
             IntellectualProperty,
             Other,
         ],
-        K::Server | K::Channel | K::DiscoverServer => &[
+        K::Server | K::Channel | K::DiscoverServer | K::Team => &[
             Harassment,
             HateOrThreats,
             Spam,

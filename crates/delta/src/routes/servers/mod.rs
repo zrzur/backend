@@ -20,7 +20,7 @@ mod on_join;
 mod lobby_answer;
 mod tickets;
 pub(crate) mod vanity;
-mod vanity_reserved;
+pub(crate) mod vanity_reserved;
 mod member_edit;
 mod member_experimental_query;
 mod member_fetch;

@@ -6,6 +6,7 @@ use revolt_models::v0::{OrderStatus, SubscriptionStatus};
 use crate::{
     BillingAuditEntry, BillingCustomer, BillingOrder, BillingWebhookEvent, DiscoverPromotion,
     DiscoverWaitlistEntry, PlusSubscription, ReconciliationIssue, Supercharge, WebhookEventStatus,
+    WingsTarget,
 };
 
 #[cfg(feature = "mongodb")]
@@ -132,6 +133,9 @@ pub trait AbstractBilling: Sync + Send {
 
     async fn fetch_supercharges_by_server(&self, server_id: &str) -> Result<Vec<Supercharge>>;
 
+    /// Wings given to a team (proposal 0008)
+    async fn fetch_supercharges_by_team(&self, team_id: &str) -> Result<Vec<Supercharge>>;
+
     /// Bought supercharges whose period is over
     async fn fetch_lapsed_supercharges(&self, now: Timestamp) -> Result<Vec<Supercharge>>;
 
@@ -141,14 +145,15 @@ pub trait AbstractBilling: Sync + Send {
     /// Insert a supercharge unless one with its id exists already
     async fn ensure_supercharge(&self, supercharge: &Supercharge) -> Result<()>;
 
-    /// Move a supercharge from one place to another, only if it is still
-    /// where the caller saw it. Returns whether it moved.
+    /// Move a supercharge from one place (a server, a team or nowhere) to
+    /// another, only if it is still where the caller saw it. Returns whether
+    /// it moved.
     async fn move_supercharge(
         &self,
         id: &str,
         user_id: &str,
-        from: Option<&str>,
-        to: Option<&str>,
+        from: Option<&WingsTarget>,
+        to: Option<&WingsTarget>,
     ) -> Result<bool>;
 
     async fn delete_supercharge(&self, id: &str) -> Result<()>;
@@ -158,6 +163,14 @@ pub trait AbstractBilling: Sync + Send {
 
     /// Servers that have supercharges, or show a supercharge state
     async fn fetch_supercharge_server_ids(&self) -> Result<Vec<String>>;
+
+    /// Take Wings off a team: everyone's (the team ends) or one person's
+    /// (they left it)
+    async fn unplace_supercharges_from_team(&self, team_id: &str, user_id: Option<&str>)
+        -> Result<()>;
+
+    /// Teams that have Wings, or show a Wings state
+    async fn fetch_supercharge_team_ids(&self) -> Result<Vec<String>>;
 
     /// Buy or extend a promotion. Returns false when a top-row place is
     /// taken by another server.

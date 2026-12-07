@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, FeaturesBilling, FeaturesLimits};
 use revolt_database::{
-    audit, catalog, soundboard_limit, sync_server_supercharge, sync_subscription, Database,
-    User, GIFT_MONTHS,
+    audit, catalog, soundboard_limit, sync_subscription, sync_wings_target, Database, User,
+    WingsTarget, GIFT_MONTHS,
 };
 use revolt_models::v0;
 use revolt_result::{create_error, Result};
@@ -61,6 +61,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         apply_supercharge,
         edit_supercharge,
         server_supercharges,
+        team_supercharges,
         entitlements
     ];
     // signed by the provider, not a client route: kept out of the API docs
@@ -328,7 +329,8 @@ pub async fn edit_plus(
 
 /// # Place a supercharge
 ///
-/// Put one of your supercharges on a server you're in: the one you name,
+/// Put one of your supercharges (Wings) on a server you're in, or give it to
+/// a team you're in (exactly one of `server` and `team`): the one you name,
 /// else one that isn't placed. New supercharges are bought with an order.
 #[openapi(tag = "Billing")]
 #[post("/supercharges", data = "<data>")]
@@ -341,10 +343,26 @@ pub async fn apply_supercharge(
     not_bot(&user)?;
     let data = validated(data.into_inner())?;
 
-    let server = db.fetch_server(&data.server).await?;
-    db.fetch_member(&server.id, &user.id)
-        .await
-        .map_err(|_| create_error!(NotFound))?;
+    let target = match (&data.server, &data.team) {
+        (Some(server), None) => {
+            let server = db.fetch_server(server).await?;
+            db.fetch_member(&server.id, &user.id)
+                .await
+                .map_err(|_| create_error!(NotFound))?;
+            WingsTarget::Server(server.id)
+        }
+        (None, Some(team)) => {
+            if !config().await.features.teams.enabled {
+                return Err(create_error!(TeamsDisabled));
+            }
+            let team = db.fetch_team(team).await?;
+            db.fetch_team_membership(&team.id, &user.id)
+                .await
+                .map_err(|_| create_error!(NotFound))?;
+            WingsTarget::Team(team.id)
+        }
+        _ => return Err(create_error!(InvalidOperation)),
+    };
 
     let mine = db.fetch_supercharges_by_user(&user.id).await?;
     let item = match &data.supercharge {
@@ -354,23 +372,21 @@ pub async fn apply_supercharge(
             .ok_or_else(|| create_error!(NotFound))?,
         None => mine
             .into_iter()
-            .find(|item| item.server_id.is_none())
+            .find(|item| WingsTarget::of(item).is_none())
             .ok_or_else(|| create_error!(NotFound))?,
     };
 
-    let previous = item.server_id.clone();
-    if previous.as_deref() != Some(server.id.as_str()) {
+    let previous = WingsTarget::of(&item);
+    if previous.as_ref() != Some(&target) {
         // someone else moved it meanwhile (another tab): nothing changes
         if !db
-            .move_supercharge(&item.id, &user.id, previous.as_deref(), Some(&server.id))
+            .move_supercharge(&item.id, &user.id, previous.as_ref(), Some(&target))
             .await?
         {
             return Err(create_error!(InvalidOperation));
         }
-        if let Some(previous) = previous {
-            sync_server_supercharge(db, &previous).await?;
-        }
-        sync_server_supercharge(db, &server.id).await?;
+        sync_wings_target(db, previous.as_ref()).await?;
+        sync_wings_target(db, Some(&target)).await?;
     }
 
     Ok(Json(overview_of(db, &user.id).await?))
@@ -425,12 +441,12 @@ pub async fn edit_supercharge(
     }
 
     if data.unplace == Some(true) {
-        if let Some(server_id) = item.server_id.clone() {
+        if let Some(place) = WingsTarget::of(&item) {
             if db
-                .move_supercharge(&item.id, &user.id, Some(&server_id), None)
+                .move_supercharge(&item.id, &user.id, Some(&place), None)
                 .await?
             {
-                sync_server_supercharge(db, &server_id).await?;
+                sync_wings_target(db, Some(&place)).await?;
             }
         }
     }
@@ -452,12 +468,39 @@ pub async fn server_supercharges(
     db.fetch_member(&server.id, &user.id)
         .await
         .map_err(|_| create_error!(NotFound))?;
-
     let billing = config().await.features.billing;
     let items = revolt_database::counted_supercharges(db, &server.id).await?;
+    Ok(Json(supercharge_info(&items, billing.level_for(items.len()))))
+}
 
+/// # Team Wings
+///
+/// A team's Wings level and who gives it Wings (proposal 0008). Members of
+/// the team only.
+#[openapi(tag = "Billing")]
+#[get("/teams/<id>")]
+pub async fn team_supercharges(
+    db: &State<Database>,
+    user: User,
+    id: &str,
+) -> Result<Json<v0::ServerSuperchargeInfo>> {
+    let team = db.fetch_team(id).await?;
+    db.fetch_team_membership(&team.id, &user.id)
+        .await
+        .map_err(|_| create_error!(NotFound))?;
+    let config = config().await;
+    let items = revolt_database::counted_at(db, &WingsTarget::Team(team.id.clone())).await?;
+    let level = config
+        .features
+        .teams
+        .level_for(&config.features.billing, items.len());
+    Ok(Json(supercharge_info(&items, level)))
+}
+
+/// The count, level and who gives the Wings that count on a place
+fn supercharge_info(items: &[revolt_database::Supercharge], level: usize) -> v0::ServerSuperchargeInfo {
     let mut by_user: HashMap<String, (u32, Timestamp)> = HashMap::new();
-    for item in &items {
+    for item in items {
         let entry = by_user
             .entry(item.user_id.clone())
             .or_insert((0, item.created_at));
@@ -475,12 +518,11 @@ pub async fn server_supercharges(
         })
         .collect();
     superchargers.sort_by(|a, b| a.since.cmp(&b.since));
-
-    Ok(Json(v0::ServerSuperchargeInfo {
+    v0::ServerSuperchargeInfo {
         count: items.len() as u32,
-        level: billing.level_for(items.len()) as u32,
+        level: level as u32,
         superchargers,
-    }))
+    }
 }
 
 /// # What you may do

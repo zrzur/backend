@@ -355,6 +355,51 @@ pub enum ErrorType {
         level: usize,
         feature: String,
     },
+    /// The person needs Zrzur Plus for `feature`. (Teams answered this
+    /// before their paid side moved to Wings; they use `LevelRequired` now.
+    /// Kept: error codes are never removed.)
+    PlusRequired {
+        feature: String,
+    },
+    /// Teams are switched off on this instance
+    TeamsDisabled,
+    /// A field of a team request was refused. `reason` is one of `length`,
+    /// `characters`, `filtered`, `reserved`, `too_many`, `unknown`
+    TeamInvalid {
+        field: String,
+        reason: String,
+    },
+    /// Another team already has this name (names are unique, whatever the
+    /// capitals)
+    TeamNameTaken,
+    /// The request does not fit where the team or the person stands.
+    /// `reason`, for example: `already_member`, `not_member`, `pending`,
+    /// `refused_recently`, `expired`, `not_pending`, `captain_must_hand_over`,
+    /// `team_chat`, `not_recruiting`, `confirm_name`
+    TeamConflict {
+        reason: String,
+    },
+    /// Only this team role (or a higher one) may do this: `Captain` or
+    /// `CoCaptain`
+    TeamRoleRequired {
+        role: String,
+    },
+    /// A person is in at most this many teams
+    TooManyTeams {
+        max: usize,
+    },
+    /// The team has as many members (or co-captains) as any level allows
+    TeamFull {
+        max: usize,
+    },
+    /// The team logo is larger than the team's level allows (`max` bytes).
+    /// `level`: the lowest team level whose limit takes this file, and
+    /// `level_max` that limit (both none when no level would)
+    TeamLogoTooLarge {
+        max: usize,
+        level: Option<usize>,
+        level_max: Option<usize>,
+    },
     TooManyChannels {
         max: usize,
     },

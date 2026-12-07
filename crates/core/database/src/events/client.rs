@@ -664,6 +664,22 @@ pub enum EventV1 {
     CommunityItemDelete { id: String },
     /// More people applied a public design
     CommunityItemPopularity { id: String, popularity: i64 },
+
+    /// A team you are in changed, or you just joined it (proposal 0008)
+    TeamUpdate(revolt_models::v0::Team),
+    /// A team you were in ended
+    TeamDelete { id: String },
+    /// Someone's place in a team you are in changed. Absent `member`: they
+    /// left or were removed (sent to them too).
+    TeamMemberUpdate {
+        team: String,
+        user: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        member: Option<revolt_models::v0::TeamMember>,
+    },
+    /// An invite or application changed: sent to the person it names and to
+    /// the team's captain and co-captains
+    TeamRequestUpdate(revolt_models::v0::TeamRequest),
 }
 
 /// People named in one queue message of `EventV1::private_broadcast`

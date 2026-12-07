@@ -192,6 +192,14 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 // plugins: own buckets so store traffic never slows chat start-up
                 ("plugins", _, Method::Post) => ("plugins_write", None),
                 ("plugins", _, _) => ("plugins", None),
+                // teams: making one, inviting and applying are counted apart
+                ("teams", None, Method::Post) => ("team_create", None),
+                ("teams", Some(_), Method::Post)
+                    if matches!(extra, Some("invites") | Some("apply")) =>
+                {
+                    ("team_requests", None)
+                }
+                ("teams", _, _) | ("team-requests", _, _) => ("teams", None),
                 _ => ("any_dlta", None),
             }
         } else {
@@ -254,6 +262,10 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "staff" => 60,
             "plugins" => 40,
             "plugins_write" => 10,
+            // teams (proposal 0008)
+            "team_create" => 5,
+            "team_requests" => 10,
+            "teams" => 30,
             _ => 20,
         }
     }

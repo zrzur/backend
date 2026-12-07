@@ -84,7 +84,10 @@ pub async fn edit(
 
     let mut partial: PartialChannel = Default::default();
 
-    // Transfer group ownership
+    // Transfer group ownership (a team chat belongs to the team's captain)
+    if data.owner.is_some() {
+        revolt_database::refuse_team_chat(db, &channel).await?;
+    }
     if let Some(new_owner) = data.owner {
         if let Channel::Group {
             owner, recipients, ..

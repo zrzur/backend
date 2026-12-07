@@ -106,9 +106,15 @@ const PENDING_DATA_BROWSER_INDEXES: i32 = 107;
 /// Create Polls is new: every existing server and group keeps polls, as new
 /// ones get the right by default (the coordinator gives the number at merge)
 const PENDING_CREATE_POLLS: i32 = 108;
+/// Teams (proposal 0008): the unique case-blind name, Discover's
+/// "Recruiting now", captains, team chats, memberships by person and by
+/// team, and requests by team and by person. Indexes only, no data moves.
+/// (The coordinator gives the number at merge.)
+const PENDING_TEAM_INDEXES: i32 = 109;
+
 /// Tournaments: indexes of the four new collections. Indexes only, no data
 /// moves (the coordinator gives the number at merge).
-const PENDING_TOURNAMENT_INDEXES: i32 = 109;
+const PENDING_TOURNAMENT_INDEXES: i32 = 111;
 
 /// Tournaments: indexes for crond's lists (reminders, MVP votes, weekly
 /// editions, rooms on air, rooms to remove). Indexes only. Numbered after
@@ -2795,6 +2801,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         grant_create_polls(&db.db()).await;
     }
 
+    if revision <= PENDING_TEAM_INDEXES {
+        info!("Running migration [revision {PENDING_TEAM_INDEXES} / 07-12-2026]: Indexes for teams, their memberships and requests, and for Wings given to teams");
+        create_team_indexes(&db.db()).await;
+    }
+
     if revision <= PENDING_TOURNAMENT_INDEXES {
         info!("Running migration [revision {PENDING_TOURNAMENT_INDEXES} / 07-12-2026]: Indexes for tournaments");
         create_tournament_indexes(&db.db()).await;
@@ -3047,6 +3058,48 @@ pub async fn create_data_browser_indexes(db: &mongodb::Database) {
 
 /// The e-mail log (`email_log`): newest first, by kind, by outcome. Safe
 /// to run twice (creating an index that exists is a no-op).
+pub async fn create_team_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "teams",
+        "indexes": [
+            { "key": { "name_ci": 1_i32 }, "name": "name_ci", "unique": true },
+            { "key": { "recruiting.open": 1_i32, "recruiting.games": 1_i32, "_id": -1_i32 }, "name": "recruiting_open_games" },
+            { "key": { "captain": 1_i32 }, "name": "captain" },
+            { "key": { "chat": 1_i32 }, "name": "chat", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the team indexes");
+    db.run_command(doc! {
+        "createIndexes": "team_memberships",
+        "indexes": [
+            { "key": { "_id.user": 1_i32 }, "name": "user" },
+            { "key": { "_id.team": 1_i32, "role": 1_i32 }, "name": "team_role" }
+        ]
+    })
+    .await
+    .expect("Failed to create the team membership indexes");
+    db.run_command(doc! {
+        "createIndexes": "team_requests",
+        "indexes": [
+            { "key": { "team": 1_i32, "status": 1_i32 }, "name": "team_status" },
+            { "key": { "user": 1_i32, "status": 1_i32 }, "name": "user_status" },
+            { "key": { "team": 1_i32, "user": 1_i32, "kind": 1_i32 }, "name": "team_user_kind" }
+        ]
+    })
+    .await
+    .expect("Failed to create the team request indexes");
+    // Wings given to a team (`supercharges.team_id`)
+    db.run_command(doc! {
+        "createIndexes": "supercharges",
+        "indexes": [
+            { "key": { "team_id": 1_i32 }, "name": "team", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the team Wings index");
+}
+
 pub async fn create_email_log_indexes(db: &mongodb::Database) {
     db.run_command(doc! {
         "createIndexes": "email_log",
