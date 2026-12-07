@@ -42,6 +42,7 @@ mod safety_snapshots;
 mod saved_reminders;
 mod server_bans;
 mod server_events;
+mod tournaments;
 mod server_insights;
 mod server_join_requests;
 mod server_applications;
@@ -98,6 +99,7 @@ pub use safety_snapshots::*;
 pub use saved_reminders::*;
 pub use server_bans::*;
 pub use server_events::*;
+pub use tournaments::*;
 pub use server_insights::*;
 pub use server_join_requests::*;
 pub use server_applications::*;
@@ -141,6 +143,7 @@ pub trait AbstractDatabase:
     + safety_snapshots::AbstractSnapshot
     + server_bans::AbstractServerBans
     + server_events::AbstractServerEvents
+    + tournaments::AbstractTournaments
     + server_insights::AbstractServerInsights
     + server_join_requests::AbstractServerJoinRequests
     + server_applications::AbstractServerApplications

@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 111; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 112; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -115,6 +115,10 @@ const PENDING_TEAM_INDEXES: i32 = 109;
 /// Indexes only, no data moves. Numbered at the 2026-12-08 test merge:
 /// teams 109, applications 110, tournaments 111.
 const PENDING_APPLICATION_INDEXES: i32 = 110;
+/// Tournaments: indexes of the four new collections. Indexes only, no data
+/// moves. Numbered at the 2026-12-08 test merge: teams 109, applications
+/// 110, tournaments 111.
+const PENDING_TOURNAMENT_INDEXES: i32 = 111;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2805,6 +2809,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_application_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_TOURNAMENT_INDEXES {
+        info!("Running migration [revision {PENDING_TOURNAMENT_INDEXES} / 07-12-2026]: Indexes for tournaments");
+        create_tournament_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3242,6 +3251,75 @@ pub async fn create_application_indexes(db: &crate::mongodb::Database) {
         (
             "server_applications",
             doc! { "key": { "user": 1_i32, "_id": -1_i32 }, "name": "user" },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
+/// Tournaments: by server and status, Discover's public list, crond's work
+/// list, entries by tournament and by person (one entry per person per
+/// tournament), matches in bracket order and by readiness, the log
+pub async fn create_tournament_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "tournaments",
+            doc! { "key": { "server": 1_i32, "status": 1_i32, "starts_at": 1_i32 }, "name": "server_status_start" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "public": 1_i32, "status": 1_i32, "starts_at": 1_i32 }, "name": "public_status_start" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "status": 1_i32, "starts_at": 1_i32 }, "name": "status_start" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "status": 1_i32, "registration_opens_at": 1_i32 }, "name": "status_opens" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "commentary_channel": 1_i32 }, "name": "commentary_channel", "sparse": true },
+        ),
+        (
+            "tournament_participants",
+            doc! { "key": { "tournament": 1_i32, "status": 1_i32 }, "name": "tournament_status" },
+        ),
+        (
+            "tournament_votes",
+            doc! { "key": { "tournament": 1_i32 }, "name": "tournament" },
+        ),
+        (
+            "tournament_participants",
+            doc! { "key": { "members": 1_i32, "_id": -1_i32 }, "name": "members" },
+        ),
+        // one entry per person per tournament
+        (
+            "tournament_participants",
+            doc! { "key": { "tournament": 1_i32, "members": 1_i32 }, "name": "tournament_member", "unique": true },
+        ),
+        (
+            "tournament_participants",
+            doc! { "key": { "tournament": 1_i32, "invited": 1_i32 }, "name": "tournament_invited", "sparse": true },
+        ),
+        (
+            "tournament_matches",
+            doc! { "key": { "tournament": 1_i32, "bracket": 1_i32, "round": 1_i32, "position": 1_i32 }, "name": "tournament_bracket" },
+        ),
+        (
+            "tournament_matches",
+            doc! { "key": { "status": 1_i32, "ready_at": 1_i32 }, "name": "status_ready" },
+        ),
+        (
+            "tournament_matches",
+            doc! { "key": { "status": 1_i32, "updated_at": 1_i32 }, "name": "status_updated" },
+        ),
+        (
+            "tournament_log",
+            doc! { "key": { "tournament": 1_i32, "_id": -1_i32 }, "name": "tournament" },
         ),
     ] {
         db.run_command(doc! { "createIndexes": collection, "indexes": [index] })

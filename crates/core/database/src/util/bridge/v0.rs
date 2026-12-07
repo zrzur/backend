@@ -727,6 +727,43 @@ impl From<crate::SystemMessage> for SystemMessage {
                 total,
             },
             crate::SystemMessage::EventStarted { id, title } => Self::EventStarted { id, title },
+            crate::SystemMessage::TournamentRegistrationOpen { id, name } => {
+                Self::TournamentRegistrationOpen { id, name }
+            }
+            crate::SystemMessage::TournamentStarted { id, name } => {
+                Self::TournamentStarted { id, name }
+            }
+            crate::SystemMessage::TournamentMatchResult {
+                id,
+                name,
+                match_id,
+                winner_name,
+                loser_name,
+                score_winner,
+                score_loser,
+            } => Self::TournamentMatchResult {
+                id,
+                name,
+                match_id,
+                winner_name,
+                loser_name,
+                score_winner,
+                score_loser,
+            },
+            crate::SystemMessage::TournamentChampion {
+                id,
+                name,
+                champion,
+                champion_name,
+            } => Self::TournamentChampion {
+                id,
+                name,
+                champion,
+                champion_name,
+            },
+            crate::SystemMessage::TournamentMatchReady { id, name, match_id } => {
+                Self::TournamentMatchReady { id, name, match_id }
+            }
             crate::SystemMessage::AutoModAlert {
                 user,
                 rule,
@@ -992,6 +1029,7 @@ impl crate::Server {
             threads_disabled: self.threads_disabled,
             forums_disabled: self.forums_disabled,
             events_enabled: self.events_enabled,
+            tournaments: self.tournaments,
             approximate_member_count,
         }
     }
@@ -1039,6 +1077,7 @@ impl From<Server> for crate::Server {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            tournaments: value.tournaments,
         }
     }
 }
@@ -1081,6 +1120,7 @@ impl From<crate::PartialServer> for PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            tournaments: value.tournaments,
             approximate_member_count: None,
         }
     }
@@ -1126,6 +1166,7 @@ impl From<PartialServer> for crate::PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            tournaments: value.tournaments,
         }
     }
 }

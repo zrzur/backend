@@ -440,6 +440,10 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
             Scope::Server(server)
         }
         ApplicationFormUpdate(form) => Scope::Server(&form.server),
+        TournamentUpdate(tournament) => Scope::Server(&tournament.server),
+        TournamentDelete { server, .. }
+        | TournamentParticipantUpdate { server, .. }
+        | TournamentMatchUpdate { server, .. } => Scope::Server(server),
         // an event in a channel only for those who still see the channel
         ServerEventCreate(event) | ServerEventUpdate { event } => match event.place.channel() {
             Some(channel) => Scope::Channel(channel),

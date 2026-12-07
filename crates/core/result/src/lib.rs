@@ -309,6 +309,37 @@ pub enum ErrorType {
         field: String,
         reason: String,
     },
+    /// Tournaments are off in this server (or on this instance)
+    TournamentsDisabled,
+    /// A field of a tournament request was refused. `reason` is one of
+    /// `empty`, `out_of_range`, `not_a_member`, `unknown_role`,
+    /// `unknown_channel`, `too_many`, `order`, `not_a_side`, `score`,
+    /// `not_https`, `unknown`
+    TournamentInvalid {
+        field: String,
+        reason: String,
+    },
+    /// The request does not fit where the tournament, entry or match
+    /// stands. `reason`, for example: `status`, `already_registered`,
+    /// `not_registered`, `team_full`, `team_incomplete`, `not_invited`,
+    /// `not_enough_participants`, `matches_open`, `not_captain`
+    TournamentConflict {
+        reason: String,
+    },
+    /// You may not register: `members_only`, `account_age`, `banned`,
+    /// `bot`, `closed`
+    TournamentIneligible {
+        reason: String,
+    },
+    /// The commentary room of a tournament has as many listeners as it may
+    /// hold (commentators, organisers and referees always get in)
+    CommentaryRoomFull {
+        max: usize,
+    },
+    /// A server has at most this many tournaments that are not over
+    TooManyTournaments {
+        max: usize,
+    },
     /// The server needs this Wings level for `feature` (a key of the
     /// server's perks, `GET /servers/<id>/perks`)
     LevelRequired {

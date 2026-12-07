@@ -6,9 +6,14 @@ pub mod listing;
 mod list_bots;
 pub(crate) mod list_servers;
 pub(crate) mod queue;
+pub(crate) mod tournaments;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![
+        tournaments::list_tournaments,
+        tournaments::tournaments_summary,
+        tournaments::public_bracket,
+        tournaments::public_calendar,
         list_servers::list_servers,
         list_servers::fetch_server,
         list_servers::promoted,

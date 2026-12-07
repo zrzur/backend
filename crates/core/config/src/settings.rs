@@ -749,6 +749,10 @@ fn applications_default() -> bool {
     true
 }
 
+fn tournaments_default() -> bool {
+    true
+}
+
 fn default_bot_creations_per_week() -> usize {
     5
 }
@@ -1863,6 +1867,10 @@ pub struct Features {
     /// default; each server still turns them on for itself.
     #[serde(default = "applications_default")]
     pub applications: bool,
+    /// Tournaments (`/servers/{target}/tournaments`, Discover, profiles).
+    /// On by default; each server still turns them on for itself.
+    #[serde(default = "tournaments_default")]
+    pub tournaments: bool,
     /// The short path from an invite link: the invite page says what is
     /// inside the server, and `POST /auth/account/join` makes an account
     /// that enters the invited server before its e-mail is confirmed.

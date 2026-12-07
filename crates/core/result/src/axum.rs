@@ -132,6 +132,12 @@ impl IntoResponse for Error {
             ErrorType::TeamFull { .. } => StatusCode::FORBIDDEN,
             ErrorType::ServerEventInvalid { .. } => StatusCode::BAD_REQUEST,
             ErrorType::LevelRequired { .. } => StatusCode::FORBIDDEN,
+            ErrorType::CommentaryRoomFull { .. } => StatusCode::CONFLICT,
+            ErrorType::TournamentsDisabled => StatusCode::FORBIDDEN,
+            ErrorType::TournamentInvalid { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::TournamentConflict { .. } => StatusCode::CONFLICT,
+            ErrorType::TournamentIneligible { .. } => StatusCode::FORBIDDEN,
+            ErrorType::TooManyTournaments { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManyRoles { .. } => StatusCode::BAD_REQUEST,
 
             ErrorType::ReachedMaximumBots => StatusCode::BAD_REQUEST,

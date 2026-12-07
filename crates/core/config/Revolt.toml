@@ -426,6 +426,10 @@ server_events_enabled = false
 # server turns them on in its settings; off here, every application route
 # answers ApplicationsDisabled and the apps hide everything about them.
 applications = true
+# Tournaments. Each server turns them on in its settings; off here, every
+# tournament route answers TournamentsDisabled, crond leaves tournaments alone
+# and the apps hide everything about them.
+tournaments = true
 # The short path from an invite link. On: GET /invites/{code} also lists up to
 # four channels everyone in the server can see, and POST /auth/account/join
 # makes an account from a name, an e-mail address and a month and year of
@@ -1065,6 +1069,26 @@ application_forms = 20
 application_questions = 25
 application_roles = 10
 application_votes = true
+# level 3 tournaments and tickets (anything not set here: as level 2)
+tournaments_active = 10
+tournament_participants = 1024
+tournament_team_size = 10
+tournament_referees = 20
+tournament_waitlist = 256
+tournament_formats = ["SingleElimination", "RoundRobin", "DoubleElimination", "GroupsKnockout"]
+tournament_match_rooms = true
+tournament_featured = true
+tournament_commentary = true
+tournament_commentators = 2
+tournament_commentary_screen = true
+tournament_listeners = 1000
+tournament_repeat = true
+ticket_panels = 25
+ticket_types = 25
+ticket_forms = true
+ticket_custom_messages = true
+ticket_bot = true
+ticket_archive = true
 
 [features.billing.free]
 # Feature limits of a server without a Wings level (proposal 0007), by key:
@@ -1081,16 +1105,31 @@ application_forms = 1
 application_questions = 5
 application_roles = 1
 application_votes = false
-
-[features.billing.free]
-# Feature limits of a server without a Wings level (proposal 0007), by key:
-# a switch (true/false), a number or a list of names. Levels 1 and 2 keep
-# these unless their [[features.billing.levels]] entry sets the same key;
-# each level entry may raise any key. While the store is closed (self-hosted,
-# or billing off) every server gets the level 3 values. Losing a level never
-# deletes anything: what is above the level stops working until it is back.
-# A key nobody set reads as off / 0 / empty. Clients read the values of their
-# server from GET /servers/{id}/perks.
+# tournaments
+tournaments_active = 1
+tournament_participants = 16
+tournament_team_size = 5
+tournament_referees = 1
+tournament_waitlist = 4
+tournament_formats = ["SingleElimination", "RoundRobin"]
+tournament_match_rooms = false
+tournament_featured = false
+# commentary room: on for everyone until decided
+tournament_commentary = true
+tournament_commentators = 1
+# commentators share their screen (to show the game) on every level
+tournament_commentary_screen = true
+# listeners in the commentary room at once
+tournament_listeners = 50
+# a new edition every week by itself
+tournament_repeat = false
+# tickets
+ticket_panels = 1
+ticket_types = 3
+ticket_forms = false
+ticket_custom_messages = false
+ticket_bot = false
+ticket_archive = false
 
 [features.teams]
 # Teams (proposal 0008): lasting groups of players across Zrzur with a name,

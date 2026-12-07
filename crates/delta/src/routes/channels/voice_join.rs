@@ -107,15 +107,18 @@ pub async fn call(
     // may exceed the limit; the server owner and Administrators hold it
     // through GrantAllSafe.
     {
-        let occupancy = get_voice_channel_members(&user_voice_channel)
+        let others: Vec<String> = get_voice_channel_members(&user_voice_channel)
             .await?
-            .map(|members| {
-                members
-                    .iter()
-                    .filter(|id| id.as_str() != user.id)
-                    .count()
-            })
-            .unwrap_or(0);
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| id.as_str() != user.id)
+            .collect();
+        let occupancy = others.len();
+
+        // a tournament's commentary room holds a set number of listeners
+        if channel.server().is_some() {
+            revolt_database::check_commentary_listener(db, channel.id(), &user, &others).await?;
+        }
 
         // a room never holds more than VOICE_ROOM_MAX_USERS, for anyone
         if occupancy >= VOICE_ROOM_MAX_USERS {

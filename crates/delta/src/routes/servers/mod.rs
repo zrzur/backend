@@ -13,6 +13,7 @@ mod emoji_list;
 pub(crate) mod events;
 pub(crate) mod applications;
 mod perks;
+pub(crate) mod tournaments;
 mod insights;
 mod invites_fetch;
 mod join_requests;
@@ -89,6 +90,7 @@ mod message_search_tests;
 mod events_tests;
 #[cfg(test)]
 mod applications_tests;
+mod tournaments_tests;
 
 #[cfg(test)]
 mod events_answers_tests;
@@ -163,6 +165,39 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         ban_create::ban,
         ban_remove::unban,
         ban_list::list,
+        tournaments::list,
+        tournaments::create,
+        tournaments::fetch,
+        tournaments::edit,
+        tournaments::state,
+        tournaments::referees,
+        tournaments::register,
+        tournaments::withdraw,
+        tournaments::invite,
+        tournaments::accept,
+        tournaments::leave,
+        tournaments::checkin,
+        tournaments::participants,
+        tournaments::approve,
+        tournaments::reject,
+        tournaments::disqualify,
+        tournaments::seeds,
+        tournaments::matches,
+        tournaments::ready,
+        tournaments::veto,
+        tournaments::schedule,
+        tournaments::run_again,
+        tournaments::tournament_calendar,
+        tournaments::mvp,
+        tournaments::vote_mvp,
+        tournaments::add_substitute,
+        tournaments::remove_substitute,
+        tournaments::swap,
+        tournaments::report,
+        tournaments::resolve,
+        tournaments::stream,
+        tournaments::commentary_match,
+        tournaments::log,
         perks::perks,
         events::list,
         events::create,

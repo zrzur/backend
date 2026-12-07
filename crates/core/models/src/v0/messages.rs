@@ -186,6 +186,39 @@ auto_derived!(
         /// A scheduled server event started (posted in the join message channel)
         #[serde(rename = "event_started")]
         EventStarted { id: String, title: String },
+        /// A tournament opened its registration (posted in its announcement channel)
+        #[serde(rename = "tournament_registration_open")]
+        TournamentRegistrationOpen { id: String, name: String },
+        /// A tournament started
+        #[serde(rename = "tournament_started")]
+        TournamentStarted { id: String, name: String },
+        /// A match of a tournament was decided
+        #[serde(rename = "tournament_match_result")]
+        TournamentMatchResult {
+            id: String,
+            name: String,
+            match_id: String,
+            winner_name: String,
+            loser_name: String,
+            score_winner: u32,
+            score_loser: u32,
+        },
+        /// A tournament has its champion
+        #[serde(rename = "tournament_champion")]
+        TournamentChampion {
+            id: String,
+            name: String,
+            champion: String,
+            champion_name: String,
+        },
+        /// A match is ready to be played (posted in the match room,
+        /// mentioning both sides; again as a reminder before a no-show)
+        #[serde(rename = "tournament_match_ready")]
+        TournamentMatchReady {
+            id: String,
+            name: String,
+            match_id: String,
+        },
     }
 
     /// Name and / or avatar override information
@@ -810,6 +843,25 @@ impl From<SystemMessage> for String {
                 "Many people joined in a short time.".to_string()
             }
             SystemMessage::EventStarted { title, .. } => format!("Event started: {title}"),
+            SystemMessage::TournamentRegistrationOpen { name, .. } => {
+                format!("Registration is open: {name}")
+            }
+            SystemMessage::TournamentStarted { name, .. } => format!("Tournament started: {name}"),
+            SystemMessage::TournamentMatchResult {
+                winner_name,
+                loser_name,
+                score_winner,
+                score_loser,
+                ..
+            } => format!("{winner_name} beat {loser_name} {score_winner}–{score_loser}"),
+            SystemMessage::TournamentChampion {
+                name,
+                champion_name,
+                ..
+            } => format!("{champion_name} won {name}"),
+            SystemMessage::TournamentMatchReady { name, .. } => {
+                format!("Your match is ready: {name}")
+            }
         }
     }
 }
