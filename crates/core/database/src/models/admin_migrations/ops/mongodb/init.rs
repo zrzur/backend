@@ -441,6 +441,7 @@ pub async fn create_database(db: &MongoDb) {
     super::scripts::create_bot_official_server_indexes(&db).await;
     super::scripts::create_email_log_indexes(&db).await;
     super::scripts::create_data_browser_indexes(&db).await;
+    super::scripts::create_admin_scale_indexes(&db).await;
     super::scripts::seed_platform_words(&db).await;
 
     info!("Created database.");
