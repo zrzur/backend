@@ -37,6 +37,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - The GIF search refuses over-long searches, and the trending GIFs are cached as intended.
 ### Added
 
+- Tournaments (proposal 0006): a server switches them on in its settings and runs game tournaments in single or double elimination, round robin, or groups then knockout, solo or in teams. They have registration with a waitlist, eligibility rules, check-in, reports from both sides, referees for disputes, no-shows, private match rooms, a commentary voice room, participant and champion roles, announcements, a public list and summary on Discover, a public bracket page, calendar files, and trophies on profiles. Everything an organiser or referee does is logged. There is no money anywhere.
+- Tournaments also support registration questions with "I accept the rules", map veto, agreed match times in league play, "Run again" and weekly editions (Level 3), an MVP vote, and team substitutes.
+- Feature limits by Wings level (proposal 0007): `[features.billing.free]` and each level entry set them by key, `GET /servers/{id}/perks` shows a server's limits, and over a limit the API answers `LevelRequired`. While the store is closed every server has Level 3.
+- Ticket limits by level: panels, kinds, forms, custom messages, the server's own ticket bot and the archive category. Losing a level keeps every setting; the parts above the level stop working until it is back.
 - Staff API, read-only: `GET /staff/servers/<id>/invites`, `/census` (bots and role member counts) and `/reports` for a server, and `GET /staff/users/<id>/overview` (servers and bots of an account); a server's page also lists its categories and which channels are private. Each needs the staff permission its data already needs (`platform.servers.read`, `platform.reports.read`, `platform.users.read`) and returns no tokens or emails.
 - A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.
 ### Changed
