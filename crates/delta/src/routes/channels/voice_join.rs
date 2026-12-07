@@ -182,6 +182,10 @@ pub async fn call(
 
     log::debug!("Created room {}", room.name);
 
+    // a commentator in: the broadcast starts now (only once the join went
+    // through, so a refused join never puts a room on air)
+    revolt_database::commentary_joined(db, &commentary).await;
+
     if let Some(recipients) = recipients {
         if room.num_participants == 0 && !recipients.is_empty() {
             set_call_notification_recipients(channel.id(), &user.id, &recipients).await?;

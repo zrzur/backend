@@ -112,8 +112,12 @@ impl AbstractTournaments for ReferenceDb {
             .collect())
     }
 
-    async fn fetch_tournaments_to_repeat(&self) -> Result<Vec<Tournament>> {
-        Ok(self
+    async fn fetch_tournaments_to_repeat(
+        &self,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Tournament>> {
+        let mut list: Vec<Tournament> = self
             .tournaments
             .lock()
             .await
@@ -122,9 +126,13 @@ impl AbstractTournaments for ReferenceDb {
                 t.status == TournamentStatus::Finished
                     && t.repeat_weekly
                     && t.next_edition.is_none()
+                    && after.is_none_or(|after| t.id.as_str() > after)
             })
             .cloned()
-            .collect())
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list.truncate(limit as usize);
+        Ok(list)
     }
 
     async fn fetch_tournaments_on_air(&self) -> Result<Vec<Tournament>> {
@@ -336,8 +344,14 @@ impl AbstractTournaments for ReferenceDb {
             }));
         }
         match all.get_mut(&participant.id) {
+            Some(stored) if stored.revision != participant.revision => {
+                Err(create_error!(TournamentConflict {
+                    reason: "busy".to_string()
+                }))
+            }
             Some(stored) => {
                 *stored = participant.clone();
+                stored.revision = participant.revision.wrapping_add(1);
                 Ok(())
             }
             None => Err(create_error!(NotFound)),
@@ -477,8 +491,10 @@ impl AbstractTournaments for ReferenceDb {
     async fn fetch_ready_tournament_matches(
         &self,
         before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
     ) -> Result<Vec<TournamentMatch>> {
-        Ok(self
+        let mut list: Vec<TournamentMatch> = self
             .tournament_matches
             .lock()
             .await
@@ -486,25 +502,111 @@ impl AbstractTournaments for ReferenceDb {
             .filter(|m| {
                 m.status == TournamentMatchStatus::Ready
                     && m.ready_at.is_some_and(|at| at <= before)
+                    && after.is_none_or(|after| m.id.as_str() > after)
             })
             .cloned()
-            .collect())
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list.truncate(limit as usize);
+        Ok(list)
     }
 
     async fn fetch_scheduled_tournament_matches(
         &self,
         before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
     ) -> Result<Vec<TournamentMatch>> {
-        Ok(self
+        let mut list: Vec<TournamentMatch> = self
             .tournament_matches
             .lock()
             .await
             .values()
             .filter(|m| {
-                m.is_open() && !m.schedule_reminded && m.scheduled_at.is_some_and(|at| at <= before)
+                m.is_open()
+                    && !m.schedule_reminded
+                    && m.scheduled_at.is_some_and(|at| at <= before)
+                    && after.is_none_or(|after| m.id.as_str() > after)
             })
             .cloned()
-            .collect())
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list.truncate(limit as usize);
+        Ok(list)
+    }
+
+    async fn delete_tournament_matches(&self, tournament: &str) -> Result<()> {
+        self.tournament_matches
+            .lock()
+            .await
+            .retain(|_, m| m.tournament != tournament);
+        Ok(())
+    }
+
+    async fn add_server_category(&self, server: &str, category: &crate::Category) -> Result<()> {
+        let mut servers = self.servers.lock().await;
+        let found = servers
+            .get_mut(server)
+            .ok_or_else(|| create_error!(NotFound))?;
+        found
+            .categories
+            .get_or_insert_with(Vec::new)
+            .push(category.clone());
+        Ok(())
+    }
+
+    async fn add_server_channel(&self, server: &str, channel: &str, category: &str) -> Result<()> {
+        let mut servers = self.servers.lock().await;
+        let found = servers
+            .get_mut(server)
+            .ok_or_else(|| create_error!(NotFound))?;
+        found.channels.push(channel.to_string());
+        if let Some(entry) = found
+            .categories
+            .as_mut()
+            .and_then(|c| c.iter_mut().find(|c| c.id == category))
+        {
+            entry.channels.push(channel.to_string());
+        }
+        Ok(())
+    }
+
+    async fn anonymise_tournament_votes_of(&self, user: &str) -> Result<()> {
+        let mut votes = self.tournament_votes.lock().await;
+        let theirs: Vec<String> = votes
+            .values()
+            .filter(|v| v.voter == user)
+            .map(|v| v.id.clone())
+            .collect();
+        for id in theirs {
+            if let Some(mut vote) = votes.remove(&id) {
+                vote.id = ulid::Ulid::new().to_string();
+                vote.voter = String::new();
+                votes.insert(vote.id.clone(), vote);
+            }
+        }
+        Ok(())
+    }
+
+    async fn fetch_tournaments_by_ids(&self, ids: &[String]) -> Result<Vec<Tournament>> {
+        let all = self.tournaments.lock().await;
+        Ok(ids.iter().filter_map(|id| all.get(id).cloned()).collect())
+    }
+
+    async fn count_tournament_places_of(&self, tournament: &str, user: &str) -> Result<usize> {
+        let user = user.to_string();
+        Ok(self
+            .tournament_participants
+            .lock()
+            .await
+            .values()
+            .filter(|p| {
+                p.tournament == tournament
+                    && (p.members.contains(&user)
+                        || p.substitutes.contains(&user)
+                        || p.invited_substitutes.contains(&user))
+            })
+            .count())
     }
 
     async fn fetch_tournament_matches_with_rooms(

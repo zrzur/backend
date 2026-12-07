@@ -570,6 +570,60 @@ pub fn forfeit(m: &TournamentMatch, winner: &str, decided: TournamentDecision) -
     }
 }
 
+/// Fed slots follow their sources: a slot fed by an open match is empty,
+/// one fed by a decided match holds its winner (or loser). A write lost
+/// halfway is mended this way, and a result a referee changed moves its
+/// sides again. A match whose side changes starts over (not ready, no
+/// reports, no veto); a decided match is never changed.
+pub fn refeed(matches: &mut [TournamentMatch], now: Timestamp) {
+    let mut wanted: Vec<(String, TournamentSlot, Option<String>)> = vec![];
+    for m in matches.iter() {
+        let done = !m.is_open();
+        let winner = m.result.as_ref().map(|r| r.winner.clone()).filter(|_| done);
+        let loser = m
+            .result
+            .as_ref()
+            .and_then(|r| {
+                [&m.a, &m.b]
+                    .into_iter()
+                    .flatten()
+                    .find(|side| **side != r.winner)
+                    .cloned()
+            })
+            .filter(|_| done);
+        if let Some(target) = &m.next_win {
+            wanted.push((target.r#match.clone(), target.slot, winner));
+        }
+        if let Some(target) = &m.next_lose {
+            wanted.push((target.r#match.clone(), target.slot, loser));
+        }
+    }
+    for (target, slot, who) in wanted {
+        let Some(next) = matches.iter_mut().find(|m| m.id == target) else {
+            continue;
+        };
+        if !next.is_open() {
+            continue;
+        }
+        let current = match slot {
+            TournamentSlot::A => &mut next.a,
+            TournamentSlot::B => &mut next.b,
+        };
+        if *current == who {
+            continue;
+        }
+        *current = who;
+        next.status = TournamentMatchStatus::Pending;
+        next.ready_at = None;
+        next.ready_a = false;
+        next.ready_b = false;
+        next.reminded = false;
+        next.reports = Default::default();
+        next.veto = vec![];
+        next.updated_at = now;
+    }
+}
+
 /// Move everything on that can move without anyone playing: byes, void
 /// matches, forfeits of entries that are out (`out`: disqualified or
 /// withdrawn), and matches whose two sides are known become ready (league
@@ -582,6 +636,7 @@ pub fn settle(
 ) -> (Vec<Decided>, Vec<usize>) {
     let mut decided = vec![];
     let mut ready = vec![];
+    refeed(matches, now);
     loop {
         let mut waiting: HashSet<(String, TournamentSlot)> = HashSet::new();
         for m in matches.iter().filter(|m| m.is_open()) {

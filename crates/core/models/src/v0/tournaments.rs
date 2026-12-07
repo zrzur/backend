@@ -206,6 +206,19 @@ auto_derived!(
         Substitute,
     }
 
+    /// Why a commentary room closed
+    #[derive(Copy)]
+    pub enum TournamentCommentaryClosedReason {
+        /// The server's hours on air for the UTC day are used up
+        DailyLimit,
+        /// The instance had as many rooms on air as it may
+        InstanceBusy,
+        /// An organiser switched the commentary off
+        Organiser,
+        /// The tournament finished or was cancelled
+        TournamentOver,
+    }
+
     /// The game a tournament is played in
     pub struct TournamentGame {
         /// Name of the game (1 to 48 characters)
@@ -240,13 +253,19 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub on_air_since: Option<Timestamp>,
-        /// Closed by the time limit (`tournament_commentary_hours`) at this
-        /// time; reopening clears it (set by the server)
+        /// Closed at this time (see `closed_reason`); reopening clears it
+        /// (set by the server)
         #[cfg_attr(
             feature = "serde",
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub closed_at: Option<Timestamp>,
+        /// Why the room closed (with `closed_at`; set by the server)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub closed_reason: Option<TournamentCommentaryClosedReason>,
         /// When the room closes while on air on a server with a daily limit
         /// (`tournament_commentary_hours`): now + the time the server has
         /// left today, shared by its rooms on air (set by the server)
@@ -584,6 +603,16 @@ auto_derived!(
             serde(skip_serializing_if = "Vec::is_empty", default)
         )]
         pub substitutes: Vec<String>,
+        /// People the captain asked to be a substitute; they accept like a
+        /// team invitation (eligibility and rules included)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub invited_substitutes: Vec<String>,
+        /// Goes up with every write; a write from an older copy is refused
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub revision: u32,
         pub created_at: Timestamp,
     }
 

@@ -12,6 +12,10 @@ use rocket::{serde::json::Json, State};
 
 const PAGE: usize = 50;
 
+fn bad(field: &str) -> revolt_result::Error {
+    revolt_database::invalid(field, "unknown")
+}
+
 /// The public bracket page may sit in caches this long: a shared link is
 /// opened by many at once and should not load the servers each time
 pub const PUBLIC_CACHE_CONTROL: &str = "public, max-age=60";
@@ -122,6 +126,16 @@ pub async fn list_tournaments(
         })
         .await?;
     let fetched = found.len();
+    // their servers in one read
+    let mut server_ids: Vec<String> = found.iter().map(|t| t.server.clone()).collect();
+    server_ids.sort();
+    server_ids.dedup();
+    let servers: std::collections::HashMap<String, revolt_database::Server> = db
+        .fetch_servers(&server_ids)
+        .await?
+        .into_iter()
+        .map(|s| (s.id.clone(), s))
+        .collect();
     let mut cards = vec![];
     // the last tournament looked at, in start order: the next page starts
     // after it whatever was shown
@@ -133,13 +147,13 @@ pub async fn list_tournaments(
             break;
         }
         last = Some(tournament.id.clone());
-        let Ok(server) = db.fetch_server(&tournament.server).await else {
+        let Some(server) = servers.get(&tournament.server) else {
             continue;
         };
-        if !tournaments_on(&server) || (server.nsfw && !mature) {
+        if !tournaments_on(server) || (server.nsfw && !mature) {
             continue;
         }
-        let featured = server_limits(&server).await.1.flag("tournament_featured");
+        let featured = server_limits(server).await.1.flag("tournament_featured");
         let registered = db
             .count_tournament_participants(
                 &tournament.id,

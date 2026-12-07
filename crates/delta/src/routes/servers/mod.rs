@@ -177,6 +177,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         tournaments::vote_mvp,
         tournaments::add_substitute,
         tournaments::remove_substitute,
+        tournaments::withdraw_invite,
         tournaments::swap,
         tournaments::report,
         tournaments::resolve,

@@ -27,6 +27,9 @@ pub trait AbstractTournaments: Sync + Send {
 
     async fn fetch_tournament(&self, id: &str) -> Result<Tournament>;
 
+    /// Tournaments by id, in one read (missing ones are left out)
+    async fn fetch_tournaments_by_ids(&self, ids: &[String]) -> Result<Vec<Tournament>>;
+
     /// Write a tournament if nobody wrote it since `previous` (its
     /// `updated_at` when it was read). Returns false when somebody did.
     async fn update_tournament(&self, tournament: &Tournament, previous: Timestamp)
@@ -61,7 +64,11 @@ pub trait AbstractTournaments: Sync + Send {
     ) -> Result<Vec<Tournament>>;
 
     /// Finished tournaments that repeat weekly and have no next edition yet
-    async fn fetch_tournaments_to_repeat(&self) -> Result<Vec<Tournament>>;
+    async fn fetch_tournaments_to_repeat(
+        &self,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Tournament>>;
 
     /// Tournaments whose commentary room is on air
     async fn fetch_tournaments_on_air(&self) -> Result<Vec<Tournament>>;
@@ -117,6 +124,9 @@ pub trait AbstractTournaments: Sync + Send {
 
     async fn fetch_tournament_participant(&self, id: &str) -> Result<TournamentParticipant>;
 
+    /// Write an entry read at `participant.revision`: stored with the
+    /// revision one up; `TournamentConflict { busy }` when somebody wrote it
+    /// meanwhile (use `save_participant`, which keeps the copy in step)
     async fn update_tournament_participant(
         &self,
         participant: &TournamentParticipant,
@@ -176,6 +186,8 @@ pub trait AbstractTournaments: Sync + Send {
     async fn fetch_ready_tournament_matches(
         &self,
         before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
     ) -> Result<Vec<TournamentMatch>>;
 
     /// Matches not decided whose agreed time is at or before `before` and
@@ -183,7 +195,25 @@ pub trait AbstractTournaments: Sync + Send {
     async fn fetch_scheduled_tournament_matches(
         &self,
         before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
     ) -> Result<Vec<TournamentMatch>>;
+
+    /// Remove every match of a tournament (a draw that did not finish)
+    async fn delete_tournament_matches(&self, tournament: &str) -> Result<()>;
+
+    /// Add a category to a server, in one write
+    async fn add_server_category(&self, server: &str, category: &crate::Category) -> Result<()>;
+
+    /// Add a channel to a server and to one of its categories, in one write
+    async fn add_server_channel(&self, server: &str, channel: &str, category: &str) -> Result<()>;
+
+    /// A deleted account's MVP votes keep counting, without their voter
+    /// (a new id, no voter)
+    async fn anonymise_tournament_votes_of(&self, user: &str) -> Result<()>;
+
+    /// How many entries a person is in, invited to or a substitute of
+    async fn count_tournament_places_of(&self, tournament: &str, user: &str) -> Result<usize>;
 
     /// Decided matches that still have a room and were decided at or
     /// before `before`
