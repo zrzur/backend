@@ -35,7 +35,7 @@ use crate::routes::{
 
 const SUSPENDED: i32 = BotFlags::Suspended as i32;
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct BotRow {
     pub id: String,
     pub username: Option<String>,
@@ -750,13 +750,14 @@ pub(super) async fn verifications_core(
     let requests = db
         .fetch_bot_verifications(status, after.map(str::to_string), 50)
         .await?;
+    // the bots, their users and their server counts: one query each
+    let ids: Vec<String> = requests.iter().map(|r| r.bot_id.clone()).collect();
+    let bots = rows(db, db.staff_fetch_bots(&ids).await?).await?;
+    let counts = db.staff_server_counts(&ids).await?;
     let mut entries = Vec::with_capacity(requests.len());
     for request in requests {
-        let bot = match db.fetch_bot(&request.bot_id).await {
-            Ok(bot) => rows(db, vec![bot]).await?.pop(),
-            Err(_) => None,
-        };
-        let servers = db.fetch_server_count(&request.bot_id).await.unwrap_or(0);
+        let bot = bots.iter().find(|b| b.id == request.bot_id).cloned();
+        let servers = counts.get(&request.bot_id).copied().unwrap_or(0) as usize;
         entries.push(VerificationEntry {
             request: view(request),
             bot,
@@ -795,14 +796,15 @@ pub async fn room_verifications(
     let requests = db
         .fetch_bot_verifications(Some(BotVerificationStatus::Pending), None, 50)
         .await?;
+    let ids: Vec<String> = requests.iter().map(|r| r.bot_id.clone()).collect();
+    let bots = rows(db, db.staff_fetch_bots(&ids).await?).await?;
+    let bot_users = db.fetch_users(&ids).await?;
+    let counts = db.staff_server_counts(&ids).await?;
     let mut entries = Vec::with_capacity(requests.len());
     for request in requests {
-        let bot_user = db.fetch_user(&request.bot_id).await.ok();
-        let bot = match db.fetch_bot(&request.bot_id).await {
-            Ok(bot) => rows(db, vec![bot]).await?.pop(),
-            Err(_) => None,
-        };
-        let servers = db.fetch_server_count(&request.bot_id).await.unwrap_or(0);
+        let bot_user = bot_users.iter().find(|u| u.id == request.bot_id).cloned();
+        let bot = bots.iter().find(|b| b.id == request.bot_id).cloned();
+        let servers = counts.get(&request.bot_id).copied().unwrap_or(0) as usize;
         let profile = bot_user.as_ref().and_then(|u| u.profile.clone());
         entries.push(RoomEntry {
             name: bot_user

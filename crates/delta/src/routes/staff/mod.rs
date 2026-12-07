@@ -27,6 +27,7 @@ mod health;
 mod metrics;
 mod official;
 mod owner_grant;
+mod paging;
 mod panel;
 mod platform;
 mod policies;

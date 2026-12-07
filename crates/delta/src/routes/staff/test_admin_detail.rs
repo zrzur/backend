@@ -67,9 +67,10 @@ async fn detail_routes_follow_staff_permissions_and_hide_secrets() {
 
     let (status, invites) = get(&harness, &moderator, &token, &paths[0]).await;
     assert_eq!(status, Status::Ok, "{invites}");
-    assert_eq!(invites[0]["code"], "detail-code");
-    assert_eq!(invites[0]["uses"], 3);
-    assert_eq!(invites[0]["creator_id"], json!(owner_user.id));
+    assert_eq!(invites["items"][0]["code"], "detail-code");
+    assert_eq!(invites["items"][0]["uses"], 3);
+    assert_eq!(invites["items"][0]["creator_id"], json!(owner_user.id));
+    assert_eq!(invites["next"], Value::Null);
 
     let (status, census) = get(&harness, &moderator, &token, &paths[1]).await;
     assert_eq!(status, Status::Ok, "{census}");
@@ -85,6 +86,8 @@ async fn detail_routes_follow_staff_permissions_and_hide_secrets() {
     assert_eq!(status, Status::Ok, "{overview}");
     assert_eq!(overview["owned"][0]["id"], json!(server.id));
     assert_eq!(overview["bots"][0]["id"], json!(bot.id));
+    assert_eq!(overview["owned_total"], 1);
+    assert_eq!(overview["bots_total"], 1);
     let text = overview.to_string();
     assert!(!text.contains("token"), "{text}");
     assert!(!text.contains("email"), "{text}");

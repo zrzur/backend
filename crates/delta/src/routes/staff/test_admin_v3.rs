@@ -285,7 +285,7 @@ async fn owners_set_pictures_from_their_own_uploads() {
     let icon = upload(&harness, &owner.user.id, "icons").await;
     let (status, detail) = send(&harness, &owner, &token, Post, &format!("/staff/servers/{}/edit", server.id), json!({ "reason": "Clean icon", "icon": icon })).await;
     assert_eq!(status, Status::Ok, "{detail}");
-    assert_eq!(detail["icon"], json!(icon));
+    assert_eq!(detail["icon"]["_id"], json!(icon));
 
     let entries = harness
         .db
