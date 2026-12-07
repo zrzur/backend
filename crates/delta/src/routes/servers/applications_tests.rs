@@ -346,10 +346,10 @@ async fn forms_are_managed_by_managers_within_the_free_and_level_three_limits() 
         .call(Method::Get, &format!("/servers/{}/perks", t.server.id), &t.owner.session, None)
         .await;
     assert_eq!(perks["level"], 0, "{perks}");
-    assert_eq!(perks["application_forms"], 1, "{perks}");
-    assert_eq!(perks["application_questions"], 5, "{perks}");
-    assert_eq!(perks["application_roles"], 1, "{perks}");
-    assert_eq!(perks["application_votes"], false, "{perks}");
+    assert_eq!(perks["limits"]["application_forms"], 1, "{perks}");
+    assert_eq!(perks["limits"]["application_questions"], 5, "{perks}");
+    assert_eq!(perks["limits"]["application_roles"], 1, "{perks}");
+    assert_eq!(perks["limits"]["application_votes"], false, "{perks}");
 
     // members do not make forms
     let (status, body) = t
@@ -445,7 +445,7 @@ async fn forms_are_managed_by_managers_within_the_free_and_level_three_limits() 
     let (_, perks) = t
         .call(Method::Get, &format!("/servers/{}/perks", t.server.id), &t.owner.session, None)
         .await;
-    assert_eq!(perks["application_forms"], 20, "{perks}");
+    assert_eq!(perks["limits"]["application_forms"], 20, "{perks}");
     let big = t
         .form(json!({ "form": questions(25), "roles_on_accept": [role_a, role_b] }))
         .await;
