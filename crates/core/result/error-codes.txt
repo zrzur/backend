@@ -89,6 +89,7 @@ IsBot
 IsElevated
 IsNotBot
 LabelMe
+LevelRequired
 LinkedAccountTaken
 LinkedRefreshTooSoon
 LinkedServiceFailed
