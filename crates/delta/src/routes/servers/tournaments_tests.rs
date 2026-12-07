@@ -3473,3 +3473,51 @@ async fn substitute_invitations_stay_with_the_captain() {
         .await;
     assert!(view["entry"].get("invited_substitutes").is_none(), "{view}");
 }
+
+/// The game's pictures are stored as the source's addresses and sent
+/// through the proxy as configured now: a new proxy host keeps old
+/// tournaments' pictures working
+#[rocket::async_test]
+async fn game_pictures_follow_the_proxy_host() {
+    let t = T::with(|c| {
+        c.api.games.igdb_client_id = String::new();
+        c.api.games.steam = true;
+        c.hosts.january_public = "https://old-proxy.example".into();
+    })
+    .await;
+    crate::util::games::forget("dota", 10, &["steam:570"]).await;
+    let id = t
+        .create(json!({ "game_name": "Dota 2", "game_ref": { "id": "steam:570", "source": "Steam" } }))
+        .await;
+    let stored = t.harness.db.fetch_tournament(&id).await.unwrap().game_ref.unwrap();
+    assert_eq!(
+        stored.cover.as_deref(),
+        Some("https://cdn.cloudflare.steamstatic.com/steam/apps/570/header.jpg")
+    );
+    assert!(t.tournament(&id).await["game_ref"]["cover"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://old-proxy.example/proxy?url="));
+
+    let (_, list) = t.owner_call(Method::Get, &t.path(""), None).await;
+    let listed = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["_id"] == id.as_str())
+        .unwrap()["game_ref"]["icon"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(listed.starts_with("https://old-proxy.example/"), "{listed}");
+
+    // the proxy moves: what is stored is sent through the new one
+    let mut tournament = t.harness.db.fetch_tournament(&id).await.unwrap();
+    let hosts = revolt_database::util::activity::Hosts {
+        autumn: String::new(),
+        january: "https://new-proxy.example".into(),
+    };
+    revolt_database::present_tournament(&mut tournament, &hosts);
+    let cover = tournament.game_ref.unwrap().cover.unwrap();
+    assert!(cover.starts_with("https://new-proxy.example/proxy?url=https%3A%2F%2Fcdn."), "{cover}");
+}

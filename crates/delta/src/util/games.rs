@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use redis_kiss::{get_connection, AsyncCommands};
 use revolt_config::{config, ApiGames};
-use revolt_database::util::activity::{encode_query, Hosts};
+use revolt_database::util::activity::Hosts;
 use revolt_models::v0::{Game, GameSource};
 use revolt_result::{create_error, Result};
 use serde::Deserialize;
@@ -135,11 +135,7 @@ async fn steam_pictures(appid: u64) -> (Option<String>, Option<String>) {
 /// A picture as clients get it: through the proxy, or none when this
 /// server has no proxy
 pub fn proxied(url: Option<String>, hosts: &Hosts) -> Option<String> {
-    let url = url?;
-    if hosts.january.is_empty() {
-        return None;
-    }
-    Some(format!("{}/proxy?url={}", hosts.january, encode_query(&url)))
+    revolt_database::proxied_picture(&url?, hosts)
 }
 
 fn shown(found: Found, hosts: &Hosts) -> Game {
@@ -510,13 +506,15 @@ pub async fn get_found(id: &str) -> Result<Found> {
     Ok(found)
 }
 
-/// A game picked for a tournament, copied with its name and pictures
+/// A game picked for a tournament, copied with its name and pictures. The
+/// pictures are kept as the source's addresses: they go through the proxy
+/// when the tournament is sent (`present_tournament`)
 pub async fn snapshot(data: &revolt_models::v0::DataGameRef) -> Result<revolt_models::v0::TournamentGameRef> {
     match parse_id(&data.id) {
         Some((source, _)) if source == data.source => {}
         _ => return Err(create_error!(GameNotFound)),
     }
-    let game = get(&data.id).await?;
+    let game = get_found(&data.id).await?;
     Ok(revolt_models::v0::TournamentGameRef {
         id: game.id,
         source: game.source,

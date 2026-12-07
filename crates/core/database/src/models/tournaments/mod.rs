@@ -222,10 +222,45 @@ pub async fn log_tournament(
     }
 }
 
+/// A picture of a source as clients get it: through this server's proxy
+/// (an address on the proxy already stays), none without a proxy
+pub fn proxied_picture(url: &str, hosts: &crate::util::activity::Hosts) -> Option<String> {
+    if hosts.january.is_empty() {
+        return None;
+    }
+    if url.starts_with(&format!("{}/", hosts.january)) {
+        return Some(url.to_string());
+    }
+    Some(format!(
+        "{}/proxy?url={}",
+        hosts.january,
+        crate::util::activity::encode_query(url)
+    ))
+}
+
+/// A tournament as clients get it: the game's pictures are stored as the
+/// source's addresses and sent through the proxy as it is configured now,
+/// so a new proxy host never breaks old tournaments
+pub fn present_tournament(tournament: &mut Tournament, hosts: &crate::util::activity::Hosts) {
+    if let Some(game) = &mut tournament.game_ref {
+        game.cover = game.cover.take().and_then(|url| proxied_picture(&url, hosts));
+        game.icon = game.icon.take().and_then(|url| proxied_picture(&url, hosts));
+    }
+}
+
+/// [present_tournament] with the configured proxy
+pub async fn presented(mut tournament: Tournament) -> Tournament {
+    if tournament.game_ref.is_some() {
+        let hosts = crate::util::activity::Hosts::from_config().await;
+        present_tournament(&mut tournament, &hosts);
+    }
+    tournament
+}
+
 /// Tell the server's members (drafts stay with the organisers)
 pub async fn publish_tournament(tournament: &Tournament) {
     if tournament.status != TournamentStatus::Draft {
-        EventV1::TournamentUpdate(tournament.clone())
+        EventV1::TournamentUpdate(presented(tournament.clone()).await)
             .p(tournament.server.clone())
             .await;
     }

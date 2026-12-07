@@ -174,7 +174,7 @@ async fn view(db: &Database, user: &User, a: &Access) -> Result<v0::TournamentVi
         .await?
         .map(|entry| shown(entry, a, user));
     Ok(v0::TournamentView {
-        tournament: a.tournament.clone(),
+        tournament: revolt_database::presented(a.tournament.clone()).await,
         registered: registered as u32,
         waitlisted: waitlisted as u32,
         entry,
@@ -511,6 +511,7 @@ pub async fn list(
         None => None,
     };
     let organiser = organiser(db, &user, &server, &member).await;
+    let hosts = revolt_database::util::activity::Hosts::from_config().await;
     let list = db
         .fetch_tournaments_of_server(&server.id, status, options.before.as_deref(), options.limit.unwrap_or(PAGE).clamp(1, PAGE))
         .await?
@@ -521,6 +522,10 @@ pub async fn list(
             } else {
                 t.public && t.status != TournamentStatus::Draft
             }
+        })
+        .map(|mut t| {
+            revolt_database::present_tournament(&mut t, &hosts);
+            t
         })
         .collect();
     Ok(Json(list))
@@ -1040,7 +1045,7 @@ pub async fn referees(
     })
     .await?;
     log_tournament(db, id, &user.id, TournamentLogAction::Referees, None, None).await;
-    Ok(Json(saved))
+    Ok(Json(revolt_database::presented(saved).await))
 }
 
 /// The person's age, ban and membership allow them to play here
@@ -2793,7 +2798,7 @@ pub async fn commentary_match(
         None,
     )
     .await;
-    Ok(Json(saved))
+    Ok(Json(revolt_database::presented(saved).await))
 }
 
 /// # Open Commentary
@@ -2829,7 +2834,7 @@ pub async fn commentary_open(
         Some("open".into()),
     )
     .await;
-    Ok(Json(saved))
+    Ok(Json(revolt_database::presented(saved).await))
 }
 
 /// # Fetch Tournament Log

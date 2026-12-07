@@ -165,6 +165,10 @@ pub async fn list_tournaments(
             .await? as u32;
         let mut tournament = tournament;
         strip_private(&mut tournament);
+        revolt_database::present_tournament(
+            &mut tournament,
+            &revolt_database::util::activity::Hosts::from_config().await,
+        );
         cards.push(v0::DiscoverTournament {
             tournament,
             server_name: server.name.clone(),
@@ -271,6 +275,10 @@ pub async fn public_bracket(
         m.proposal = None;
     }
     strip_private(&mut tournament);
+    revolt_database::present_tournament(
+        &mut tournament,
+        &revolt_database::util::activity::Hosts::from_config().await,
+    );
     // the waitlist is a count, not entries: "5 of 4" would mislead
     let waitlisted = participants
         .iter()
