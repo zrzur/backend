@@ -50,7 +50,7 @@ fn invalid(error: &str) -> revolt_result::Error {
 
 /// An Owner, or `platform.users.recover`; for a change also a fresh
 /// step-up. A refusal is recorded.
-async fn require_recover(db: &Database, staff: &StaffContext, step_up: bool) -> Result<()> {
+pub(super) async fn require_recover(db: &Database, staff: &StaffContext, step_up: bool) -> Result<()> {
     if !staff.is_owner().await && !staff.has(StaffPermission::UsersRecover) {
         let mut record = staff.record("staff.access.denied", Some(StaffPermission::UsersRecover));
         record.summary = Some(staff.path.clone());
@@ -70,7 +70,7 @@ async fn require_recover(db: &Database, staff: &StaffContext, step_up: bool) -> 
 
 /// An Owner's or the founder's account, unless the caller is that person:
 /// refused and recorded under `action`
-async fn protect_owner(db: &Database, staff: &StaffContext, id: &str, action: &str) -> Result<()> {
+pub(super) async fn protect_owner(db: &Database, staff: &StaffContext, id: &str, action: &str) -> Result<()> {
     if id == staff.user.id {
         return Ok(());
     }
