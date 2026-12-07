@@ -13,8 +13,12 @@ AlreadyInServer
 AlreadyOnboarded
 AlreadyPinned
 AlreadySentRequest
+ApplicationConflict
+ApplicationIneligible
+ApplicationInvalid
 ApplicationNotInstalled
 ApplicationOffline
+ApplicationsDisabled
 AutoModBlocked
 Banned
 Blacklisted
