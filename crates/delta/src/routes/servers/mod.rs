@@ -90,6 +90,7 @@ mod message_search_tests;
 mod events_tests;
 #[cfg(test)]
 mod applications_tests;
+#[cfg(test)]
 mod tournaments_tests;
 
 #[cfg(test)]
