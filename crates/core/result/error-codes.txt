@@ -85,6 +85,7 @@ IsBot
 IsElevated
 IsNotBot
 LabelMe
+LevelRequired
 LinkedAccountTaken
 LinkedRefreshTooSoon
 LinkedServiceFailed
@@ -117,6 +118,7 @@ OfficialServerTaken
 OperationFailed
 PayloadTooLarge
 PluginsDisabled
+PlusRequired
 PollEnded
 ProfileTextFiltered
 PromotionSlotsFull
@@ -135,6 +137,12 @@ ShortPassword
 SignedDeliveryRejected
 SoundAlreadyAdded
 SoundLibraryUnavailable
+TeamConflict
+TeamFull
+TeamInvalid
+TeamNameTaken
+TeamRoleRequired
+TeamsDisabled
 ThreadsDisabled
 TooManyAttachments
 TooManyBotCreations
@@ -164,6 +172,7 @@ TooManyServers
 TooManySounds
 TooManySpeakers
 TooManySupercharges
+TooManyTeams
 TooManyVoiceClips
 TotpAlreadyEnabled
 UnknownApplication

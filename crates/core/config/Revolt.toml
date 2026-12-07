@@ -1067,6 +1067,40 @@ vanity_invite = true
 # A key nobody set reads as off / 0 / empty. Clients read the values of their
 # server from GET /servers/{id}/perks.
 
+[features.teams]
+# Teams (proposal 0008): lasting groups of players across Zrzur with a name,
+# a tag beside their members' names, a captain, a team chat and a record.
+# Off: every /teams route answers TeamsDisabled and the apps hide teams.
+enabled = true
+# While the store is closed (billing off, self-hosted) every captain gets the
+# Plus values below, as every server gets level 3 (proposal 0007).
+plus_when_store_closed = true
+
+[features.teams.free]
+# Limits of a team whose captain has no Zrzur Plus. Losing Plus never
+# deletes anything: the team keeps its members but adds nobody beyond these
+# caps, and the paid looks (banner, tag colour, animated logo, highlight on
+# Discover) pause until Plus is back. Clients read the values of a team from
+# its `perks` field.
+team_members = 10
+team_cocaptains = 1
+team_banner = false
+team_animated_logo = false
+team_questions = 1
+team_featured = false
+# teams one person can be in (counted on the person who joins)
+teams_per_user = 3
+
+[features.teams.plus]
+# What the captain's Plus raises (anything not set keeps its free value)
+team_members = 50
+team_cocaptains = 5
+team_banner = true
+team_animated_logo = true
+team_questions = 3
+team_featured = true
+teams_per_user = 3
+
 [features.billing.discover]
 # Paid placement on Discover (only while billing is available)
 # Members a server needs to show up without a boost

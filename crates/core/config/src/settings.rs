@@ -1772,6 +1772,65 @@ fn default_join_confirm_hours() -> u64 {
     72
 }
 
+/// Teams (proposal 0008). A team belongs to people, not to a server, so its
+/// paid side is the captain's Plus: the free values in `free`, raised by
+/// `plus` while the captain has Plus. Keys: `team_members`,
+/// `team_cocaptains`, `team_banner`, `team_animated_logo`,
+/// `team_questions`, `team_featured`, `teams_per_user`. Losing Plus never
+/// deletes anything: the team keeps its members but adds none beyond the
+/// free cap, and the paid looks pause.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesTeams {
+    /// Teams on this instance. Off: every team route answers `TeamsDisabled`
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// While the store is closed (billing off, self-hosted) every captain
+    /// gets the Plus values, as every server gets level 3 (proposal 0007)
+    #[serde(default = "default_true")]
+    pub plus_when_store_closed: bool,
+    /// Limits of a team whose captain has no Plus
+    #[serde(default)]
+    pub free: PerkLimits,
+    /// What Plus raises (any key not set here keeps its free value)
+    #[serde(default)]
+    pub plus: PerkLimits,
+}
+
+impl Default for FeaturesTeams {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            plus_when_store_closed: true,
+            free: PerkLimits::default(),
+            plus: PerkLimits::default(),
+        }
+    }
+}
+
+impl FeaturesTeams {
+    /// The limits of a team: the free values, raised by Plus when the
+    /// captain has it
+    pub fn limits(&self, plus: bool) -> PerkLimits {
+        let mut limits = self.free.clone();
+        if plus {
+            limits.apply(&self.plus);
+        }
+        limits
+    }
+
+    /// The lowest plan whose limits pass `allowed`: `Some(false)` free,
+    /// `Some(true)` Plus, `None` neither
+    pub fn plan_allowing(&self, allowed: impl Fn(&PerkLimits) -> bool) -> Option<bool> {
+        if allowed(&self.limits(false)) {
+            Some(false)
+        } else if allowed(&self.limits(true)) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Features {
     pub limits: FeaturesLimitsCollection,
@@ -1816,6 +1875,11 @@ pub struct Features {
     /// a share link then works for members only.
     #[serde(default)]
     pub server_event_public_links: bool,
+
+    /// Teams (proposal 0008): `/teams`, Discover's Teams tab, the tag next
+    /// to names. Their paid side is the captain's Plus.
+    #[serde(default)]
+    pub teams: FeaturesTeams,
 
     #[serde(default)]
     pub advanced: FeaturesAdvanced,
@@ -2744,6 +2808,35 @@ mod vanity_level_tests {
         // the store closed: everyone gets level 3
         assert!(!billing.available());
         assert_eq!(billing.server_limits(0), (3, top));
+    }
+
+    #[test]
+    fn team_limits_come_from_free_and_plus_raises_them() {
+        use config::{Config, File, FileFormat};
+        let settings: super::Settings = Config::builder()
+            .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .expect("default config");
+        let teams = settings.features.teams;
+        assert!(teams.enabled);
+        let free = teams.limits(false);
+        let plus = teams.limits(true);
+        assert_eq!(free.count("team_members"), 10);
+        assert_eq!(plus.count("team_members"), 50);
+        assert_eq!(free.count("team_cocaptains"), 1);
+        assert_eq!(plus.count("team_cocaptains"), 5);
+        assert_eq!(free.count("team_questions"), 1);
+        assert_eq!(plus.count("team_questions"), 3);
+        assert!(!free.flag("team_banner") && plus.flag("team_banner"));
+        assert!(!free.flag("team_animated_logo") && plus.flag("team_animated_logo"));
+        assert!(!free.flag("team_featured") && plus.flag("team_featured"));
+        assert_eq!(free.count("teams_per_user"), 3);
+        assert_eq!(plus.count("teams_per_user"), 3);
+        assert_eq!(teams.plan_allowing(|l| l.flag("team_banner")), Some(true));
+        assert_eq!(teams.plan_allowing(|l| l.count("team_members") >= 10), Some(false));
+        assert_eq!(teams.plan_allowing(|l| l.count("team_members") > 50), None);
     }
 
     #[test]

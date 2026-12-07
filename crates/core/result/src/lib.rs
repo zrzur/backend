@@ -315,6 +315,42 @@ pub enum ErrorType {
         level: usize,
         feature: String,
     },
+    /// The person needs Zrzur Plus for `feature` (for a team: its captain
+    /// does). `feature` is a key of the team's `perks`, e.g. `team_banner`
+    PlusRequired {
+        feature: String,
+    },
+    /// Teams are switched off on this instance
+    TeamsDisabled,
+    /// A field of a team request was refused. `reason` is one of `length`,
+    /// `characters`, `filtered`, `reserved`, `too_many`, `unknown`
+    TeamInvalid {
+        field: String,
+        reason: String,
+    },
+    /// Another team already has this name (names are unique, whatever the
+    /// capitals)
+    TeamNameTaken,
+    /// The request does not fit where the team or the person stands.
+    /// `reason`, for example: `already_member`, `not_member`, `pending`,
+    /// `refused_recently`, `expired`, `not_pending`, `captain_must_hand_over`,
+    /// `team_chat`, `not_recruiting`, `confirm_name`
+    TeamConflict {
+        reason: String,
+    },
+    /// Only this team role (or a higher one) may do this: `Captain` or
+    /// `CoCaptain`
+    TeamRoleRequired {
+        role: String,
+    },
+    /// A person is in at most this many teams
+    TooManyTeams {
+        max: usize,
+    },
+    /// The team has as many members (or co-captains) as its plan allows
+    TeamFull {
+        max: usize,
+    },
     TooManyChannels {
         max: usize,
     },
