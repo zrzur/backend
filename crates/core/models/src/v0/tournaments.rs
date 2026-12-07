@@ -832,7 +832,12 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub server_icon: Option<File>,
+        /// Entries in play (registered, checked in, and later eliminated,
+        /// champion or disqualified); not the waitlist
         pub entries: Vec<PublicTournamentEntry>,
+        /// Entries on the waitlist
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub waitlisted: u32,
         pub matches: Vec<TournamentMatch>,
         #[cfg_attr(feature = "serde", serde(default))]
         pub standings: Vec<Vec<TournamentStanding>>,

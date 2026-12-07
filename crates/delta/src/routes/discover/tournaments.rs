@@ -208,12 +208,19 @@ pub async fn public_bracket(
     tournament.room_category = None;
     tournament.commentary_channel = None;
     tournament.questions.clear();
+    // the waitlist is a count, not entries: "5 of 4" would mislead
+    let waitlisted = participants
+        .iter()
+        .filter(|p| p.status == TournamentParticipantStatus::Waitlisted)
+        .count() as u32;
     let entries = participants
         .into_iter()
         .filter(|p| {
             !matches!(
                 p.status,
-                TournamentParticipantStatus::Pending | TournamentParticipantStatus::Withdrawn
+                TournamentParticipantStatus::Pending
+                    | TournamentParticipantStatus::Withdrawn
+                    | TournamentParticipantStatus::Waitlisted
             )
         })
         .map(|p| v0::PublicTournamentEntry {
@@ -229,6 +236,7 @@ pub async fn public_bracket(
         server_name: server.name.clone(),
         server_icon: server.icon.clone().map(Into::into),
         entries,
+        waitlisted,
         matches,
         standings,
     }))
@@ -252,7 +260,7 @@ pub async fn public_calendar(
         tournament.id
     );
     Ok((
-        rocket::http::ContentType::new("text", "calendar"),
+        rocket::http::ContentType::new("text", "calendar").with_params(("charset", "utf-8")),
         calendar(
             &[tournament_event(&tournament, &link)],
             Timestamp::now_utc(),

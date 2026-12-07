@@ -1,4 +1,4 @@
-use bson::{to_bson, Bson, Document};
+use bson::{Bson, Document};
 use futures::StreamExt;
 use iso8601_timestamp::Timestamp;
 use mongodb::options::FindOptions;
@@ -19,8 +19,19 @@ static MATCHES: &str = "tournament_matches";
 static LOG: &str = "tournament_log";
 static VOTES: &str = "tournament_votes";
 
+/// A value as the driver stores it in a document. `to_bson` is
+/// human-readable and would turn a Timestamp into an ISO string, while the
+/// stored document holds a date: a filter on it (`updated_at` of the
+/// optimistic writes, the `$lte` of crond) would never match.
+#[allow(deprecated)]
 fn bson_of<T: serde::Serialize>(value: &T, collection: &'static str) -> Result<Bson> {
-    to_bson(value).map_err(|_| create_database_error!("to_bson", collection))
+    bson::to_bson_with_options(
+        value,
+        bson::SerializerOptions::builder()
+            .human_readable(false)
+            .build(),
+    )
+    .map_err(|_| create_database_error!("to_bson", collection))
 }
 
 fn list_of<T: serde::Serialize>(values: &[T], collection: &'static str) -> Result<Vec<Bson>> {

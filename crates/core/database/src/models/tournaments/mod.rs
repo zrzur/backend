@@ -1978,3 +1978,73 @@ pub async fn cancel_all_of_server(db: &Database, server: &str, actor: &str) -> R
 pub fn side_of(m: &TournamentMatch, participant: &str) -> Option<TournamentSlot> {
     m.slot_of(participant)
 }
+
+#[cfg(test)]
+mod storage_tests {
+    use iso8601_timestamp::{Duration, Timestamp};
+    use lapin::{options::ExchangeDeclareOptions, types::FieldTable, ExchangeKind};
+    use revolt_models::v0::{Tournament, TournamentStatus};
+
+    use crate::{next_stamp, Database};
+
+    fn tournament(id: &str, at: Timestamp) -> Tournament {
+        serde_json::from_value(serde_json::json!({
+            "_id": id,
+            "server": "server",
+            "creator": "creator",
+            "name": "Cup",
+            "game": { "name": "Chess" },
+            "format": "SingleElimination",
+            "team_size": 1,
+            "max_participants": 8,
+            "registration_opens_at": at,
+            "registration_closes_at": at,
+            "starts_at": at,
+            "checkin_minutes": 0,
+            "best_of": { "default": 1 },
+            "region": "All",
+            "status": "Finished",
+            "no_show_minutes": 10,
+            "commentary_channel": "room",
+            "ended_at": at,
+            "created_at": at,
+            "updated_at": at,
+        }))
+        .expect("a tournament")
+    }
+
+    /// The optimistic write and the time filters match what is stored, on
+    /// MongoDB as on the reference database (TEST_DB)
+    #[tokio::test]
+    async fn writes_and_time_filters_match_the_stored_document() {
+        database_test!(|db| async move {
+            let db: Database = db;
+            let at = Timestamp::now_utc() - Duration::hours(2);
+            let mut t = tournament("T1", at);
+            db.insert_tournament(&t).await.unwrap();
+
+            let previous = t.updated_at;
+            t.name = "Spring Cup".into();
+            t.updated_at = next_stamp(previous);
+            assert!(db.update_tournament(&t, previous).await.unwrap(), "fresh write");
+            // a write from the old copy is refused
+            let mut stale = tournament("T1", at);
+            stale.updated_at = next_stamp(previous);
+            assert!(!db.update_tournament(&stale, previous).await.unwrap());
+            assert_eq!(db.fetch_tournament("T1").await.unwrap().name, "Spring Cup");
+
+            // `$lte` on times
+            let over = db
+                .fetch_tournaments_with_commentary_over(Timestamp::now_utc())
+                .await
+                .unwrap();
+            assert_eq!(over.len(), 1);
+            assert!(db
+                .fetch_tournaments_with_commentary_over(at - Duration::minutes(1))
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(t.status, TournamentStatus::Finished);
+        });
+    }
+}
