@@ -786,11 +786,13 @@ impl Server {
                 threads_disabled,
                 forums_disabled,
                 events_enabled,
-                tournaments,
             )
         );
 
         // optional without a remove field, so outside the macro
+        if partial.tournaments.is_some() {
+            before.tournaments = self.tournaments.clone();
+        }
         if partial.applications.is_some() {
             before.applications = self.applications.clone();
         }
