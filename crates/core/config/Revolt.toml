@@ -213,6 +213,22 @@ creator_figures_fresh_days = 30
 # the code in the channel description or pinned post is accepted this long
 creator_code_days = 90
 
+[api.games]
+# The game catalogue tournaments pick their game from. Searched on the
+# server only, cached, pictures through the proxy (january).
+# IGDB: client id and secret of a Twitch developer app (dev.twitch.tv).
+# Empty switches IGDB off; never put real values in this file or in git.
+igdb_client_id = ""
+igdb_client_secret = ""
+# The Steam store's public search (no key); also used when IGDB fails.
+steam = true
+# Hours an answer stays in the cache.
+cache_hours = 24
+# The sources' own addresses. Only a test stack points these at a mock.
+igdb_api_base = "https://api.igdb.com/v4"
+igdb_auth_base = "https://id.twitch.tv"
+steam_store_base = "https://store.steampowered.com"
+
 [api.safety]
 # Three strikes: after two warnings or other penalties on any of a person's
 # linked accounts (staff link them), a third bans every one of those

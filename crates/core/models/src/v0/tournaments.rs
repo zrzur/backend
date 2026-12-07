@@ -231,6 +231,26 @@ auto_derived!(
         pub icon: Option<File>,
     }
 
+    /// A game from the catalogue on a tournament: its name and pictures are
+    /// copied when it is picked, so the tournament keeps them whatever the
+    /// source does later
+    pub struct TournamentGameRef {
+        /// `igdb:<id>` or `steam:<app id>`
+        pub id: String,
+        pub source: super::GameSource,
+        pub name: String,
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub cover: Option<String>,
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub icon: Option<String>,
+    }
+
     /// Live commentary: one or two commentators talk in a voice room, the
     /// audience listens and writes in the room's chat
     #[cfg_attr(feature = "validator", derive(Validate))]
@@ -340,6 +360,13 @@ auto_derived!(
         pub name: String,
         /// The game
         pub game: TournamentGame,
+        /// The game picked from the catalogue, as it was when picked (the
+        /// free-text `game` stays as the fallback)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub game_ref: Option<TournamentGameRef>,
         /// How it is played
         pub format: TournamentFormat,
         /// People per entry (1 to 10; 1 is solo)
@@ -1046,6 +1073,9 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         #[cfg_attr(feature = "serde", serde(default))]
         pub game_icon: Option<String>,
+        /// A game from the catalogue (`GET /games/search`)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub game_ref: Option<super::DataGameRef>,
         pub format: TournamentFormat,
         #[cfg_attr(feature = "validator", validate(range(min = 1, max = 10)))]
         #[cfg_attr(feature = "serde", serde(default = "one"))]
@@ -1115,6 +1145,7 @@ auto_derived!(
     /// Fields of a tournament that can be removed
     pub enum FieldsTournament {
         GameIcon,
+        GameRef,
         Prize,
         AnnounceChannel,
         ParticipantRole,
@@ -1135,6 +1166,9 @@ auto_derived!(
         pub game_name: Option<String>,
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         pub game_icon: Option<String>,
+        /// A game from the catalogue (`GET /games/search`)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub game_ref: Option<super::DataGameRef>,
         pub format: Option<TournamentFormat>,
         #[cfg_attr(feature = "validator", validate(range(min = 1, max = 10)))]
         pub team_size: Option<u32>,

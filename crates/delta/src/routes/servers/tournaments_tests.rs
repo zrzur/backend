@@ -3251,3 +3251,83 @@ async fn rooms_made_at_once_share_one_category() {
     }
 }
 
+
+/// A game from the catalogue: copied onto the tournament with its name and
+/// proxied pictures, shown on Discover and the public page, the free-text
+/// name kept as the fallback
+#[rocket::async_test]
+async fn a_tournament_shows_the_game_from_the_catalogue() {
+    let t = T::with(|c| {
+        c.api.games.igdb_client_id = String::new();
+        c.api.games.steam = true;
+        c.hosts.january_public = "https://proxy.example".into();
+    })
+    .await;
+    crate::util::games::forget("dota", 10, &["steam:570", "steam:730", "steam:1"]).await;
+    let id = t
+        .open(json!({
+            "public": true,
+            "game_name": "Dota 2",
+            "game_ref": { "id": "steam:570", "source": "Steam" },
+        }))
+        .await;
+    let tournament = t.tournament(&id).await;
+    let game = &tournament["game_ref"];
+    assert_eq!(game["id"], "steam:570", "{tournament}");
+    assert_eq!(game["name"], "Dota 2");
+    assert_eq!(game["source"], "Steam");
+    assert!(game["cover"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://proxy.example/proxy?url="));
+    assert_eq!(tournament["game"]["name"], "Dota 2");
+
+    // on Discover and the public page
+    let (status, list) = t
+        .owner_call(Method::Get, "/discover/tournaments?game=dota%202", None)
+        .await;
+    assert_eq!(status, Status::Ok, "{list}");
+    assert_eq!(list["tournaments"][0]["tournament"]["game_ref"]["id"], "steam:570", "{list}");
+    let (status, page) = t
+        .owner_call(Method::Get, &format!("/discover/tournaments/{id}"), None)
+        .await;
+    assert_eq!(status, Status::Ok, "{page}");
+    assert_eq!(page["tournament"]["game_ref"]["name"], "Dota 2");
+
+    // an unknown game or a source that does not match is refused
+    for game_ref in [
+        json!({ "id": "steam:1", "source": "Steam" }),
+        json!({ "id": "steam:570", "source": "Igdb" }),
+    ] {
+        let (status, error) = t
+            .owner_call(
+                Method::Patch,
+                &t.path(&format!("/{id}")),
+                Some(json!({ "game_ref": game_ref })),
+            )
+            .await;
+        assert_eq!(status, Status::NotFound, "{error}");
+        assert_eq!(error["type"], "GameNotFound");
+    }
+    // another game, then none: the free-text name stays
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "game_ref": { "id": "steam:730", "source": "Steam" } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(t.tournament(&id).await["game_ref"]["name"], "Counter-Strike 2");
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "remove": ["GameRef"] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let tournament = t.tournament(&id).await;
+    assert!(tournament.get("game_ref").is_none(), "{tournament}");
+    assert_eq!(tournament["game"]["name"], "Dota 2");
+}

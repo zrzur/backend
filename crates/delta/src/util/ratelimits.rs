@@ -159,6 +159,8 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("badges", Some("applications"), _) => ("badge_programs", None),
                 ("swagger", _, _) => ("swagger", None),
                 ("discover", _, _) => ("discover", None),
+                // the game catalogue calls out to IGDB or Steam on a miss
+                ("games", _, _) => ("games", None),
                 // Creators submitting or revising designs
                 ("community", Some("decorations" | "nameplates" | "frames"), Method::Post) => ("community_submit", None),
                 ("community", Some("items"), Method::Patch) => ("community_submit", None),
@@ -236,6 +238,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "swagger" => 100,
             // Public browsing, also from the standalone Discover website
             "discover" => 40,
+            "games" => 20,
             // Gallery browsing, uploads and reports
             "community" => 30,
             "community_submit" => 5,

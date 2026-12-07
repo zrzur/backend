@@ -59,6 +59,8 @@ ForumsDisabled
 ForwardMatureContent
 FriendHasTooManyFriends
 FriendRequestsRestricted
+GameCatalogueUnavailable
+GameNotFound
 GroupInvitesRestricted
 GroupTooLarge
 HeaderTooLarge

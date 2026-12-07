@@ -560,6 +560,11 @@ pub async fn create(
         return Err(invalid("starts_at", "out_of_range"));
     }
     let defaults = server.tournaments.clone().unwrap_or_default();
+    // the game from the catalogue, copied as it is now
+    let game_ref = match &data.game_ref {
+        Some(picked) => Some(crate::util::games::snapshot(picked).await?),
+        None => None,
+    };
     let id = Ulid::new().to_string();
     let announce_given = data.announce_channel.is_some();
     let mut tournament = Tournament {
@@ -571,6 +576,7 @@ pub async fn create(
             name: data.game_name.trim().to_string(),
             icon: None,
         },
+        game_ref,
         format: data.format,
         team_size: data.team_size,
         max_participants: data.max_participants,
@@ -688,10 +694,16 @@ pub async fn fetch(
 }
 
 /// The changes of an edit, on a tournament
-fn apply_edit(t: &mut Tournament, data: &v0::DataEditTournament, icon: &Option<v0::File>) {
+fn apply_edit(
+    t: &mut Tournament,
+    data: &v0::DataEditTournament,
+    icon: &Option<v0::File>,
+    game_ref: &Option<v0::TournamentGameRef>,
+) {
     for field in &data.remove {
         match field {
             v0::FieldsTournament::GameIcon => t.game.icon = None,
+            v0::FieldsTournament::GameRef => t.game_ref = None,
             v0::FieldsTournament::Prize => t.prize = None,
             v0::FieldsTournament::AnnounceChannel => t.announce_channel = None,
             v0::FieldsTournament::ParticipantRole => t.participant_role = None,
@@ -710,6 +722,9 @@ fn apply_edit(t: &mut Tournament, data: &v0::DataEditTournament, icon: &Option<v
     }
     if icon.is_some() {
         t.game.icon = icon.clone();
+    }
+    if game_ref.is_some() {
+        t.game_ref = game_ref.clone();
     }
     if let Some(v) = data.format {
         t.format = v;
@@ -873,6 +888,17 @@ pub async fn edit(
         ),
         None => None,
     };
+    // the game from the catalogue, copied as it is now (the same game
+    // picked again keeps its copy)
+    let game_ref = match &data.game_ref {
+        Some(picked)
+            if a.tournament.game_ref.as_ref().is_some_and(|g| g.id == picked.id && g.source == picked.source) =>
+        {
+            a.tournament.game_ref.clone()
+        }
+        Some(picked) => Some(crate::util::games::snapshot(picked).await?),
+        None => None,
+    };
     let (_, limits) = server_limits(&a.server).await;
     // written onto a fresh copy each time: what others changed meanwhile
     // (referees, the match being commented on, the broadcast) stays
@@ -891,7 +917,7 @@ pub async fn edit(
             return Err(conflict("status"));
         }
         let before = t.clone();
-        apply_edit(&mut t, &data, &icon);
+        apply_edit(&mut t, &data, &icon, &game_ref);
         check_settings(db, &a.server, &t, &limits, Some(&before)).await?;
         if save_tournament(db, &mut t).await? {
             let old_commentators = before

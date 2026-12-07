@@ -340,6 +340,11 @@ pub enum ErrorType {
         #[cfg_attr(feature = "serde", serde(default))]
         instance: bool,
     },
+    /// No game with this id in the catalogue
+    GameNotFound,
+    /// The game catalogue is off on this server, or its sources did not
+    /// answer
+    GameCatalogueUnavailable,
     /// A server has at most this many tournaments that are not over
     TooManyTournaments {
         max: usize,
