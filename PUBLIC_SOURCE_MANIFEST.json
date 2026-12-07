@@ -7516,8 +7516,8 @@
     },
     {
       "path": "crates/delta/src/util/games.rs",
-      "sha256": "d0304d96590d291d1a6424a69921d5d4f56dab64e260767265f1c7d45f433fa0",
-      "bytes": 21095,
+      "sha256": "ba50fb78d7878d48307601075146f12941894a7c4c4eabca888e92069ff8c767",
+      "bytes": 22391,
       "category": "product-source-or-build-manifest"
     },
     {
