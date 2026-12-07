@@ -161,7 +161,7 @@ bots = 1000
 # the billing tests were written with US dollar amounts
 currency = "USD"
 
-# Teams: the tests check the free caps against Plus given by staff, so a
-# closed store does not hand every captain the Plus values here
+# Teams: the tests check the free caps against Wings given by staff, so a
+# closed store does not hand every team level 3 here
 [features.teams]
-plus_when_store_closed = false
+level_3_when_store_closed = false

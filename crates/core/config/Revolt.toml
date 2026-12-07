@@ -1182,38 +1182,51 @@ ticket_archive = false
 # a tag beside their members' names, a captain, a team chat and a record.
 # Off: every /teams route answers TeamsDisabled and the apps hide teams.
 enabled = true
-# While the store is closed (billing off, self-hosted) every captain gets the
-# Plus values below, as every server gets level 3 (proposal 0007).
-plus_when_store_closed = true
+# While the store is closed (billing off, self-hosted) every team gets
+# level 3, as every server does (proposal 0007).
+level_3_when_store_closed = true
 
 [features.teams.free]
-# Limits of a team whose captain has no Zrzur Plus. Losing Plus never
-# deletes anything: the team keeps its members but adds nobody beyond these
-# caps, and the paid looks (banner, tag colour, animated logo, highlight on
-# Discover) pause until Plus is back. Clients read the values of a team from
-# its `perks` field.
+# Limits of a team without a Wings level. Members give Wings to a team the
+# way they give them to a server; the team's level raises these values.
+# Losing a level never deletes anything: the team keeps its members but adds
+# nobody beyond the caps, and the paid looks (tag pill, badge, banner, tag
+# colour, animated logo, highlight on Discover) pause until it is back.
+# Clients read the values of a team from its `perks` field.
 team_members = 10
 team_cocaptains = 1
+# the tag pill with its badge beside members' names (the tag itself is free)
+team_tag = false
+team_tag_colour = false
 team_banner = false
 team_animated_logo = false
 # largest team logo in bytes (1 MiB); 0 = only the upload limit for icons
 team_logo_size = 1_048_576
 team_questions = 1
+# highlighted under "Recruiting now" on Discover
 team_featured = false
 # teams one person can be in (counted on the person who joins)
 teams_per_user = 3
 
-[features.teams.plus]
-# What the captain's Plus raises (anything not set keeps its free value)
+# Team levels, lowest first. Each entry raises any key above; what it does
+# not set comes from the level below. The Wings a level needs are the server
+# thresholds of [[features.billing.levels]] (2 / 7 / 14) unless an entry sets
+# its own `supercharges = N`.
+[[features.teams.levels]]
+team_tag = true
+team_questions = 3
+
+[[features.teams.levels]]
 team_members = 50
 team_cocaptains = 5
+team_tag_colour = true
 team_banner = true
 team_animated_logo = true
 # as large as any icon upload (`file_upload_size_limit.icons`)
 team_logo_size = 2_500_000
-team_questions = 3
+
+[[features.teams.levels]]
 team_featured = true
-teams_per_user = 3
 
 [features.billing.discover]
 # Paid placement on Discover (only while billing is available)

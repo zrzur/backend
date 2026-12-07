@@ -102,6 +102,12 @@ auto_derived_partial!(
         /// changes, so no message or member list looks the team up
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub shown_team: Option<v0::ShownTeam>,
+        /// The tag pill beside the name: written from the worn team when
+        /// its level shows it (none below), kept in step on every change of
+        /// the team's tag, badge, colour or level, so nothing looks the team
+        /// up per message
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub team_tag: Option<v0::TeamTag>,
         /// Zrzur Feather subscription state (never sent to other users)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub plus: Option<UserPlus>,
@@ -138,6 +144,7 @@ auto_derived!(
         Pronouns,
         Style,
         ShownTeam,
+        TeamTag,
 
         // internal fields
         Suspension,
@@ -288,6 +295,7 @@ impl Default for User {
             bot: Default::default(),
             style: Default::default(),
             shown_team: None,
+            team_tag: None,
             plus: None,
             privacy: None,
             locale: None,
@@ -1337,13 +1345,17 @@ impl User {
                 flags: partial.flags.take(),
                 // the tag shows beside the name wherever the name does
                 shown_team: partial.shown_team.take(),
+                team_tag: partial.team_tag.take(),
                 ..Default::default()
             };
             let (public_remove, private_remove): (Vec<FieldsUser>, Vec<FieldsUser>) =
                 remove.into_iter().partition(|field| {
                     matches!(
                         field,
-                        FieldsUser::Avatar | FieldsUser::DisplayName | FieldsUser::ShownTeam
+                        FieldsUser::Avatar
+                            | FieldsUser::DisplayName
+                            | FieldsUser::ShownTeam
+                            | FieldsUser::TeamTag
                     )
                 });
             if partial != PartialUser::default() || !private_remove.is_empty() {
@@ -1606,6 +1618,9 @@ impl User {
         if self.shown_team.is_none() {
             clear.push(v0::FieldsUser::ShownTeam);
         }
+        if self.team_tag.is_none() {
+            clear.push(v0::FieldsUser::TeamTag);
+        }
         EventV1::UserUpdate {
             id: self.id.clone(),
             data: PartialUser {
@@ -1614,6 +1629,7 @@ impl User {
                 username: Some(self.username.clone()),
                 discriminator: Some(self.discriminator.clone()),
                 shown_team: self.shown_team.clone(),
+                team_tag: self.team_tag.clone(),
                 ..Default::default()
             }
             .into(),
@@ -1630,10 +1646,14 @@ impl User {
             || partial.username.is_some()
             || partial.discriminator.is_some()
             || partial.shown_team.is_some()
+            || partial.team_tag.is_some()
             || remove.iter().any(|field| {
                 matches!(
                     field,
-                    FieldsUser::Avatar | FieldsUser::DisplayName | FieldsUser::ShownTeam
+                    FieldsUser::Avatar
+                            | FieldsUser::DisplayName
+                            | FieldsUser::ShownTeam
+                            | FieldsUser::TeamTag
                 )
             })
     }
@@ -1696,6 +1716,7 @@ impl User {
             FieldsUser::Pronouns => self.pronouns = None,
             FieldsUser::Style => self.style = None,
             FieldsUser::ShownTeam => self.shown_team = None,
+            FieldsUser::TeamTag => self.team_tag = None,
             FieldsUser::Suspension => self.suspended_until = None,
             FieldsUser::None => {}
         }
@@ -1789,6 +1810,7 @@ impl User {
                 FieldsUser::Pronouns,
                 FieldsUser::Style,
                 FieldsUser::ShownTeam,
+                FieldsUser::TeamTag,
                 FieldsUser::Suspension,
             ],
         )

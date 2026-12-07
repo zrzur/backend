@@ -404,6 +404,24 @@ pub fn promotion_slot_id(target_kind: &str, kind: &str, n: usize) -> String {
 /// A supercharge as stored (same shape as the API model)
 pub type Supercharge = v0::Supercharge;
 
+/// Where Wings (supercharges) are placed: a server or a team (proposal 0008)
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WingsTarget {
+    Server(String),
+    Team(String),
+}
+
+impl WingsTarget {
+    /// Where a supercharge is now (None: not placed)
+    pub fn of(item: &Supercharge) -> Option<WingsTarget> {
+        match (&item.server_id, &item.team_id) {
+            (Some(server), _) => Some(WingsTarget::Server(server.clone())),
+            (None, Some(team)) => Some(WingsTarget::Team(team.clone())),
+            (None, None) => None,
+        }
+    }
+}
+
 /// Milliseconds since the epoch
 pub fn epoch_ms(value: Timestamp) -> i64 {
     value

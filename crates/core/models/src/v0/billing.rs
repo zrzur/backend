@@ -88,6 +88,13 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub server_id: Option<String>,
+        /// Team it is on, if it is placed on a team (proposal 0008); never
+        /// together with `server_id`
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub team_id: Option<String>,
         /// Included with Plus or bought
         pub source: SuperchargeSource,
         /// When it was made
@@ -325,12 +332,17 @@ auto_derived!(
         pub note: Option<String>,
     }
 
-    /// Put a supercharge on a server
+    /// Put a supercharge on a server or a team (exactly one of the two)
     #[cfg_attr(feature = "validator", derive(Validate))]
     pub struct DataApplySupercharge {
         /// Server to supercharge
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
-        pub server: String,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub server: Option<String>,
+        /// Team to give the Wings to (you must be in it)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub team: Option<String>,
         /// One of your supercharges to move there; without it, an unplaced one
         /// is used, or a new one is bought
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]

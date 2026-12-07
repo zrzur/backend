@@ -1907,50 +1907,92 @@ pub struct FeaturesTeams {
     /// Teams on this instance. Off: every team route answers `TeamsDisabled`
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// While the store is closed (billing off, self-hosted) every captain
-    /// gets the Plus values, as every server gets level 3 (proposal 0007)
+    /// While the store is closed (billing off, self-hosted) every team gets
+    /// level 3, as every server does (proposal 0007)
     #[serde(default = "default_true")]
-    pub plus_when_store_closed: bool,
-    /// Limits of a team whose captain has no Plus
+    pub level_3_when_store_closed: bool,
+    /// Limits of a team without a Wings level
     #[serde(default)]
     pub free: PerkLimits,
-    /// What Plus raises (any key not set here keeps its free value)
+    /// Team levels, lowest first: each raises any key of `free` (what it
+    /// does not set comes from the level below). Without its own
+    /// `supercharges` threshold an entry uses the server threshold of the
+    /// same level (`[[features.billing.levels]]`).
     #[serde(default)]
-    pub plus: PerkLimits,
+    pub levels: Vec<TeamLevel>,
+}
+
+/// One team level (proposal 0008): its Wings threshold, if it differs from
+/// the server one, and the limits it raises
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct TeamLevel {
+    /// Wings a team needs for this level (default: the server threshold)
+    #[serde(default)]
+    pub supercharges: Option<usize>,
+    #[serde(flatten, default)]
+    pub limits: PerkLimits,
 }
 
 impl Default for FeaturesTeams {
     fn default() -> Self {
         Self {
             enabled: true,
-            plus_when_store_closed: true,
+            level_3_when_store_closed: true,
             free: PerkLimits::default(),
-            plus: PerkLimits::default(),
+            levels: vec![],
         }
     }
 }
 
 impl FeaturesTeams {
-    /// The limits of a team: the free values, raised by Plus when the
-    /// captain has it
-    pub fn limits(&self, plus: bool) -> PerkLimits {
+    /// How many team levels there are (the server ones without own entries)
+    pub fn level_count(&self, billing: &FeaturesBilling) -> usize {
+        if self.levels.is_empty() {
+            billing.levels.len()
+        } else {
+            self.levels.len()
+        }
+    }
+
+    /// Wings a team needs for `level` (from 1): its own threshold, else the
+    /// server one (None: the level cannot be reached)
+    pub fn threshold(&self, billing: &FeaturesBilling, level: usize) -> Option<usize> {
+        let i = level.checked_sub(1)?;
+        self.levels
+            .get(i)
+            .and_then(|level| level.supercharges)
+            .or_else(|| billing.levels.get(i).map(|level| level.supercharges))
+    }
+
+    /// Level a team reaches with this many Wings (0 = none)
+    pub fn level_for(&self, billing: &FeaturesBilling, wings: usize) -> usize {
+        (1..=self.level_count(billing))
+            .take_while(|&level| self.threshold(billing, level).is_some_and(|t| wings >= t))
+            .count()
+    }
+
+    /// Limits at a level: the free values, raised by every level up to it
+    pub fn limits_at(&self, level: usize) -> PerkLimits {
         let mut limits = self.free.clone();
-        if plus {
-            limits.apply(&self.plus);
+        for entry in self.levels.iter().take(level) {
+            limits.apply(&entry.limits);
         }
         limits
     }
 
-    /// The lowest plan whose limits pass `allowed`: `Some(false)` free,
-    /// `Some(true)` Plus, `None` neither
-    pub fn plan_allowing(&self, allowed: impl Fn(&PerkLimits) -> bool) -> Option<bool> {
-        if allowed(&self.limits(false)) {
-            Some(false)
-        } else if allowed(&self.limits(true)) {
-            Some(true)
+    /// The level and limits a team at `level` (from its Wings) has right
+    /// now. With the store closed every team gets level 3, like servers.
+    pub fn team_limits(&self, billing: &FeaturesBilling, level: usize) -> (usize, PerkLimits) {
+        if !billing.available() && self.level_3_when_store_closed {
+            (3, self.limits_at(self.levels.len().max(3)))
         } else {
-            None
+            (level, self.limits_at(level))
         }
+    }
+
+    /// The lowest level whose limits pass `allowed` (None: no level does)
+    pub fn level_allowing(&self, allowed: impl Fn(&PerkLimits) -> bool) -> Option<usize> {
+        (0..=self.levels.len()).find(|&level| allowed(&self.limits_at(level)))
     }
 }
 
@@ -2942,7 +2984,7 @@ mod vanity_level_tests {
     }
 
     #[test]
-    fn team_limits_come_from_free_and_plus_raises_them() {
+    fn team_limits_come_from_free_and_each_level_raises_them() {
         use config::{Config, File, FileFormat};
         let settings: super::Settings = Config::builder()
             .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
@@ -2951,23 +2993,39 @@ mod vanity_level_tests {
             .try_deserialize()
             .expect("default config");
         let teams = settings.features.teams;
+        let billing = settings.features.billing;
         assert!(teams.enabled);
-        let free = teams.limits(false);
-        let plus = teams.limits(true);
-        assert_eq!(free.count("team_members"), 10);
-        assert_eq!(plus.count("team_members"), 50);
-        assert_eq!(free.count("team_cocaptains"), 1);
-        assert_eq!(plus.count("team_cocaptains"), 5);
-        assert_eq!(free.count("team_questions"), 1);
-        assert_eq!(plus.count("team_questions"), 3);
-        assert!(!free.flag("team_banner") && plus.flag("team_banner"));
-        assert!(!free.flag("team_animated_logo") && plus.flag("team_animated_logo"));
-        assert!(!free.flag("team_featured") && plus.flag("team_featured"));
-        assert_eq!(free.count("teams_per_user"), 3);
-        assert_eq!(plus.count("teams_per_user"), 3);
-        assert_eq!(teams.plan_allowing(|l| l.flag("team_banner")), Some(true));
-        assert_eq!(teams.plan_allowing(|l| l.count("team_members") >= 10), Some(false));
-        assert_eq!(teams.plan_allowing(|l| l.count("team_members") > 50), None);
+        let at = |level| teams.limits_at(level);
+        assert_eq!(at(0).count("team_members"), 10);
+        assert_eq!(at(1).count("team_members"), 10);
+        assert_eq!(at(2).count("team_members"), 50);
+        assert_eq!((at(0).count("team_cocaptains"), at(2).count("team_cocaptains")), (1, 5));
+        assert_eq!((at(0).count("team_questions"), at(1).count("team_questions")), (1, 3));
+        assert!(!at(0).flag("team_tag") && at(1).flag("team_tag"));
+        assert!(!at(1).flag("team_tag_colour") && at(2).flag("team_tag_colour"));
+        assert!(!at(1).flag("team_banner") && at(2).flag("team_banner"));
+        assert!(!at(1).flag("team_animated_logo") && at(2).flag("team_animated_logo"));
+        assert!(!at(2).flag("team_featured") && at(3).flag("team_featured"));
+        assert_eq!(at(3).count("teams_per_user"), 3);
+        assert_eq!(teams.level_allowing(|l| l.flag("team_tag")), Some(1));
+        assert_eq!(teams.level_allowing(|l| l.flag("team_banner")), Some(2));
+        assert_eq!(teams.level_allowing(|l| l.count("team_members") > 50), None);
+
+        // the server thresholds unless a team level sets its own
+        assert_eq!(
+            (0..16).map(|w| teams.level_for(&billing, w)).collect::<Vec<_>>(),
+            vec![0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3]
+        );
+        let mut own = teams.clone();
+        own.levels[0].supercharges = Some(1);
+        assert_eq!(own.level_for(&billing, 1), 1);
+
+        // the store closed: every team is level 3
+        assert!(!billing.available());
+        assert_eq!(teams.team_limits(&billing, 0), (3, at(3)));
+        let mut strict = teams.clone();
+        strict.level_3_when_store_closed = false;
+        assert_eq!(strict.team_limits(&billing, 1), (1, at(1)));
     }
 
     #[test]

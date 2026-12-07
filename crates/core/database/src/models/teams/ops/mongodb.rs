@@ -2,11 +2,11 @@ use bson::{to_bson, Document};
 use futures::StreamExt;
 use iso8601_timestamp::Timestamp;
 use mongodb::options::{FindOptions, ReplaceOptions};
-use revolt_models::v0::{TeamRequestKind, TeamRequestStatus, TeamRole};
+use revolt_models::v0::{ServerSupercharge, TeamRequestKind, TeamRequestStatus, TeamRole};
 use revolt_result::Result;
 
 use crate::MongoDb;
-use crate::{Team, TeamDiscoverQuery, TeamMemberKey, TeamMembership, TeamRequest};
+use crate::{FieldsTeam, PartialTeam, Team, TeamDiscoverQuery, TeamMemberKey, TeamMembership, TeamRequest};
 
 use super::AbstractTeams;
 
@@ -109,6 +109,74 @@ impl AbstractTeams for MongoDb {
             Err(error) if is_duplicate(&error) => Err(create_error!(TeamNameTaken)),
             Err(_) => Err(create_database_error!("replace_one", TEAMS)),
         }
+    }
+
+    async fn update_team(&self, id: &str, set: &PartialTeam, remove: &[FieldsTeam]) -> Result<()> {
+        let set = bson::to_document(set).map_err(|_| create_database_error!("to_document", TEAMS))?;
+        let mut unset = Document::new();
+        for field in remove {
+            unset.insert(
+                match field {
+                    FieldsTeam::TagBadge => "tag_badge",
+                    FieldsTeam::Logo => "logo",
+                    FieldsTeam::Banner => "banner",
+                    FieldsTeam::TagColour => "tag_colour",
+                    FieldsTeam::Description => "description",
+                    FieldsTeam::Region => "region",
+                    FieldsTeam::Chat => "chat",
+                    FieldsTeam::Wings => "wings",
+                    FieldsTeam::TagLevel => "tag_level",
+                },
+                1_i32,
+            );
+        }
+        let mut update = Document::new();
+        if !set.is_empty() {
+            update.insert("$set", set);
+        }
+        if !unset.is_empty() {
+            update.insert("$unset", unset);
+        }
+        if update.is_empty() {
+            return Ok(());
+        }
+        match self.col::<Document>(TEAMS).update_one(doc! { "_id": id }, update).await {
+            Ok(result) if result.matched_count == 1 => Ok(()),
+            Ok(_) => Err(create_error!(NotFound)),
+            Err(error) if is_duplicate(&error) => Err(create_error!(TeamNameTaken)),
+            Err(_) => Err(create_database_error!("update_one", TEAMS)),
+        }
+    }
+
+    async fn set_team_wings(&self, id: &str, wings: &ServerSupercharge) -> Result<()> {
+        self.col::<Document>(TEAMS)
+            .update_one(
+                doc! { "_id": id },
+                doc! { "$set": { "wings": { "count": wings.count as i64, "level": wings.level as i64 } } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", TEAMS))
+    }
+
+    async fn set_team_tag_level(&self, id: &str, level: u32) -> Result<()> {
+        self.col::<Document>(TEAMS)
+            .update_one(doc! { "_id": id }, doc! { "$set": { "tag_level": level as i64 } })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", TEAMS))
+    }
+
+    async fn fetch_teams_to_retag(&self, all_at: Option<u32>) -> Result<Vec<Team>> {
+        let filter = match all_at {
+            Some(level) => doc! { "tag_level": { "$ne": level as i64 } },
+            None => doc! { "$expr": { "$ne": [
+                { "$ifNull": ["$tag_level", 0_i64] },
+                { "$ifNull": ["$wings.level", 0_i64] },
+            ] } },
+        };
+        self.teams_find_sorted(TEAMS, filter, doc! { "_id": 1_i32 }, None)
+            .await
     }
 
     async fn delete_team(&self, id: &str) -> Result<()> {

@@ -13,6 +13,14 @@ use validator::Validate;
 
 use super::{File, PerkValue, User};
 
+/// The badges a team tag can carry (proposal 0008), by id. This is the one
+/// list: the API checks against it and the apps ship an icon for each id.
+pub const TEAM_BADGES: &[&str] = &[
+    "sword", "shield", "crown", "flame", "star", "bolt", "skull", "dragon", "wolf", "falcon",
+    "lion", "bird", "trophy", "target", "rocket", "gem", "heart", "moon", "sun", "leaf", "wave",
+    "mountain", "ghost", "controller",
+];
+
 auto_derived!(
     /// A person's place in a team
     pub enum TeamRole {
@@ -75,14 +83,29 @@ auto_derived!(
         pub questions: Vec<String>,
     }
 
-    /// What a team may do with its captain's plan, by key (`team_members`,
-    /// `team_cocaptains`, `team_banner`, `team_animated_logo`,
-    /// `team_questions`, `team_featured`, `teams_per_user`). Clients show a
-    /// lock on what is above it.
+    /// What a team may do at its Wings level: the level, the Wings that
+    /// count and every limit by key (`team_tag`, `team_tag_colour`,
+    /// `team_banner`, `team_animated_logo`, `team_logo_size`,
+    /// `team_questions`, `team_members`, `team_cocaptains`, `team_featured`,
+    /// `teams_per_user`). Clients show a lock on what is above it; a key
+    /// they do not know they leave alone.
     pub struct TeamPerks {
-        /// The captain's Plus counts for the team right now
-        pub plus: bool,
-        #[cfg_attr(feature = "serde", serde(flatten))]
+        /// Level the limits come from (3 while the store is closed)
+        pub level: u32,
+        /// Wings given to the team that count right now
+        pub wings: u32,
+        pub limits: BTreeMap<String, PerkValue>,
+        /// Every level with the Wings it needs and its limits, from level
+        /// 0 (only in `GET /teams/<id>/perks`, not in the team object)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub levels: Vec<TeamLevelInfo>,
+    }
+
+    /// One team level: the Wings it needs and what it allows
+    pub struct TeamLevelInfo {
+        pub level: u32,
+        /// Wings needed (0 for level 0)
+        pub wings: u32,
         pub limits: BTreeMap<String, PerkValue>,
     }
 
@@ -96,14 +119,20 @@ auto_derived!(
         /// Tag of 2 to 4 letters (A-Z, Arabic) or digits, shown beside the
         /// members' names. Rendered left to right inside right-to-left text.
         pub tag: String,
-        /// Logo (an animated one shows still while `perks.team_animated_logo`
-        /// is off)
+        /// Badge of the tag (one of [`TEAM_BADGES`]); only while the level
+        /// has `team_tag` (kept, not shown, below it)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub tag_badge: Option<String>,
+        /// Logo (an animated one shows still while `team_animated_logo` is
+        /// off)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         pub logo: Option<File>,
-        /// Banner; only while the captain has Plus (kept, not shown, without)
+        /// Banner; only while the level has `team_banner` (kept, not shown,
+        /// below it)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         pub banner: Option<File>,
-        /// Colour of the tag (`#rrggbb`); only while the captain has Plus
+        /// Colour of the tag (`#rrggbb`); only while the level has
+        /// `team_tag_colour` (kept, not shown, below it)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         pub tag_colour: Option<String>,
         /// At most 500 characters
@@ -131,7 +160,7 @@ auto_derived!(
         /// The team's group chat (only for its members)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         pub chat: Option<String>,
-        /// Highlighted in "Recruiting now" (the captain's Plus)
+        /// Highlighted in "Recruiting now" (recruiting, and `team_featured`)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "crate::if_false"))]
         pub featured: bool,
         /// What the team may do right now
@@ -195,12 +224,27 @@ auto_derived!(
         pub expires_at: Timestamp,
     }
 
-    /// The tag a person shows beside their name: the team and its tag
+    /// The team whose tag a person chose to wear, with a copy of its tag
     pub struct ShownTeam {
         /// Team id
         pub id: String,
         /// The team's tag
         pub tag: String,
+    }
+
+    /// The tag pill beside a person's name, as clients render it: present
+    /// only while the worn team's level has `team_tag`
+    pub struct TeamTag {
+        /// Team id
+        pub team: String,
+        /// The team's tag (2 to 4 characters)
+        pub tag: String,
+        /// Badge id (one of [`TEAM_BADGES`])
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub badge: Option<String>,
+        /// `#rrggbb`, only while the team has `team_tag_colour`
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub colour: Option<String>,
     }
 
     /// The members of a team with their users
@@ -235,6 +279,7 @@ auto_derived!(
         Logo,
         Banner,
         TagColour,
+        TagBadge,
         Description,
         Region,
     }
@@ -302,13 +347,17 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         #[cfg_attr(feature = "serde", serde(default))]
         pub logo: Option<String>,
-        /// Id of an uploaded banner (`banners`); Plus
+        /// Id of an uploaded banner (`banners`); needs `team_banner`
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         #[cfg_attr(feature = "serde", serde(default))]
         pub banner: Option<String>,
-        /// `#rrggbb`; Plus
+        /// `#rrggbb`; needs `team_tag_colour`
         #[cfg_attr(feature = "serde", serde(default))]
         pub tag_colour: Option<String>,
+        /// Badge id (one of [`TEAM_BADGES`]); needs `team_tag`
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub tag_badge: Option<String>,
         #[cfg_attr(feature = "serde", serde(default))]
         pub recruiting: Option<DataTeamRecruiting>,
         #[cfg_attr(feature = "serde", serde(default))]

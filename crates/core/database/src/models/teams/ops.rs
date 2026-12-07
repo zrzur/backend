@@ -1,8 +1,8 @@
 use iso8601_timestamp::Timestamp;
-use revolt_models::v0::{TeamRequestKind, TeamRequestStatus, TeamRole};
+use revolt_models::v0::{ServerSupercharge, TeamRequestKind, TeamRequestStatus, TeamRole};
 use revolt_result::Result;
 
-use crate::{Team, TeamDiscoverQuery, TeamMembership, TeamRequest};
+use crate::{FieldsTeam, PartialTeam, Team, TeamDiscoverQuery, TeamMembership, TeamRequest};
 
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -24,6 +24,21 @@ pub trait AbstractTeams: Sync + Send {
 
     /// Write a team as it is now (`TeamNameTaken` when a new name is in use)
     async fn save_team(&self, team: &Team) -> Result<()>;
+
+    /// Write only these fields of a team (`TeamNameTaken` when a new name is
+    /// in use)
+    async fn update_team(&self, id: &str, set: &PartialTeam, remove: &[FieldsTeam]) -> Result<()>;
+
+    /// Write a team's Wings count and level (only those fields)
+    async fn set_team_wings(&self, id: &str, wings: &ServerSupercharge) -> Result<()>;
+
+    /// Write the level the worn tags were last written for (only that field)
+    async fn set_team_tag_level(&self, id: &str, level: u32) -> Result<()>;
+
+    /// Teams whose worn tags were written for another level than they have
+    /// now: every team not at `all_at` while the store gives everyone that
+    /// level, else every team whose `tag_level` differs from `wings.level`
+    async fn fetch_teams_to_retag(&self, all_at: Option<u32>) -> Result<Vec<Team>>;
 
     /// Delete a team with its memberships and requests
     async fn delete_team(&self, id: &str) -> Result<()>;

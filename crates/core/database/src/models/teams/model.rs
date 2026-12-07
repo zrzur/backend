@@ -1,7 +1,7 @@
 //! Teams (proposal 0008): lasting groups of players across Zrzur.
 //!
 //! A team has one captain, up to `team_cocaptains` co-captains and members
-//! up to `team_members` (both from the captain's plan, see `limits.rs`). A
+//! up to `team_members` (both from the team's Wings level, see `logic.rs`). A
 //! person is in at most `teams_per_user` teams. People join through an
 //! invite they accept or an application the team accepts; a pending request
 //! runs out after [`TEAM_REQUEST_DAYS`] days, and the same invite (or
@@ -27,7 +27,7 @@ pub const TEAM_REQUEST_DAYS: i64 = 14;
 /// Days after a refusal before the same invite or application can be made
 pub const TEAM_REFUSAL_COOLDOWN_DAYS: i64 = 7;
 
-auto_derived!(
+auto_derived_partial!(
     /// A team
     pub struct Team {
         #[serde(rename = "_id")]
@@ -37,12 +37,16 @@ auto_derived!(
         /// The name folded for the unique index (case-blind)
         pub name_ci: String,
         pub tag: String,
+        /// Badge id of the tag (`v0::TEAM_BADGES`); kept below `team_tag`,
+        /// shown only with it
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub tag_badge: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub logo: Option<File>,
-        /// Kept when the captain loses Plus; shown only with it
+        /// Kept below `team_banner`; shown only with it
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub banner: Option<File>,
-        /// Kept when the captain loses Plus; shown only with it
+        /// Kept below `team_tag_colour`; shown only with it
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub tag_colour: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -66,8 +70,33 @@ auto_derived!(
         /// The team's group chat
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub chat: Option<String>,
+        /// Wings given to the team that count, and the level they reach
+        /// (before the store-closed rule), like `Server::supercharge`
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub wings: Option<v0::ServerSupercharge>,
+        /// The level the members' `team_tag` copies were last written for;
+        /// the billing worker rewrites them when it no longer matches
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub tag_level: Option<u32>,
         pub created_at: Timestamp,
         pub updated_at: Timestamp,
+    }
+,
+    "PartialTeam"
+);
+
+auto_derived!(
+    /// Optional fields of a team (cleared with `$unset`)
+    pub enum FieldsTeam {
+        TagBadge,
+        Logo,
+        Banner,
+        TagColour,
+        Description,
+        Region,
+        Chat,
+        Wings,
+        TagLevel,
     }
 
     /// Team and person
@@ -236,5 +265,63 @@ mod tests {
         assert!(request(TeamRequestStatus::Refused, 10, Some(6)).blocks_again(now));
         assert!(!request(TeamRequestStatus::Refused, 10, Some(8)).blocks_again(now));
         assert!(!request(TeamRequestStatus::Withdrawn, 1, Some(1)).blocks_again(now));
+    }
+}
+
+impl Team {
+    /// Clear one optional field
+    pub fn remove_field(&mut self, field: &FieldsTeam) {
+        match field {
+            FieldsTeam::TagBadge => self.tag_badge = None,
+            FieldsTeam::Logo => self.logo = None,
+            FieldsTeam::Banner => self.banner = None,
+            FieldsTeam::TagColour => self.tag_colour = None,
+            FieldsTeam::Description => self.description = None,
+            FieldsTeam::Region => self.region = None,
+            FieldsTeam::Chat => self.chat = None,
+            FieldsTeam::Wings => self.wings = None,
+            FieldsTeam::TagLevel => self.tag_level = None,
+        }
+    }
+
+    /// What changed from `before` to `self`, as fields to set and fields to
+    /// clear, so a write touches only those. The Wings state (`wings`,
+    /// `tag_level`) and the member count are never part of it: they have
+    /// their own writes, and an edit made from an older copy of the team
+    /// must not put old values back.
+    pub fn changes_since(&self, before: &Team) -> (PartialTeam, Vec<FieldsTeam>) {
+        let mut set = PartialTeam::default();
+        let mut remove = vec![];
+        macro_rules! plain {
+            ($($field:ident),*) => {$(
+                if self.$field != before.$field {
+                    set.$field = Some(self.$field.clone());
+                }
+            )*};
+        }
+        macro_rules! optional {
+            ($($field:ident => $clear:expr),*) => {$(
+                if self.$field != before.$field {
+                    match &self.$field {
+                        Some(value) => set.$field = Some(value.clone()),
+                        None => remove.push($clear),
+                    }
+                }
+            )*};
+        }
+        plain!(
+            name, name_ci, tag, games, languages, captain, recruiting, record, trophies,
+            updated_at
+        );
+        optional!(
+            tag_badge => FieldsTeam::TagBadge,
+            logo => FieldsTeam::Logo,
+            banner => FieldsTeam::Banner,
+            tag_colour => FieldsTeam::TagColour,
+            description => FieldsTeam::Description,
+            region => FieldsTeam::Region,
+            chat => FieldsTeam::Chat
+        );
+        (set, remove)
     }
 }

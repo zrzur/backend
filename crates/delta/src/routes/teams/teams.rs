@@ -1,10 +1,11 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    announce_team, captain_plus, check_team_slots, create_team_chat, disband_team,
-    events::client::EventV1, refresh_shown_tags, refuse_by_plan, team_limits, team_name_key,
-    team_plan, Database, File, PartialChannel, Team, TeamMembership, User,
+    announce_team, check_team_slots, create_team_chat, disband_team, events::client::EventV1,
+    refresh_team_tags, refuse_by_level, save_team_changes, team_level_required, team_name_key,
+    team_plan, Database,
+    File, PartialChannel, Team, TeamMembership, User,
 };
-use revolt_models::v0::{self, FieldsTeam, TeamRecord, TeamRecruiting, TeamRole};
+use revolt_models::v0::{self, FieldsTeam, TeamRecord, TeamRecruiting, TeamRole, TEAM_BADGES};
 use revolt_config::PerkLimits;
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -25,27 +26,33 @@ fn validation(error: &validator::ValidationErrors) -> revolt_result::Error {
     revolt_database::util::validation::validation_failed(error)
 }
 
-/// Refuse a logo the plan does not allow, too large (`team_logo_size`
-/// bytes; 0 = no limit beyond the upload limit) or animated (the claimed
-/// file is given back)
+/// A logo size limit lets this file in (0 = no limit beyond the upload
+/// limit)
+fn logo_fits(limits: &PerkLimits, size: usize) -> bool {
+    let max = limits.size("team_logo_size");
+    max == 0 || size <= max
+}
+
+/// Refuse a logo the level does not allow, too large (`team_logo_size`
+/// bytes) or animated (the claimed file is given back)
 async fn check_logo(db: &Database, file: &File, limits: &PerkLimits) -> Result<()> {
     let max = limits.size("team_logo_size");
     let size = usize::try_from(file.size).unwrap_or(usize::MAX);
-    if max > 0 && size > max {
+    if !logo_fits(limits, size) {
         db.mark_attachment_as_deleted(&file.id).await.ok();
-        let plus_max = revolt_config::config()
-            .await
-            .features
-            .teams
-            .limits(true)
-            .size("team_logo_size");
-        // only when Plus raises the limit (a team on Plus already has it)
-        let plus_max = (plus_max == 0 || plus_max > max).then_some(plus_max);
-        return Err(create_error!(TeamLogoTooLarge { max, plus_max }));
+        // the lowest level that would take it, and its limit
+        let teams = revolt_config::config().await.features.teams;
+        let level = teams.level_allowing(|l| logo_fits(l, size));
+        let level_max = level.map(|level| teams.limits_at(level).size("team_logo_size"));
+        return Err(create_error!(TeamLogoTooLarge {
+            max,
+            level,
+            level_max
+        }));
     }
     if file.is_animated() && !limits.flag("team_animated_logo") {
         db.mark_attachment_as_deleted(&file.id).await.ok();
-        return Err(refuse_by_plan(
+        return Err(refuse_by_level(
             "team_animated_logo",
             |l| l.flag("team_animated_logo"),
             invalid("logo", "animated"),
@@ -89,23 +96,13 @@ pub async fn create(
 
     let now = Timestamp::now_utc();
     let id = ulid::Ulid::new().to_string();
-    let plus = captain_plus(&user).await;
-    let limits = team_limits(plus).await;
-    let logo = match &data.logo {
-        Some(logo) => {
-            let file = File::use_team_logo(db, logo, &id, &user.id).await?;
-            check_logo(db, &file, &limits).await?;
-            Some(file)
-        }
-        None => None,
-    };
-
     let mut team = Team {
         id: id.clone(),
         name_ci: team_name_key(&name),
         name,
         tag,
-        logo,
+        tag_badge: None,
+        logo: None,
         banner: None,
         tag_colour: None,
         description,
@@ -118,9 +115,22 @@ pub async fn create(
         trophies: vec![],
         member_count: 1,
         chat: None,
+        wings: None,
+        tag_level: None,
         created_at: now,
         updated_at: now,
     };
+    // a new team has no Wings yet
+    let plan = team_plan(&team).await;
+    team.logo = match &data.logo {
+        Some(logo) => {
+            let file = File::use_team_logo(db, logo, &id, &user.id).await?;
+            check_logo(db, &file, &plan.limits).await?;
+            Some(file)
+        }
+        None => None,
+    };
+
     if let Err(error) = db.insert_team(&team).await {
         if let Some(logo) = &team.logo {
             db.mark_attachment_as_deleted(&logo.id).await.ok();
@@ -134,9 +144,25 @@ pub async fn create(
     team.chat = Some(chat.id().to_string());
     db.save_team(&team).await?;
 
-    let view = team.clone().into_view(plus, &limits, true);
+    let view = team.clone().into_view(&plan, true);
     EventV1::TeamUpdate(view.clone()).private(user.id.clone()).await;
     Ok(Json(view))
+}
+
+/// # Fetch Team Perks
+///
+/// The team's Wings level, the Wings that count and every limit it has
+/// there, by key (the same as the team's `perks`), plus `levels`: every
+/// level with the Wings it needs and its limits. While the store is closed
+/// every team has level 3. Anyone signed in.
+#[openapi(tag = "Teams")]
+#[get("/<target>/perks")]
+pub async fn perks(db: &State<Database>, _user: User, target: &str) -> Result<Json<v0::TeamPerks>> {
+    teams_on().await?;
+    let team = db.fetch_team(target).await?;
+    let mut perks = team_plan(&team).await.perks();
+    perks.levels = revolt_database::team_level_table().await;
+    Ok(Json(perks))
 }
 
 /// # Fetch Team
@@ -153,9 +179,9 @@ pub async fn fetch(db: &State<Database>, user: User, target: &str) -> Result<Jso
 
 /// # Edit Team
 ///
-/// Captain only. The banner, the tag colour, an animated logo and more than
-/// the free number of application questions need the captain's Plus
-/// (`PlusRequired`).
+/// Captain only. The badge, the tag colour, the banner, an animated logo and
+/// more application questions need the team's Wings level
+/// (`LevelRequired`).
 #[openapi(tag = "Teams")]
 #[patch("/<target>", data = "<data>")]
 pub async fn edit(
@@ -170,10 +196,12 @@ pub async fn edit(
     data.validate().map_err(|e| validation(&e))?;
     let mut team = db.fetch_team(target).await?;
     require_role(db, &team, &user.id, TeamRole::Captain).await?;
-    let (plus, limits) = team_plan(db, &team).await?;
+    let before = team.clone();
+    let plan = team_plan(&team).await;
+    let limits = &plan.limits;
 
     let old_name = team.name.clone();
-    let old_tag = team.tag.clone();
+    let old_look = (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone());
     let mut released: Vec<String> = vec![];
 
     if let Some(name) = &data.name {
@@ -197,15 +225,19 @@ pub async fn edit(
         team.region = check_region(region)?;
     }
     if let Some(colour) = &data.tag_colour {
-        if !limits.flag("team_banner") {
-            return Err(refuse_by_plan(
-                "team_banner",
-                |l| l.flag("team_banner"),
-                invalid("tag_colour", "plan"),
-            )
-            .await);
+        if !limits.flag("team_tag_colour") {
+            return Err(team_level_required("team_tag_colour", |l| l.flag("team_tag_colour")).await);
         }
         team.tag_colour = Some(check_colour(colour)?);
+    }
+    if let Some(badge) = &data.tag_badge {
+        if !limits.flag("team_tag") {
+            return Err(team_level_required("team_tag", |l| l.flag("team_tag")).await);
+        }
+        if !TEAM_BADGES.contains(&badge.as_str()) {
+            return Err(invalid("tag_badge", "unknown"));
+        }
+        team.tag_badge = Some(badge.clone());
     }
     if let Some(recruiting) = &data.recruiting {
         if let Some(games) = &recruiting.games {
@@ -227,7 +259,7 @@ pub async fn edit(
             let max = limits.size("team_questions");
             if list.len() > max {
                 let wanted = list.len();
-                return Err(refuse_by_plan(
+                return Err(refuse_by_level(
                     "team_questions",
                     |l| l.size("team_questions") >= wanted,
                     invalid("recruiting.questions", "too_many"),
@@ -254,6 +286,7 @@ pub async fn edit(
                 }
             }
             FieldsTeam::TagColour => team.tag_colour = None,
+            FieldsTeam::TagBadge => team.tag_badge = None,
             FieldsTeam::Description => team.description = None,
             FieldsTeam::Region => team.region = None,
         }
@@ -261,19 +294,14 @@ pub async fn edit(
 
     if let Some(logo) = &data.logo {
         let file = File::use_team_logo(db, logo, &team.id, &user.id).await?;
-        check_logo(db, &file, &limits).await?;
+        check_logo(db, &file, limits).await?;
         if let Some(old) = team.logo.replace(file) {
             released.push(old.id);
         }
     }
     if let Some(banner) = &data.banner {
         if !limits.flag("team_banner") {
-            return Err(refuse_by_plan(
-                "team_banner",
-                |l| l.flag("team_banner"),
-                invalid("banner", "plan"),
-            )
-            .await);
+            return Err(team_level_required("team_banner", |l| l.flag("team_banner")).await);
         }
         let file = File::use_team_banner(db, banner, &team.id, &user.id).await?;
         if let Some(old) = team.banner.replace(file) {
@@ -282,7 +310,10 @@ pub async fn edit(
     }
 
     team.updated_at = Timestamp::now_utc();
-    db.save_team(&team).await?;
+    // only what this edit changed: the Wings state and member count stay as
+    // they are now, whatever this copy of the team says
+    save_team_changes(db, &before, &team).await?;
+    let team = db.fetch_team(&team.id).await?;
     for id in released {
         db.mark_attachment_as_deleted(&id).await.ok();
     }
@@ -304,11 +335,12 @@ pub async fn edit(
             }
         }
     }
-    if team.tag != old_tag {
-        refresh_shown_tags(db, &team).await?;
+    if (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone()) != old_look {
+        refresh_team_tags(db, &team).await?;
     }
     announce_team(db, &team).await?;
-    Ok(Json(team.into_view(plus, &limits, true)))
+    let plan = team_plan(&team).await;
+    Ok(Json(team.into_view(&plan, true)))
 }
 
 /// # Disband Team

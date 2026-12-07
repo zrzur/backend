@@ -355,8 +355,9 @@ pub enum ErrorType {
         level: usize,
         feature: String,
     },
-    /// The person needs Zrzur Plus for `feature` (for a team: its captain
-    /// does). `feature` is a key of the team's `perks`, e.g. `team_banner`
+    /// The person needs Zrzur Plus for `feature`. (Teams answered this
+    /// before their paid side moved to Wings; they use `LevelRequired` now.
+    /// Kept: error codes are never removed.)
     PlusRequired {
         feature: String,
     },
@@ -387,16 +388,17 @@ pub enum ErrorType {
     TooManyTeams {
         max: usize,
     },
-    /// The team has as many members (or co-captains) as its plan allows
+    /// The team has as many members (or co-captains) as any level allows
     TeamFull {
         max: usize,
     },
-    /// The team logo is larger than the team's plan allows (`max` bytes).
-    /// `plus_max`: the limit with the captain's Plus, when that would be
-    /// higher and the captain does not have it
+    /// The team logo is larger than the team's level allows (`max` bytes).
+    /// `level`: the lowest team level whose limit takes this file, and
+    /// `level_max` that limit (both none when no level would)
     TeamLogoTooLarge {
         max: usize,
-        plus_max: Option<usize>,
+        level: Option<usize>,
+        level_max: Option<usize>,
     },
     TooManyChannels {
         max: usize,
