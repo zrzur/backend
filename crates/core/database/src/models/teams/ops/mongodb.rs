@@ -2,7 +2,7 @@ use bson::{to_bson, Document};
 use futures::StreamExt;
 use iso8601_timestamp::Timestamp;
 use mongodb::options::{FindOptions, ReplaceOptions};
-use revolt_models::v0::{TeamRequestKind, TeamRequestStatus, TeamRole};
+use revolt_models::v0::{ServerSupercharge, TeamRequestKind, TeamRequestStatus, TeamRole};
 use revolt_result::Result;
 
 use crate::MongoDb;
@@ -109,6 +109,37 @@ impl AbstractTeams for MongoDb {
             Err(error) if is_duplicate(&error) => Err(create_error!(TeamNameTaken)),
             Err(_) => Err(create_database_error!("replace_one", TEAMS)),
         }
+    }
+
+    async fn set_team_wings(&self, id: &str, wings: &ServerSupercharge) -> Result<()> {
+        self.col::<Document>(TEAMS)
+            .update_one(
+                doc! { "_id": id },
+                doc! { "$set": { "wings": { "count": wings.count as i64, "level": wings.level as i64 } } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", TEAMS))
+    }
+
+    async fn set_team_tag_level(&self, id: &str, level: u32) -> Result<()> {
+        self.col::<Document>(TEAMS)
+            .update_one(doc! { "_id": id }, doc! { "$set": { "tag_level": level as i64 } })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", TEAMS))
+    }
+
+    async fn fetch_teams_to_retag(&self, all_at: Option<u32>) -> Result<Vec<Team>> {
+        let filter = match all_at {
+            Some(level) => doc! { "tag_level": { "$ne": level as i64 } },
+            None => doc! { "$expr": { "$ne": [
+                { "$ifNull": ["$tag_level", 0_i64] },
+                { "$ifNull": ["$wings.level", 0_i64] },
+            ] } },
+        };
+        self.teams_find_sorted(TEAMS, filter, doc! { "_id": 1_i32 }, None)
+            .await
     }
 
     async fn delete_team(&self, id: &str) -> Result<()> {

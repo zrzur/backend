@@ -2792,7 +2792,7 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
     }
 
     if revision <= PENDING_TEAM_INDEXES {
-        info!("Running migration [revision {PENDING_TEAM_INDEXES} / 07-12-2026]: Indexes for teams, their memberships and requests");
+        info!("Running migration [revision {PENDING_TEAM_INDEXES} / 07-12-2026]: Indexes for teams, their memberships and requests, and for Wings given to teams");
         create_team_indexes(&db.db()).await;
     }
 
@@ -3069,6 +3069,15 @@ pub async fn create_team_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the team request indexes");
+    // Wings given to a team (`supercharges.team_id`)
+    db.run_command(doc! {
+        "createIndexes": "supercharges",
+        "indexes": [
+            { "key": { "team_id": 1_i32 }, "name": "team", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the team Wings index");
 }
 
 pub async fn create_email_log_indexes(db: &mongodb::Database) {

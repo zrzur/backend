@@ -1,5 +1,5 @@
 use iso8601_timestamp::Timestamp;
-use revolt_models::v0::{TeamRequestKind, TeamRequestStatus, TeamRole};
+use revolt_models::v0::{ServerSupercharge, TeamRequestKind, TeamRequestStatus, TeamRole};
 use revolt_result::Result;
 
 use crate::ReferenceDb;
@@ -50,6 +50,37 @@ impl AbstractTeams for ReferenceDb {
             .values()
             .find(|team| team.chat.as_deref() == Some(channel))
             .cloned())
+    }
+
+    async fn set_team_wings(&self, id: &str, wings: &ServerSupercharge) -> Result<()> {
+        if let Some(team) = self.teams.lock().await.get_mut(id) {
+            team.wings = Some(wings.clone());
+        }
+        Ok(())
+    }
+
+    async fn set_team_tag_level(&self, id: &str, level: u32) -> Result<()> {
+        if let Some(team) = self.teams.lock().await.get_mut(id) {
+            team.tag_level = Some(level);
+        }
+        Ok(())
+    }
+
+    async fn fetch_teams_to_retag(&self, all_at: Option<u32>) -> Result<Vec<Team>> {
+        Ok(self
+            .teams
+            .lock()
+            .await
+            .values()
+            .filter(|team| {
+                let tagged = team.tag_level.unwrap_or_default();
+                match all_at {
+                    Some(level) => team.tag_level != Some(level),
+                    None => tagged != team.wings.as_ref().map(|w| w.level).unwrap_or_default(),
+                }
+            })
+            .cloned()
+            .collect())
     }
 
     async fn save_team(&self, team: &Team) -> Result<()> {

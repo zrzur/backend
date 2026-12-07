@@ -1421,6 +1421,7 @@ impl crate::User {
             bot: shown_bot,
             style: self.style,
             shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship,
             id: self.id,
@@ -1524,6 +1525,7 @@ impl crate::User {
             bot: shown_bot,
             style: self.style,
             shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship,
             id: self.id,
@@ -1575,6 +1577,7 @@ impl crate::User {
             bot: shown_bot,
             style: self.style,
             shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship: RelationshipStatus::None, // events client will populate this from cache
             id: self.id,
@@ -1636,6 +1639,7 @@ impl crate::User {
             bot: self.bot.map(|bot| bot.into()),
             style: self.style,
             shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship: RelationshipStatus::User,
             id: self.id,
@@ -1675,6 +1679,7 @@ impl From<User> for crate::User {
             bot: value.bot.map(Into::into),
             style: value.style,
             shown_team: value.shown_team,
+            team_tag: value.team_tag,
             plus: None,
             privacy: None,
             locale: None,
@@ -1713,6 +1718,7 @@ impl From<crate::PartialUser> for PartialUser {
             }),
             style: value.style,
             shown_team: value.shown_team,
+            team_tag: value.team_tag,
             relationship: None,
             online: None,
             activities: None,
@@ -1733,6 +1739,7 @@ impl From<FieldsUser> for crate::FieldsUser {
             FieldsUser::Pronouns => crate::FieldsUser::Pronouns,
             FieldsUser::Style => crate::FieldsUser::Style,
             FieldsUser::ShownTeam => crate::FieldsUser::ShownTeam,
+            FieldsUser::TeamTag => crate::FieldsUser::TeamTag,
 
             FieldsUser::Internal => crate::FieldsUser::None,
         }
@@ -1751,6 +1758,7 @@ impl From<crate::FieldsUser> for FieldsUser {
             crate::FieldsUser::Pronouns => FieldsUser::Pronouns,
             crate::FieldsUser::Style => FieldsUser::Style,
             crate::FieldsUser::ShownTeam => FieldsUser::ShownTeam,
+            crate::FieldsUser::TeamTag => FieldsUser::TeamTag,
 
             crate::FieldsUser::Suspension => FieldsUser::Internal,
             crate::FieldsUser::None => FieldsUser::Internal,

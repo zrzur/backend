@@ -1,8 +1,6 @@
 //! What teams do: plans and limits, joining and leaving, the captaincy,
 //! disbanding, the tag beside names, and the check tournaments call.
 
-use std::collections::HashMap;
-
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, PerkLimits, PerkValue};
 use revolt_models::v0::{self, MessageAuthor, TeamRole};
@@ -13,92 +11,139 @@ use crate::{
     TeamMembership, User,
 };
 
-// ----- plan and limits -----------------------------------------------------
+// ----- level and limits ----------------------------------------------------
 
-/// Whether the captain's Plus counts for the team right now. While the store
-/// is closed every captain counts as having it, unless
-/// `features.teams.plus_when_store_closed` is off.
-pub async fn captain_plus(captain: &User) -> bool {
-    let config = config().await;
-    if !config.features.billing.available() && config.features.teams.plus_when_store_closed {
-        return true;
+/// What a team may do right now: its Wings level, the Wings that count and
+/// the limits of that level
+#[derive(Debug, Clone, PartialEq)]
+pub struct TeamPlan {
+    pub level: usize,
+    pub wings: u32,
+    pub limits: PerkLimits,
+}
+
+/// Limits as clients read them
+fn limits_view(limits: &PerkLimits) -> std::collections::BTreeMap<String, v0::PerkValue> {
+    limits
+        .0
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                PerkValue::Flag(on) => v0::PerkValue::Flag(*on),
+                PerkValue::Count(n) => v0::PerkValue::Count(*n),
+                PerkValue::List(items) => v0::PerkValue::List(items.clone()),
+            };
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+impl TeamPlan {
+    /// The client form (without the level table)
+    pub fn perks(&self) -> v0::TeamPerks {
+        v0::TeamPerks {
+            level: self.level as u32,
+            wings: self.wings,
+            limits: limits_view(&self.limits),
+            levels: vec![],
+        }
     }
-    captain.has_plus().await
 }
 
-/// The limits of a team whose captain has (or has not) Plus
-pub async fn team_limits(plus: bool) -> PerkLimits {
-    config().await.features.teams.limits(plus)
+/// Every team level with the Wings it needs and its limits, from level 0,
+/// so clients never hard-code thresholds (levels nobody can reach are left
+/// out)
+pub async fn team_level_table() -> Vec<v0::TeamLevelInfo> {
+    let config = config().await;
+    let teams = &config.features.teams;
+    let billing = &config.features.billing;
+    (0..=teams.level_count(billing))
+        .filter_map(|level| {
+            let wings = if level == 0 {
+                0
+            } else {
+                teams.threshold(billing, level)?
+            };
+            Some(v0::TeamLevelInfo {
+                level: level as u32,
+                wings: wings as u32,
+                limits: limits_view(&teams.limits_at(level)),
+            })
+        })
+        .collect()
 }
 
-/// The plan and limits of a team, from its captain
-pub async fn team_plan(db: &Database, team: &Team) -> Result<(bool, PerkLimits)> {
-    let captain = db.fetch_user(&team.captain).await?;
-    let plus = captain_plus(&captain).await;
-    Ok((plus, team_limits(plus).await))
+/// The level and limits of a team, from the Wings given to it (stored on
+/// the team by [`sync_team_wings`]). While the store is closed every team
+/// has level 3 (`features.teams.level_3_when_store_closed`), like servers.
+pub async fn team_plan(team: &Team) -> TeamPlan {
+    let config = config().await;
+    let billing = &config.features.billing;
+    let wings = team.wings.clone().unwrap_or_default();
+    // without any perks (store and grants off) Wings count for nothing
+    let (count, stored) = if billing.perks_on() {
+        (wings.count, wings.level as usize)
+    } else {
+        (0, 0)
+    };
+    let (level, limits) = config.features.teams.team_limits(billing, stored);
+    TeamPlan {
+        level,
+        wings: count,
+        limits,
+    }
 }
 
-/// `PlusRequired` for a key of the team limits (`TeamFull` style caps say
-/// their number instead)
-pub fn plus_required(feature: &str) -> Error {
-    create_error!(PlusRequired {
+/// The limits of a team without a level (what every team has at least)
+pub async fn team_free_limits() -> PerkLimits {
+    config().await.features.teams.limits_at(0)
+}
+
+/// `LevelRequired` for a team limit: the lowest team level whose limits
+/// pass `allowed` (the highest level when none does)
+pub async fn team_level_required(feature: &str, allowed: impl Fn(&PerkLimits) -> bool) -> Error {
+    let teams = config().await.features.teams;
+    let level = teams
+        .level_allowing(allowed)
+        .unwrap_or_else(|| teams.levels.len().max(3));
+    create_error!(LevelRequired {
+        level,
         feature: feature.to_string()
     })
 }
 
-/// The answer to an action the plan does not allow: `PlusRequired` when
-/// Plus would allow it, otherwise `fallback`
-pub async fn refuse_by_plan(
+/// The answer to an action the team's level does not allow:
+/// `LevelRequired` when a higher level would allow it, otherwise `fallback`
+pub async fn refuse_by_level(
     feature: &str,
     allowed: impl Fn(&PerkLimits) -> bool,
     fallback: Error,
 ) -> Error {
-    match config().await.features.teams.plan_allowing(allowed) {
-        Some(true) => plus_required(feature),
-        _ => fallback,
-    }
-}
-
-/// The client form of a team's limits
-pub fn team_perks(plus: bool, limits: &PerkLimits) -> v0::TeamPerks {
-    v0::TeamPerks {
-        plus,
-        limits: limits
-            .0
-            .iter()
-            .map(|(key, value)| {
-                let value = match value {
-                    PerkValue::Flag(on) => v0::PerkValue::Flag(*on),
-                    PerkValue::Count(n) => v0::PerkValue::Count(*n),
-                    PerkValue::List(items) => v0::PerkValue::List(items.clone()),
-                };
-                (key.clone(), value)
-            })
-            .collect(),
+    match config().await.features.teams.level_allowing(&allowed) {
+        Some(_) => team_level_required(feature, allowed).await,
+        None => fallback,
     }
 }
 
 // ----- the client form -----------------------------------------------------
 
 impl Team {
-    /// The team as clients see it with its captain's plan. The banner and
-    /// tag colour pause (they are kept) while the plan does not allow them;
+    /// The team as clients see it at its level. The badge, banner and tag
+    /// colour pause (they are kept) while the level does not allow them;
     /// the chat id goes to members only.
-    pub fn into_view(self, plus: bool, limits: &PerkLimits, member: bool) -> v0::Team {
+    pub fn into_view(self, plan: &TeamPlan, member: bool) -> v0::Team {
+        let limits = &plan.limits;
         let featured = self.recruiting.open && limits.flag("team_featured");
         v0::Team {
+            tag_badge: self.tag_badge.filter(|_| limits.flag("team_tag")),
             banner: if limits.flag("team_banner") {
                 self.banner.map(Into::into)
             } else {
                 None
             },
-            tag_colour: if limits.flag("team_banner") {
-                self.tag_colour
-            } else {
-                None
-            },
+            tag_colour: self.tag_colour.filter(|_| limits.flag("team_tag_colour")),
             chat: if member { self.chat } else { None },
-            perks: team_perks(plus, limits),
+            perks: plan.perks(),
             featured,
             id: self.id,
             name: self.name,
@@ -118,45 +163,57 @@ impl Team {
         }
     }
 
-    /// [`Team::into_view`] with the plan looked up
+    /// [`Team::into_view`] with the level looked up
     pub async fn view_for(self, db: &Database, viewer: Option<&str>) -> Result<v0::Team> {
-        let (plus, limits) = team_plan(db, &self).await?;
+        let plan = team_plan(&self).await;
         let member = match viewer {
             Some(user) => db.fetch_team_membership(&self.id, user).await.is_ok(),
             None => false,
         };
-        Ok(self.into_view(plus, &limits, member))
+        Ok(self.into_view(&plan, member))
     }
 }
 
-/// Many teams as clients see them, with one lookup for all their captains.
+/// Many teams as clients see them (no lookup: the level is on each team).
 /// `member_of`: ids of the teams the viewer is in.
 pub async fn teams_view(
-    db: &Database,
+    _db: &Database,
     teams: Vec<Team>,
     member_of: &[String],
 ) -> Result<Vec<v0::Team>> {
-    let mut captain_ids: Vec<String> = teams.iter().map(|t| t.captain.clone()).collect();
-    captain_ids.sort();
-    captain_ids.dedup();
-    let captains: HashMap<String, User> = db
-        .fetch_users(&captain_ids)
-        .await?
-        .into_iter()
-        .map(|user| (user.id.clone(), user))
-        .collect();
-    let free = team_limits(false).await;
-    let paid = team_limits(true).await;
     let mut views = Vec::with_capacity(teams.len());
     for team in teams {
-        let plus = match captains.get(&team.captain) {
-            Some(captain) => captain_plus(captain).await,
-            None => false,
-        };
+        let plan = team_plan(&team).await;
         let member = member_of.contains(&team.id);
-        views.push(team.into_view(plus, if plus { &paid } else { &free }, member));
+        views.push(team.into_view(&plan, member));
     }
     Ok(views)
+}
+
+// ----- Wings -------------------------------------------------------------------
+
+/// Recount the Wings on a team. When the count or level changed the
+/// members get `TeamUpdate` and the worn tags are rewritten.
+pub async fn sync_team_wings(db: &Database, team_id: &str) -> Result<()> {
+    let Ok(team) = db.fetch_team(team_id).await else {
+        // a team that ended keeps nothing
+        return Ok(());
+    };
+    let config = config().await;
+    let count = crate::counted_at(db, &crate::WingsTarget::Team(team_id.to_string()))
+        .await?
+        .len();
+    let next = v0::ServerSupercharge {
+        count: count as u32,
+        level: config.features.teams.level_for(&config.features.billing, count) as u32,
+    };
+    if team.wings.clone().unwrap_or_default() != next {
+        db.set_team_wings(team_id, &next).await?;
+        let team = db.fetch_team(team_id).await?;
+        announce_team(db, &team).await?;
+        refresh_team_tags(db, &team).await?;
+    }
+    Ok(())
 }
 
 // ----- events ----------------------------------------------------------------
@@ -185,8 +242,8 @@ pub async fn team_leader_ids(db: &Database, team: &str) -> Result<Vec<String>> {
 /// Tell every member how the team looks now (each sees it as a member)
 pub async fn announce_team(db: &Database, team: &Team) -> Result<()> {
     let ids = team_member_ids(db, &team.id).await?;
-    let (plus, limits) = team_plan(db, team).await?;
-    EventV1::TeamUpdate(team.clone().into_view(plus, &limits, true))
+    let plan = team_plan(team).await;
+    EventV1::TeamUpdate(team.clone().into_view(&plan, true))
         .private_broadcast(ids)
         .await;
     Ok(())
@@ -380,7 +437,7 @@ pub async fn refuse_team_chat(db: &Database, channel: &Channel) -> Result<()> {
 
 /// How many teams a person may be in
 pub async fn teams_per_user() -> usize {
-    team_limits(false).await.size("teams_per_user").max(1)
+    team_free_limits().await.size("teams_per_user").max(1)
 }
 
 /// Refuse when the person is already in as many teams as allowed
@@ -392,15 +449,14 @@ pub async fn check_team_slots(db: &Database, user: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuse when the team cannot take one more member on its plan. A team
-/// over the cap (the captain lost Plus) keeps its people but adds nobody.
+/// Refuse when the team cannot take one more member at its level. A team
+/// over the cap (it lost a level) keeps its people but adds nobody.
 pub async fn check_team_room(db: &Database, team: &Team) -> Result<()> {
-    let (_, limits) = team_plan(db, team).await?;
-    let max = limits.size("team_members");
+    let max = team_plan(team).await.limits.size("team_members");
     let count = db.fetch_team_memberships(&team.id).await?.len();
     if count >= max {
         let wanted = count + 1;
-        return Err(refuse_by_plan(
+        return Err(refuse_by_level(
             "team_members",
             |l| l.size("team_members") >= wanted,
             create_error!(TeamFull { max }),
@@ -442,9 +498,10 @@ pub async fn join_team(db: &Database, team: &Team, user: &User, by: &str) -> Res
     Ok(membership)
 }
 
-/// Take a person out of a team: the membership, their tag, the chat and the
-/// events. The captain cannot leave this way (hand over or disband first).
-/// `by`: who removed them, `None` when they left.
+/// Take a person out of a team: the membership, their tag, their Wings on
+/// it (back to unplaced), the chat and the events. The captain cannot leave
+/// this way (hand over or disband first). `by`: who removed them, `None`
+/// when they left.
 pub async fn leave_team(db: &Database, team: &Team, user: &User, by: Option<&str>) -> Result<()> {
     let membership = db.fetch_team_membership(&team.id, &user.id).await?;
     if membership.role == TeamRole::Captain {
@@ -455,6 +512,9 @@ pub async fn leave_team(db: &Database, team: &Team, user: &User, by: Option<&str
     db.delete_team_membership(&team.id, &user.id).await?;
     db.refresh_team_member_count(&team.id).await?;
     clear_shown_team(db, user, &team.id).await?;
+    db.unplace_supercharges_from_team(&team.id, Some(&user.id))
+        .await?;
+    sync_team_wings(db, &team.id).await?;
     team_chat_remove(db, team, user, by).await?;
     announce_member(db, &team.id, &user.id, None, std::slice::from_ref(&user.id)).await?;
     let team = db.fetch_team(&team.id).await?;
@@ -462,9 +522,8 @@ pub async fn leave_team(db: &Database, team: &Team, user: &User, by: Option<&str
     Ok(())
 }
 
-/// Make `to` (a member) the captain; the old captain becomes a co-captain.
-/// A co-captain cap the new plan cannot hold is not enforced on the old
-/// captain: nothing is taken from anyone.
+/// Make `to` (a member) the captain; the old captain becomes a co-captain
+/// (even past the co-captain cap: nothing is taken from anyone).
 pub async fn hand_over_captaincy(db: &Database, team: &mut Team, to: &str) -> Result<()> {
     let target = db.fetch_team_membership(&team.id, to).await.map_err(|_| {
         create_error!(TeamConflict {
@@ -497,7 +556,8 @@ pub async fn hand_over_captaincy(db: &Database, team: &mut Team, to: &str) -> Re
 }
 
 /// End a team: its chat, everyone's tag, its pending requests, its files
-/// and the team itself. Members are told with `TeamDelete`.
+/// and the team itself; the Wings on it go back to their owners, unplaced.
+/// Members are told with `TeamDelete`.
 pub async fn disband_team(db: &Database, team: &Team) -> Result<()> {
     let members = db.fetch_team_memberships(&team.id).await?;
     let ids: Vec<String> = members.iter().map(|m| m.id.user.clone()).collect();
@@ -505,6 +565,7 @@ pub async fn disband_team(db: &Database, team: &Team) -> Result<()> {
         clear_shown_team(db, &user, &team.id).await?;
     }
     db.withdraw_team_requests(Some(&team.id), None).await?;
+    db.unplace_supercharges_from_team(&team.id, None).await?;
     if let Some(chat) = &team.chat {
         if let Ok(channel) = db.fetch_channel(chat).await {
             channel.delete(db).await?;
@@ -559,52 +620,114 @@ pub async fn leave_all_teams(db: &Database, user: &User) -> Result<()> {
 
 // ----- the tag beside names -----------------------------------------------------
 
-/// The tag to show for a team the person is in
-pub async fn shown_team_for(db: &Database, user: &User, team: &str) -> Result<v0::ShownTeam> {
+/// The pill beside a wearer's name at the team's level: none below
+/// `team_tag`; the colour only with `team_tag_colour`
+pub fn team_tag_of(team: &Team, plan: &TeamPlan) -> Option<v0::TeamTag> {
+    if !plan.limits.flag("team_tag") {
+        return None;
+    }
+    Some(v0::TeamTag {
+        team: team.id.clone(),
+        tag: team.tag.clone(),
+        badge: team.tag_badge.clone(),
+        colour: team
+            .tag_colour
+            .clone()
+            .filter(|_| plan.limits.flag("team_tag_colour")),
+    })
+}
+
+/// Wear a team's tag: the choice (`shown_team`) and the pill at the team's
+/// level (`team_tag`, none below it). Only a team the person is in.
+pub async fn wear_team(
+    db: &Database,
+    user: &User,
+    team: &str,
+) -> Result<(v0::ShownTeam, Option<v0::TeamTag>)> {
     if db.fetch_team_membership(team, &user.id).await.is_err() {
         return Err(create_error!(TeamConflict {
             reason: "not_member".to_string()
         }));
     }
     let team = db.fetch_team(team).await?;
-    Ok(v0::ShownTeam {
-        id: team.id,
-        tag: team.tag,
-    })
+    let plan = team_plan(&team).await;
+    Ok((
+        v0::ShownTeam {
+            id: team.id.clone(),
+            tag: team.tag.clone(),
+        },
+        team_tag_of(&team, &plan),
+    ))
 }
 
-/// Stop showing a team's tag (when it was the one shown)
+/// Stop wearing a team's tag (when it was the one worn)
 pub async fn clear_shown_team(db: &Database, user: &User, team: &str) -> Result<()> {
-    if user.shown_team.as_ref().is_some_and(|shown| shown.id == team) {
-        let mut user = db.fetch_user(&user.id).await?;
-        user.update(db, PartialUser::default(), vec![crate::FieldsUser::ShownTeam])
-            .await?;
+    let user = db.fetch_user(&user.id).await?;
+    let wears = user.shown_team.as_ref().is_some_and(|shown| shown.id == team)
+        || user.team_tag.as_ref().is_some_and(|tag| tag.team == team);
+    if wears {
+        let mut user = user;
+        user.update(
+            db,
+            PartialUser::default(),
+            vec![crate::FieldsUser::ShownTeam, crate::FieldsUser::TeamTag],
+        )
+        .await?;
     }
     Ok(())
 }
 
-/// The tag changed: everyone showing it gets the new one
-pub async fn refresh_shown_tags(db: &Database, team: &Team) -> Result<()> {
+/// The team's tag, badge, colour or level changed: every member wearing it
+/// gets the new copy (and loses the pill below `team_tag`). Notes the level
+/// the copies are for, so the billing worker knows when to do it again.
+pub async fn refresh_team_tags(db: &Database, team: &Team) -> Result<()> {
+    let plan = team_plan(team).await;
+    let shown = v0::ShownTeam {
+        id: team.id.clone(),
+        tag: team.tag.clone(),
+    };
+    let pill = team_tag_of(team, &plan);
     let ids = team_member_ids(db, &team.id).await?;
     for mut user in db.fetch_users(&ids).await? {
-        if user
-            .shown_team
-            .as_ref()
-            .is_some_and(|shown| shown.id == team.id && shown.tag != team.tag)
-        {
-            user.update(
-                db,
-                PartialUser {
-                    shown_team: Some(v0::ShownTeam {
-                        id: team.id.clone(),
-                        tag: team.tag.clone(),
-                    }),
-                    ..Default::default()
-                },
-                vec![],
-            )
-            .await?;
+        if !user.shown_team.as_ref().is_some_and(|s| s.id == team.id) {
+            continue;
         }
+        let mut partial = PartialUser::default();
+        let mut remove = vec![];
+        if user.shown_team.as_ref() != Some(&shown) {
+            partial.shown_team = Some(shown.clone());
+        }
+        if user.team_tag != pill {
+            match &pill {
+                Some(pill) => partial.team_tag = Some(pill.clone()),
+                None => remove.push(crate::FieldsUser::TeamTag),
+            }
+        }
+        if partial != PartialUser::default() || !remove.is_empty() {
+            user.update(db, partial, remove).await?;
+        }
+    }
+    if team.tag_level != Some(plan.level as u32) {
+        db.set_team_tag_level(&team.id, plan.level as u32).await?;
+    }
+    Ok(())
+}
+
+/// Rewrite the worn tags of every team whose level changed since they were
+/// written: a recount, or the store opening or closing (the billing worker
+/// runs this every minute)
+pub async fn reconcile_team_tags(db: &Database) -> Result<()> {
+    let config = config().await;
+    let billing = &config.features.billing;
+    let all_at = if !billing.available() && config.features.teams.level_3_when_store_closed {
+        Some(3)
+    } else if !billing.perks_on() {
+        Some(0)
+    } else {
+        None
+    };
+    for team in db.fetch_teams_to_retag(all_at).await? {
+        refresh_team_tags(db, &team).await?;
     }
     Ok(())
 }

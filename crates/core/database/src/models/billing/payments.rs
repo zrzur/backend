@@ -804,6 +804,7 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
                     id: format!("{}:{n}", order.id),
                     user_id: order.user_id.clone(),
                     server_id: placed.then(|| server.clone()),
+                    team_id: None,
                     source: SuperchargeSource::Purchase,
                     created_at: now,
                     current_period_end: Some(from_epoch_ms(period_end)),
@@ -1002,9 +1003,7 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
             items.dedup_by(|a, b| a.id == b.id);
             for item in items {
                 db.delete_supercharge(&item.id).await?;
-                if let Some(server_id) = item.server_id {
-                    sync_server_supercharge(db, &server_id).await?;
-                }
+                crate::sync_supercharge_place(db, &item).await?;
             }
         }
         OrderProduct::DiscoverBoost { .. }
@@ -1130,9 +1129,7 @@ pub async fn sync_subscription(
         if status == SubscriptionStatus::Canceled {
             for item in feathers {
                 db.delete_supercharge(&item.id).await?;
-                if let Some(server_id) = item.server_id {
-                    sync_server_supercharge(db, &server_id).await?;
-                }
+                crate::sync_supercharge_place(db, &item).await?;
             }
         } else {
             let end = effective_period_end(
@@ -2100,6 +2097,7 @@ pub async fn grant_feathers(
             id: format!("{id}:{n}"),
             user_id: user.id.clone(),
             server_id: server.as_ref().map(|server| server.id.clone()),
+            team_id: None,
             source: SuperchargeSource::Grant,
             created_at: now,
             current_period_end: Some(ends),
@@ -2156,17 +2154,17 @@ pub async fn end_grant(
             if items.is_empty() {
                 return Err(create_error!(NotFound));
             }
-            let mut servers = vec![];
+            let mut places = vec![];
             for item in &items {
                 db.delete_supercharge(&item.id).await?;
-                if let Some(server) = &item.server_id {
-                    if !servers.contains(server) {
-                        servers.push(server.clone());
+                if let Some(place) = crate::WingsTarget::of(item) {
+                    if !places.contains(&place) {
+                        places.push(place);
                     }
                 }
             }
-            for server in servers {
-                sync_server_supercharge(db, &server).await?;
+            for place in places {
+                crate::sync_wings_target(db, Some(&place)).await?;
             }
             audit(
                 db,
