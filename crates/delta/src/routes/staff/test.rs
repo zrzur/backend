@@ -3387,6 +3387,9 @@ mod admin_v3_tests;
 #[path = "test_admin_detail.rs"]
 mod admin_detail_tests;
 
+#[path = "test_admin_complete.rs"]
+mod admin_complete_tests;
+
 /// A step-up refusal on a permission that is not on the step-up list
 /// (official confirm) is audited exactly once
 #[rocket::async_test]
