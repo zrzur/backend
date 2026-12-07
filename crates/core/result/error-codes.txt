@@ -140,6 +140,7 @@ SoundLibraryUnavailable
 TeamConflict
 TeamFull
 TeamInvalid
+TeamLogoTooLarge
 TeamNameTaken
 TeamRoleRequired
 TeamsDisabled

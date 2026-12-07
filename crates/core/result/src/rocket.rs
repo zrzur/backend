@@ -144,6 +144,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::TeamRoleRequired { .. } => Status::Forbidden,
             ErrorType::TooManyTeams { .. } => Status::BadRequest,
             ErrorType::TeamFull { .. } => Status::Forbidden,
+            ErrorType::TeamLogoTooLarge { .. } => Status::BadRequest,
             ErrorType::ServerEventInvalid { .. } => Status::BadRequest,
             ErrorType::LevelRequired { .. } => Status::Forbidden,
             ErrorType::TooManyRoles { .. } => Status::BadRequest,

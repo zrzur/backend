@@ -1086,6 +1086,8 @@ team_members = 10
 team_cocaptains = 1
 team_banner = false
 team_animated_logo = false
+# largest team logo in bytes (1 MiB); 0 = only the upload limit for icons
+team_logo_size = 1_048_576
 team_questions = 1
 team_featured = false
 # teams one person can be in (counted on the person who joins)
@@ -1097,6 +1099,8 @@ team_members = 50
 team_cocaptains = 5
 team_banner = true
 team_animated_logo = true
+# as large as any icon upload (`file_upload_size_limit.icons`)
+team_logo_size = 2_500_000
 team_questions = 3
 team_featured = true
 teams_per_user = 3

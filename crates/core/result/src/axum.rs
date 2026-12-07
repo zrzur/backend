@@ -130,6 +130,7 @@ impl IntoResponse for Error {
             ErrorType::TeamRoleRequired { .. } => StatusCode::FORBIDDEN,
             ErrorType::TooManyTeams { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TeamFull { .. } => StatusCode::FORBIDDEN,
+            ErrorType::TeamLogoTooLarge { .. } => StatusCode::BAD_REQUEST,
             ErrorType::ServerEventInvalid { .. } => StatusCode::BAD_REQUEST,
             ErrorType::LevelRequired { .. } => StatusCode::FORBIDDEN,
             ErrorType::TooManyRoles { .. } => StatusCode::BAD_REQUEST,

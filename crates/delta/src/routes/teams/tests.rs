@@ -861,9 +861,102 @@ async fn the_limits_come_from_the_config() {
     let plus = revolt_database::team_limits(true).await;
     assert_eq!((free.count("team_members"), plus.count("team_members")), (10, 50));
     assert_eq!(free.count("teams_per_user"), 3);
+    assert_eq!((free.count("team_logo_size"), plus.count("team_logo_size")), (1_048_576, 2_500_000));
     let perks = revolt_database::team_perks(true, &plus);
     let value = serde_json::to_value(&perks).unwrap();
     assert_eq!(value["team_members"], 50);
     assert_eq!(value["team_banner"], true);
     let _: v0::TeamPerks = serde_json::from_value(value).unwrap();
+}
+
+// ----- the logo ------------------------------------------------------------------------
+
+/// An uploaded team logo (`icons`) of this size and type
+async fn logo(harness: &TestHarness, user: &User, size: isize, content_type: &str) -> String {
+    let id = TestHarness::rand_string();
+    harness
+        .db
+        .insert_attachment(&revolt_database::File {
+            id: id.clone(),
+            tag: "icons".to_string(),
+            filename: "logo".to_string(),
+            hash: None,
+            uploaded_at: None,
+            uploader_id: Some(user.id.clone()),
+            used_for: None,
+            deleted: None,
+            reported: None,
+            purged: None,
+            metadata: revolt_database::Metadata::Image {
+                width: 256,
+                height: 256,
+                thumbhash: None,
+                animated: None,
+            },
+            content_type: content_type.to_string(),
+            size,
+            message_id: None,
+            user_id: None,
+            server_id: None,
+            object_id: None,
+            forwarded_from: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+#[rocket::async_test]
+async fn a_logo_is_1_mib_free_and_larger_and_animated_with_plus() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    const MIB: isize = 1_048_576;
+
+    // free: over 1 MiB is refused with both limits, and the file is let go
+    let big = logo(&harness, &cap, MIB + 1, "image/png").await;
+    let (status, body) =
+        post(&harness, &cap_s, "/teams", json!({ "name": "Logo Test", "tag": "LGO", "logo": big })).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(error_type(&body), "TeamLogoTooLarge");
+    assert_eq!(body["max"], MIB);
+    assert_eq!(body["plus_max"], 2_500_000);
+
+    // exactly 1 MiB is fine, and the limit is on the team
+    let fits = logo(&harness, &cap, MIB, "image/png").await;
+    let (status, team) =
+        post(&harness, &cap_s, "/teams", json!({ "name": "Logo Test", "tag": "LGO", "logo": fits })).await;
+    assert_eq!(status, Status::Ok, "{team}");
+    assert_eq!(team["perks"]["team_logo_size"], MIB);
+    assert_eq!(team["logo"]["_id"], fits.as_str());
+    let id = team["_id"].as_str().unwrap().to_string();
+
+    // a larger or animated logo on edit: refused while free
+    let two = logo(&harness, &cap, 2_000_000, "image/png").await;
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "logo": two })).await;
+    assert_eq!((status, error_type(&body)), (Status::BadRequest, "TeamLogoTooLarge"), "{body}");
+    let gif = logo(&harness, &cap, 500_000, "image/gif").await;
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "logo": gif })).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "PlusRequired"), "{body}");
+    assert_eq!(body["feature"], "team_animated_logo");
+    assert_eq!(
+        harness.db.fetch_team(&id).await.unwrap().logo.map(|f| f.id),
+        Some(fits.clone()),
+        "the old logo stays"
+    );
+
+    // with Plus: up to the icon upload limit, animated too
+    give_plus(&harness.db, &cap.id, 30).await;
+    let two = logo(&harness, &cap, 2_000_000, "image/png").await;
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "logo": two })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["perks"]["team_logo_size"], 2_500_000);
+    let gif = logo(&harness, &cap, 2_000_000, "image/gif").await;
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "logo": gif })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["logo"]["_id"], gif.as_str());
+    let huge = logo(&harness, &cap, 2_500_001, "image/png").await;
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "logo": huge })).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(body["max"], 2_500_000);
+    assert!(body["plus_max"].is_null(), "Plus raises it no further: {body}");
 }

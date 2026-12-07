@@ -1775,7 +1775,7 @@ fn default_join_confirm_hours() -> u64 {
 /// Teams (proposal 0008). A team belongs to people, not to a server, so its
 /// paid side is the captain's Plus: the free values in `free`, raised by
 /// `plus` while the captain has Plus. Keys: `team_members`,
-/// `team_cocaptains`, `team_banner`, `team_animated_logo`,
+/// `team_cocaptains`, `team_banner`, `team_animated_logo`, `team_logo_size`,
 /// `team_questions`, `team_featured`, `teams_per_user`. Losing Plus never
 /// deletes anything: the team keeps its members but adds none beyond the
 /// free cap, and the paid looks pause.
