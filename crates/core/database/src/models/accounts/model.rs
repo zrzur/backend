@@ -581,7 +581,7 @@ impl Account {
 
             // Send email verification
             if verify_email {
-                account.start_email_verification(db).await?;
+                account.start_email_verification_inner(db, true).await?;
             } else {
                 account.save(db).await?;
             }
@@ -727,6 +727,12 @@ impl Account {
 
     /// Send account verification email
     pub async fn start_email_verification(&mut self, db: &Database) -> Result<()> {
+        self.start_email_verification_inner(db, false).await
+    }
+
+    /// `create`: the account is not stored yet, so it is stored whole
+    /// (otherwise only the fields this changes are saved)
+    async fn start_email_verification_inner(&mut self, db: &Database, create: bool) -> Result<()> {
         let config = config().await;
 
         if !config.api.smtp.host.is_empty() {
@@ -750,7 +756,11 @@ impl Account {
             self.verification = EmailVerification::Verified;
         }
 
-        self.save_own_changes(db).await
+        if create {
+            self.save(db).await
+        } else {
+            self.save_own_changes(db).await
+        }
     }
 
     /// Send account verification to new email
