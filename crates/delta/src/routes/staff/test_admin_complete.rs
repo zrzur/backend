@@ -153,10 +153,16 @@ async fn reading_messages_is_for_owners_with_a_reason() {
     assert_eq!(status, Status::Ok, "{page}");
     let items = page["items"].as_array().unwrap();
     assert_eq!(items.len(), 6, "{page}");
-    assert_eq!(items[0]["id"], json!(private));
-    assert_eq!(items[0]["channel"]["kind"], "SavedMessages");
-    assert_eq!(items[1]["channel"]["server"]["id"], json!(server.id));
-    assert_eq!(items[1]["author"]["id"], json!(person.id));
+    // newest first (ids made in the same millisecond have no order)
+    let ids: Vec<&str> = items.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(ids, sorted);
+    let note = items.iter().find(|m| m["id"] == json!(private)).unwrap();
+    assert_eq!(note["channel"]["kind"], "SavedMessages");
+    let in_server = items.iter().find(|m| m["id"] == json!(written[0])).unwrap();
+    assert_eq!(in_server["channel"]["server"]["id"], json!(server.id));
+    assert_eq!(in_server["author"]["id"], json!(person.id));
     assert!(has_record(&audit_actions(&harness).await, "staff.messages.read", "Success"));
 
     // pages of two, no message twice, none lost
@@ -441,7 +447,8 @@ async fn actions_inside_a_server_need_restrict_and_a_step_up() {
         json!({ "roles": [new_id()], "reason": "Spam in the server" }),
     )
     .await;
-    assert_eq!(status, Status::BadRequest);
+    // InvalidRole: not a role of this server
+    assert_eq!(status, Status::NotFound);
     let (ts6, t6) = stepped(&harness, vec![StaffRole::TrustSafety]).await;
     let (status, body) = send(
         &harness,
