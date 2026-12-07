@@ -267,6 +267,22 @@ auto_derived!(
             #[serde(default)]
             over_capacity: bool,
         },
+        /// A reviewer accepted an application; `roles` were given
+        ApplicationAccept {
+            application: String,
+            form: String,
+            title: String,
+            user: String,
+            #[serde(default)]
+            roles: Vec<String>,
+        },
+        /// A reviewer refused an application
+        ApplicationRefuse {
+            application: String,
+            form: String,
+            title: String,
+            user: String,
+        },
     }
 
     /// Audit Log Query
@@ -410,6 +426,10 @@ impl AuditLogEntry {
                 | AuditLogEntryAction::ServerEventEnd { .. }
                 | AuditLogEntryAction::ServerEventRetention { .. }
                 | AuditLogEntryAction::ServerEventPeopleAccess { .. } => {}
+                AuditLogEntryAction::ApplicationAccept { user, .. }
+                | AuditLogEntryAction::ApplicationRefuse { user, .. } => {
+                    user_ids.insert(user.clone());
+                }
                 AuditLogEntryAction::ServerEventAttendeeRemove { user, .. }
                 | AuditLogEntryAction::ServerEventAttendeeSeat { user, .. } => {
                     // empty once hidden from this reader

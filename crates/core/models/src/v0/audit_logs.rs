@@ -254,6 +254,22 @@ auto_derived!(
             #[cfg_attr(feature = "serde", serde(default))]
             over_capacity: bool,
         },
+        /// A reviewer accepted an application; `roles` were given
+        ApplicationAccept {
+            application: String,
+            form: String,
+            title: String,
+            user: String,
+            #[cfg_attr(feature = "serde", serde(default))]
+            roles: Vec<String>,
+        },
+        /// A reviewer refused an application
+        ApplicationRefuse {
+            application: String,
+            form: String,
+            title: String,
+            user: String,
+        },
     }
 
     /// Audit log query filters

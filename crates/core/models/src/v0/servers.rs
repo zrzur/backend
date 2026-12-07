@@ -1,4 +1,4 @@
-﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerSupercharge, RE_COLOUR};
+﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerApplications, ServerSupercharge, RE_COLOUR};
 use iso8601_timestamp::Timestamp;
 
 use revolt_permissions::{Override, OverrideField};
@@ -155,6 +155,12 @@ auto_derived_partial!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub tickets: Option<ServerTickets>,
+        /// Applications: forms people apply with (proposal 0011)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub applications: Option<ServerApplications>,
 
         /// Threads are switched off on this server: nothing new, the
         /// threads it has stay readable. Missing = on
@@ -1235,6 +1241,8 @@ auto_derived!(
         pub lobby: Option<ServerLobby>,
         /// Ticket settings; replaces them all (`opened` keeps its value)
         pub tickets: Option<ServerTickets>,
+        /// Application settings; replaces them all. Needs Manage Server
+        pub applications: Option<ServerApplications>,
         /// Switch threads off (or back on) on this server
         pub threads_disabled: Option<bool>,
         /// Switch forums off (or back on) on this server

@@ -407,6 +407,29 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
         })
         .collect();
 
+    // applications the person sent to servers, as they see them (proposal
+    // 0011): their answers and the decisions, without the reviewers' votes
+    // and notes
+    let mut server_applications: Vec<Value> = vec![];
+    let mut before: Option<String> = None;
+    loop {
+        let page = db
+            .fetch_applications_of_user(&user.id, before.as_deref(), 100)
+            .await?;
+        let Some(last) = page.last().map(|a| a.id.clone()) else {
+            break;
+        };
+        let full = page.len() == 100;
+        server_applications.extend(
+            page.into_iter()
+                .filter_map(|a| serde_json::to_value(a.for_applicant()).ok()),
+        );
+        if !full {
+            break;
+        }
+        before = Some(last);
+    }
+
     let files: Vec<Value> = db
         .export_documents(&user.id, ExportSource::Files)
         .await?
@@ -576,7 +599,7 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
         "Zrzur data export
 Created: {}
 
-This ZIP holds your own data as JSON files: account.json (no password or secrets), profile.json, messages.json (messages you sent, up to {DATA_EXPORT_MAX_MESSAGES}; polls show how many chose each answer), poll_votes.json (the answers you chose in polls), files.json (files you uploaded, with links that work while the file exists), servers.json, events.json (your answers to events: going, maybe or not going, with the event's title and time and your place on a waiting list; the events you created, the ones you are invited to and the ones you help organise), purchases.json, reports.json (reports you filed), support.json (your support tickets), applications.json (your applications to join the Zrzur team), team_identity.json, team_memberships.json and team_activity.json (the name, age and country you gave as a volunteer, your places in the team with the staff notes about you, and how often you helped each day: counts only), bots.json (bots you own, without tokens), creations.json (designs you made, with your rights confirmations), linked_accounts.json (accounts on other services you linked, such as Steam, and the copy we keep), badge_applications.json (your applications for Partner, Verified Server, Verified Bot Developer and Content Creator, with the decisions and reasons), saved.json (messages you saved and reminders you set: ids and times, not the messages), voice_captures.json (voice clips and recorded episodes you saved or whose voice is in them, with who else is in them as ids) and settings.json. Other people appear as ids only.
+This ZIP holds your own data as JSON files: account.json (no password or secrets), profile.json, messages.json (messages you sent, up to {DATA_EXPORT_MAX_MESSAGES}; polls show how many chose each answer), poll_votes.json (the answers you chose in polls), files.json (files you uploaded, with links that work while the file exists), servers.json, events.json (your answers to events: going, maybe or not going, with the event's title and time and your place on a waiting list; the events you created, the ones you are invited to and the ones you help organise), purchases.json, reports.json (reports you filed), support.json (your support tickets), applications.json (your applications to join the Zrzur team), team_identity.json, team_memberships.json and team_activity.json (the name, age and country you gave as a volunteer, your places in the team with the staff notes about you, and how often you helped each day: counts only), bots.json (bots you own, without tokens), creations.json (designs you made, with your rights confirmations), linked_accounts.json (accounts on other services you linked, such as Steam, and the copy we keep), badge_applications.json (your applications for Partner, Verified Server, Verified Bot Developer and Content Creator, with the decisions and reasons), saved.json (messages you saved and reminders you set: ids and times, not the messages), voice_captures.json (voice clips and recorded episodes you saved or whose voice is in them, with who else is in them as ids) and settings.json; server_applications.json holds the applications you sent to servers, with their decisions and reasons. Other people appear as ids only.
 {cap_note}
 Why we use this data, who receives it, how long we keep it, your rights and how to complain to the Austrian data protection authority: https://zrzur.com/legal/privacy . Questions: {ACCOUNT_CONTACT_EMAIL}.
 ",
@@ -601,6 +624,7 @@ Why we use this data, who receives it, how long we keep it, your rights and how 
             })),
         ),
         ("files.json".into(), compact(Value::Array(files))),
+        ("server_applications.json".into(), compact(Value::Array(server_applications))),
         (
             "servers.json".into(),
             compact(json!({ "memberships": memberships, "servers": servers })),

@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 109; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 111; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -106,6 +106,10 @@ const PENDING_DATA_BROWSER_INDEXES: i32 = 107;
 /// Create Polls is new: every existing server and group keeps polls, as new
 /// ones get the right by default (the coordinator gives the number at merge)
 const PENDING_CREATE_POLLS: i32 = 108;
+/// Server applications (proposal 0011): indexes of the two new collections.
+/// Indexes only, no data moves. 110 leaves 109 to tournaments, built at the
+/// same time (the coordinator gives the final number at merge).
+const PENDING_APPLICATION_INDEXES: i32 = 110;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2786,6 +2790,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         grant_create_polls(&db.db()).await;
     }
 
+    if revision <= PENDING_APPLICATION_INDEXES {
+        info!("Running migration [revision {PENDING_APPLICATION_INDEXES} / 07-12-2026]: Indexes for server applications");
+        create_application_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3158,6 +3167,38 @@ pub async fn create_server_event_answer_indexes(db: &crate::mongodb::Database) {
                 "unique": true,
                 "partialFilterExpression": { "invitations.code": { "$exists": true } }
             },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
+/// Server applications: forms by server; applications by form and by
+/// server in status order (review queues), and by person and form (the
+/// cooldown, one pending application, "my applications")
+pub async fn create_application_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "application_forms",
+            doc! { "key": { "server": 1_i32, "_id": 1_i32 }, "name": "server" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "form": 1_i32, "status": 1_i32, "created_at": 1_i32 }, "name": "form_status_created" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "server": 1_i32, "status": 1_i32, "created_at": 1_i32 }, "name": "server_status_created" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "user": 1_i32, "form": 1_i32, "created_at": 1_i32 }, "name": "user_form_created" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "user": 1_i32, "_id": -1_i32 }, "name": "user" },
         ),
     ] {
         db.run_command(doc! { "createIndexes": collection, "indexes": [index] })

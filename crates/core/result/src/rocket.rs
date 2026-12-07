@@ -189,6 +189,10 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::LinkedServiceFailed => Status::BadGateway,
             ErrorType::LinkedRefreshTooSoon { .. } => Status::TooManyRequests,
             ErrorType::FeatureDisabled { .. } => Status::BadRequest,
+            ErrorType::ApplicationsDisabled => Status::Forbidden,
+            ErrorType::ApplicationInvalid { .. } => Status::BadRequest,
+            ErrorType::ApplicationConflict { .. } => Status::Conflict,
+            ErrorType::ApplicationIneligible { .. } => Status::Forbidden,
             ErrorType::HeaderTooLarge => Status::BadRequest,
 
             ErrorType::ProxyError => Status::BadRequest,

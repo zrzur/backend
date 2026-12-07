@@ -637,6 +637,32 @@ pub enum ErrorType {
         feature: String,
     },
 
+    // ? Server applications (proposal 0011)
+    /// Applications are off in this server (or on this instance)
+    ApplicationsDisabled,
+    /// A field of an application form or answer was refused. `reason`:
+    /// `empty`, `too_long`, `out_of_range`, `unknown_role`,
+    /// `unknown_channel`, `managed_role`, `too_many`, `form`, `answers`
+    /// (`error` then says what in plain words)
+    ApplicationInvalid {
+        field: String,
+        reason: String,
+    },
+    /// The request does not fit where the application or form stands:
+    /// `not_pending`, `already_pending`, `form_full`, `form_closed`,
+    /// `own_application`
+    ApplicationConflict {
+        reason: String,
+    },
+    /// You may not apply with this form: `account_age`, `member_age`,
+    /// `roles`, `cooldown` (then `until` says when you may apply again),
+    /// `bot`, `timed_out`
+    ApplicationIneligible {
+        reason: String,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        until: Option<String>,
+    },
+
     // ? Authentication
     RenderFail,
     MissingHeaders,

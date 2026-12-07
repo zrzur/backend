@@ -422,6 +422,10 @@ polls_enabled = false
 # and the app hides the Events entry. The stable app shows an unknown system
 # message for "event started" until it ships the events screens.
 server_events_enabled = false
+# Applications (proposal 0011): servers open forms people apply with. Each
+# server turns them on in its settings; off here, every application route
+# answers ApplicationsDisabled and the apps hide everything about them.
+applications = true
 # The short path from an invite link. On: GET /invites/{code} also lists up to
 # four channels everyone in the server can see, and POST /auth/account/join
 # makes an account from a name, an e-mail address and a month and year of
@@ -1056,6 +1060,11 @@ video_resolution = [1920, 1080]
 video_framerate = 120
 # custom invite link zrzur.cc/<name>
 vanity_invite = true
+# level 3 applications (proposal 0011)
+application_forms = 20
+application_questions = 25
+application_roles = 10
+application_votes = true
 
 [features.billing.free]
 # Feature limits of a server without a Wings level (proposal 0007), by key:
@@ -1066,6 +1075,12 @@ vanity_invite = true
 # deletes anything: what is above the level stops working until it is back.
 # A key nobody set reads as off / 0 / empty. Clients read the values of their
 # server from GET /servers/{id}/perks.
+# Applications (proposal 0011): forms, questions per form, roles given on
+# accept, and reviewer votes and private notes
+application_forms = 1
+application_questions = 5
+application_roles = 1
+application_votes = false
 
 [features.billing.discover]
 # Paid placement on Discover (only while billing is available)

@@ -459,6 +459,22 @@ pub enum EventV1 {
         server: String,
     },
 
+    /// An application is new or changed. Sent to its reviewers (with votes
+    /// and notes) and to the applicant (without them).
+    ApplicationUpdate {
+        server: String,
+        application: revolt_models::v0::ServerApplication,
+    },
+
+    /// An application form is new or changed (sent to the server)
+    ApplicationFormUpdate(revolt_models::v0::ApplicationForm),
+
+    /// An application form is gone, with its applications
+    ApplicationFormDelete {
+        id: String,
+        server: String,
+    },
+
     /// The answer counts of a scheduled server event changed. It does not
     /// say who answered.
     ServerEventCounts {
