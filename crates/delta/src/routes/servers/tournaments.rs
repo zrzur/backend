@@ -174,7 +174,7 @@ async fn view(db: &Database, user: &User, a: &Access) -> Result<v0::TournamentVi
         .await?
         .map(|entry| shown(entry, a, user));
     Ok(v0::TournamentView {
-        tournament: a.tournament.clone(),
+        tournament: revolt_database::presented(a.tournament.clone()).await,
         registered: registered as u32,
         waitlisted: waitlisted as u32,
         entry,
@@ -192,6 +192,10 @@ fn shown(mut p: TournamentParticipant, a: &Access, user: &User) -> TournamentPar
     }
     if !referee && !p.members.contains(&user.id) {
         p.invited.retain(|u| u == &user.id);
+    }
+    // who was asked to be a substitute: the captain, organisers, referees
+    // and the person asked
+    if !referee && p.captain != user.id {
         p.invited_substitutes.retain(|u| u == &user.id);
     }
     p
@@ -507,6 +511,7 @@ pub async fn list(
         None => None,
     };
     let organiser = organiser(db, &user, &server, &member).await;
+    let hosts = revolt_database::util::activity::Hosts::from_config().await;
     let list = db
         .fetch_tournaments_of_server(&server.id, status, options.before.as_deref(), options.limit.unwrap_or(PAGE).clamp(1, PAGE))
         .await?
@@ -517,6 +522,10 @@ pub async fn list(
             } else {
                 t.public && t.status != TournamentStatus::Draft
             }
+        })
+        .map(|mut t| {
+            revolt_database::present_tournament(&mut t, &hosts);
+            t
         })
         .collect();
     Ok(Json(list))
@@ -560,6 +569,11 @@ pub async fn create(
         return Err(invalid("starts_at", "out_of_range"));
     }
     let defaults = server.tournaments.clone().unwrap_or_default();
+    // the game from the catalogue, copied as it is now
+    let game_ref = match &data.game_ref {
+        Some(picked) => Some(crate::util::games::snapshot(picked).await?),
+        None => None,
+    };
     let id = Ulid::new().to_string();
     let announce_given = data.announce_channel.is_some();
     let mut tournament = Tournament {
@@ -571,6 +585,7 @@ pub async fn create(
             name: data.game_name.trim().to_string(),
             icon: None,
         },
+        game_ref,
         format: data.format,
         team_size: data.team_size,
         max_participants: data.max_participants,
@@ -688,16 +703,29 @@ pub async fn fetch(
 }
 
 /// The changes of an edit, on a tournament
-fn apply_edit(t: &mut Tournament, data: &v0::DataEditTournament, icon: &Option<v0::File>) {
+fn apply_edit(
+    t: &mut Tournament,
+    data: &v0::DataEditTournament,
+    icon: &Option<v0::File>,
+    game_ref: &Option<v0::TournamentGameRef>,
+) {
     for field in &data.remove {
         match field {
             v0::FieldsTournament::GameIcon => t.game.icon = None,
+            v0::FieldsTournament::GameRef => t.game_ref = None,
             v0::FieldsTournament::Prize => t.prize = None,
             v0::FieldsTournament::AnnounceChannel => t.announce_channel = None,
             v0::FieldsTournament::ParticipantRole => t.participant_role = None,
             v0::FieldsTournament::ChampionRole => t.champion_role = None,
             v0::FieldsTournament::Groups => t.groups = None,
-            v0::FieldsTournament::Commentary => t.commentary = None,
+            // switched off: the object stays (enabled false) so clients
+            // read why the room closed
+            v0::FieldsTournament::Commentary => {
+                if let Some(c) = &mut t.commentary {
+                    c.enabled = false;
+                    c.r#match = None;
+                }
+            }
             v0::FieldsTournament::Veto => t.veto = None,
             v0::FieldsTournament::RoundDays => t.round_days = None,
         }
@@ -710,6 +738,9 @@ fn apply_edit(t: &mut Tournament, data: &v0::DataEditTournament, icon: &Option<v
     }
     if icon.is_some() {
         t.game.icon = icon.clone();
+    }
+    if game_ref.is_some() {
+        t.game_ref = game_ref.clone();
     }
     if let Some(v) = data.format {
         t.format = v;
@@ -797,6 +828,13 @@ fn apply_edit(t: &mut Tournament, data: &v0::DataEditTournament, icon: &Option<v
         v.closes_at = live.as_ref().and_then(|l| l.closes_at);
         v.counted_until = live.as_ref().and_then(|l| l.counted_until);
         v.closing_notified = live.as_ref().is_some_and(|l| l.closing_notified);
+        // switched on again after an organiser switched it off: open
+        if v.enabled
+            && v.closed_reason == Some(v0::TournamentCommentaryClosedReason::Organiser)
+        {
+            v.closed_at = None;
+            v.closed_reason = None;
+        }
         t.commentary = Some(v);
     }
 }
@@ -873,6 +911,17 @@ pub async fn edit(
         ),
         None => None,
     };
+    // the game from the catalogue, copied as it is now (the same game
+    // picked again keeps its copy)
+    let game_ref = match &data.game_ref {
+        Some(picked)
+            if a.tournament.game_ref.as_ref().is_some_and(|g| g.id == picked.id && g.source == picked.source) =>
+        {
+            a.tournament.game_ref.clone()
+        }
+        Some(picked) => Some(crate::util::games::snapshot(picked).await?),
+        None => None,
+    };
     let (_, limits) = server_limits(&a.server).await;
     // written onto a fresh copy each time: what others changed meanwhile
     // (referees, the match being commented on, the broadcast) stays
@@ -891,7 +940,7 @@ pub async fn edit(
             return Err(conflict("status"));
         }
         let before = t.clone();
-        apply_edit(&mut t, &data, &icon);
+        apply_edit(&mut t, &data, &icon, &game_ref);
         check_settings(db, &a.server, &t, &limits, Some(&before)).await?;
         if save_tournament(db, &mut t).await? {
             let old_commentators = before
@@ -916,17 +965,17 @@ pub async fn edit(
         )
         .await;
         let on = saved.commentary.as_ref().is_some_and(|c| c.enabled);
+        let was_on = a.tournament.commentary.as_ref().is_some_and(|c| c.enabled);
         if on {
             ensure_commentary_room(db, id).await;
             sync_commentators(db, &saved, &old_commentators).await;
-        } else if saved.commentary_channel.is_some() {
-            revolt_database::end_broadcast(
-                db,
-                id,
-                v0::TournamentCommentaryClosedReason::Organiser,
-            )
-            .await;
-            remove_commentary_room(db, id).await;
+        } else {
+            if was_on {
+                revolt_database::switch_off_commentary(db, id).await;
+            }
+            if saved.commentary_channel.is_some() {
+                remove_commentary_room(db, id).await;
+            }
         }
     }
     if data.max_participants.is_some() {
@@ -996,7 +1045,7 @@ pub async fn referees(
     })
     .await?;
     log_tournament(db, id, &user.id, TournamentLogAction::Referees, None, None).await;
-    Ok(Json(saved))
+    Ok(Json(revolt_database::presented(saved).await))
 }
 
 /// The person's age, ban and membership allow them to play here
@@ -2749,7 +2798,7 @@ pub async fn commentary_match(
         None,
     )
     .await;
-    Ok(Json(saved))
+    Ok(Json(revolt_database::presented(saved).await))
 }
 
 /// # Open Commentary
@@ -2785,7 +2834,7 @@ pub async fn commentary_open(
         Some("open".into()),
     )
     .await;
-    Ok(Json(saved))
+    Ok(Json(revolt_database::presented(saved).await))
 }
 
 /// # Fetch Tournament Log

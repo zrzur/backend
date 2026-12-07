@@ -3251,3 +3251,273 @@ async fn rooms_made_at_once_share_one_category() {
     }
 }
 
+
+/// A game from the catalogue: copied onto the tournament with its name and
+/// proxied pictures, shown on Discover and the public page, the free-text
+/// name kept as the fallback
+#[rocket::async_test]
+async fn a_tournament_shows_the_game_from_the_catalogue() {
+    let t = T::with(|c| {
+        c.api.games.igdb_client_id = String::new();
+        c.api.games.steam = true;
+        c.hosts.january_public = "https://proxy.example".into();
+    })
+    .await;
+    crate::util::games::forget("dota", 10, &["steam:570", "steam:730", "steam:1"]).await;
+    let id = t
+        .open(json!({
+            "public": true,
+            "game_name": "Dota 2",
+            "game_ref": { "id": "steam:570", "source": "Steam" },
+        }))
+        .await;
+    let tournament = t.tournament(&id).await;
+    let game = &tournament["game_ref"];
+    assert_eq!(game["id"], "steam:570", "{tournament}");
+    assert_eq!(game["name"], "Dota 2");
+    assert_eq!(game["source"], "Steam");
+    assert!(game["cover"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://proxy.example/proxy?url="));
+    assert_eq!(tournament["game"]["name"], "Dota 2");
+
+    // on Discover and the public page
+    let (status, list) = t
+        .owner_call(Method::Get, "/discover/tournaments?game=dota%202", None)
+        .await;
+    assert_eq!(status, Status::Ok, "{list}");
+    assert_eq!(list["tournaments"][0]["tournament"]["game_ref"]["id"], "steam:570", "{list}");
+    let (status, page) = t
+        .owner_call(Method::Get, &format!("/discover/tournaments/{id}"), None)
+        .await;
+    assert_eq!(status, Status::Ok, "{page}");
+    assert_eq!(page["tournament"]["game_ref"]["name"], "Dota 2");
+
+    // an unknown game or a source that does not match is refused
+    for game_ref in [
+        json!({ "id": "steam:1", "source": "Steam" }),
+        json!({ "id": "steam:570", "source": "Igdb" }),
+    ] {
+        let (status, error) = t
+            .owner_call(
+                Method::Patch,
+                &t.path(&format!("/{id}")),
+                Some(json!({ "game_ref": game_ref })),
+            )
+            .await;
+        assert_eq!(status, Status::NotFound, "{error}");
+        assert_eq!(error["type"], "GameNotFound");
+    }
+    // another game, then none: the free-text name stays
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "game_ref": { "id": "steam:730", "source": "Steam" } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(t.tournament(&id).await["game_ref"]["name"], "Counter-Strike 2");
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "remove": ["GameRef"] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let tournament = t.tournament(&id).await;
+    assert!(tournament.get("game_ref").is_none(), "{tournament}");
+    assert_eq!(tournament["game"]["name"], "Dota 2");
+}
+
+/// E2E E and F: switching the commentary off keeps the object with the
+/// reason; the room's name has no words of one language
+#[rocket::async_test]
+async fn switching_the_commentary_off_says_so() {
+    let t = T::new().await;
+    let db = &t.harness.db;
+    let (id, room, _) = on_air(&t).await;
+    let channel = serde_json::to_value(db.fetch_channel(&room).await.unwrap()).unwrap();
+    assert_eq!(channel["name"], "🎙️ Spring Cup", "{channel}");
+
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "remove": ["Commentary"] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let tournament = t.tournament(&id).await;
+    let c = &tournament["commentary"];
+    assert_eq!(c["enabled"], false, "{tournament}");
+    assert_eq!(c["closed_reason"], "Organiser", "{tournament}");
+    assert!(c["closed_at"].is_string(), "{tournament}");
+    assert!(tournament.get("commentary_channel").is_none(), "{tournament}");
+
+    // switched on again: open, a new room
+    let commentators = c["commentators"].clone();
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "commentary": { "enabled": true, "commentators": commentators } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let tournament = t.tournament(&id).await;
+    assert!(tournament["commentary"].get("closed_reason").is_none(), "{tournament}");
+    assert!(tournament["commentary_channel"].is_string(), "{tournament}");
+}
+
+/// E2E K: started early by hand, the tournament starts now, in its
+/// calendar too
+#[rocket::async_test]
+async fn an_early_start_moves_the_start_time() {
+    let t = T::new().await;
+    let id = t.open(json!({ "public": true })).await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    let client = &t.harness.client;
+    let dtstart = |file: String| {
+        file.lines()
+            .find(|l| l.starts_with("DTSTART"))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    let path = format!("/discover/tournaments/{id}/calendar.ics");
+    let before = dtstart(client.get(path.clone()).dispatch().await.into_string().await.unwrap());
+    assert!(!before.is_empty());
+    t.step(&id, "start").await;
+    let started = t.harness.db.fetch_tournament(&id).await.unwrap();
+    assert!(started.starts_at <= Timestamp::now_utc(), "{:?}", started.starts_at);
+    assert!(started.registration_closes_at <= started.starts_at);
+    let after = dtstart(client.get(path).dispatch().await.into_string().await.unwrap());
+    assert_ne!(before, after);
+}
+
+/// E2E O: a tournament in check-in still taking entries counts as open
+/// for registration on Discover
+#[rocket::async_test]
+async fn check_in_still_counts_as_open_registration() {
+    let t = T::new().await;
+    let (_, before) = t
+        .owner_call(Method::Get, "/discover/tournaments/summary", None)
+        .await;
+    let id = t.open(json!({ "public": true, "checkin_minutes": 30 })).await;
+    t.step(&id, "checkin").await;
+    let (status, after) = t
+        .owner_call(Method::Get, "/discover/tournaments/summary", None)
+        .await;
+    assert_eq!(status, Status::Ok, "{after}");
+    assert_eq!(
+        after["open_registration"].as_u64().unwrap(),
+        before["open_registration"].as_u64().unwrap() + 1,
+        "{after}"
+    );
+}
+
+/// E2E P: who was asked to be a substitute is seen by the captain, the
+/// person asked and the organisers, not by the other members
+#[rocket::async_test]
+async fn substitute_invitations_stay_with_the_captain() {
+    let t = T::new().await;
+    let id = t.open(json!({ "team_size": 2 })).await;
+    let (captain, mate, sub) = (t.person().await, t.person().await, t.person().await);
+    let (_, team) = t
+        .register(&id, &captain, json!({ "team_name": "Falcons" }))
+        .await;
+    let pid = team["_id"].as_str().unwrap().to_string();
+    t.call(
+        Method::Post,
+        &t.path(&format!("/{id}/teams/{pid}/invite")),
+        &captain.session,
+        Some(json!({ "user": mate.user.id })),
+    )
+    .await;
+    let (status, body) = t
+        .call(Method::Post, &t.path(&format!("/{id}/teams/{pid}/accept")), &mate.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/teams/{pid}/substitutes")),
+            &captain.session,
+            Some(json!({ "user": sub.user.id })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let list = t.path(&format!("/{id}/participants"));
+    let invited_seen_by = |list: &Value| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["_id"] == pid.as_str())
+            .map(|p| p["invited_substitutes"].clone())
+            .unwrap_or(Value::Null)
+    };
+    let (_, seen) = t.call(Method::Get, &list, &captain.session, None).await;
+    assert_eq!(invited_seen_by(&seen), json!([sub.user.id]), "{seen}");
+    let (_, seen) = t.call(Method::Get, &list, &sub.session, None).await;
+    assert_eq!(invited_seen_by(&seen), json!([sub.user.id]), "{seen}");
+    let (_, seen) = t.owner_call(Method::Get, &list, None).await;
+    assert_eq!(invited_seen_by(&seen), json!([sub.user.id]), "{seen}");
+    let (_, seen) = t.call(Method::Get, &list, &mate.session, None).await;
+    assert_eq!(invited_seen_by(&seen), Value::Null, "{seen}");
+    let (_, view) = t
+        .call(Method::Get, &t.path(&format!("/{id}")), &mate.session, None)
+        .await;
+    assert!(view["entry"].get("invited_substitutes").is_none(), "{view}");
+}
+
+/// The game's pictures are stored as the source's addresses and sent
+/// through the proxy as configured now: a new proxy host keeps old
+/// tournaments' pictures working
+#[rocket::async_test]
+async fn game_pictures_follow_the_proxy_host() {
+    let t = T::with(|c| {
+        c.api.games.igdb_client_id = String::new();
+        c.api.games.steam = true;
+        c.hosts.january_public = "https://old-proxy.example".into();
+    })
+    .await;
+    crate::util::games::forget("dota", 10, &["steam:570"]).await;
+    let id = t
+        .create(json!({ "game_name": "Dota 2", "game_ref": { "id": "steam:570", "source": "Steam" } }))
+        .await;
+    let stored = t.harness.db.fetch_tournament(&id).await.unwrap().game_ref.unwrap();
+    assert_eq!(
+        stored.cover.as_deref(),
+        Some("https://cdn.cloudflare.steamstatic.com/steam/apps/570/header.jpg")
+    );
+    assert!(t.tournament(&id).await["game_ref"]["cover"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://old-proxy.example/proxy?url="));
+
+    let (_, list) = t.owner_call(Method::Get, &t.path(""), None).await;
+    let listed = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["_id"] == id.as_str())
+        .unwrap()["game_ref"]["icon"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(listed.starts_with("https://old-proxy.example/"), "{listed}");
+
+    // the proxy moves: what is stored is sent through the new one
+    let mut tournament = t.harness.db.fetch_tournament(&id).await.unwrap();
+    let hosts = revolt_database::util::activity::Hosts {
+        autumn: String::new(),
+        january: "https://new-proxy.example".into(),
+    };
+    revolt_database::present_tournament(&mut tournament, &hosts);
+    let cover = tournament.game_ref.unwrap().cover.unwrap();
+    assert!(cover.starts_with("https://new-proxy.example/proxy?url=https%3A%2F%2Fcdn."), "{cover}");
+}

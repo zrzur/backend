@@ -139,6 +139,8 @@ impl IntoResponse for Error {
             ErrorType::TournamentConflict { .. } => StatusCode::CONFLICT,
             ErrorType::TournamentIneligible { .. } => StatusCode::FORBIDDEN,
             ErrorType::TooManyTournaments { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::GameNotFound => StatusCode::NOT_FOUND,
+            ErrorType::GameCatalogueUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorType::TooManyRoles { .. } => StatusCode::BAD_REQUEST,
 
             ErrorType::ReachedMaximumBots => StatusCode::BAD_REQUEST,

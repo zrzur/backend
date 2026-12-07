@@ -153,6 +153,8 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::TournamentConflict { .. } => Status::Conflict,
             ErrorType::TournamentIneligible { .. } => Status::Forbidden,
             ErrorType::TooManyTournaments { .. } => Status::BadRequest,
+            ErrorType::GameNotFound => Status::NotFound,
+            ErrorType::GameCatalogueUnavailable => Status::ServiceUnavailable,
             ErrorType::TooManyRoles { .. } => Status::BadRequest,
 
             ErrorType::ReachedMaximumBots => Status::BadRequest,

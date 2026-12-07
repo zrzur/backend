@@ -79,7 +79,7 @@ pub async fn tournaments(
         let mut participant = participant;
         participant.answers.clear();
         entries.push(v0::TournamentProfileEntry {
-            tournament,
+            tournament: revolt_database::presented(tournament).await,
             participant,
             champion,
             mvp,
@@ -116,7 +116,7 @@ pub async fn tournaments(
         let mut participant = participant;
         participant.answers.clear();
         trophies.push(v0::TournamentProfileEntry {
-            tournament,
+            tournament: revolt_database::presented(tournament).await,
             participant,
             champion,
             mvp,

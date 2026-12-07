@@ -280,6 +280,20 @@ impl AbstractTournaments for ReferenceDb {
             .count())
     }
 
+    async fn count_open_registration(&self, now: Timestamp) -> Result<usize> {
+        Ok(self
+            .tournaments
+            .lock()
+            .await
+            .values()
+            .filter(|t| {
+                t.public
+                    && matches!(t.status, TournamentStatus::Registration | TournamentStatus::CheckIn)
+                    && t.registration_closes_at > now
+            })
+            .count())
+    }
+
     async fn delete_tournament(&self, id: &str) -> Result<()> {
         self.tournaments.lock().await.remove(id);
         self.tournament_participants

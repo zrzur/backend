@@ -1,6 +1,7 @@
 pub mod admin_mfa;
 pub mod audit_log_reason;
 pub mod catchers;
+pub mod games;
 pub mod github;
 pub mod interaction_endpoint;
 pub mod linked_upkeep;

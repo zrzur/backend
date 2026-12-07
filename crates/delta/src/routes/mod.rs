@@ -13,6 +13,7 @@ pub(crate) mod channels;
 mod customisation;
 mod community;
 mod discover;
+mod games;
 mod discover_review;
 mod team_desk;
 pub(crate) mod interactions;
@@ -89,6 +90,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),
             "/discover" => discover::routes(),
+            "/games" => games::routes(),
             "/community" => community::routes(),
             "/plugins" => plugins::routes(),
             "/admin" => community::admin_routes(),
@@ -126,6 +128,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),
             "/discover" => discover::routes(),
+            "/games" => games::routes(),
             "/community" => community::routes(),
             "/plugins" => plugins::routes(),
             "/admin" => community::admin_routes(),

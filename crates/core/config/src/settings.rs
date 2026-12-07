@@ -296,6 +296,50 @@ pub struct Api {
     /// Trust & Safety rules that act on their own
     #[serde(default)]
     pub safety: ApiSafety,
+    /// The game catalogue (tournaments pick their game from it)
+    #[serde(default)]
+    pub games: ApiGames,
+}
+
+/// The game catalogue: searched on the server only (clients never call the
+/// sources), cached, pictures shown through the proxy. IGDB when its
+/// Twitch app is set, else the Steam store's public search.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct ApiGames {
+    /// Client id of the Twitch developer app IGDB uses. Empty: no IGDB.
+    pub igdb_client_id: String,
+    /// Its client secret (server config only, never in git)
+    pub igdb_client_secret: String,
+    /// The Steam store's public search, without a key (also when IGDB fails)
+    pub steam: bool,
+    /// How long answers are kept in the cache, in hours (at least 1)
+    pub cache_hours: u64,
+    /// Addresses of the sources. Only a test stack points these at a mock.
+    pub igdb_api_base: String,
+    pub igdb_auth_base: String,
+    pub steam_store_base: String,
+}
+
+impl Default for ApiGames {
+    fn default() -> Self {
+        Self {
+            igdb_client_id: String::new(),
+            igdb_client_secret: String::new(),
+            steam: true,
+            cache_hours: 24,
+            igdb_api_base: "https://api.igdb.com/v4".into(),
+            igdb_auth_base: "https://id.twitch.tv".into(),
+            steam_store_base: "https://store.steampowered.com".into(),
+        }
+    }
+}
+
+impl ApiGames {
+    /// IGDB can be asked on this server
+    pub fn igdb(&self) -> bool {
+        !self.igdb_client_id.trim().is_empty() && !self.igdb_client_secret.trim().is_empty()
+    }
 }
 
 /// Trust & Safety rules that act on their own
