@@ -8,11 +8,11 @@
 //!
 //! Writes that race (two captains reporting, a referee and crond) go through
 //! `updated_at`: a write lands only if nobody wrote since the read, and the
-//! loser of the race reads again and retries. Moving a bracket on writes
-//! the matches a result feeds before the match itself: a crash halfway
-//! leaves the match open to be decided again (placing the same winner in
-//! the same slot twice changes nothing), never a result whose winner did
-//! not move on.
+//! loser of the race reads again and retries. Moving a bracket on writes the
+//! decided match first, then the matches it feeds; the sides of a fed match
+//! always follow the results of the matches feeding it (`bracket::refeed`),
+//! so a crash or a lost race halfway is mended by the next change. Entries
+//! carry a `revision` and are written the same way.
 
 pub mod bracket;
 pub mod calendar;
@@ -29,6 +29,7 @@ use revolt_models::v0::{
     TournamentLogAction, TournamentLogEntry, TournamentMatch, TournamentMatchStatus,
     TournamentParticipant, TournamentParticipantStatus as PS, TournamentResult, TournamentSlot,
     TournamentStanding, TournamentStatus, TournamentTransition,
+    TournamentCommentaryClosedReason,
 };
 use revolt_permissions::{calculate_server_permissions, ChannelPermission, OverrideField};
 use revolt_result::{Error, Result};
@@ -140,20 +141,28 @@ pub fn sort_matches(matches: &mut [TournamentMatch]) {
     });
 }
 
+/// A time in whole milliseconds (what MongoDB keeps of it)
+pub fn whole_ms(time: Timestamp) -> Timestamp {
+    let ms = time.duration_since(Timestamp::UNIX_EPOCH).whole_milliseconds() as i64;
+    Timestamp::UNIX_EPOCH + Duration::milliseconds(ms)
+}
+
 /// A new `updated_at`: now, but always after the one before, so a write
-/// based on an old copy can never match
+/// based on an old copy can never match. In whole milliseconds: MongoDB
+/// keeps no more, and a stamp it would round could not be matched again.
 pub fn next_stamp(previous: Timestamp) -> Timestamp {
-    let now = Timestamp::now_utc();
-    if now > previous {
+    let now = whole_ms(Timestamp::now_utc());
+    let after = whole_ms(previous) + Duration::milliseconds(1);
+    if now > after {
         now
     } else {
-        previous + Duration::milliseconds(1)
+        after
     }
 }
 
 /// Tournaments are on for this instance
 pub async fn tournaments_feature_on() -> bool {
-    config().await.features.tournaments
+    config().await.features.tournaments.enabled
 }
 
 /// Tournaments are on in this server
@@ -223,9 +232,11 @@ pub async fn publish_tournament(tournament: &Tournament) {
 }
 
 pub async fn publish_participant(participant: &TournamentParticipant) {
-    // everyone in the server gets it: the answers stay out
+    // everyone in the server gets it: the answers and invitations stay out
     let mut participant = participant.clone();
     participant.answers.clear();
+    participant.invited.clear();
+    participant.invited_substitutes.clear();
     EventV1::TournamentParticipantUpdate {
         server: participant.server.clone(),
         participant: participant.clone(),
@@ -235,9 +246,12 @@ pub async fn publish_participant(participant: &TournamentParticipant) {
 }
 
 pub async fn publish_match(server: &str, m: &TournamentMatch) {
+    // everyone in the server gets it: the sides' reports stay out
+    let mut m = m.clone();
+    m.reports = Default::default();
     EventV1::TournamentMatchUpdate {
         server: server.to_string(),
-        r#match: m.clone(),
+        r#match: m,
     }
     .p(server.to_string())
     .await;
@@ -268,6 +282,24 @@ pub async fn change_tournament(
         let mut tournament = db.fetch_tournament(id).await?;
         change(&mut tournament)?;
         if save_tournament(db, &mut tournament).await? {
+            return Ok(tournament);
+        }
+    }
+    Err(conflict("busy"))
+}
+
+/// `change_tournament` without telling the members (bookkeeping fields)
+async fn change_tournament_quietly(
+    db: &Database,
+    id: &str,
+    mut change: impl FnMut(&mut Tournament) -> Result<()>,
+) -> Result<Tournament> {
+    for _ in 0..8 {
+        let mut tournament = db.fetch_tournament(id).await?;
+        change(&mut tournament)?;
+        let previous = tournament.updated_at;
+        tournament.updated_at = next_stamp(previous);
+        if db.update_tournament(&tournament, previous).await? {
             return Ok(tournament);
         }
     }
@@ -403,10 +435,19 @@ pub async fn trim_places(db: &Database, tournament: &Tournament) -> Result<()> {
     if total <= max {
         return Ok(());
     }
-    for mut participant in placed.into_iter().rev().take(total - max) {
-        participant.status = PS::Waitlisted;
-        participant.waitlist_at = Some(Timestamp::now_utc());
-        db.update_tournament_participant(&participant).await?;
+    for participant in placed.into_iter().rev().take(total - max) {
+        let Ok(participant) = change_participant(db, &participant.id, |p| {
+            if p.status != PS::Registered {
+                return Err(conflict("status"));
+            }
+            p.status = PS::Waitlisted;
+            p.waitlist_at = Some(Timestamp::now_utc());
+            Ok(())
+        })
+        .await
+        else {
+            continue;
+        };
         set_role(
             db,
             &tournament.server,
@@ -420,14 +461,49 @@ pub async fn trim_places(db: &Database, tournament: &Tournament) -> Result<()> {
     Ok(())
 }
 
+/// Write an entry read at its revision (refused with `busy` when somebody
+/// wrote it meanwhile); the copy moves to the new revision
+pub async fn save_participant(db: &Database, participant: &mut TournamentParticipant) -> Result<()> {
+    db.update_tournament_participant(participant).await?;
+    participant.revision = participant.revision.wrapping_add(1);
+    Ok(())
+}
+
+/// Change an entry with retries: `change` runs on a fresh copy each time
+/// and may refuse. Returns the saved entry.
+pub async fn change_participant(
+    db: &Database,
+    id: &str,
+    mut change: impl FnMut(&mut TournamentParticipant) -> Result<()>,
+) -> Result<TournamentParticipant> {
+    for _ in 0..8 {
+        let mut p = db.fetch_tournament_participant(id).await?;
+        change(&mut p)?;
+        match save_participant(db, &mut p).await {
+            Ok(()) => return Ok(p),
+            Err(error) if is_conflict(&error, "busy") => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(conflict("busy"))
+}
+
+/// A `TournamentConflict` with this reason
+pub fn is_conflict(error: &Error, reason: &str) -> bool {
+    matches!(
+        &error.error_type,
+        revolt_result::ErrorType::TournamentConflict { reason: r } if r == reason
+    )
+}
+
 /// Write an entry, tell the members, and give or take the participant role
 pub async fn store_entry(
     db: &Database,
     tournament: &Tournament,
-    participant: &TournamentParticipant,
+    participant: &mut TournamentParticipant,
     had_place: bool,
 ) -> Result<()> {
-    db.update_tournament_participant(participant).await?;
+    save_participant(db, participant).await?;
     publish_participant(participant).await;
     let has_place = participant.status.has_place();
     if has_place != had_place {
@@ -470,7 +546,10 @@ pub async fn promote_waitlist(db: &Database, tournament: &Tournament, actor: &st
             PS::Registered
         };
         participant.waitlist_at = None;
-        store_entry(db, tournament, &participant, false).await?;
+        if store_entry(db, tournament, &mut participant, false).await.is_err() {
+            // changed meanwhile (withdrawn, left): the next one moves up
+            continue;
+        }
         log_tournament(
             db,
             &tournament.id,
@@ -516,6 +595,12 @@ pub async fn delete_tournaments_of_server(db: &Database, server: &str) -> Result
         }
         for tournament in page {
             db.delete_tournament(&tournament.id).await?;
+            EventV1::TournamentDelete {
+                id: tournament.id.clone(),
+                server: server.to_string(),
+            }
+            .p(server.to_string())
+            .await;
         }
     }
 }
@@ -580,7 +665,9 @@ pub async fn transition(
     }
 }
 
-/// Call a tournament off: open matches stay as they are, rooms go
+/// Call a tournament off: open matches close without a result (crond has
+/// nothing left to do with them), rooms go, the participant role is taken
+/// back
 pub async fn cancel(
     db: &Database,
     id: &str,
@@ -597,9 +684,43 @@ pub async fn cancel(
     })
     .await?;
     log_tournament(db, id, actor, TournamentLogAction::Cancel, None, reason).await;
-    for m in db.fetch_tournament_matches(id).await? {
-        if m.text_channel.is_some() || m.voice_channel.is_some() {
-            remove_rooms(db, &tournament.server, m).await;
+    end_broadcast(db, id, TournamentCommentaryClosedReason::TournamentOver).await;
+    for m in db.fetch_tournament_matches(id).await.unwrap_or_default() {
+        let mut current = m;
+        if current.is_open() {
+            for _ in 0..8 {
+                let previous = current.updated_at;
+                current.status = TournamentMatchStatus::Done;
+                current.result = None;
+                current.updated_at = next_stamp(previous);
+                match db.update_tournament_match(&current, previous).await {
+                    Ok(true) => {
+                        publish_match(&tournament.server, &current).await;
+                        break;
+                    }
+                    Ok(false) => match db.fetch_tournament_match(&current.id).await {
+                        Ok(fresh) if fresh.is_open() => current = fresh,
+                        Ok(fresh) => {
+                            current = fresh;
+                            break;
+                        }
+                        Err(_) => break,
+                    },
+                    Err(error) => {
+                        log::warn!("closing match {} of {id}: {error:?}", current.id);
+                        break;
+                    }
+                }
+            }
+        }
+        if current.text_channel.is_some() || current.voice_channel.is_some() {
+            remove_rooms(db, &tournament.server, current).await;
+        }
+    }
+    if tournament.participant_role.is_some() {
+        if let Ok(all) = all_participants(db, id).await {
+            let people: Vec<String> = all.into_iter().flat_map(|p| p.members).collect();
+            set_role(db, &tournament.server, &tournament.participant_role, &people, false).await;
         }
     }
     Ok(tournament)
@@ -620,24 +741,25 @@ fn seeded(
     players
 }
 
-/// Running: drop who missed the check-in, fill from the waitlist, draw the
-/// bracket and open the first round
-async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tournament> {
-    if !matches!(
-        tournament.status,
-        TournamentStatus::Registration | TournamentStatus::CheckIn
-    ) {
-        return Err(conflict("status"));
+/// Entries needed to start
+fn needed(tournament: &Tournament) -> usize {
+    match (&tournament.format, &tournament.groups) {
+        (TournamentFormat::GroupsKnockout, Some(groups)) => (groups.count as usize * 2).max(2),
+        _ => 2,
     }
-    let limits = limits_of(db, &tournament.server).await;
-    if !allows_format(&limits, tournament.format) {
-        return Err(crate::level_required("tournament_formats", |l| {
-            allows_format(l, tournament.format)
-        })
-        .await);
-    }
-    let everyone = all_participants(db, &tournament.id).await?;
-    let checkin = tournament.checkin_minutes > 0;
+}
+
+/// Who plays, who missed the check-in (only when there was one) and who
+/// moves up from the waitlist
+fn line_up(
+    tournament: &Tournament,
+    everyone: Vec<TournamentParticipant>,
+    checkin: bool,
+) -> (
+    Vec<TournamentParticipant>,
+    Vec<TournamentParticipant>,
+    Vec<TournamentParticipant>,
+) {
     let mut players: Vec<TournamentParticipant> = vec![];
     let mut missed: Vec<TournamentParticipant> = vec![];
     let mut waiting: Vec<TournamentParticipant> = vec![];
@@ -652,24 +774,46 @@ async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tou
     }
     waiting.sort_by(|a, b| (a.waitlist_at, &a.id).cmp(&(b.waitlist_at, &b.id)));
     let free = (tournament.max_participants as usize).saturating_sub(players.len());
-    let promoted: Vec<TournamentParticipant> = waiting.into_iter().take(free).collect();
+    let promoted = waiting.into_iter().take(free).collect();
+    (players, missed, promoted)
+}
 
-    let needed = match (&tournament.format, &tournament.groups) {
-        (TournamentFormat::GroupsKnockout, Some(groups)) => (groups.count as usize * 2).max(2),
-        _ => 2,
-    };
-    if players.len() + promoted.len() < needed {
+/// Running: drop who missed the check-in (when there was one), fill from
+/// the waitlist, draw the bracket and open the first round. A tournament
+/// plays as it was made: a level lost since does not stop it (0007,
+/// "finish as they started"). A start that stopped halfway (running, no
+/// bracket yet) is taken up again.
+async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tournament> {
+    if tournament.status == TournamentStatus::Running {
+        if db.fetch_tournament_matches(&tournament.id).await?.is_empty() {
+            return draw(db, tournament, actor, None).await;
+        }
+        return Err(conflict("status"));
+    }
+    if !matches!(
+        tournament.status,
+        TournamentStatus::Registration | TournamentStatus::CheckIn
+    ) {
+        return Err(conflict("status"));
+    }
+    // a first look: a tournament without enough entries does not start
+    let checkin = tournament.status == TournamentStatus::CheckIn;
+    let everyone = all_participants(db, &tournament.id).await?;
+    let (players, _, promoted) = line_up(&tournament, everyone, checkin);
+    if players.len() + promoted.len() < needed(&tournament) {
         return Err(conflict("not_enough_participants"));
     }
 
-    // only one start wins
-    let mut tournament = change_tournament(db, &tournament.id, |t| {
+    // only one start wins; who plays is read after it
+    let mut was_checkin = checkin;
+    let tournament = change_tournament(db, &tournament.id, |t| {
         if !matches!(
             t.status,
             TournamentStatus::Registration | TournamentStatus::CheckIn
         ) {
             return Err(conflict("status"));
         }
+        was_checkin = t.status == TournamentStatus::CheckIn;
         t.status = TournamentStatus::Running;
         Ok(())
     })
@@ -683,25 +827,89 @@ async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tou
         None,
     )
     .await;
+    draw(db, tournament, actor, Some(was_checkin)).await
+}
 
-    for mut p in missed {
-        p.status = PS::Withdrawn;
-        store_entry(db, &tournament, &p, true).await?;
-    }
-    for mut p in promoted {
-        p.status = PS::Registered;
-        p.waitlist_at = None;
-        store_entry(db, &tournament, &p, false).await?;
-        log_tournament(
+/// The draw of a running tournament: entries, seeds, the bracket. Safe to
+/// run again until the bracket is stored (`checkin` None: there was a
+/// check-in if anybody checked in).
+async fn draw(
+    db: &Database,
+    tournament: Tournament,
+    actor: &str,
+    checkin: Option<bool>,
+) -> Result<Tournament> {
+    let everyone = all_participants(db, &tournament.id).await?;
+    let checkin =
+        checkin.unwrap_or_else(|| everyone.iter().any(|p| p.status == PS::CheckedIn));
+    let (mut players, missed, promoted) = line_up(&tournament, everyone, checkin);
+    if players.len() + promoted.len() < 2 {
+        // entries left between the first look and the start
+        cancel(
             db,
             &tournament.id,
             actor,
-            TournamentLogAction::Promote,
-            Some(p.id.clone()),
-            None,
+            Some("not_enough_participants".into()),
         )
-        .await;
-        players.push(p);
+        .await?;
+        return Err(conflict("not_enough_participants"));
+    }
+
+    for p in missed {
+        if let Ok(p) = change_participant(db, &p.id, |p| {
+            if p.status != PS::Registered {
+                return Err(conflict("status"));
+            }
+            p.status = PS::Withdrawn;
+            Ok(())
+        })
+        .await
+        {
+            publish_participant(&p).await;
+            set_role(
+                db,
+                &tournament.server,
+                &tournament.participant_role,
+                &p.members,
+                false,
+            )
+            .await;
+        }
+    }
+    for p in promoted {
+        match change_participant(db, &p.id, |p| {
+            if p.status != PS::Waitlisted {
+                return Err(conflict("status"));
+            }
+            p.status = PS::Registered;
+            p.waitlist_at = None;
+            Ok(())
+        })
+        .await
+        {
+            Ok(p) => {
+                publish_participant(&p).await;
+                set_role(
+                    db,
+                    &tournament.server,
+                    &tournament.participant_role,
+                    &p.members,
+                    true,
+                )
+                .await;
+                log_tournament(
+                    db,
+                    &tournament.id,
+                    actor,
+                    TournamentLogAction::Promote,
+                    Some(p.id.clone()),
+                    None,
+                )
+                .await;
+                players.push(p);
+            }
+            Err(_) => continue,
+        }
     }
 
     let players = seeded(&tournament, players);
@@ -713,7 +921,7 @@ async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tou
             .r#final
             .unwrap_or(tournament.best_of.default),
     };
-    let now = Timestamp::now_utc();
+    let now = whole_ms(Timestamp::now_utc());
     let mut new_id = || Ulid::new().to_string();
     let mut group_of: HashMap<String, u32> = HashMap::new();
     let mut matches = match tournament.format {
@@ -732,7 +940,10 @@ async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tou
             now,
         ),
         TournamentFormat::GroupsKnockout => {
+            // fewer entries than planned (some left at the start): fewer
+            // groups, two at least in each
             let count = tournament.groups.as_ref().map(|g| g.count).unwrap_or(2) as usize;
+            let count = count.min(ids.len() / 2).max(1);
             let (groups, matches) = bracket::group_stage(
                 &tournament.id,
                 &ids,
@@ -749,17 +960,26 @@ async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tou
             matches
         }
     };
-    for (seed, mut p) in players.into_iter().enumerate() {
-        p.seed = Some(seed as u32 + 1);
-        p.group = group_of.get(&p.id).copied();
-        db.update_tournament_participant(&p).await?;
-        publish_participant(&p).await;
+    for (seed, p) in players.into_iter().enumerate() {
+        let group = group_of.get(&p.id).copied();
+        if let Ok(p) = change_participant(db, &p.id, |p| {
+            p.seed = Some(seed as u32 + 1);
+            p.group = group;
+            Ok(())
+        })
+        .await
+        {
+            publish_participant(&p).await;
+        }
     }
 
     let before = matches.clone();
-    let (decided, _) = bracket::settle(&mut matches, &HashSet::new(), now);
-    let _ = decided;
-    db.insert_tournament_matches(&matches).await?;
+    bracket::settle(&mut matches, &HashSet::new(), now);
+    if let Err(error) = db.insert_tournament_matches(&matches).await {
+        // nothing of a half-stored bracket stays: the start can run again
+        let _ = db.delete_tournament_matches(&tournament.id).await;
+        return Err(error);
+    }
     for m in &matches {
         publish_match(&tournament.server, m).await;
     }
@@ -774,8 +994,7 @@ async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tou
     .await;
     ensure_commentary_room(db, &tournament.id).await;
     after_changes(db, &tournament.id, &before, &matches).await?;
-    tournament = db.fetch_tournament(&tournament.id).await?;
-    Ok(tournament)
+    db.fetch_tournament(&tournament.id).await
 }
 
 /// The champion is crowned: status, role, announcement
@@ -788,10 +1007,11 @@ async fn finish(
     let current = db.fetch_tournament(id).await?;
     let champion = match current.format {
         TournamentFormat::RoundRobin => {
+            // who was disqualified or withdrew is never the champion
             let players: Vec<String> = all_participants(db, id)
                 .await?
                 .into_iter()
-                .filter(|p| p.seed.is_some())
+                .filter(|p| p.seed.is_some() && !matches!(p.status, PS::Disqualified | PS::Withdrawn))
                 .map(|p| (p.seed.unwrap_or(u32::MAX), p.id))
                 .collect::<std::collections::BTreeMap<_, _>>()
                 .into_values()
@@ -803,6 +1023,16 @@ async fn finish(
         }
         _ => bracket::elimination_champion(matches),
     };
+    crown(db, id, champion, actor).await
+}
+
+/// Finish with this champion (none: nobody won)
+async fn crown(
+    db: &Database,
+    id: &str,
+    champion: Option<String>,
+    actor: &str,
+) -> Result<Tournament> {
     let tournament = change_tournament(db, id, |t| {
         if t.status != TournamentStatus::Running {
             return Err(conflict("status"));
@@ -824,11 +1054,9 @@ async fn finish(
     .await;
 
     // everyone still standing who did not win is out now
-    for mut p in all_participants(db, id).await? {
+    for p in all_participants(db, id).await? {
         if p.status.has_place() && Some(&p.id) != champion.as_ref() {
-            p.status = PS::Eliminated;
-            db.update_tournament_participant(&p).await?;
-            publish_participant(&p).await;
+            eliminate(db, &p.id).await;
         }
     }
     if let Some(champion) = &champion {
@@ -857,6 +1085,24 @@ async fn finish(
     Ok(tournament)
 }
 
+/// An entry still in play is out (its status only; a write at the same
+/// time is read again)
+pub async fn eliminate(db: &Database, id: &str) {
+    match change_participant(db, id, |p| {
+        if !p.status.has_place() {
+            return Err(conflict("status"));
+        }
+        p.status = PS::Eliminated;
+        Ok(())
+    })
+    .await
+    {
+        Ok(p) => publish_participant(&p).await,
+        Err(error) if is_conflict(&error, "status") => {}
+        Err(error) => log::warn!("eliminating {id}: {error:?}"),
+    }
+}
+
 /// Entries out of play (disqualified, withdrawn)
 async fn out_of_play(db: &Database, tournament: &str) -> Result<HashSet<String>> {
     Ok(db
@@ -869,7 +1115,7 @@ async fn out_of_play(db: &Database, tournament: &str) -> Result<HashSet<String>>
 
 /// Change the bracket: `change` runs on a fresh copy of every match and
 /// may refuse; then everything that can move on moves on, the changed
-/// matches are written (the fed ones first) and their effects follow
+/// matches are written (the decided ones first) and their effects follow
 /// (rooms, announcements, eliminations, the champion). Retries when
 /// somebody else moved the bracket meanwhile.
 pub async fn progress(
@@ -889,8 +1135,10 @@ pub async fn progress(
             .iter()
             .filter(|m| old.get(&m.id).is_none_or(|o| *o != *m))
             .collect();
-        // the fed matches first, decided ones last
-        changed.sort_by_key(|m| !m.is_open());
+        // the decided ones first, then the matches they feed: a write lost
+        // halfway leaves fed slots behind, which `settle` mends from the
+        // results next time (see `bracket::refeed`)
+        changed.sort_by_key(|m| m.is_open());
         let mut lost_race = false;
         for m in changed {
             let previous = old.get(&m.id).map(|o| o.updated_at).unwrap_or(m.updated_at);
@@ -927,6 +1175,7 @@ fn after_changes<'a>(
             .map(|p| (p.id.clone(), p))
             .collect();
         let limits = limits_of(db, &tournament.server).await;
+        let mut to_open: Vec<TournamentMatch> = vec![];
 
         for m in after {
             let was = old.get(&m.id);
@@ -940,7 +1189,7 @@ fn after_changes<'a>(
                 && was_status != Some(TournamentMatchStatus::Ready)
             {
                 if limits.flag("tournament_match_rooms") {
-                    open_rooms(db, &tournament, m, &names).await;
+                    to_open.push(m.clone());
                 }
             }
             // newly decided: the result, and who is out
@@ -980,18 +1229,31 @@ fn after_changes<'a>(
                             }
                         }
                         if bracket::loss_eliminates(m) {
-                            if let Some(p) = names.get(loser) {
-                                if p.status.has_place() {
-                                    let mut p = p.clone();
-                                    p.status = PS::Eliminated;
-                                    db.update_tournament_participant(&p).await?;
-                                    publish_participant(&p).await;
-                                }
+                            if names.get(loser).is_some_and(|p| p.status.has_place()) {
+                                eliminate(db, loser).await;
                             }
                         }
                     }
                 }
             }
+        }
+
+        // no more than MAX_MATCH_ROOMS matches have rooms at once; a few
+        // rooms are made here, more in the background, so a start does not
+        // wait for them
+        let open_now = after.iter().filter(|m| m.text_channel.is_some()).count();
+        to_open.truncate(MAX_MATCH_ROOMS.saturating_sub(open_now));
+        if to_open.len() <= 4 {
+            for m in &to_open {
+                open_rooms(db, &tournament, m, &names).await;
+            }
+        } else {
+            let (db, tournament, names) = (db.clone(), tournament.clone(), names.clone());
+            tokio::spawn(async move {
+                for m in &to_open {
+                    open_rooms(&db, &tournament, m, &names).await;
+                }
+            });
         }
 
         if tournament.status != TournamentStatus::Running || !bracket::all_done(after) {
@@ -1008,14 +1270,7 @@ fn after_changes<'a>(
         match finish(db, id, after, "").await {
             Ok(_) => Ok(()),
             // finished by a write at the same time
-            Err(error)
-                if matches!(
-                    &error.error_type,
-                    revolt_result::ErrorType::TournamentConflict { reason } if reason == "status"
-                ) =>
-            {
-                Ok(())
-            }
+            Err(error) if is_conflict(&error, "status") => Ok(()),
             Err(error) => Err(error),
         }
     })
@@ -1027,6 +1282,10 @@ pub fn tournament_standings(
     matches: &[TournamentMatch],
     participants: &[TournamentParticipant],
 ) -> Vec<Vec<TournamentStanding>> {
+    // an archived tournament has no matches left: its final tables stay
+    if tournament.archived {
+        return tournament.final_standings.clone();
+    }
     let mut seeded: Vec<&TournamentParticipant> =
         participants.iter().filter(|p| p.seed.is_some()).collect();
     seeded.sort_by_key(|p| p.seed);
@@ -1080,15 +1339,16 @@ async fn start_knockout(
     let going: HashSet<&String> = seeds.iter().collect();
     for p in participants.values() {
         if p.status.has_place() && !going.contains(&p.id) {
-            let mut p = p.clone();
-            p.status = PS::Eliminated;
-            db.update_tournament_participant(&p).await?;
-            publish_participant(&p).await;
+            eliminate(db, &p.id).await;
         }
     }
     if seeds.len() < 2 {
-        finish(db, &tournament.id, groups, "").await?;
-        return Ok(());
+        // one entry left (or none): it is the champion, no knockout
+        return match crown(db, &tournament.id, seeds.first().cloned(), "").await {
+            Ok(_) => Ok(()),
+            Err(error) if is_conflict(&error, "status") => Ok(()),
+            Err(error) => Err(error),
+        };
     }
     let best_of = BestOf {
         default: tournament.best_of.default,
@@ -1116,7 +1376,17 @@ async fn start_knockout(
     }
     let mut settled = knockout.clone();
     bracket::settle(&mut settled, &out, now);
-    db.insert_tournament_matches(&settled).await?;
+    if let Err(error) = db.insert_tournament_matches(&settled).await {
+        // made at the same time by another write: that one goes on
+        if db
+            .fetch_tournament_match(&format!("{}-ko", tournament.id))
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        return Err(error);
+    }
     let before: Vec<TournamentMatch> = groups.to_vec();
     let mut after = groups.to_vec();
     after.extend(settled);
@@ -1135,51 +1405,97 @@ fn room_name(m: &TournamentMatch) -> String {
     }
 }
 
-/// The tournament's category ("🏆 <name>"), made the first time a room
-/// needs it
-async fn room_category(db: &Database, tournament_id: &str) -> Result<(Server, String)> {
-    let tournament = db.fetch_tournament(tournament_id).await?;
-    let mut server = db.fetch_server(&tournament.server).await?;
-    if let Some(id) = &tournament.room_category {
-        if server
-            .categories
-            .as_ref()
-            .is_some_and(|c| c.iter().any(|c| &c.id == id))
-        {
-            return Ok((server, id.clone()));
-        }
-    }
-    let id = Ulid::new().to_string();
-    let title: String = format!("🏆 {}", tournament.name).chars().take(32).collect();
-    let mut categories = server.categories.clone().unwrap_or_default();
-    categories.push(Category {
-        id: id.clone(),
-        title,
-        channels: vec![],
-        description: None,
-        default_permissions: None,
-        role_permissions: HashMap::new(),
-    });
-    server
-        .update(
-            db,
-            PartialServer {
-                categories: Some(categories),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .await?;
-    let category = id.clone();
-    change_tournament(db, tournament_id, |t| {
-        t.room_category = Some(category.clone());
-        Ok(())
-    })
-    .await?;
-    Ok((server, id))
+/// Matches of a tournament with rooms at once; a match that becomes ready
+/// while as many have rooms is played without (its sides meet elsewhere)
+pub const MAX_MATCH_ROOMS: usize = 32;
+
+/// Channels a tournament's rooms may need at once: both rooms of every
+/// first-round match (up to `MAX_MATCH_ROOMS`), and the commentary room
+pub fn rooms_needed(max_participants: u32) -> usize {
+    2 * (max_participants as usize).div_ceil(2).min(MAX_MATCH_ROOMS) + 1
 }
 
-/// A private channel of the server in the tournament's category
+/// Tell the server's members its channel list and categories changed
+async fn publish_server_layout(db: &Database, server: &str) -> Result<Server> {
+    let server = db.fetch_server(server).await?;
+    EventV1::ServerUpdate {
+        id: server.id.clone(),
+        data: PartialServer {
+            channels: Some(server.channels.clone()),
+            categories: server.categories.clone(),
+            ..Default::default()
+        }
+        .into(),
+        clear: vec![],
+    }
+    .p(server.id.clone())
+    .await;
+    Ok(server)
+}
+
+/// The tournament's category ("🏆 <name>"), made the first time a room
+/// needs it. The tournament claims it first (one write wins), so two rooms
+/// made at once never make two categories; the server gets it in one write.
+async fn room_category(db: &Database, tournament_id: &str) -> Result<(Server, String)> {
+    // a category claimed but not on the server yet is on its way (another
+    // room is making it): wait for it before claiming a new one. One that
+    // stays missing was deleted and is made again.
+    let mut waited = 0;
+    for _ in 0..40 {
+        let tournament = db.fetch_tournament(tournament_id).await?;
+        let server = db.fetch_server(&tournament.server).await?;
+        let known = |id: &String| {
+            server
+                .categories
+                .as_ref()
+                .is_some_and(|c| c.iter().any(|c| &c.id == id))
+        };
+        if let Some(id) = tournament.room_category.as_ref().filter(|id| known(*id)) {
+            return Ok((server, id.clone()));
+        }
+        if tournament.room_category.is_some() && waited < 20 {
+            waited += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            continue;
+        }
+        let previous = tournament.room_category.clone();
+        let fresh = Ulid::new().to_string();
+        let claimed = change_tournament(db, tournament_id, |t| {
+            if t.room_category != previous {
+                return Err(conflict("claimed"));
+            }
+            t.room_category = Some(fresh.clone());
+            Ok(())
+        })
+        .await;
+        match claimed {
+            Ok(_) => {
+                let title: String = format!("🏆 {}", tournament.name).chars().take(32).collect();
+                db.add_server_category(
+                    &server.id,
+                    &Category {
+                        id: fresh.clone(),
+                        title,
+                        channels: vec![],
+                        description: None,
+                        default_permissions: None,
+                        role_permissions: HashMap::new(),
+                    },
+                )
+                .await?;
+                let server = publish_server_layout(db, &server.id).await?;
+                return Ok((server, fresh));
+            }
+            // another room is making it: wait until the server has it
+            Err(error) if is_conflict(&error, "claimed") => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(conflict("busy"))
+}
+
+/// A private channel of the server in the tournament's category; the
+/// server's channel list and the category get it in one write each
 async fn make_channel(
     db: &Database,
     tournament_id: &str,
@@ -1189,7 +1505,7 @@ async fn make_channel(
     member_permissions: HashMap<String, OverrideField>,
     slowmode: Option<u64>,
 ) -> Result<Channel> {
-    let (mut server, category) = room_category(db, tournament_id).await?;
+    let (server, category) = room_category(db, tournament_id).await?;
     let limit = config().await.features.limits.global.server_channels;
     if server.channels.len() >= limit {
         return Err(create_error!(TooManyChannels { max: limit }));
@@ -1225,24 +1541,14 @@ async fn make_channel(
         *slow = slowmode;
     }
     db.insert_channel(&channel).await?;
-    let mut categories = server.categories.clone().unwrap_or_default();
-    if let Some(entry) = categories.iter_mut().find(|c| c.id == category) {
-        entry.channels.push(id.clone());
+    if let Err(error) = db.add_server_channel(&server.id, &id, &category).await {
+        let _ = db.delete_channel(&channel).await;
+        return Err(error);
     }
-    server
-        .update(
-            db,
-            PartialServer {
-                channels: Some([server.channels.clone(), vec![id.clone()]].concat()),
-                categories: Some(categories),
-                ..Default::default()
-            },
-            vec![],
-        )
-        .await?;
     EventV1::ChannelCreate(channel.clone().into())
         .p(server.id.clone())
         .await;
+    publish_server_layout(db, &server.id).await?;
     Ok(channel)
 }
 
@@ -1391,6 +1697,10 @@ pub async fn remove_rooms(db: &Database, server: &str, m: TournamentMatch) {
 }
 
 /// The commentary room exists while the tournament runs with commentary on
+/// (made again when its channel was deleted). Commentary is a setting of
+/// the tournament, checked against the level when it was made: a level lost
+/// since does not take the room away. Two at once make one room: the
+/// tournament takes the first, the second deletes its channel.
 pub async fn ensure_commentary_room(db: &Database, id: &str) {
     let Ok(tournament) = db.fetch_tournament(id).await else {
         return;
@@ -1398,13 +1708,37 @@ pub async fn ensure_commentary_room(db: &Database, id: &str) {
     let Some(commentary) = tournament.commentary.clone().filter(|c| c.enabled) else {
         return;
     };
-    if tournament.status != TournamentStatus::Running || tournament.commentary_channel.is_some() {
+    if tournament.status != TournamentStatus::Running {
         return;
+    }
+    if let Some(channel) = &tournament.commentary_channel {
+        match db.fetch_channel(channel).await {
+            Ok(_) => return,
+            Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotFound) => {
+                // deleted by hand: forget it, then make it again
+                let gone = channel.clone();
+                if change_tournament(db, id, |t| {
+                    if t.commentary_channel.as_ref() != Some(&gone) {
+                        return Err(conflict("status"));
+                    }
+                    t.commentary_channel = None;
+                    if let Some(c) = &mut t.commentary {
+                        c.on_air_since = None;
+                        c.counted_until = None;
+                        c.closes_at = None;
+                    }
+                    Ok(())
+                })
+                .await
+                .is_err()
+                {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
     }
     let limits = limits_of(db, &tournament.server).await;
-    if !limits.flag("tournament_commentary") {
-        return;
-    }
     let everyone = OverrideField {
         a: LISTEN,
         d: NO_VOICE,
@@ -1432,6 +1766,9 @@ pub async fn ensure_commentary_room(db: &Database, id: &str) {
         Ok(channel) => {
             let channel_id = channel.id().to_string();
             if change_tournament(db, id, |t| {
+                if t.commentary_channel.is_some() {
+                    return Err(conflict("status"));
+                }
                 t.commentary_channel = Some(channel_id.clone());
                 Ok(())
             })
@@ -1445,12 +1782,27 @@ pub async fn ensure_commentary_room(db: &Database, id: &str) {
     }
 }
 
-/// Bring the commentators' rights on the room in line with the list
-pub async fn sync_commentators(db: &Database, tournament: &Tournament, old: &[String]) {
-    let Some(channel) = &tournament.commentary_channel else {
+/// Set people's rights on a channel in one write (one copy of the channel
+/// for all of them, so each keeps the others' changes)
+async fn set_rights(db: &Database, channel: &str, rights: &[(String, OverrideField)]) {
+    if rights.is_empty() {
+        return;
+    }
+    let Ok(mut found) = db.fetch_channel(channel).await else {
         return;
     };
-    let Ok(found) = db.fetch_channel(channel).await else {
+    for (user, field) in rights {
+        if let Err(error) = found.set_member_permission(db, user, *field).await {
+            log::warn!("rights of {user} on {channel}: {error:?}");
+        }
+    }
+}
+
+/// Bring the commentators' rights on the room in line with the list, and
+/// the voice server in line with the rights (a commentator taken off stops
+/// speaking at once)
+pub async fn sync_commentators(db: &Database, tournament: &Tournament, old: &[String]) {
+    let Some(channel) = &tournament.commentary_channel else {
         return;
     };
     let now: Vec<String> = tournament
@@ -1458,59 +1810,551 @@ pub async fn sync_commentators(db: &Database, tournament: &Tournament, old: &[St
         .as_ref()
         .map(|c| c.commentators.clone())
         .unwrap_or_default();
-    for user in old.iter().filter(|u| !now.contains(u)) {
-        let _ = found
-            .clone()
-            .set_member_permission(db, user, OverrideField { a: 0, d: 0 })
-            .await;
-    }
     let rights = commentator_rights(&limits_of(db, &tournament.server).await);
-    for user in now.iter().filter(|u| !old.contains(u)) {
-        let _ = found.clone().set_member_permission(db, user, rights).await;
+    let mut changes: Vec<(String, OverrideField)> = old
+        .iter()
+        .filter(|u| !now.contains(u))
+        .map(|u| (u.clone(), OverrideField { a: 0, d: 0 }))
+        .collect();
+    changes.extend(
+        now.iter()
+            .filter(|u| !old.contains(u))
+            .map(|u| (u.clone(), rights)),
+    );
+    if changes.is_empty() {
+        return;
+    }
+    set_rights(db, channel, &changes).await;
+    refresh_voice(db, channel, &tournament.server).await;
+}
+
+/// What a person joining a commentary room learns
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommentaryJoin {
+    /// A commentator: the screen share quality (720 or 1080)
+    pub screen_quality: Option<u32>,
+    /// A commentator: the screen share's highest bitrate (bps)
+    pub screen_max_bitrate: Option<u32>,
+    /// Anyone in a commentary room: whether to take the screen share
+    pub video: Option<bool>,
+    /// A commentator joining a room that is not on air: the tournament
+    /// whose broadcast starts once the join went through
+    /// (`commentary_joined`)
+    pub start: Option<String>,
+}
+
+/// Listeners and screen viewers in every commentary room now
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommentaryCounts {
+    pub listeners: usize,
+    pub viewers: usize,
+}
+
+/// Highest screen share bitrate (bps) for a quality
+pub fn screen_bitrate(quality: u32) -> u32 {
+    if quality >= 1080 {
+        3_000_000
+    } else {
+        1_500_000
     }
 }
 
 /// Joining a voice channel: when it is a commentary room, listeners are
-/// let in up to the server's `tournament_listeners`; commentators,
-/// organisers and referees always get in. `others` is who is in the room
-/// now, without the person joining.
+/// let in up to the server's `tournament_listeners` and the instance's
+/// `max_listeners_total`, and get the screen share while the instance has
+/// fewer than `max_screen_viewers_total` viewers (`counts`: what is in every
+/// commentary room now; None: counted here, and a seat is held for the
+/// joining listener so people joining at once do not all take the last
+/// one). Commentators, organisers and referees always get in, with video,
+/// and are never counted. `others` is who is in the room now, without the
+/// person joining. Nothing changes here: a commentator's broadcast starts
+/// in `commentary_joined`, once the join went through.
 pub async fn check_commentary_listener(
     db: &Database,
     channel: &str,
     user: &User,
     others: &[String],
-) -> Result<()> {
+    counts: Option<CommentaryCounts>,
+) -> Result<CommentaryJoin> {
     let Some(tournament) = db.fetch_tournament_by_commentary_channel(channel).await? else {
-        return Ok(());
+        return Ok(CommentaryJoin::default());
     };
     let staff = |id: &str| {
         is_commentator(&tournament, id)
             || is_named_referee(&tournament, id)
             || tournament.creator == id
     };
-    if staff(&user.id) {
-        return Ok(());
+    let limits = limits_of(db, &tournament.server).await;
+    let with_video = CommentaryJoin {
+        video: Some(true),
+        ..Default::default()
+    };
+    if is_commentator(&tournament, &user.id) {
+        let commentary = tournament.commentary.as_ref();
+        if commentary.is_some_and(|c| c.closed_at.is_some()) {
+            // closed: in as a listener until it is opened
+            return Ok(with_video);
+        }
+        let quality = screen_quality(&limits);
+        return Ok(CommentaryJoin {
+            screen_quality: Some(quality),
+            screen_max_bitrate: Some(screen_bitrate(quality)),
+            video: Some(true),
+            start: commentary
+                .is_some_and(|c| c.on_air_since.is_none())
+                .then(|| tournament.id.clone()),
+        });
     }
-    if let (Ok(server), Ok(member)) = (
-        db.fetch_server(&tournament.server).await,
-        db.fetch_member(&tournament.server, &user.id).await,
-    ) {
-        if can_manage_tournaments(db, user, &server, &member).await {
-            return Ok(());
+    if staff(&user.id) {
+        return Ok(with_video);
+    }
+    let server = db.fetch_server(&tournament.server).await.ok();
+    let organiser = |id: String| {
+        let server = server.clone();
+        async move {
+            let Some(server) = server else { return false };
+            let (Ok(person), Ok(member)) = (
+                db.fetch_user(&id).await,
+                db.fetch_member(&server.id, &id).await,
+            ) else {
+                return false;
+            };
+            can_manage_tournaments(db, &person, &server, &member).await
+        }
+    };
+    if organiser(user.id.clone()).await {
+        return Ok(with_video);
+    }
+    let measured = counts.is_none();
+    // who is in the room or on the way in (a seat held a few seconds ago)
+    let mut present: Vec<String> = others.to_vec();
+    if measured {
+        for id in hold_seat(channel, &user.id).await {
+            if id != user.id && !present.contains(&id) {
+                present.push(id);
+            }
         }
     }
-    let max = limits_of(db, &tournament.server)
+    let max = limits.size("tournament_listeners");
+    let mut listeners: Vec<String> = present.into_iter().filter(|id| !staff(id)).collect();
+    if listeners.len() >= max {
+        // organisers in the room are not listeners either (looked up only
+        // when it matters)
+        let mut kept = vec![];
+        for id in listeners {
+            if !organiser(id.clone()).await {
+                kept.push(id);
+            }
+        }
+        listeners = kept;
+    }
+    if listeners.len() >= max {
+        release_seat(channel, &user.id, measured).await;
+        return Err(create_error!(CommentaryRoomFull {
+            max,
+            instance: false
+        }));
+    }
+    let caps = config().await.features.tournaments;
+    let counts = match counts {
+        Some(counts) => counts,
+        None if caps.max_listeners_total > 0 || caps.max_screen_viewers_total > 0 => {
+            commentary_counts(db, &user.id).await
+        }
+        None => CommentaryCounts::default(),
+    };
+    if caps.max_listeners_total > 0 && counts.listeners >= caps.max_listeners_total {
+        release_seat(channel, &user.id, measured).await;
+        return Err(create_error!(CommentaryRoomFull {
+            max: caps.max_listeners_total,
+            instance: true
+        }));
+    }
+    let video =
+        caps.max_screen_viewers_total == 0 || counts.viewers < caps.max_screen_viewers_total;
+    if measured {
+        note_viewer(channel, &user.id, video).await;
+    }
+    Ok(CommentaryJoin {
+        video: Some(video),
+        ..Default::default()
+    })
+}
+
+/// After a join went through: a commentator joining a room that is not on
+/// air starts the broadcast when the server has time left today and the
+/// instance has room; otherwise the room closes until it is opened
+pub async fn commentary_joined(db: &Database, join: &CommentaryJoin) {
+    let Some(id) = &join.start else { return };
+    let now = Timestamp::now_utc();
+    match go_on_air(db, id, now).await {
+        Ok(_) => {}
+        Err(error) if is_conflict(&error, "daily_limit") => {
+            let _ = close_commentary(db, id, now, TournamentCommentaryClosedReason::DailyLimit).await;
+        }
+        Err(error) if is_conflict(&error, "instance_busy") => {
+            let _ =
+                close_commentary(db, id, now, TournamentCommentaryClosedReason::InstanceBusy).await;
+        }
+        Err(error) => log::warn!("commentary of {id}: {error:?}"),
+    }
+}
+
+/// Hold a seat in a commentary room for a listener joining now; the seats
+/// held by others in the last seconds (they count until LiveKit reports
+/// them in the room)
+#[allow(unused_variables)]
+async fn hold_seat(channel: &str, user: &str) -> Vec<String> {
+    #[cfg(feature = "voice")]
+    match crate::voice::hold_commentary_seat(channel, user).await {
+        Ok(held) => return held,
+        Err(error) => log::warn!("commentary seat in {channel}: {error:?}"),
+    }
+    vec![]
+}
+
+/// Give a held seat back (the join was refused)
+#[allow(unused_variables)]
+async fn release_seat(channel: &str, user: &str, held: bool) {
+    #[cfg(feature = "voice")]
+    if held {
+        let _ = crate::voice::release_commentary_seat(channel, user).await;
+    }
+}
+
+/// Remember whether a listener was given the screen share (counted as a
+/// viewer only then)
+#[allow(unused_variables)]
+async fn note_viewer(channel: &str, user: &str, video: bool) {
+    #[cfg(feature = "voice")]
+    if let Err(error) = crate::voice::set_commentary_viewer(channel, user, video).await {
+        log::warn!("commentary viewer in {channel}: {error:?}");
+    }
+}
+
+/// Listeners and screen viewers in every commentary room on air now, without
+/// `except` (someone rejoining)
+#[allow(unused_variables)]
+pub async fn commentary_counts(db: &Database, except: &str) -> CommentaryCounts {
+    let mut counts = CommentaryCounts::default();
+    #[cfg(feature = "voice")]
+    if let Ok(on_air) = db.fetch_tournaments_on_air().await {
+        for t in on_air {
+            let (Some(room), Some(c)) = (&t.commentary_channel, &t.commentary) else {
+                continue;
+            };
+            let listener = |id: &String| {
+                id.as_str() != except
+                    && !c.commentators.contains(id)
+                    && !t.referees.contains(id)
+                    && t.creator != *id
+            };
+            let seat = crate::voice::UserVoiceChannel {
+                id: room.clone(),
+                server_id: Some(t.server.clone()),
+            };
+            // only people let in as listeners are noted as such (never
+            // organisers), and only while they are in the room
+            if let Ok(present) = crate::voice::get_commentary_listeners(&seat).await {
+                counts.listeners += present.iter().filter(|id| listener(id)).count();
+            }
+            if let Ok(viewers) = crate::voice::get_commentary_viewers(&seat).await {
+                counts.viewers += viewers.iter().filter(|id| listener(id)).count();
+            }
+        }
+    }
+    counts
+}
+
+/// Minutes before the time limit that the closing notice goes out
+pub const COMMENTARY_NOTICE_MINUTES: i64 = 10;
+
+/// Screen share quality of a server's commentators: 1080 (1080p/60) or 720
+/// (720p/30)
+pub fn screen_quality(limits: &PerkLimits) -> u32 {
+    if limits.count("tournament_screen_quality") >= 1080 {
+        1080
+    } else {
+        720
+    }
+}
+
+/// The video size a commentator may publish in their tournament's
+/// commentary room (voice-ingress lets it through); None for anyone else
+pub async fn commentary_video(db: &Database, channel: &str, user: &str) -> Option<[u32; 2]> {
+    let tournament = db
+        .fetch_tournament_by_commentary_channel(channel)
         .await
-        .size("tournament_listeners");
-    let listeners = others.iter().filter(|id| !staff(id)).count();
-    if listeners >= max {
-        return Err(create_error!(CommentaryRoomFull { max }));
+        .ok()??;
+    if !is_commentator(&tournament, user) {
+        return None;
+    }
+    Some(match screen_quality(&limits_of(db, &tournament.server).await) {
+        1080 => [1920, 1080],
+        _ => [1280, 720],
+    })
+}
+
+/// `YYYY-MM-DD` of a time (UTC)
+pub fn utc_day(time: Timestamp) -> String {
+    serde_json::to_value(time)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.chars().take(10).collect()))
+        .unwrap_or_default()
+}
+
+/// The start of the UTC day a time is in
+fn day_start(time: Timestamp) -> Timestamp {
+    Timestamp::parse(&format!("{}T00:00:00Z", utc_day(time))).unwrap_or(time)
+}
+
+/// Seconds a server's commentary may still be on air today (None: no
+/// limit). Counts what crond has counted so far.
+pub async fn air_seconds_left(
+    db: &Database,
+    server: &str,
+    limits: &PerkLimits,
+    now: Timestamp,
+) -> Result<Option<i64>> {
+    let hours = limits.count("tournament_commentary_hours");
+    if hours == 0 {
+        return Ok(None);
+    }
+    let used = db.fetch_commentary_seconds(server, &utc_day(now)).await? as i64;
+    Ok(Some(hours as i64 * 3600 - used))
+}
+
+/// Count a broadcast's time on air up to `now` into its server's days.
+/// Moving `counted_until` is a compare-and-set on the tournament, so two
+/// crond instances never count the same seconds twice.
+async fn count_air_time(db: &Database, id: &str, now: Timestamp) -> Result<()> {
+    let mut from = None;
+    // stored quietly: nothing the clients show changes (`closes_at` is
+    // published when it moves)
+    let saved = change_tournament_quietly(db, id, |t| {
+        let Some(c) = &mut t.commentary else {
+            return Err(conflict("status"));
+        };
+        let Some(since) = c.on_air_since else {
+            return Err(conflict("status"));
+        };
+        let start = c.counted_until.unwrap_or(since);
+        if start >= now {
+            return Err(conflict("counted"));
+        }
+        from = Some(start);
+        c.counted_until = Some(now);
+        Ok(())
+    })
+    .await?;
+    let Some(mut from) = from else {
+        return Ok(());
+    };
+    while from < now {
+        let end = (day_start(from) + Duration::days(1)).min(now);
+        let seconds = end.duration_since(from).whole_seconds().max(0) as u64;
+        db.add_commentary_seconds(&saved.server, &utc_day(from), seconds)
+            .await?;
+        from = end;
     }
     Ok(())
 }
 
+/// Put the commentary room on air now, if the server has time left today
+/// and the instance has room (`daily_limit`, `instance_busy`)
+async fn go_on_air(db: &Database, id: &str, now: Timestamp) -> Result<Tournament> {
+    let tournament = db.fetch_tournament(id).await?;
+    let limits = limits_of(db, &tournament.server).await;
+    let left = air_seconds_left(db, &tournament.server, &limits, now).await?;
+    if left.is_some_and(|left| left <= 0) {
+        return Err(conflict("daily_limit"));
+    }
+    let cap = config().await.features.tournaments.max_live_broadcasts;
+    if cap > 0 {
+        let live = db
+            .fetch_tournaments_on_air()
+            .await?
+            .into_iter()
+            .filter(|t| t.id != id)
+            .count();
+        if live >= cap {
+            return Err(conflict("instance_busy"));
+        }
+    }
+    change_tournament(db, id, |t| {
+        let Some(c) = &mut t.commentary else {
+            return Err(conflict("commentary_off"));
+        };
+        if c.on_air_since.is_none() {
+            c.on_air_since = Some(now);
+            c.counted_until = Some(now);
+            c.closes_at = left.map(|left| now + Duration::seconds(left));
+            c.closing_notified = false;
+        }
+        c.closed_at = None;
+        c.closed_reason = None;
+        Ok(())
+    })
+    .await
+}
+
+/// Bring the voice permissions of everyone in the room in line with the
+/// channel (a commentator who lost Speak stops publishing at once)
+#[allow(unused_variables)]
+async fn refresh_voice(db: &Database, channel: &str, server: &str) {
+    #[cfg(feature = "voice")]
+    if let (Ok(channel), Ok(server)) = (db.fetch_channel(channel).await, db.fetch_server(server).await) {
+        let client = crate::voice::VoiceClient::from_revolt_config().await;
+        if let Err(error) =
+            crate::voice::sync_voice_permissions(db, &client, &channel, Some(&server), None).await
+        {
+            log::warn!("commentary room {}: {error:?}", channel.id());
+        }
+    }
+}
+
+/// Open the commentary room: a new broadcast starts now and the
+/// commentators get their rights back. Refused with `daily_limit` while the
+/// server has no time left today, and with `instance_busy` when the instance
+/// has as many rooms on air as it may.
+pub async fn open_commentary(db: &Database, id: &str, now: Timestamp) -> Result<Tournament> {
+    let before = db.fetch_tournament(id).await?;
+    if !before.commentary.as_ref().is_some_and(|c| c.enabled) {
+        return Err(conflict("commentary_off"));
+    }
+    if before.commentary_channel.is_none() {
+        return Err(conflict("no_room"));
+    }
+    let saved = go_on_air(db, id, now).await?;
+    if before
+        .commentary
+        .as_ref()
+        .is_some_and(|c| c.closed_at.is_some())
+    {
+        sync_commentators(db, &saved, &[]).await;
+        if let Some(channel) = &saved.commentary_channel {
+            refresh_voice(db, channel, &saved.server).await;
+        }
+    }
+    Ok(saved)
+}
+
+/// Close the commentary room (the day's time is used up, it could not go on
+/// air, an organiser switched it off or the tournament is over): its time
+/// is counted, the commentators lose Speak and screen share, and it stays
+/// closed until it is opened
+pub async fn close_commentary(
+    db: &Database,
+    id: &str,
+    now: Timestamp,
+    reason: TournamentCommentaryClosedReason,
+) -> Result<Tournament> {
+    let _ = count_air_time(db, id, now).await;
+    let saved = change_tournament(db, id, |t| {
+        let Some(c) = &mut t.commentary else {
+            return Err(conflict("commentary_off"));
+        };
+        if c.closed_at.is_some() {
+            // closed already (another crond, or a join at the same time)
+            return Err(conflict("status"));
+        }
+        c.on_air_since = None;
+        c.counted_until = None;
+        c.closes_at = None;
+        c.closed_at = Some(now);
+        c.closed_reason = Some(reason);
+        c.closing_notified = false;
+        Ok(())
+    })
+    .await?;
+    if let Some(channel) = &saved.commentary_channel {
+        let off: Vec<(String, OverrideField)> = saved
+            .commentary
+            .as_ref()
+            .map(|c| c.commentators.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|user| (user, OverrideField { a: 0, d: 0 }))
+            .collect();
+        set_rights(db, channel, &off).await;
+        refresh_voice(db, channel, &saved.server).await;
+    }
+    log_tournament(
+        db,
+        id,
+        "",
+        TournamentLogAction::Commentary,
+        None,
+        Some(
+            match reason {
+                TournamentCommentaryClosedReason::DailyLimit => "time_limit",
+                TournamentCommentaryClosedReason::InstanceBusy => "instance_busy",
+                TournamentCommentaryClosedReason::Organiser => "organiser",
+                TournamentCommentaryClosedReason::TournamentOver => "tournament_over",
+            }
+            .into(),
+        ),
+    )
+    .await;
+    Ok(saved)
+}
+
+/// Close the commentary room if it is on air (an organiser switched it off,
+/// or the tournament is over), so clients see why it went quiet
+pub async fn end_broadcast(db: &Database, id: &str, reason: TournamentCommentaryClosedReason) {
+    let Ok(t) = db.fetch_tournament(id).await else {
+        return;
+    };
+    let on_air = t
+        .commentary
+        .as_ref()
+        .is_some_and(|c| c.on_air_since.is_some() && c.closed_at.is_none());
+    if on_air && t.commentary_channel.is_some() {
+        if let Err(error) = close_commentary(db, id, Timestamp::now_utc(), reason).await {
+            log::warn!("commentary of {id}: {error:?}");
+        }
+    }
+}
+
+/// Prune a finished tournament's history: keep the final tables in the
+/// document, then remove its matches, log and votes. Entries (team records,
+/// trophies) stay.
+pub async fn archive_tournament(db: &Database, id: &str) -> Result<Tournament> {
+    let tournament = db.fetch_tournament(id).await?;
+    if tournament.archived {
+        return Ok(tournament);
+    }
+    let matches = db.fetch_tournament_matches(id).await?;
+    let participants = all_participants(db, id).await?;
+    let standings = tournament_standings(&tournament, &matches, &participants);
+    let saved = change_tournament(db, id, |t| {
+        // archived by another crond meanwhile
+        if t.archived {
+            return Err(conflict("archived"));
+        }
+        t.archived = true;
+        t.final_standings = standings.clone();
+        Ok(())
+    })
+    .await?;
+    db.delete_tournament_history(id).await?;
+    Ok(saved)
+}
+
+/// The shortest history any level keeps (0: every level keeps it all)
+async fn shortest_history_days() -> u64 {
+    let billing = config().await.features.billing;
+    (0..=billing.levels.len().max(3))
+        .map(|level| billing.limits_at(level).count("tournament_history_days"))
+        .filter(|days| *days > 0)
+        .min()
+        .unwrap_or(0)
+}
+
 /// Remove the commentary room
 pub async fn remove_commentary_room(db: &Database, id: &str) {
+    // its time on air so far counts into the server's day
+    let _ = count_air_time(db, id, Timestamp::now_utc()).await;
     let Ok(tournament) = db.fetch_tournament(id).await else {
         return;
     };
@@ -1524,6 +2368,11 @@ pub async fn remove_commentary_room(db: &Database, id: &str) {
     }
     let _ = change_tournament(db, id, |t| {
         t.commentary_channel = None;
+        if let Some(c) = &mut t.commentary {
+            c.on_air_since = None;
+            c.counted_until = None;
+            c.closes_at = None;
+        }
         Ok(())
     })
     .await;
@@ -1553,6 +2402,113 @@ pub fn decide_with(
     Ok(())
 }
 
+/// Change the result of a decided match (a referee or organiser corrects
+/// it): only while the matches it fed are not decided, under way or
+/// reported, and never a bye (else `decided`, as before overrides existed). The new sides move on
+/// when the bracket settles (`bracket::refeed`).
+pub fn override_result(
+    matches: &mut [TournamentMatch],
+    id: &str,
+    result: TournamentResult,
+) -> Result<()> {
+    let index = matches
+        .iter()
+        .position(|m| m.id == id)
+        .ok_or_else(|| create_error!(NotFound))?;
+    let m = &matches[index];
+    let Some(old) = &m.result else {
+        return Err(conflict("status"));
+    };
+    if old.decided == TournamentDecision::Bye {
+        return Err(conflict("decided"));
+    }
+    if m.a.as_ref() != Some(&result.winner) && m.b.as_ref() != Some(&result.winner) {
+        return Err(invalid("winner", "not_a_side"));
+    }
+    for target in [&m.next_win, &m.next_lose].into_iter().flatten() {
+        if let Some(next) = matches.iter().find(|x| x.id == target.r#match) {
+            if !next.is_open()
+                || next.status == TournamentMatchStatus::Running
+                || next.reports.a.is_some()
+                || next.reports.b.is_some()
+            {
+                return Err(conflict("decided"));
+            }
+        }
+    }
+    // a group's table decided who went on once the knockout is drawn
+    if matches!(m.bracket, TournamentBracket::Group { .. })
+        && matches.iter().any(|x| x.bracket == TournamentBracket::Winners)
+    {
+        return Err(conflict("decided"));
+    }
+    let m = &mut matches[index];
+    m.result = Some(result);
+    m.updated_at = Timestamp::now_utc();
+    Ok(())
+}
+
+/// An entry put out by a result that was changed is back in play
+pub async fn revive(db: &Database, id: &str) {
+    match change_participant(db, id, |p| {
+        if p.status != PS::Eliminated {
+            return Err(conflict("status"));
+        }
+        p.status = PS::Registered;
+        Ok(())
+    })
+    .await
+    {
+        Ok(p) => publish_participant(&p).await,
+        Err(error) if is_conflict(&error, "status") => {}
+        Err(error) => log::warn!("reviving {id}: {error:?}"),
+    }
+}
+
+/// The rooms of a match follow its sides again (a changed result moved
+/// them): the old rooms go, a ready match gets new ones
+pub async fn reopen_rooms(db: &Database, tournament: &Tournament, id: &str) {
+    let Ok(m) = db.fetch_tournament_match(id).await else {
+        return;
+    };
+    if m.text_channel.is_some() || m.voice_channel.is_some() {
+        remove_rooms(db, &tournament.server, m).await;
+    }
+    let Ok(m) = db.fetch_tournament_match(id).await else {
+        return;
+    };
+    if m.status != TournamentMatchStatus::Ready
+        || !limits_of(db, &tournament.server)
+            .await
+            .flag("tournament_match_rooms")
+    {
+        return;
+    }
+    let names: HashMap<String, TournamentParticipant> = all_participants(db, &tournament.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.id.clone(), p))
+        .collect();
+    open_rooms(db, tournament, &m, &names).await;
+}
+
+/// A swap of players: the open rooms of a match let the substitute in and
+/// the player out
+pub async fn swap_room_access(db: &Database, m: &TournamentMatch, out: &str, coming: &str) {
+    for channel in [&m.text_channel, &m.voice_channel].into_iter().flatten() {
+        set_rights(
+            db,
+            channel,
+            &[
+                (out.to_string(), OverrideField { a: 0, d: 0 }),
+                (coming.to_string(), OverrideField { a: TALK, d: 0 }),
+            ],
+        )
+        .await;
+    }
+}
+
 /// Whether a reported score fits the series: no draw; for series longer
 /// than one game the winner has exactly the wins needed
 pub fn score_fits(best_of: u32, score_a: u32, score_b: u32) -> bool {
@@ -1579,6 +2535,9 @@ pub struct TournamentPassReport {
     pub rooms_removed: usize,
     pub repeated: usize,
     pub mvps: usize,
+    pub commentary_notices: usize,
+    pub commentary_closed: usize,
+    pub archived: usize,
 }
 
 /// Whether crond may act for this tournament's server
@@ -1595,8 +2554,55 @@ async fn server_on(db: &Database, cache: &mut HashMap<String, bool>, server: &st
     on
 }
 
+/// The days a league or group match is played in: its round's days, never
+/// before the round opened (a round that opened late gets its days from
+/// then). None without `round_days`.
+pub fn round_window(t: &Tournament, m: &TournamentMatch) -> Option<(Timestamp, Timestamp)> {
+    let days = Duration::days(t.round_days? as i64);
+    let round = m.round.max(1) as i32 - 1;
+    let from = t.starts_at + days * round;
+    let until = from + days;
+    let opened = m.ready_at.unwrap_or(from);
+    let from = if opened > from { opened } else { from };
+    let until = if opened + days > until { opened + days } else { until };
+    Some((from, until))
+}
+
+/// When the no-show wait of a ready match starts (None: not yet): at the
+/// agreed time; a league or group match with `round_days` and no agreed time
+/// waits for the end of its round's days
+fn wait_from(t: &Tournament, m: &TournamentMatch) -> Option<Timestamp> {
+    let ready_at = m.ready_at?;
+    if let Some(at) = m.scheduled_at {
+        return Some(if at > ready_at { at } else { ready_at });
+    }
+    if matches!(
+        m.bracket,
+        TournamentBracket::League | TournamentBracket::Group { .. }
+    ) {
+        if let Some((_, until)) = round_window(t, m) {
+            return Some(until);
+        }
+    }
+    Some(ready_at)
+}
+
+/// Read a list for crond; a database error is logged and gives nothing (one
+/// failure never stops the rest of the pass)
+fn listed<T>(what: &str, found: Result<Vec<T>>) -> Vec<T> {
+    found.unwrap_or_else(|error| {
+        log::warn!("tournament pass, {what}: {error:?}");
+        vec![]
+    })
+}
+
+/// Rows crond reads at once
+const PASS_PAGE: i64 = 500;
+
 /// One pass of crond: open, check-in, start on time; no-shows, reminders;
-/// rooms of decided matches and of finished tournaments go after an hour
+/// rooms of decided matches and of finished tournaments go after an hour.
+/// Lists are read page by page, and an error on one tournament never stops
+/// the others.
 pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<TournamentPassReport> {
     let mut report = TournamentPassReport::default();
     if !tournaments_feature_on().await {
@@ -1604,7 +2610,7 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
     }
     let mut on: HashMap<String, bool> = HashMap::new();
 
-    for t in db.fetch_drafts_to_open(now).await? {
+    for t in listed("drafts", db.fetch_drafts_to_open(now).await) {
         if server_on(db, &mut on, &t.server).await
             && transition(db, &t.id, TournamentTransition::Open, "")
                 .await
@@ -1615,26 +2621,54 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
     }
 
     let soon = now + Duration::minutes(180);
-    for t in db
-        .fetch_tournaments_in(
+    for t in listed(
+        "starts",
+        db.fetch_tournaments_in(
             &[TournamentStatus::Registration, TournamentStatus::CheckIn],
             soon,
         )
-        .await?
-    {
+        .await,
+    ) {
         if !server_on(db, &mut on, &t.server).await {
             continue;
         }
-        if now >= t.starts_at {
+        if now >= t.starts_at
+            && t.status == TournamentStatus::Registration
+            && t.checkin_minutes > 0
+        {
+            // the check-in never opened (crond was away): it opens now and
+            // the start moves by its minutes, so nobody misses it
+            let minutes = Duration::minutes(t.checkin_minutes as i64);
+            if change_tournament(db, &t.id, |x| {
+                if x.status != TournamentStatus::Registration {
+                    return Err(conflict("status"));
+                }
+                x.status = TournamentStatus::CheckIn;
+                x.starts_at = now + minutes;
+                Ok(())
+            })
+            .await
+            .is_ok()
+            {
+                log_tournament(
+                    db,
+                    &t.id,
+                    "",
+                    TournamentLogAction::CheckIn,
+                    None,
+                    Some("late".into()),
+                )
+                .await;
+                report.checkin += 1;
+            }
+        } else if now >= t.starts_at {
             match transition(db, &t.id, TournamentTransition::Start, "").await {
                 Ok(_) => report.started += 1,
                 Err(error) => {
-                    if matches!(
-                        &error.error_type,
-                        revolt_result::ErrorType::TournamentConflict { reason } if reason == "not_enough_participants"
-                    ) && cancel(db, &t.id, "", Some("not_enough_participants".into()))
-                        .await
-                        .is_ok()
+                    if is_conflict(&error, "not_enough_participants")
+                        && cancel(db, &t.id, "", Some("not_enough_participants".into()))
+                            .await
+                            .is_ok()
                     {
                         report.cancelled += 1;
                     } else {
@@ -1653,24 +2687,56 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
         }
     }
 
-    // agreed match times: both sides are called 10 minutes before
-    for m in db
-        .fetch_scheduled_tournament_matches(now + Duration::minutes(10))
-        .await?
-    {
-        let Ok(tournament) = db.fetch_tournament(&m.tournament).await else {
-            continue;
-        };
-        if tournament.status != TournamentStatus::Running
-            || !server_on(db, &mut on, &tournament.server).await
-        {
-            continue;
+    // a start or a knockout that stopped halfway is taken up again, and a
+    // commentary room whose channel was deleted made again (every 10 minutes)
+    if resume_due(now) {
+        for t in listed(
+            "running",
+            db.fetch_tournaments_in(&[TournamentStatus::Running], now)
+                .await,
+        ) {
+            if !server_on(db, &mut on, &t.server).await {
+                continue;
+            }
+            if let Err(error) = resume(db, &t).await {
+                log::warn!("resuming {}: {error:?}", t.id);
+            }
         }
-        let mut current = m.clone();
-        let previous = current.updated_at;
-        current.schedule_reminded = true;
-        current.updated_at = next_stamp(previous);
-        if db.update_tournament_match(&current, previous).await? {
+    }
+
+    // tournaments read once per pass
+    let mut cache: HashMap<String, Option<Tournament>> = HashMap::new();
+
+    // agreed match times: both sides are called 10 minutes before
+    let mut after: Option<String> = None;
+    loop {
+        let page = listed(
+            "scheduled matches",
+            db.fetch_scheduled_tournament_matches(
+                now + Duration::minutes(10),
+                after.as_deref(),
+                PASS_PAGE,
+            )
+            .await,
+        );
+        let last_page = (page.len() as i64) < PASS_PAGE;
+        after = page.last().map(|m| m.id.clone());
+        for m in page {
+            let Some(tournament) = cached(db, &mut cache, &m.tournament).await else {
+                continue;
+            };
+            if tournament.status != TournamentStatus::Running
+                || !server_on(db, &mut on, &tournament.server).await
+            {
+                continue;
+            }
+            let mut current = m.clone();
+            let previous = current.updated_at;
+            current.schedule_reminded = true;
+            current.updated_at = next_stamp(previous);
+            if !matches!(db.update_tournament_match(&current, previous).await, Ok(true)) {
+                continue;
+            }
             publish_match(&tournament.server, &current).await;
             report.reminders += 1;
             if let Some(room) = &current.text_channel {
@@ -1685,158 +2751,366 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
                 }
             }
         }
+        if last_page {
+            break;
+        }
     }
 
     // no-shows and reminders (the shortest wait is 5 minutes, the reminder
     // halfway)
-    let mut cache: HashMap<String, Option<Tournament>> = HashMap::new();
-    for m in db
-        .fetch_ready_tournament_matches(now - Duration::seconds(150))
-        .await?
-    {
-        let tournament = match cache.get(&m.tournament) {
-            Some(t) => t.clone(),
-            None => {
-                let t = db.fetch_tournament(&m.tournament).await.ok();
-                cache.insert(m.tournament.clone(), t.clone());
-                t
+    let mut after: Option<String> = None;
+    loop {
+        let page = listed(
+            "ready matches",
+            db.fetch_ready_tournament_matches(
+                now - Duration::seconds(150),
+                after.as_deref(),
+                PASS_PAGE,
+            )
+            .await,
+        );
+        let last_page = (page.len() as i64) < PASS_PAGE;
+        after = page.last().map(|m| m.id.clone());
+        for m in page {
+            let Some(tournament) = cached(db, &mut cache, &m.tournament).await else {
+                continue;
+            };
+            if tournament.status != TournamentStatus::Running
+                || !server_on(db, &mut on, &tournament.server).await
+            {
+                continue;
             }
-        };
-        let Some(tournament) = tournament else {
-            continue;
-        };
-        if tournament.status != TournamentStatus::Running
-            || !server_on(db, &mut on, &tournament.server).await
-        {
-            continue;
+            no_show(db, &tournament, &m, now, &mut report).await;
         }
-        let Some(ready_at) = m.ready_at else { continue };
-        // an agreed time later than Ready: the wait counts from there
-        let ready_at = match m.scheduled_at {
-            Some(at) if at > ready_at => at,
-            _ => ready_at,
-        };
-        if ready_at > now {
-            continue;
-        }
-        let wait = Duration::minutes(tournament.no_show_minutes as i64);
-        if now >= ready_at + wait {
-            match (m.ready_a, m.ready_b) {
-                (true, false) | (false, true) => {
-                    let winner = if m.ready_a { m.a.clone() } else { m.b.clone() };
-                    let Some(winner) = winner else { continue };
-                    let id = m.id.clone();
-                    let done = progress(db, &tournament, |matches| {
-                        let Some(current) = matches.iter().find(|x| x.id == id) else {
-                            return Err(create_error!(NotFound));
-                        };
-                        if current.status != TournamentMatchStatus::Ready {
-                            return Err(conflict("status"));
-                        }
-                        let result = bracket::forfeit(current, &winner, TournamentDecision::NoShow);
-                        decide_with(matches, &id, result)
-                    })
-                    .await;
-                    if done.is_ok() {
-                        report.no_shows += 1;
-                        log_tournament(
-                            db,
-                            &tournament.id,
-                            "",
-                            TournamentLogAction::NoShow,
-                            Some(m.id.clone()),
-                            None,
-                        )
-                        .await;
-                    }
-                }
-                _ => {
-                    // both absent (or both ready, and still not running):
-                    // a referee decides
-                    let mut current = m.clone();
-                    let previous = current.updated_at;
-                    current.status = TournamentMatchStatus::Disputed;
-                    current.updated_at = next_stamp(previous);
-                    if db.update_tournament_match(&current, previous).await? {
-                        publish_match(&tournament.server, &current).await;
-                        log_tournament(
-                            db,
-                            &tournament.id,
-                            "",
-                            TournamentLogAction::NoShow,
-                            Some(m.id.clone()),
-                            Some("both_absent".into()),
-                        )
-                        .await;
-                        report.disputed += 1;
-                    }
-                }
-            }
-        } else if !m.reminded && now >= ready_at + Duration::seconds(wait.whole_seconds() / 2) {
-            let mut current = m.clone();
-            let previous = current.updated_at;
-            current.reminded = true;
-            current.updated_at = next_stamp(previous);
-            if db.update_tournament_match(&current, previous).await? {
-                report.reminders += 1;
-                if let Some(room) = &current.text_channel {
-                    if let Ok(room) = db.fetch_channel(room).await {
-                        let mut late = vec![];
-                        for (side, ready) in
-                            [(&current.a, current.ready_a), (&current.b, current.ready_b)]
-                        {
-                            if let (Some(side), false) = (side, ready) {
-                                if let Ok(p) = db.fetch_tournament_participant(side).await {
-                                    late.extend(p.members);
-                                }
-                            }
-                        }
-                        call_sides(db, &tournament, &current, &room, late).await;
-                    }
-                }
-            }
+        if last_page {
+            break;
         }
     }
 
-    for m in db
-        .fetch_tournament_matches_with_rooms(now - Duration::hours(ROOM_HOURS))
-        .await?
-    {
-        let server = match db.fetch_tournament(&m.tournament).await {
-            Ok(t) => t.server,
-            Err(_) => continue,
+    for m in listed(
+        "rooms",
+        db.fetch_tournament_matches_with_rooms(now - Duration::hours(ROOM_HOURS))
+            .await,
+    ) {
+        let Some(tournament) = cached(db, &mut cache, &m.tournament).await else {
+            continue;
         };
-        remove_rooms(db, &server, m).await;
+        remove_rooms(db, &tournament.server, m).await;
         report.rooms_removed += 1;
     }
-    for t in db
-        .fetch_tournaments_with_commentary_over(now - Duration::hours(ROOM_HOURS))
-        .await?
-    {
+    for t in listed(
+        "commentary rooms",
+        db.fetch_tournaments_with_commentary_over(now - Duration::hours(ROOM_HOURS))
+            .await,
+    ) {
+        end_broadcast(db, &t.id, TournamentCommentaryClosedReason::TournamentOver).await;
         remove_commentary_room(db, &t.id).await;
         report.rooms_removed += 1;
     }
 
-    for t in db
-        .fetch_tournaments_mvp_due(now - Duration::days(MVP_DAYS))
-        .await?
-    {
+    for t in listed(
+        "MVP votes",
+        db.fetch_tournaments_mvp_due(now - Duration::days(MVP_DAYS))
+            .await,
+    ) {
         if close_mvp(db, &t.id).await.is_ok() {
             report.mvps += 1;
         }
     }
 
-    for t in db.fetch_tournaments_to_repeat().await? {
+    // a server's rooms are on air `tournament_commentary_hours` a UTC day
+    // together (0: no limit): their time is counted, `closes_at` follows the
+    // time left, a notice goes out ten minutes before, then they close
+    let mut on_air: HashMap<String, Vec<Tournament>> = HashMap::new();
+    for t in db.fetch_tournaments_on_air().await.unwrap_or_else(|error| {
+        log::warn!("tournaments on air: {error:?}");
+        vec![]
+    }) {
         if !server_on(db, &mut on, &t.server).await {
             continue;
         }
-        match repeat(db, &t, now).await {
-            Ok(true) => report.repeated += 1,
-            Ok(false) => {}
-            Err(error) => log::warn!("next edition of {}: {error:?}", t.id),
+        if count_air_time(db, &t.id, now).await.is_ok() {
+            if let Ok(fresh) = db.fetch_tournament(&t.id).await {
+                on_air.entry(fresh.server.clone()).or_default().push(fresh);
+                continue;
+            }
+        }
+        on_air.entry(t.server.clone()).or_default().push(t);
+    }
+    for (server, rooms) in on_air {
+        let limits = limits_of(db, &server).await;
+        let left = match air_seconds_left(db, &server, &limits, now).await {
+            Ok(Some(left)) => left,
+            Ok(None) => continue,
+            Err(error) => {
+                log::warn!("air time of {server}: {error:?}");
+                continue;
+            }
+        };
+        if left <= 0 {
+            for t in rooms {
+                match close_commentary(
+                    db,
+                    &t.id,
+                    now,
+                    TournamentCommentaryClosedReason::DailyLimit,
+                )
+                .await
+                {
+                    Ok(_) => report.commentary_closed += 1,
+                    Err(error) => log::warn!("commentary of {}: {error:?}", t.id),
+                }
+            }
+            continue;
+        }
+        // the rooms on air share what is left
+        let closes_at = now + Duration::seconds(left / rooms.len() as i64);
+        let notice = now >= closes_at - Duration::minutes(COMMENTARY_NOTICE_MINUTES);
+        for t in rooms {
+            let current = t.commentary.as_ref();
+            let drift = current
+                .and_then(|c| c.closes_at)
+                .map(|at| {
+                    (at.duration_since(closes_at).whole_seconds()).abs() > 60
+                })
+                .unwrap_or(true);
+            let notify = notice && !current.is_some_and(|c| c.closing_notified);
+            if !drift && !notify {
+                continue;
+            }
+            let since = current.and_then(|c| c.on_air_since);
+            let saved = change_tournament(db, &t.id, |t| match &mut t.commentary {
+                Some(c) if c.on_air_since.is_some() && c.on_air_since == since => {
+                    if notify && c.closing_notified {
+                        return Err(conflict("status"));
+                    }
+                    c.closes_at = Some(closes_at);
+                    if notify {
+                        c.closing_notified = true;
+                    }
+                    Ok(())
+                }
+                _ => Err(conflict("status")),
+            })
+            .await;
+            if notify && saved.is_ok() {
+                EventV1::TournamentCommentaryClosing {
+                    id: t.id.clone(),
+                    server: t.server.clone(),
+                    closes_at,
+                }
+                .p(t.server.clone())
+                .await;
+                report.commentary_notices += 1;
+            }
+        }
+    }
+
+    // finished tournaments keep their history `tournament_history_days`
+    // (0: kept); then the matches, log and votes go, once the MVP vote is
+    // closed. Looked at once an hour.
+    if archive_due(now) {
+        let shortest = shortest_history_days().await;
+        if shortest > 0 {
+            let mut after: Option<String> = None;
+            loop {
+                let page = listed(
+                    "history",
+                    db.fetch_tournaments_to_archive(
+                        now - Duration::days(shortest as i64),
+                        after.as_deref(),
+                        200,
+                    )
+                    .await,
+                );
+                let done = page.len() < 200;
+                after = page.last().map(|t| t.id.clone());
+                for t in page {
+                    if t.status == TournamentStatus::Finished && !t.mvp_closed {
+                        continue;
+                    }
+                    let days = limits_of(db, &t.server)
+                        .await
+                        .count("tournament_history_days");
+                    let Some(ended) = t.ended_at else { continue };
+                    if days == 0 || ended + Duration::days(days as i64) > now {
+                        continue;
+                    }
+                    match archive_tournament(db, &t.id).await {
+                        Ok(_) => report.archived += 1,
+                        Err(error) => log::warn!("archiving {}: {error:?}", t.id),
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut after: Option<String> = None;
+    loop {
+        let page = listed(
+            "weekly editions",
+            db.fetch_tournaments_to_repeat(after.as_deref(), PASS_PAGE)
+                .await,
+        );
+        let last_page = (page.len() as i64) < PASS_PAGE;
+        after = page.last().map(|t| t.id.clone());
+        for t in page {
+            if !server_on(db, &mut on, &t.server).await {
+                continue;
+            }
+            match repeat(db, &t, now).await {
+                Ok(true) => report.repeated += 1,
+                Ok(false) => {}
+                Err(error) => log::warn!("next edition of {}: {error:?}", t.id),
+            }
+        }
+        if last_page {
+            break;
         }
     }
     Ok(report)
+}
+
+/// A tournament, read once per pass
+async fn cached(
+    db: &Database,
+    cache: &mut HashMap<String, Option<Tournament>>,
+    id: &str,
+) -> Option<Tournament> {
+    if let Some(t) = cache.get(id) {
+        return t.clone();
+    }
+    let t = db.fetch_tournament(id).await.ok();
+    cache.insert(id.to_string(), t.clone());
+    t
+}
+
+/// A ready match whose side did not come: the side that is ready wins, both
+/// absent go to the referees; halfway the late are reminded
+async fn no_show(
+    db: &Database,
+    tournament: &Tournament,
+    m: &TournamentMatch,
+    now: Timestamp,
+    report: &mut TournamentPassReport,
+) {
+    let Some(ready_at) = wait_from(tournament, m) else {
+        return;
+    };
+    if ready_at > now {
+        return;
+    }
+    let wait = Duration::minutes(tournament.no_show_minutes as i64);
+    if now >= ready_at + wait {
+        match (m.ready_a, m.ready_b) {
+            (true, false) | (false, true) => {
+                let winner = if m.ready_a { m.a.clone() } else { m.b.clone() };
+                let Some(winner) = winner else { return };
+                let id = m.id.clone();
+                let done = progress(db, tournament, |matches| {
+                    let Some(current) = matches.iter().find(|x| x.id == id) else {
+                        return Err(create_error!(NotFound));
+                    };
+                    if current.status != TournamentMatchStatus::Ready {
+                        return Err(conflict("status"));
+                    }
+                    let result = bracket::forfeit(current, &winner, TournamentDecision::NoShow);
+                    decide_with(matches, &id, result)
+                })
+                .await;
+                if done.is_ok() {
+                    report.no_shows += 1;
+                    log_tournament(
+                        db,
+                        &tournament.id,
+                        "",
+                        TournamentLogAction::NoShow,
+                        Some(m.id.clone()),
+                        None,
+                    )
+                    .await;
+                }
+            }
+            _ => {
+                // both absent (or both ready, and still not running): a
+                // referee decides
+                let mut current = m.clone();
+                let previous = current.updated_at;
+                current.status = TournamentMatchStatus::Disputed;
+                current.updated_at = next_stamp(previous);
+                if matches!(db.update_tournament_match(&current, previous).await, Ok(true)) {
+                    publish_match(&tournament.server, &current).await;
+                    log_tournament(
+                        db,
+                        &tournament.id,
+                        "",
+                        TournamentLogAction::NoShow,
+                        Some(m.id.clone()),
+                        Some("both_absent".into()),
+                    )
+                    .await;
+                    report.disputed += 1;
+                }
+            }
+        }
+    } else if !m.reminded && now >= ready_at + Duration::seconds(wait.whole_seconds() / 2) {
+        let mut current = m.clone();
+        let previous = current.updated_at;
+        current.reminded = true;
+        current.updated_at = next_stamp(previous);
+        if matches!(db.update_tournament_match(&current, previous).await, Ok(true)) {
+            report.reminders += 1;
+            if let Some(room) = &current.text_channel {
+                if let Ok(room) = db.fetch_channel(room).await {
+                    let mut late = vec![];
+                    for (side, ready) in [(&current.a, current.ready_a), (&current.b, current.ready_b)]
+                    {
+                        if let (Some(side), false) = (side, ready) {
+                            if let Ok(p) = db.fetch_tournament_participant(side).await {
+                                late.extend(p.members);
+                            }
+                        }
+                    }
+                    call_sides(db, tournament, &current, &room, late).await;
+                }
+            }
+        }
+    }
+}
+
+/// Take a running tournament up again where it stopped: a draw that did not
+/// finish, a bracket all decided without its knockout or its champion, a
+/// commentary room whose channel is gone
+async fn resume(db: &Database, t: &Tournament) -> Result<()> {
+    let matches = db.fetch_tournament_matches(&t.id).await?;
+    if matches.is_empty() {
+        start(db, t.clone(), "").await?;
+        return Ok(());
+    }
+    if bracket::all_done(&matches) {
+        after_changes(db, &t.id, &matches, &matches).await?;
+    }
+    ensure_commentary_room(db, &t.id).await;
+    Ok(())
+}
+
+/// Once every ten minutes (the first pass of each ten minutes of `now`)
+fn resume_due(now: Timestamp) -> bool {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(i64::MIN);
+    let slot = now.duration_since(Timestamp::UNIX_EPOCH).whole_minutes() / 10;
+    LAST.swap(slot, Ordering::Relaxed) != slot
+}
+
+/// Once an hour (the first pass of each hour of `now`)
+fn archive_due(now: Timestamp) -> bool {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(i64::MIN);
+    let hour = now.duration_since(Timestamp::UNIX_EPOCH).whole_hours();
+    LAST.swap(hour, Ordering::Relaxed) != hour
 }
 
 /// Days the MVP vote stays open after the final
@@ -1895,12 +3169,20 @@ pub fn new_edition(t: &Tournament, shift: Duration, creator: &str, now: Timestam
     copy.commentary_channel = None;
     if let Some(commentary) = &mut copy.commentary {
         commentary.r#match = None;
+        commentary.on_air_since = None;
+        commentary.closed_at = None;
+        commentary.closed_reason = None;
+        commentary.closes_at = None;
+        commentary.counted_until = None;
+        commentary.closing_notified = false;
     }
     copy.ended_at = None;
     copy.copied_from = Some(t.id.clone());
     copy.next_edition = None;
     copy.mvp = None;
     copy.mvp_closed = false;
+    copy.archived = false;
+    copy.final_standings = vec![];
     copy.created_at = now;
     copy.updated_at = now;
     copy
@@ -1920,13 +3202,38 @@ pub fn weeks_ahead(starts_at: Timestamp, now: Timestamp) -> Duration {
 async fn repeat(db: &Database, t: &Tournament, now: Timestamp) -> Result<bool> {
     let server = db.fetch_server(&t.server).await?;
     let (_, limits) = server_limits(&server).await;
-    if !limits.flag("tournament_repeat")
-        || db.count_open_tournaments(&t.server).await? >= limits.size("tournaments_active")
-    {
+    if !limits.flag("tournament_repeat") {
+        // the level that allowed it is gone: it stops repeating (crond
+        // does not look at it again)
+        change_tournament(db, &t.id, |x| {
+            x.repeat_weekly = false;
+            Ok(())
+        })
+        .await?;
+        log_tournament(
+            db,
+            &t.id,
+            "",
+            TournamentLogAction::Edit,
+            None,
+            Some("repeat_weekly_level".into()),
+        )
+        .await;
+        return Ok(false);
+    }
+    let max = limits.size("tournaments_active");
+    if db.count_open_tournaments(&t.server).await? >= max {
+        // tried again next pass (the lists are read page by page, so
+        // these never hold the others back)
         return Ok(false);
     }
     let edition = new_edition(t, weeks_ahead(t.starts_at, now), &t.creator, now);
     db.insert_tournament(&edition).await?;
+    // made at the same time as another tournament: the one over goes
+    if db.count_open_tournaments(&t.server).await? > max {
+        db.delete_tournament(&edition.id).await?;
+        return Ok(false);
+    }
     let mut original = t.clone();
     let previous = original.updated_at;
     original.next_edition = Some(edition.id.clone());
@@ -1947,6 +3254,33 @@ async fn repeat(db: &Database, t: &Tournament, now: Timestamp) -> Result<bool> {
     .await;
     publish_tournament(&edition).await;
     Ok(true)
+}
+
+/// An account is deleted: the answers of the entries it captains go, and
+/// its MVP votes keep counting without its name (see DECISIONS: what a
+/// deleted account leaves in tournaments)
+pub async fn forget_tournament_user(db: &Database, user: &str) -> Result<()> {
+    let mut after: Option<String> = None;
+    loop {
+        let page = db
+            .fetch_tournament_entries_of_user(user, after.as_deref(), 100)
+            .await?;
+        let done = page.len() < 100;
+        after = page.last().map(|p| p.id.clone());
+        for entry in page {
+            if entry.captain == user && !entry.answers.is_empty() {
+                change_participant(db, &entry.id, |p| {
+                    p.answers.clear();
+                    Ok(())
+                })
+                .await?;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    db.anonymise_tournament_votes_of(user).await
 }
 
 /// Cancel every tournament of a server that is not over (tournaments were
@@ -1977,6 +3311,32 @@ pub async fn cancel_all_of_server(db: &Database, server: &str, actor: &str) -> R
 /// Make sure the slots of a match the user reports are filled
 pub fn side_of(m: &TournamentMatch, participant: &str) -> Option<TournamentSlot> {
     m.slot_of(participant)
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use iso8601_timestamp::{Duration, Timestamp};
+
+    use super::{next_stamp, whole_ms};
+
+    /// A stamp is whole milliseconds (what MongoDB keeps), after the one
+    /// before even when that one is ahead of the clock or not whole
+    #[test]
+    fn stamps_are_whole_milliseconds_and_always_move_on() {
+        let now = Timestamp::now_utc();
+        let stamp = next_stamp(now - Duration::hours(1));
+        assert_eq!(stamp, whole_ms(stamp));
+        assert!(stamp >= whole_ms(now));
+
+        let ahead = whole_ms(now) + Duration::hours(1);
+        assert_eq!(next_stamp(ahead), ahead + Duration::milliseconds(1));
+
+        // a stamp with microseconds: the next is still after it
+        let odd = ahead + Duration::microseconds(1500);
+        let next = next_stamp(odd);
+        assert!(next > odd);
+        assert_eq!(next, whole_ms(next));
+    }
 }
 
 #[cfg(test)]

@@ -19,12 +19,13 @@ use iso8601_timestamp::{Duration, Timestamp};
 use revolt_config::{config, PerkLimits};
 use revolt_database::util::reference::Reference;
 use revolt_database::{
-    allows_format, can_manage_tournaments, change_tournament, conflict, counts,
-    ensure_commentary_room, ineligible, invalid, is_commentator, is_named_referee, log_tournament,
-    place_entry, progress, promote_waitlist, publish_match, publish_participant,
-    remove_commentary_room, score_fits, server_limits, set_role, store_entry, sync_commentators,
-    tournament_standings, tournaments_feature_on, tournaments_on, transition, trim_places,
-    Database, File, Member, Server, User, MAX_TEAM_INVITED,
+    allows_format, can_manage_tournaments, change_participant, change_tournament, conflict, counts,
+    ensure_commentary_room, ineligible, invalid, is_commentator, is_named_referee,
+    log_tournament, place_entry, progress, promote_waitlist, publish_match, publish_participant,
+    remove_commentary_room, rooms_needed, save_participant, save_tournament, score_fits,
+    server_limits, set_role, store_entry, sync_commentators, tournament_standings,
+    tournaments_feature_on, tournaments_on, transition, trim_places, Database, File, Member,
+    Server, User, MAX_TEAM_INVITED,
 };
 use revolt_models::v0::{
     self, Tournament, TournamentBestOf, TournamentDecision, TournamentFormat, TournamentLogAction,
@@ -110,8 +111,10 @@ struct Access {
 }
 
 impl Access {
+    /// Organisers, and named referees who are still members of the server
     fn referee(&self, user: &User) -> bool {
-        self.organiser || is_named_referee(&self.tournament, &user.id)
+        self.organiser
+            || (self.member.is_some() && is_named_referee(&self.tournament, &user.id))
     }
 
     fn require_organiser(&self) -> Result<()> {
@@ -168,7 +171,8 @@ async fn view(db: &Database, user: &User, a: &Access) -> Result<v0::TournamentVi
     let (registered, waitlisted) = counts(db, &a.tournament.id).await?;
     let entry = db
         .fetch_tournament_entry_of(&a.tournament.id, &user.id, true)
-        .await?;
+        .await?
+        .map(|entry| shown(entry, a, user));
     Ok(v0::TournamentView {
         tournament: a.tournament.clone(),
         registered: registered as u32,
@@ -177,6 +181,20 @@ async fn view(db: &Database, user: &User, a: &Access) -> Result<v0::TournamentVi
         organiser: a.organiser,
         referee: a.referee(user),
     })
+}
+
+/// An entry as this person may see it: answers for the captain, organisers
+/// and referees; invitations for the entry's people and the referees
+fn shown(mut p: TournamentParticipant, a: &Access, user: &User) -> TournamentParticipant {
+    let referee = a.referee(user);
+    if !referee && p.captain != user.id {
+        p.answers.clear();
+    }
+    if !referee && !p.members.contains(&user.id) {
+        p.invited.retain(|u| u == &user.id);
+        p.invited_substitutes.retain(|u| u == &user.id);
+    }
+    p
 }
 
 fn valid_best_of(n: u32) -> bool {
@@ -233,12 +251,15 @@ async fn check_members(db: &Database, server: &str, users: &[String], field: &st
 }
 
 /// Everything about a tournament's settings that must hold together, and
-/// the server's limits
+/// the server's limits. Editing (`old`: the tournament before), only what
+/// changes is held to today's limits: a tournament made under a level lost
+/// since keeps what it has (0007, "finish as they started").
 async fn check_settings(
     db: &Database,
     server: &Server,
     t: &Tournament,
     limits: &PerkLimits,
+    old: Option<&Tournament>,
 ) -> Result<()> {
     if t.name.trim().is_empty() {
         return Err(invalid("name", "empty"));
@@ -286,7 +307,7 @@ async fn check_settings(
         return Err(invalid("prize", "too_long"));
     }
     check_questions(&t.questions)?;
-    if t.repeat_weekly && !limits.flag("tournament_repeat") {
+    if t.repeat_weekly && !old.is_some_and(|o| o.repeat_weekly) && !limits.flag("tournament_repeat") {
         return Err(over_limit(
             "tournament_repeat",
             |l| l.flag("tournament_repeat"),
@@ -323,7 +344,7 @@ async fn check_settings(
 
     // the server's level
     let format = t.format;
-    if !allows_format(limits, format) {
+    if old.is_none_or(|o| o.format != format) && !allows_format(limits, format) {
         return Err(over_limit(
             "tournament_formats",
             |l| allows_format(l, format),
@@ -332,7 +353,9 @@ async fn check_settings(
         .await);
     }
     let size = t.max_participants;
-    if size as u64 > limits.count("tournament_participants") {
+    if old.is_none_or(|o| o.max_participants != size)
+        && size as u64 > limits.count("tournament_participants")
+    {
         return Err(over_limit(
             "tournament_participants",
             |l| l.count("tournament_participants") >= size as u64,
@@ -341,7 +364,8 @@ async fn check_settings(
         .await);
     }
     let team = t.team_size;
-    if team as u64 > limits.count("tournament_team_size") {
+    if old.is_none_or(|o| o.team_size != team) && team as u64 > limits.count("tournament_team_size")
+    {
         return Err(over_limit(
             "tournament_team_size",
             |l| l.count("tournament_team_size") >= team as u64,
@@ -350,7 +374,9 @@ async fn check_settings(
         .await);
     }
     let referees = t.referees.len();
-    if referees > limits.size("tournament_referees") {
+    if old.is_none_or(|o| o.referees.len() < referees)
+        && referees > limits.size("tournament_referees")
+    {
         return Err(over_limit(
             "tournament_referees",
             |l| l.size("tournament_referees") >= referees,
@@ -358,9 +384,23 @@ async fn check_settings(
         )
         .await);
     }
-    check_members(db, &server.id, &t.referees, "referees").await?;
+    if old.is_none_or(|o| o.referees != t.referees) {
+        check_members(db, &server.id, &t.referees, "referees").await?;
+    }
+    // match rooms: both rooms of every first-round match must fit in the
+    // server's channels (`channel_budget`)
+    if limits.flag("tournament_match_rooms") && old.is_none_or(|o| o.max_participants != size) {
+        let limit = config().await.features.limits.global.server_channels;
+        if server.channels.len() + rooms_needed(size) > limit {
+            return Err(invalid("max_participants", "channel_budget"));
+        }
+    }
     if let Some(commentary) = &t.commentary {
-        if commentary.enabled && !limits.flag("tournament_commentary") {
+        let was = old.and_then(|o| o.commentary.as_ref());
+        if commentary.enabled
+            && !was.is_some_and(|c| c.enabled)
+            && !limits.flag("tournament_commentary")
+        {
             return Err(over_limit(
                 "tournament_commentary",
                 |l| l.flag("tournament_commentary"),
@@ -369,10 +409,13 @@ async fn check_settings(
             .await);
         }
         let n = commentary.commentators.len();
-        if n == 0 || n > 2 {
+        // switched off, it may name nobody
+        if (commentary.enabled && n == 0) || n > 2 {
             return Err(invalid("commentators", "out_of_range"));
         }
-        if n > limits.size("tournament_commentators") {
+        if !was.is_some_and(|c| c.commentators.len() >= n)
+            && n > limits.size("tournament_commentators")
+        {
             return Err(over_limit(
                 "tournament_commentators",
                 |l| l.size("tournament_commentators") >= n,
@@ -380,7 +423,9 @@ async fn check_settings(
             )
             .await);
         }
-        check_members(db, &server.id, &commentary.commentators, "commentators").await?;
+        if !was.is_some_and(|c| c.commentators == commentary.commentators) {
+            check_members(db, &server.id, &commentary.commentators, "commentators").await?;
+        }
     }
     Ok(())
 }
@@ -463,7 +508,7 @@ pub async fn list(
     };
     let organiser = organiser(db, &user, &server, &member).await;
     let list = db
-        .fetch_tournaments_of_server(&server.id, status, options.before.as_deref(), PAGE)
+        .fetch_tournaments_of_server(&server.id, status, options.before.as_deref(), options.limit.unwrap_or(PAGE).clamp(1, PAGE))
         .await?
         .into_iter()
         .filter(|t| {
@@ -569,9 +614,19 @@ pub async fn create(
         next_edition: None,
         mvp: None,
         mvp_closed: false,
+        archived: false,
+        final_standings: vec![],
         created_at: now,
         updated_at: now,
     };
+    if let Some(c) = &mut tournament.commentary {
+        c.on_air_since = None;
+        c.closed_at = None;
+        c.closed_reason = None;
+        c.closes_at = None;
+        c.counted_until = None;
+        c.closing_notified = false;
+    }
     // a default the server no longer has is left out
     if tournament
         .announce_channel
@@ -589,7 +644,7 @@ pub async fn create(
             *role = None;
         }
     }
-    check_settings(db, &server, &tournament, &limits).await?;
+    check_settings(db, &server, &tournament, &limits, None).await?;
     may_give_role(&server, &user, &member, &tournament.participant_role)?;
     may_give_role(&server, &user, &member, &tournament.champion_role)?;
     if let Some(icon) = &data.game_icon {
@@ -630,6 +685,120 @@ pub async fn fetch(
 ) -> Result<Json<v0::TournamentView>> {
     let a = access(db, &user, &target, id).await?;
     Ok(Json(view(db, &user, &a).await?))
+}
+
+/// The changes of an edit, on a tournament
+fn apply_edit(t: &mut Tournament, data: &v0::DataEditTournament, icon: &Option<v0::File>) {
+    for field in &data.remove {
+        match field {
+            v0::FieldsTournament::GameIcon => t.game.icon = None,
+            v0::FieldsTournament::Prize => t.prize = None,
+            v0::FieldsTournament::AnnounceChannel => t.announce_channel = None,
+            v0::FieldsTournament::ParticipantRole => t.participant_role = None,
+            v0::FieldsTournament::ChampionRole => t.champion_role = None,
+            v0::FieldsTournament::Groups => t.groups = None,
+            v0::FieldsTournament::Commentary => t.commentary = None,
+            v0::FieldsTournament::Veto => t.veto = None,
+            v0::FieldsTournament::RoundDays => t.round_days = None,
+        }
+    }
+    if let Some(v) = &data.name {
+        t.name = v.trim().to_string();
+    }
+    if let Some(v) = &data.game_name {
+        t.game.name = v.trim().to_string();
+    }
+    if icon.is_some() {
+        t.game.icon = icon.clone();
+    }
+    if let Some(v) = data.format {
+        t.format = v;
+    }
+    if let Some(v) = data.team_size {
+        t.team_size = v;
+    }
+    if let Some(v) = data.max_participants {
+        t.max_participants = v;
+    }
+    if let Some(v) = data.registration_opens_at {
+        t.registration_opens_at = v;
+    }
+    if let Some(v) = data.registration_closes_at {
+        t.registration_closes_at = v;
+    }
+    if let Some(v) = data.starts_at {
+        t.starts_at = v;
+    }
+    if let Some(v) = data.checkin_minutes {
+        t.checkin_minutes = v;
+    }
+    if let Some(v) = &data.best_of {
+        t.best_of = TournamentBestOf {
+            default: v.default,
+            r#final: v.r#final,
+        };
+    }
+    if let Some(v) = &data.groups {
+        t.groups = Some(v.clone());
+    }
+    if let Some(v) = &data.rules {
+        t.rules = v.trim().to_string();
+    }
+    if let Some(v) = data.region {
+        t.region = v;
+    }
+    if let Some(v) = &data.prize {
+        t.prize = clean(Some(v.clone()));
+    }
+    if let Some(v) = &data.eligibility {
+        t.eligibility = v.clone();
+    }
+    if let Some(v) = data.public {
+        t.public = v;
+    }
+    if let Some(v) = &data.announce_channel {
+        t.announce_channel = Some(v.clone());
+    }
+    if let Some(v) = &data.participant_role {
+        t.participant_role = Some(v.clone());
+    }
+    if let Some(v) = &data.champion_role {
+        t.champion_role = Some(v.clone());
+    }
+    if let Some(v) = data.no_show_minutes {
+        t.no_show_minutes = v;
+    }
+    if let Some(v) = &data.questions {
+        t.questions = v.clone();
+    }
+    if let Some(v) = data.rules_acceptance {
+        t.rules_acceptance = v;
+    }
+    if let Some(v) = &data.veto {
+        t.veto = Some(v.clone());
+    }
+    if let Some(v) = data.round_days {
+        t.round_days = Some(v);
+    }
+    if let Some(v) = data.repeat_weekly {
+        t.repeat_weekly = v;
+    }
+    if let Some(v) = &data.commentary {
+        let mut v = v.clone();
+        // the match being commented on stays unless a new one is named
+        let live = t.commentary.clone();
+        if v.r#match.is_none() {
+            v.r#match = live.as_ref().and_then(|c| c.r#match.clone());
+        }
+        // the broadcast's state is the server's, never the request's
+        v.on_air_since = live.as_ref().and_then(|l| l.on_air_since);
+        v.closed_at = live.as_ref().and_then(|l| l.closed_at);
+        v.closed_reason = live.as_ref().and_then(|l| l.closed_reason);
+        v.closes_at = live.as_ref().and_then(|l| l.closes_at);
+        v.counted_until = live.as_ref().and_then(|l| l.counted_until);
+        v.closing_notified = live.as_ref().is_some_and(|l| l.closing_notified);
+        t.commentary = Some(v);
+    }
 }
 
 /// # Edit Tournament
@@ -705,142 +874,36 @@ pub async fn edit(
         None => None,
     };
     let (_, limits) = server_limits(&a.server).await;
-    let old_commentators: Vec<String> = a
-        .tournament
-        .commentary
-        .as_ref()
-        .map(|c| c.commentators.clone())
-        .unwrap_or_default();
-    let mut edited = a.tournament.clone();
-    {
-        let t = &mut edited;
-        for field in &data.remove {
-            match field {
-                v0::FieldsTournament::GameIcon => t.game.icon = None,
-                v0::FieldsTournament::Prize => t.prize = None,
-                v0::FieldsTournament::AnnounceChannel => t.announce_channel = None,
-                v0::FieldsTournament::ParticipantRole => t.participant_role = None,
-                v0::FieldsTournament::ChampionRole => t.champion_role = None,
-                v0::FieldsTournament::Groups => t.groups = None,
-                v0::FieldsTournament::Commentary => t.commentary = None,
-                v0::FieldsTournament::Veto => t.veto = None,
-                v0::FieldsTournament::RoundDays => t.round_days = None,
-            }
-        }
-        if let Some(v) = &data.name {
-            t.name = v.trim().to_string();
-        }
-        if let Some(v) = &data.game_name {
-            t.game.name = v.trim().to_string();
-        }
-        if icon.is_some() {
-            t.game.icon = icon.clone();
-        }
-        if let Some(v) = data.format {
-            t.format = v;
-        }
-        if let Some(v) = data.team_size {
-            t.team_size = v;
-        }
-        if let Some(v) = data.max_participants {
-            t.max_participants = v;
-        }
-        if let Some(v) = data.registration_opens_at {
-            t.registration_opens_at = v;
-        }
-        if let Some(v) = data.registration_closes_at {
-            t.registration_closes_at = v;
-        }
-        if let Some(v) = data.starts_at {
-            t.starts_at = v;
-        }
-        if let Some(v) = data.checkin_minutes {
-            t.checkin_minutes = v;
-        }
-        if let Some(v) = &data.best_of {
-            t.best_of = TournamentBestOf {
-                default: v.default,
-                r#final: v.r#final,
-            };
-        }
-        if let Some(v) = &data.groups {
-            t.groups = Some(v.clone());
-        }
-        if let Some(v) = &data.rules {
-            t.rules = v.trim().to_string();
-        }
-        if let Some(v) = data.region {
-            t.region = v;
-        }
-        if let Some(v) = &data.prize {
-            t.prize = clean(Some(v.clone()));
-        }
-        if let Some(v) = &data.eligibility {
-            t.eligibility = v.clone();
-        }
-        if let Some(v) = data.public {
-            t.public = v;
-        }
-        if let Some(v) = &data.announce_channel {
-            t.announce_channel = Some(v.clone());
-        }
-        if let Some(v) = &data.participant_role {
-            t.participant_role = Some(v.clone());
-        }
-        if let Some(v) = &data.champion_role {
-            t.champion_role = Some(v.clone());
-        }
-        if let Some(v) = data.no_show_minutes {
-            t.no_show_minutes = v;
-        }
-        if let Some(v) = &data.questions {
-            t.questions = v.clone();
-        }
-        if let Some(v) = data.rules_acceptance {
-            t.rules_acceptance = v;
-        }
-        if let Some(v) = &data.veto {
-            t.veto = Some(v.clone());
-        }
-        if let Some(v) = data.round_days {
-            t.round_days = Some(v);
-        }
-        if let Some(v) = data.repeat_weekly {
-            t.repeat_weekly = v;
-        }
-        if let Some(v) = &data.commentary {
-            let mut v = v.clone();
-            // the match being commented on stays unless a new one is named
-            if v.r#match.is_none() {
-                v.r#match = t.commentary.as_ref().and_then(|c| c.r#match.clone());
-            }
-            t.commentary = Some(v);
-        }
-    }
-    check_settings(db, &a.server, &edited, &limits).await?;
-    let wanted = edited.clone();
-    let saved = change_tournament(db, id, |t| {
+    // written onto a fresh copy each time: what others changed meanwhile
+    // (referees, the match being commented on, the broadcast) stays
+    let mut done: Option<(Tournament, Vec<String>)> = None;
+    for _ in 0..8 {
+        let mut t = db.fetch_tournament(id).await?;
         if !t.status.is_open() {
             return Err(conflict("status"));
         }
-        let (status, champion, room, channel, seeding, updated) = (
-            t.status,
-            t.champion.clone(),
-            t.room_category.clone(),
-            t.commentary_channel.clone(),
-            t.manual_seeding,
-            t.updated_at,
-        );
-        *t = wanted.clone();
-        t.status = status;
-        t.champion = champion;
-        t.room_category = room;
-        t.commentary_channel = channel;
-        t.manual_seeding = seeding;
-        t.updated_at = updated;
-        Ok(())
-    })
-    .await?;
+        if structural
+            && !matches!(
+                t.status,
+                TournamentStatus::Draft | TournamentStatus::Registration | TournamentStatus::CheckIn
+            )
+        {
+            return Err(conflict("status"));
+        }
+        let before = t.clone();
+        apply_edit(&mut t, &data, &icon);
+        check_settings(db, &a.server, &t, &limits, Some(&before)).await?;
+        if save_tournament(db, &mut t).await? {
+            let old_commentators = before
+                .commentary
+                .as_ref()
+                .map(|c| c.commentators.clone())
+                .unwrap_or_default();
+            done = Some((t, old_commentators));
+            break;
+        }
+    }
+    let (saved, old_commentators) = done.ok_or_else(|| conflict("busy"))?;
     log_tournament(db, id, &user.id, TournamentLogAction::Edit, None, None).await;
     if data.commentary.is_some() || data.remove.contains(&v0::FieldsTournament::Commentary) {
         log_tournament(
@@ -857,6 +920,12 @@ pub async fn edit(
             ensure_commentary_room(db, id).await;
             sync_commentators(db, &saved, &old_commentators).await;
         } else if saved.commentary_channel.is_some() {
+            revolt_database::end_broadcast(
+                db,
+                id,
+                v0::TournamentCommentaryClosedReason::Organiser,
+            )
+            .await;
             remove_commentary_room(db, id).await;
         }
     }
@@ -958,12 +1027,25 @@ async fn check_eligible(db: &Database, a: &Access, user: &User) -> Result<()> {
     Ok(())
 }
 
+/// Registration is open from the opening until `registration_closes_at`,
+/// during the check-in too (an entry made then checks in like the others)
 fn registration_open(t: &Tournament) -> Result<()> {
-    if t.status != TournamentStatus::Registration || Timestamp::now_utc() > t.registration_closes_at
+    if !matches!(
+        t.status,
+        TournamentStatus::Registration | TournamentStatus::CheckIn
+    ) || Timestamp::now_utc() > t.registration_closes_at
     {
         return Err(ineligible("closed"));
     }
     Ok(())
+}
+
+/// More entries wait than the waitlist holds (two took its last place at
+/// once)
+async fn waitlist_overfull(db: &Database, a: &Access) -> Result<bool> {
+    let (_, waiting) = counts(db, &a.tournament.id).await?;
+    let (_, limits) = server_limits(&a.server).await;
+    Ok(waiting as u64 > limits.count("tournament_waitlist"))
 }
 
 /// # Register for Tournament
@@ -1023,16 +1105,29 @@ pub async fn register(
             vec![]
         },
         substitutes: vec![],
+        invited_substitutes: vec![],
+        revision: 0,
         created_at: Timestamp::now_utc(),
     };
     place_entry(db, &a.tournament, &mut participant).await?;
     // an invitation elsewhere in this tournament lapses
-    if let Some(mut other) = db.fetch_tournament_entry_of(id, &user.id, true).await? {
-        other.invited.retain(|u| u != &user.id);
-        db.update_tournament_participant(&other).await?;
-        publish_participant(&other).await;
+    if let Some(other) = db.fetch_tournament_entry_of(id, &user.id, true).await? {
+        let me = user.id.clone();
+        if let Ok(other) = change_participant(db, &other.id, |p| {
+            p.invited.retain(|u| u != &me);
+            Ok(())
+        })
+        .await
+        {
+            publish_participant(&other).await;
+        }
     }
     db.insert_tournament_participant(&participant).await?;
+    // the last waitlist place taken twice at once: the later one goes
+    if participant.status == PS::Waitlisted && waitlist_overfull(db, &a).await? {
+        db.delete_tournament_participant(&participant.id).await?;
+        return Err(conflict("full"));
+    }
     publish_participant(&participant).await;
     if participant.status.has_place() {
         set_role(
@@ -1092,11 +1187,18 @@ pub async fn withdraw(
             promote_waitlist(db, &a.tournament, "").await?;
         }
         TournamentStatus::Running => {
+            // waiting, never placed: gone without touching the bracket
+            if matches!(entry.status, PS::Pending | PS::Waitlisted) {
+                entry.status = PS::Withdrawn;
+                entry.waitlist_at = None;
+                store_entry(db, &a.tournament, &mut entry, false).await?;
+                return Ok(EmptyResponse);
+            }
             if !entry.status.has_place() {
                 return Err(conflict("status"));
             }
             entry.status = PS::Withdrawn;
-            store_entry(db, &a.tournament, &entry, true).await?;
+            store_entry(db, &a.tournament, &mut entry, true).await?;
             progress(db, &a.tournament, |_| Ok(())).await?;
         }
         _ => return Err(conflict("status")),
@@ -1157,16 +1259,53 @@ pub async fn invite(
     if team.invited.contains(&invited) {
         return Ok(Json(team));
     }
-    if team.members.len() + team.invited.len() >= a.tournament.team_size as usize + MAX_TEAM_INVITED
-        || team.invited.len() >= MAX_TEAM_INVITED
-        || team.members.len() >= a.tournament.team_size as usize
-    {
+    if team.members.len() >= a.tournament.team_size as usize {
         return Err(conflict("team_full"));
     }
+    if team.invited.len() >= invites_allowed(a.tournament.team_size as usize, team.members.len()) {
+        return Err(conflict("too_many_invites"));
+    }
     team.invited.push(invited);
-    db.update_tournament_participant(&team).await?;
+    save_participant(db, &mut team).await?;
     publish_participant(&team).await;
     Ok(Json(team))
+}
+
+/// Pending invitations a team may have: the free places and two spare (for
+/// someone who does not answer), at most `MAX_TEAM_INVITED`
+pub fn invites_allowed(team_size: usize, members: usize) -> usize {
+    team_size.saturating_sub(members).saturating_add(2).min(MAX_TEAM_INVITED)
+}
+
+/// # Withdraw Team Invitation
+///
+/// The captain withdraws a pending invitation, or the invited person
+/// declines it.
+#[openapi(tag = "Tournaments")]
+#[delete("/<target>/tournaments/<id>/teams/<participant>/invites/<invited>")]
+pub async fn withdraw_invite(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    id: &str,
+    participant: &str,
+    invited: &str,
+) -> Result<EmptyResponse> {
+    let a = access(db, &user, &target, id).await?;
+    let team = entry_of(db, &a, participant).await?;
+    if team.captain != user.id && user.id != invited {
+        return Err(conflict("not_captain"));
+    }
+    let team = change_participant(db, &team.id, |t| {
+        if !t.invited.iter().any(|u| u == invited) {
+            return Err(create_error!(NotFound));
+        }
+        t.invited.retain(|u| u != invited);
+        Ok(())
+    })
+    .await?;
+    publish_participant(&team).await;
+    Ok(EmptyResponse)
 }
 
 /// # Accept Team Invitation
@@ -1185,8 +1324,11 @@ pub async fn accept(
 ) -> Result<Json<TournamentParticipant>> {
     let data = data.map(|json| json.into_inner()).unwrap_or_default();
     let a = access(db, &user, &target, id).await?;
-    registration_open(&a.tournament)?;
     let mut team = entry_of(db, &a, participant).await?;
+    if team.invited_substitutes.contains(&user.id) {
+        return accept_substitute(db, &a, &user, team, data.accept_rules).await;
+    }
+    registration_open(&a.tournament)?;
     if !team.invited.contains(&user.id) {
         return Err(conflict("not_invited"));
     }
@@ -1208,7 +1350,7 @@ pub async fn accept(
         team.rules_accepted_by.push(user.id.clone());
     }
     place_entry(db, &a.tournament, &mut team).await?;
-    store_entry(db, &a.tournament, &team, had_place).await?;
+    store_entry(db, &a.tournament, &mut team, had_place).await?;
     if team.status.has_place() {
         set_role(
             db,
@@ -1220,7 +1362,63 @@ pub async fn accept(
         .await;
         trim_places(db, &a.tournament).await?;
     }
-    Ok(Json(db.fetch_tournament_participant(&team.id).await?))
+    Ok(Json(shown(
+        db.fetch_tournament_participant(&team.id).await?,
+        &a,
+        &user,
+    )))
+}
+
+/// Accepting to be a team's substitute: the same eligibility and rules as
+/// any member
+async fn accept_substitute(
+    db: &Database,
+    a: &Access,
+    user: &User,
+    team: TournamentParticipant,
+    accept_rules: bool,
+) -> Result<Json<TournamentParticipant>> {
+    if !a.tournament.status.is_open() {
+        return Err(conflict("status"));
+    }
+    if a.tournament.rules_acceptance && !accept_rules {
+        return Err(invalid("accept_rules", "required"));
+    }
+    check_eligible(db, a, user).await?;
+    // in the tournament otherwise (not counting this invitation)
+    if db.fetch_tournament_entry_of(&a.tournament.id, &user.id, false).await?.is_some()
+        || db.count_tournament_places_of(&a.tournament.id, &user.id).await? > 1
+    {
+        return Err(conflict("already_registered"));
+    }
+    let me = user.id.clone();
+    let rules = a.tournament.rules_acceptance;
+    let team = change_participant(db, &team.id, |t| {
+        if !t.invited_substitutes.contains(&me) {
+            return Err(conflict("not_invited"));
+        }
+        if t.substitutes.len() >= MAX_SUBSTITUTES {
+            return Err(conflict("team_full"));
+        }
+        t.invited_substitutes.retain(|u| u != &me);
+        t.substitutes.push(me.clone());
+        if rules && !t.rules_accepted_by.contains(&me) {
+            t.rules_accepted_by.push(me.clone());
+        }
+        Ok(())
+    })
+    .await?;
+    publish_participant(&team).await;
+    log_tournament(
+        db,
+        &a.tournament.id,
+        &user.id,
+        TournamentLogAction::Substitute,
+        Some(team.id.clone()),
+        Some(format!("joined {}", user.id)),
+    )
+    .await;
+    Ok(Json(shown(team, a, user)))
 }
 
 /// # Leave Team
@@ -1238,9 +1436,14 @@ pub async fn leave(
 ) -> Result<EmptyResponse> {
     let a = access(db, &user, &target, id).await?;
     let mut team = entry_of(db, &a, participant).await?;
-    if team.invited.contains(&user.id) {
-        team.invited.retain(|u| u != &user.id);
-        db.update_tournament_participant(&team).await?;
+    if team.invited.contains(&user.id) || team.invited_substitutes.contains(&user.id) {
+        let me = user.id.clone();
+        let team = change_participant(db, &team.id, |t| {
+            t.invited.retain(|u| u != &me);
+            t.invited_substitutes.retain(|u| u != &me);
+            Ok(())
+        })
+        .await?;
         publish_participant(&team).await;
         return Ok(EmptyResponse);
     }
@@ -1273,7 +1476,7 @@ pub async fn leave(
         team.waitlist_at = None;
         team.checked_in_at = None;
     }
-    store_entry(db, &a.tournament, &team, had_place).await?;
+    store_entry(db, &a.tournament, &mut team, had_place).await?;
     if had_place && !team.status.has_place() {
         promote_waitlist(db, &a.tournament, "").await?;
     }
@@ -1305,7 +1508,8 @@ pub async fn checkin(
     if entry.checked_in_at.is_none() {
         entry.checked_in_at = Some(Timestamp::now_utc());
     }
-    store_entry(db, &a.tournament, &entry, true).await?;
+    let had_place = entry.status.has_place();
+    store_entry(db, &a.tournament, &mut entry, had_place).await?;
     Ok(Json(entry))
 }
 
@@ -1327,21 +1531,12 @@ pub async fn participants(
         None => vec![],
     };
     let list = db
-        .fetch_tournament_participants(id, &statuses, options.after.as_deref(), PAGE * 2)
+        .fetch_tournament_participants(id, &statuses, options.after.as_deref(), options.limit.unwrap_or(PAGE * 2).clamp(1, PAGE * 2))
         .await?
         .into_iter()
         // pending entries and invitations are for the organisers and the entry
         .filter(|p| a.referee(&user) || p.status != PS::Pending || p.members.contains(&user.id))
-        .map(|mut p| {
-            if !a.referee(&user) && !p.members.contains(&user.id) && !p.invited.contains(&user.id) {
-                p.invited.clear();
-            }
-            // answers are for the captain, organisers and referees
-            if !a.referee(&user) && p.captain != user.id {
-                p.answers.clear();
-            }
-            p
-        })
+        .map(|p| shown(p, &a, &user))
         .collect();
     Ok(Json(list))
 }
@@ -1372,8 +1567,15 @@ pub async fn approve(
     }
     entry.approved = true;
     place_entry(db, &a.tournament, &mut entry).await?;
-    store_entry(db, &a.tournament, &entry, false).await?;
+    store_entry(db, &a.tournament, &mut entry, false).await?;
     trim_places(db, &a.tournament).await?;
+    // the last waitlist place taken twice at once: this one waits again
+    if entry.status == PS::Waitlisted && waitlist_overfull(db, &a).await? {
+        entry.status = PS::Pending;
+        entry.waitlist_at = None;
+        store_entry(db, &a.tournament, &mut entry, false).await?;
+        return Err(conflict("full"));
+    }
     log_tournament(
         db,
         id,
@@ -1476,7 +1678,7 @@ pub async fn disqualify(
     let had_place = entry.status.has_place();
     entry.status = PS::Disqualified;
     entry.dq_reason = Some(reason.clone());
-    store_entry(db, &a.tournament, &entry, had_place).await?;
+    store_entry(db, &a.tournament, &mut entry, had_place).await?;
     log_tournament(
         db,
         id,
@@ -1524,11 +1726,14 @@ pub async fn seeds(
     if order.iter().any(|p| !known.contains(p)) {
         return Err(invalid("order", "unknown"));
     }
-    for mut p in all {
+    for p in all {
         let seed = order.iter().position(|o| o == &p.id).map(|i| i as u32 + 1);
         if p.seed != seed {
-            p.seed = seed;
-            db.update_tournament_participant(&p).await?;
+            let p = change_participant(db, &p.id, |p| {
+                p.seed = seed;
+                Ok(())
+            })
+            .await?;
             publish_participant(&p).await;
         }
     }
@@ -1714,8 +1919,15 @@ pub async fn run_again(
     if copy.repeat_weekly && !limits.flag("tournament_repeat") {
         copy.repeat_weekly = false;
     }
-    check_settings(db, &a.server, &copy, &limits).await?;
+    check_settings(db, &a.server, &copy, &limits, None).await?;
     db.insert_tournament(&copy).await?;
+    // two made at once: the one over the limit is taken back
+    if db.count_open_tournaments(&a.server.id).await? > limits.size("tournaments_active") {
+        db.delete_tournament(&copy.id).await?;
+        return Err(create_error!(TooManyTournaments {
+            max: limits.size("tournaments_active")
+        }));
+    }
     log_tournament(
         db,
         &copy.id,
@@ -1738,26 +1950,19 @@ pub async fn run_again(
 /// Substitutes a team may have
 const MAX_SUBSTITUTES: usize = 2;
 
-/// Somebody already in this tournament: in an entry, invited to one, or a
-/// substitute of one
+/// Somebody already in this tournament: in an entry, or a substitute (or
+/// asked to be one) of one (counted, nothing loaded)
 async fn taken(db: &Database, id: &str, user: &str) -> Result<bool> {
-    if db
-        .fetch_tournament_entry_of(id, user, false)
-        .await?
-        .is_some()
-    {
-        return Ok(true);
-    }
-    Ok(revolt_database::all_participants(db, id)
-        .await?
-        .iter()
-        .any(|p| p.substitutes.iter().any(|s| s == user)))
+    Ok(db.count_tournament_places_of(id, user).await? > 0)
 }
 
 /// # Add Substitute
 ///
-/// The captain names a substitute for the team (up to 2): somebody not in
-/// the tournament otherwise.
+/// The captain asks somebody to be a substitute of the team (up to 2):
+/// somebody not in the tournament otherwise. They accept like a team
+/// invitation (`POST …/teams/<participant>/accept`, with the rules when the
+/// tournament asks), where their eligibility is checked; or turn it down
+/// (`…/leave`).
 #[openapi(tag = "Tournaments")]
 #[post(
     "/<target>/tournaments/<id>/teams/<participant>/substitutes",
@@ -1775,7 +1980,7 @@ pub async fn add_substitute(
     if !a.tournament.status.is_open() || a.tournament.team_size < 2 {
         return Err(conflict("status"));
     }
-    let mut team = entry_of(db, &a, participant).await?;
+    let team = entry_of(db, &a, participant).await?;
     if team.captain != user.id {
         return Err(conflict("not_captain"));
     }
@@ -1793,11 +1998,16 @@ pub async fn add_substitute(
     if taken(db, id, &sub).await? {
         return Err(conflict("already_registered"));
     }
-    if team.substitutes.len() >= MAX_SUBSTITUTES {
-        return Err(conflict("team_full"));
-    }
-    team.substitutes.push(sub.clone());
-    db.update_tournament_participant(&team).await?;
+    let team = change_participant(db, &team.id, |t| {
+        if t.substitutes.len() + t.invited_substitutes.len() >= MAX_SUBSTITUTES {
+            return Err(conflict("team_full"));
+        }
+        if !t.invited_substitutes.contains(&sub) {
+            t.invited_substitutes.push(sub.clone());
+        }
+        Ok(())
+    })
+    .await?;
     publish_participant(&team).await;
     log_tournament(
         db,
@@ -1805,7 +2015,7 @@ pub async fn add_substitute(
         &user.id,
         TournamentLogAction::Substitute,
         Some(team.id.clone()),
-        Some(format!("add {sub}")),
+        Some(format!("invite {sub}")),
     )
     .await;
     Ok(Json(team))
@@ -1813,7 +2023,8 @@ pub async fn add_substitute(
 
 /// # Remove Substitute
 ///
-/// The captain takes a substitute off the team (or the substitute leaves).
+/// The captain takes a substitute (or an invitation to be one) off the
+/// team, or the substitute leaves.
 #[openapi(tag = "Tournaments")]
 #[delete("/<target>/tournaments/<id>/teams/<participant>/substitutes/<sub>")]
 pub async fn remove_substitute(
@@ -1825,15 +2036,19 @@ pub async fn remove_substitute(
     sub: &str,
 ) -> Result<EmptyResponse> {
     let a = access(db, &user, &target, id).await?;
-    let mut team = entry_of(db, &a, participant).await?;
+    let team = entry_of(db, &a, participant).await?;
     if team.captain != user.id && user.id != sub {
         return Err(conflict("not_captain"));
     }
-    if !team.substitutes.iter().any(|s| s == sub) {
-        return Err(create_error!(NotFound));
-    }
-    team.substitutes.retain(|s| s != sub);
-    db.update_tournament_participant(&team).await?;
+    let team = change_participant(db, &team.id, |t| {
+        if !t.substitutes.iter().chain(&t.invited_substitutes).any(|s| s == sub) {
+            return Err(create_error!(NotFound));
+        }
+        t.substitutes.retain(|s| s != sub);
+        t.invited_substitutes.retain(|s| s != sub);
+        Ok(())
+    })
+    .await?;
     publish_participant(&team).await;
     log_tournament(
         db,
@@ -1851,7 +2066,9 @@ pub async fn remove_substitute(
 ///
 /// Between matches the captain swaps a player for a substitute: the
 /// substitute plays, the player becomes the substitute. Not while one of
-/// the team's matches is being played or reported.
+/// the team's matches is being played or reported. The substitute must
+/// still be allowed to play (eligibility); they take over the participant
+/// role and the open match rooms.
 #[openapi(tag = "Tournaments")]
 #[post("/<target>/tournaments/<id>/teams/<participant>/swap", data = "<data>")]
 pub async fn swap(
@@ -1866,7 +2083,7 @@ pub async fn swap(
     if !a.tournament.status.is_open() {
         return Err(conflict("status"));
     }
-    let mut team = entry_of(db, &a, participant).await?;
+    let team = entry_of(db, &a, participant).await?;
     if team.captain != user.id {
         return Err(conflict("not_captain"));
     }
@@ -1877,7 +2094,14 @@ pub async fn swap(
     if !team.substitutes.contains(&data.r#in) {
         return Err(invalid("in", "not_a_substitute"));
     }
-    let busy = db.fetch_tournament_matches(id).await?.into_iter().any(|m| {
+    // still allowed to play (banned, left a members-only server meanwhile)
+    let coming = db
+        .fetch_user(&data.r#in)
+        .await
+        .map_err(|_| invalid("in", "not_a_substitute"))?;
+    check_eligible(db, &a, &coming).await?;
+    let matches = db.fetch_tournament_matches(id).await?;
+    let busy = matches.iter().any(|m| {
         (m.a.as_ref() == Some(&team.id) || m.b.as_ref() == Some(&team.id))
             && (m.status == TournamentMatchStatus::Running
                 || m.status == TournamentMatchStatus::Disputed
@@ -1886,27 +2110,55 @@ pub async fn swap(
     if busy {
         return Err(conflict("match_in_play"));
     }
-    team.members.retain(|m| m != &data.out);
-    team.members.push(data.r#in.clone());
-    team.substitutes.retain(|s| s != &data.r#in);
-    team.substitutes.push(data.out.clone());
-    db.update_tournament_participant(&team).await?;
+    let (coming_in, going_out) = (data.r#in.clone(), data.out.clone());
+    let rules = a.tournament.rules_acceptance;
+    let team = change_participant(db, &team.id, |t| {
+        if !t.members.contains(&going_out) || !t.substitutes.contains(&coming_in) {
+            return Err(conflict("status"));
+        }
+        t.members.retain(|m| m != &going_out);
+        t.members.push(coming_in.clone());
+        t.substitutes.retain(|s| s != &coming_in);
+        t.substitutes.push(going_out.clone());
+        // accepted when they agreed to be a substitute
+        if rules && !t.rules_accepted_by.contains(&coming_in) {
+            t.rules_accepted_by.push(coming_in.clone());
+        }
+        Ok(())
+    })
+    .await?;
     publish_participant(&team).await;
-    set_role(
-        db,
-        &a.server.id,
-        &a.tournament.participant_role,
-        &[data.r#in.clone()],
-        true,
-    )
-    .await;
+    if team.status.has_place() {
+        set_role(
+            db,
+            &a.server.id,
+            &a.tournament.participant_role,
+            &[coming_in.clone()],
+            true,
+        )
+        .await;
+        set_role(
+            db,
+            &a.server.id,
+            &a.tournament.participant_role,
+            &[going_out.clone()],
+            false,
+        )
+        .await;
+    }
+    // the open match rooms follow the team
+    for m in matches.iter().filter(|m| {
+        m.is_open() && (m.a.as_ref() == Some(&team.id) || m.b.as_ref() == Some(&team.id))
+    }) {
+        revolt_database::swap_room_access(db, m, &going_out, &coming_in).await;
+    }
     log_tournament(
         db,
         id,
         &user.id,
         TournamentLogAction::Substitute,
         Some(team.id.clone()),
-        Some(format!("{} for {}", data.r#in, data.out)),
+        Some(format!("{coming_in} for {going_out}")),
     )
     .await;
     Ok(Json(team))
@@ -2064,20 +2316,14 @@ pub async fn tournament_calendar(
     ))
 }
 
-/// The window a league or group match is played in: its round's days
-fn round_window(t: &Tournament, m: &TournamentMatch) -> Option<(Timestamp, Timestamp)> {
-    let days = t.round_days? as i64;
-    let round = m.round.max(1) as i64 - 1;
-    let from = t.starts_at + Duration::days(days * round);
-    Some((from, from + Duration::days(days)))
-}
-
 /// # Schedule Match
 ///
 /// League and group play. A captain proposes a time inside the round's
-/// window; the same time from the other captain agrees it. An organiser or
-/// referee sets it at once. The sides are reminded 10 minutes before, and
-/// the no-show wait starts at that time.
+/// days (from when the round opened, when that was late); the same time
+/// from the other captain agrees it. An organiser or referee sets it at
+/// once, at any time. The sides are reminded 10 minutes before, and the
+/// no-show wait starts at that time; without one, at the end of the round's
+/// days.
 #[openapi(tag = "Tournaments")]
 #[post("/<target>/tournaments/<id>/matches/<m>/schedule", data = "<data>")]
 pub async fn schedule(
@@ -2103,12 +2349,14 @@ pub async fn schedule(
     if at < Timestamp::now_utc() {
         return Err(invalid("at", "past"));
     }
-    if let Some((from, until)) = round_window(&a.tournament, &found) {
-        if at < from || at >= until {
-            return Err(invalid("at", "out_of_round"));
+    let referee = a.referee(&user) && a.member.as_ref().is_some_and(|m| !m.in_timeout());
+    if !referee {
+        if let Some((from, until)) = revolt_database::round_window(&a.tournament, &found) {
+            if at < from || at >= until {
+                return Err(invalid("at", "out_of_round"));
+            }
         }
     }
-    let referee = a.referee(&user) && a.member.as_ref().is_some_and(|m| !m.in_timeout());
     let slot = if referee {
         None
     } else {
@@ -2310,7 +2558,11 @@ pub async fn report(
 /// # Resolve Match
 ///
 /// A referee or organiser sets the result (disputes, no-shows of both
-/// sides, or at any time before it is decided). Logged with the reason.
+/// sides, or at any time before it is decided), or changes the result of a
+/// decided match while the matches it fed are not decided, under way or
+/// reported (else `decided`). The score must fit the series and
+/// favour the winner. Never for a match of their own (`own_match`). Logged
+/// with the reason.
 #[openapi(tag = "Tournaments")]
 #[post("/<target>/tournaments/<id>/matches/<m>/resolve", data = "<data>")]
 pub async fn resolve(
@@ -2328,7 +2580,29 @@ pub async fn resolve(
     if a.tournament.status != TournamentStatus::Running {
         return Err(conflict("status"));
     }
-    match_of(db, &a, m).await?;
+    let found = match_of(db, &a, m).await?;
+    for side in [&found.a, &found.b].into_iter().flatten() {
+        if let Ok(p) = db.fetch_tournament_participant(side).await {
+            if p.members.contains(&user.id) {
+                return Err(conflict("own_match"));
+            }
+        }
+    }
+    let winner_is_a = if found.a.as_ref() == Some(&data.winner) {
+        true
+    } else if found.b.as_ref() == Some(&data.winner) {
+        false
+    } else {
+        return Err(invalid("winner", "not_a_side"));
+    };
+    let (won, lost) = if winner_is_a {
+        (data.score_a, data.score_b)
+    } else {
+        (data.score_b, data.score_a)
+    };
+    if !score_fits(found.best_of, data.score_a, data.score_b) || won <= lost {
+        return Err(invalid("score", "score"));
+    }
     let result = TournamentResult {
         score_a: data.score_a,
         score_b: data.score_b,
@@ -2336,24 +2610,58 @@ pub async fn resolve(
         decided: TournamentDecision::Referee,
     };
     let match_id = m.to_string();
+    let mut changed_from: Option<TournamentResult> = None;
     let matches = progress(db, &a.tournament, |all| {
-        revolt_database::decide_with(all, &match_id, result.clone())
+        let current = all
+            .iter()
+            .find(|x| x.id == match_id)
+            .ok_or_else(|| create_error!(NotFound))?;
+        if current.is_open() {
+            changed_from = None;
+            revolt_database::decide_with(all, &match_id, result.clone())
+        } else {
+            changed_from = current.result.clone();
+            revolt_database::override_result(all, &match_id, result.clone())
+        }
     })
     .await?;
+    let decided = matches
+        .iter()
+        .find(|x| x.id == m)
+        .cloned()
+        .ok_or_else(|| create_error!(NotFound))?;
+    if let Some(old) = &changed_from {
+        if old.winner != result.winner {
+            // who lost before is back in play, who loses now is out
+            if revolt_database::bracket::loss_eliminates(&decided) {
+                revolt_database::revive(db, &result.winner).await;
+                if let Some(loser) = [&decided.a, &decided.b]
+                    .into_iter()
+                    .flatten()
+                    .find(|p| **p != result.winner)
+                {
+                    revolt_database::eliminate(db, loser).await;
+                }
+            }
+            // the matches it fed have new sides: their rooms follow
+            for next in [&decided.next_win, &decided.next_lose].into_iter().flatten() {
+                revolt_database::reopen_rooms(db, &a.tournament, &next.r#match).await;
+            }
+        }
+    }
     log_tournament(
         db,
         id,
         &user.id,
         TournamentLogAction::Resolve,
         Some(m.to_string()),
-        Some(data.reason.trim().to_string()),
+        Some(match &changed_from {
+            Some(_) => format!("changed: {}", data.reason.trim()),
+            None => data.reason.trim().to_string(),
+        }),
     )
     .await;
-    matches
-        .into_iter()
-        .find(|x| x.id == m)
-        .map(Json)
-        .ok_or_else(|| create_error!(NotFound))
+    Ok(Json(decided))
 }
 
 /// # Set Match Stream
@@ -2444,6 +2752,42 @@ pub async fn commentary_match(
     Ok(Json(saved))
 }
 
+/// # Open Commentary
+///
+/// Put the commentary room on air: after it closed (the server's daily
+/// `tournament_commentary_hours` were used up) or before a commentator
+/// joined. A new broadcast starts now and the commentators get Speak and
+/// screen share back. Organisers, referees and the commentators. Conflict
+/// `daily_limit` while the server has no time left today (UTC), and
+/// `instance_busy` when the instance has `max_live_broadcasts` on air.
+#[openapi(tag = "Tournaments")]
+#[post("/<target>/tournaments/<id>/commentary/open")]
+pub async fn commentary_open(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    id: &str,
+) -> Result<Json<Tournament>> {
+    let a = access(db, &user, &target, id).await?;
+    if !a.organiser
+        && !is_commentator(&a.tournament, &user.id)
+        && !is_named_referee(&a.tournament, &user.id)
+    {
+        return Err(missing_permission());
+    }
+    let saved = revolt_database::open_commentary(db, id, Timestamp::now_utc()).await?;
+    log_tournament(
+        db,
+        id,
+        &user.id,
+        TournamentLogAction::Commentary,
+        None,
+        Some("open".into()),
+    )
+    .await;
+    Ok(Json(saved))
+}
+
 /// # Fetch Tournament Log
 ///
 /// Every organiser and referee decision, newest first (organisers and
@@ -2462,7 +2806,7 @@ pub async fn log(
         return Err(missing_permission());
     }
     Ok(Json(
-        db.fetch_tournament_log(id, options.before.as_deref(), PAGE * 2)
+        db.fetch_tournament_log(id, options.before.as_deref(), options.limit.unwrap_or(PAGE * 2).clamp(1, PAGE * 2))
             .await?,
     ))
 }

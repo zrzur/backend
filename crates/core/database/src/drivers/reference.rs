@@ -96,6 +96,8 @@ database_derived!(
         pub tournament_matches: Arc<Mutex<HashMap<String, revolt_models::v0::TournamentMatch>>>,
         pub tournament_log: Arc<Mutex<HashMap<String, revolt_models::v0::TournamentLogEntry>>>,
         pub tournament_votes: Arc<Mutex<HashMap<String, revolt_models::v0::TournamentVote>>>,
+        /// Commentary seconds on air per `<server>:<YYYY-MM-DD>`
+        pub tournament_air_time: Arc<Mutex<HashMap<String, u64>>>,
         pub server_event_interests:
             Arc<Mutex<HashMap<ServerEventInterestKey, ServerEventInterest>>>,
         pub server_event_rosters: Arc<Mutex<HashMap<String, ServerEventRoster>>>,

@@ -18,11 +18,14 @@ static PARTICIPANTS: &str = "tournament_participants";
 static MATCHES: &str = "tournament_matches";
 static LOG: &str = "tournament_log";
 static VOTES: &str = "tournament_votes";
+static AIR_TIME: &str = "tournament_air_time";
 
-/// A value as the driver stores it in a document. `to_bson` is
-/// human-readable and would turn a Timestamp into an ISO string, while the
-/// stored document holds a date: a filter on it (`updated_at` of the
-/// optimistic writes, the `$lte` of crond) would never match.
+/// A value as the driver stores it in a document. The driver writes
+/// documents with a serializer that is not human-readable, so a Timestamp is
+/// stored as a BSON date (whole milliseconds); `to_bson` is human-readable
+/// and would give an ISO string that never equals it. Filters are built the
+/// same way, and a time compared for equality (`updated_at` of the
+/// optimistic writes) must be in whole milliseconds (see `next_stamp`).
 #[allow(deprecated)]
 fn bson_of<T: serde::Serialize>(value: &T, collection: &'static str) -> Result<Bson> {
     bson::to_bson_with_options(
@@ -185,18 +188,90 @@ impl AbstractTournaments for MongoDb {
         .await
     }
 
-    async fn fetch_tournaments_to_repeat(&self) -> Result<Vec<Tournament>> {
+    async fn fetch_tournaments_to_repeat(
+        &self,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Tournament>> {
+        let mut filter = doc! {
+            "status": "Finished",
+            "repeat_weekly": true,
+            "next_edition": { "$exists": false },
+        };
+        if let Some(after) = after {
+            filter.insert("_id", doc! { "$gt": after });
+        }
+        self.find_tournament_docs(TOURNAMENTS, filter, Some(doc! { "_id": 1_i32 }), Some(limit))
+            .await
+    }
+
+    async fn fetch_tournaments_on_air(&self) -> Result<Vec<Tournament>> {
         self.find_tournament_docs(
             TOURNAMENTS,
-            doc! {
-                "status": "Finished",
-                "repeat_weekly": true,
-                "next_edition": { "$exists": false },
-            },
+            doc! { "commentary.on_air_since": { "$exists": true } },
             Some(doc! { "_id": 1_i32 }),
-            Some(100),
+            Some(1000),
         )
         .await
+    }
+
+    async fn fetch_tournaments_to_archive(
+        &self,
+        before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Tournament>> {
+        let mut filter = doc! {
+            "status": { "$in": ["Finished", "Cancelled"] },
+            "archived": { "$ne": true },
+            "ended_at": { "$lte": bson_of(&before, TOURNAMENTS)? },
+        };
+        if let Some(after) = after {
+            filter.insert("_id", doc! { "$gt": after });
+        }
+        self.find_tournament_docs(TOURNAMENTS, filter, Some(doc! { "_id": 1_i32 }), Some(limit))
+            .await
+    }
+
+    async fn add_commentary_seconds(&self, server: &str, day: &str, seconds: u64) -> Result<()> {
+        self.col::<Document>(AIR_TIME)
+            .update_one(
+                doc! { "_id": format!("{server}:{day}") },
+                doc! {
+                    "$inc": { "seconds": seconds as i64 },
+                    "$setOnInsert": { "server": server, "day": day },
+                },
+            )
+            .upsert(true)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", AIR_TIME))
+    }
+
+    async fn fetch_commentary_seconds(&self, server: &str, day: &str) -> Result<u64> {
+        let found = self
+            .col::<Document>(AIR_TIME)
+            .find_one(doc! { "_id": format!("{server}:{day}") })
+            .await
+            .map_err(|_| create_database_error!("find_one", AIR_TIME))?;
+        Ok(found
+            .and_then(|doc| match doc.get("seconds") {
+                Some(Bson::Int64(n)) => Some(*n),
+                Some(Bson::Int32(n)) => Some(*n as i64),
+                _ => None,
+            })
+            .unwrap_or(0)
+            .max(0) as u64)
+    }
+
+    async fn delete_tournament_history(&self, id: &str) -> Result<()> {
+        for collection in [MATCHES, LOG, VOTES] {
+            self.col::<Document>(collection)
+                .delete_many(doc! { "tournament": id })
+                .await
+                .map_err(|_| create_database_error!("delete_many", collection))?;
+        }
+        Ok(())
     }
 
     async fn fetch_tournament_by_commentary_channel(
@@ -323,17 +398,35 @@ impl AbstractTournaments for MongoDb {
         &self,
         participant: &TournamentParticipant,
     ) -> Result<()> {
-        self.col::<TournamentParticipant>(PARTICIPANTS)
-            .replace_one(doc! { "_id": &participant.id }, participant)
+        let mut next = participant.clone();
+        next.revision = participant.revision.wrapping_add(1);
+        let revision = bson_of(&participant.revision, PARTICIPANTS)?;
+        // entries written before revisions had none: that is revision 0
+        let filter = if participant.revision == 0 {
+            doc! {
+                "_id": &participant.id,
+                "$or": [{ "revision": revision }, { "revision": { "$exists": false } }],
+            }
+        } else {
+            doc! { "_id": &participant.id, "revision": revision }
+        };
+        let written = self
+            .col::<TournamentParticipant>(PARTICIPANTS)
+            .replace_one(filter, &next)
             .await
-            .map(|_| ())
             .map_err(|error| {
                 if is_duplicate(&error) {
                     already_registered()
                 } else {
                     create_database_error!("replace_one", PARTICIPANTS)
                 }
-            })
+            })?;
+        if written.matched_count == 0 {
+            return Err(create_error!(TournamentConflict {
+                reason: "busy".to_string()
+            }));
+        }
+        Ok(())
     }
 
     async fn delete_tournament_participant(&self, id: &str) -> Result<()> {
@@ -466,34 +559,117 @@ impl AbstractTournaments for MongoDb {
     async fn fetch_ready_tournament_matches(
         &self,
         before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
     ) -> Result<Vec<TournamentMatch>> {
-        self.find_tournament_docs(
-            MATCHES,
-            doc! {
-                "status": bson_of(&TournamentMatchStatus::Ready, MATCHES)?,
-                "ready_at": { "$lte": bson_of(&before, MATCHES)? },
-            },
-            None,
-            Some(1000),
-        )
-        .await
+        let mut filter = doc! {
+            "status": bson_of(&TournamentMatchStatus::Ready, MATCHES)?,
+            "ready_at": { "$lte": bson_of(&before, MATCHES)? },
+        };
+        if let Some(after) = after {
+            filter.insert("_id", doc! { "$gt": after });
+        }
+        self.find_tournament_docs(MATCHES, filter, Some(doc! { "_id": 1_i32 }), Some(limit))
+            .await
     }
 
     async fn fetch_scheduled_tournament_matches(
         &self,
         before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
     ) -> Result<Vec<TournamentMatch>> {
-        self.find_tournament_docs(
-            MATCHES,
-            doc! {
-                "status": { "$in": ["Pending", "Ready", "Running", "Disputed"] },
-                "schedule_reminded": { "$ne": true },
-                "scheduled_at": { "$lte": bson_of(&before, MATCHES)? },
-            },
-            None,
-            Some(1000),
-        )
-        .await
+        let mut filter = doc! {
+            "status": { "$in": ["Pending", "Ready", "Running", "Disputed"] },
+            "schedule_reminded": { "$ne": true },
+            "scheduled_at": { "$lte": bson_of(&before, MATCHES)? },
+        };
+        if let Some(after) = after {
+            filter.insert("_id", doc! { "$gt": after });
+        }
+        self.find_tournament_docs(MATCHES, filter, Some(doc! { "_id": 1_i32 }), Some(limit))
+            .await
+    }
+
+    async fn delete_tournament_matches(&self, tournament: &str) -> Result<()> {
+        self.col::<Document>(MATCHES)
+            .delete_many(doc! { "tournament": tournament })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_many", MATCHES))
+    }
+
+    async fn add_server_category(&self, server: &str, category: &crate::Category) -> Result<()> {
+        self.col::<Document>("servers")
+            .update_one(
+                doc! { "_id": server },
+                doc! { "$push": { "categories": bson_of(category, "servers")? } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", "servers"))
+    }
+
+    async fn add_server_channel(&self, server: &str, channel: &str, category: &str) -> Result<()> {
+        let into_category = self
+            .col::<Document>("servers")
+            .update_one(
+                doc! { "_id": server, "categories.id": category },
+                doc! { "$push": { "channels": channel, "categories.$.channels": channel } },
+            )
+            .await
+            .map_err(|_| create_database_error!("update_one", "servers"))?;
+        if into_category.matched_count == 0 {
+            // the category is gone: the channel is the server's all the same
+            self.col::<Document>("servers")
+                .update_one(doc! { "_id": server }, doc! { "$push": { "channels": channel } })
+                .await
+                .map_err(|_| create_database_error!("update_one", "servers"))?;
+        }
+        Ok(())
+    }
+
+    async fn anonymise_tournament_votes_of(&self, user: &str) -> Result<()> {
+        let votes: Vec<revolt_models::v0::TournamentVote> = self
+            .find_tournament_docs(VOTES, doc! { "voter": user }, None, None)
+            .await?;
+        for vote in votes {
+            let mut kept = vote.clone();
+            kept.id = ulid::Ulid::new().to_string();
+            kept.voter = String::new();
+            self.col::<revolt_models::v0::TournamentVote>(VOTES)
+                .insert_one(&kept)
+                .await
+                .map_err(|_| create_database_error!("insert_one", VOTES))?;
+            self.col::<Document>(VOTES)
+                .delete_one(doc! { "_id": &vote.id })
+                .await
+                .map_err(|_| create_database_error!("delete_one", VOTES))?;
+        }
+        Ok(())
+    }
+
+    async fn fetch_tournaments_by_ids(&self, ids: &[String]) -> Result<Vec<Tournament>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        self.find_tournament_docs(TOURNAMENTS, doc! { "_id": { "$in": ids } }, None, None)
+            .await
+    }
+
+    async fn count_tournament_places_of(&self, tournament: &str, user: &str) -> Result<usize> {
+        self.col::<Document>(PARTICIPANTS)
+            .count_documents(doc! {
+                "tournament": tournament,
+                "$or": [
+                    { "members": user },
+                    { "substitutes": user },
+                    { "invited_substitutes": user },
+                ],
+            })
+            .await
+            .map(|n| n as usize)
+            .map_err(|_| create_database_error!("count_documents", PARTICIPANTS))
     }
 
     async fn fetch_tournament_matches_with_rooms(

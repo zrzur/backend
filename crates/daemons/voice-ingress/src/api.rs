@@ -534,6 +534,20 @@ pub async fn ingress(
                     }
                 }
 
+                // a tournament's commentator shares the game at the quality of
+                // the server's level (`tournament_screen_quality`)
+                if server_id.is_some() {
+                    if let Some(resolution) =
+                        revolt_database::commentary_video(db, channel_id, user_id).await
+                    {
+                        if pixels(resolution[0], resolution[1])
+                            > pixels(user_limits.video_resolution[0], user_limits.video_resolution[1])
+                        {
+                            user_limits.video_resolution = resolution;
+                        }
+                    }
+                }
+
                 let mut disconnect = false;
 
                 if track.r#type == TrackType::Data as i32 {

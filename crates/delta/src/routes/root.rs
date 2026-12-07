@@ -301,7 +301,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             server_events: config.features.server_events_enabled,
             teams: config.features.teams.enabled,
             applications: config.features.applications,
-            tournaments: config.features.tournaments,
+            tournaments: config.features.tournaments.enabled,
             join_by_link: config.features.join_by_link_enabled
                 && !config.api.smtp.host.is_empty(),
             bot_dms: config.features.bot_dms_enabled,

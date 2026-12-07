@@ -8,7 +8,7 @@ Size of the change against that commit, before publication cleaning: 671 files c
 
 - Product identity changed to Zrzur; internal names (delta, bonfire, autumn, january, `revolt-*` crates, `Revolt.toml`) kept for compatibility.
 - New: GIF service changes, Discover, Designs, paid features (Feather, Wings), trust and safety reports and retention, interactions and bot platform, OAuth, account data export, privacy settings, age rules, session limits, staff API routes.
-- New: tournaments (`/servers/{id}/tournaments`, crond lifecycle, Discover, profiles) and feature limits by Wings level (`[features.billing.free]`, `GET /servers/{id}/perks`), 2026-12-07.
+- New: tournaments (`/servers/{id}/tournaments`, crond lifecycle, Discover, profiles) and feature limits by Wings level (`[features.billing.free]`, `GET /servers/{id}/perks`), 2026-12-07; review hardening the same day (result corrections, entry revisions, paged crond pass, crond indexes).
 - Security: webhook and proxy request hardening, fail-closed configuration, no default upstream hosts.
 - 2026-12-07: Teams of players (proposal 0008): teams, memberships and requests, team chat on group channels, `shown_team` on users, Discover, staff actions and team reports.
 - 2026-12-07: server applications (forms, reviews, votes and notes, roles on accept) with their own collections, routes, gateway events and audit log entries; ticket form checks shared with them.

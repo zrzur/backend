@@ -1904,6 +1904,8 @@ impl User {
         // their answers to events go before the memberships: a seat they
         // held goes to the next waiting person
         crate::ServerEvent::forget_user(db, &self.id).await?;
+        // tournament answers go, MVP votes stay without their voter
+        crate::forget_tournament_user(db, &self.id).await?;
         db.clear_memberships(&self.id).await?;
         self.clear_relationships(db).await?;
         // their files first, as each message would on its own (forwarded

@@ -49,11 +49,13 @@ pub async fn tournaments(
     // whether you are in a server, asked once per server
     let mut member_of: std::collections::HashMap<String, bool> = Default::default();
     let mut entries = vec![];
-    for participant in db
-        .fetch_tournament_entries_of_user(&target.id, options.after.as_deref(), PAGE)
-        .await?
-    {
-        let Ok(tournament) = db.fetch_tournament(&participant.tournament).await else {
+    let listed = db
+        .fetch_tournament_entries_of_user(&target.id, options.after.as_deref(), options.limit.unwrap_or(PAGE).clamp(1, PAGE))
+        .await?;
+    // their tournaments in one read
+    let tournaments = tournaments_of(db, &listed).await?;
+    for participant in listed {
+        let Some(tournament) = tournaments.get(&participant.tournament).cloned() else {
             continue;
         };
         if tournament.status == TournamentStatus::Draft {
@@ -85,11 +87,12 @@ pub async fn tournaments(
     }
 
     let mut trophies = vec![];
-    for participant in db
+    let scanned = db
         .fetch_tournament_entries_of_user(&target.id, None, TROPHY_SCAN)
-        .await?
-    {
-        let Ok(tournament) = db.fetch_tournament(&participant.tournament).await else {
+        .await?;
+    let tournaments = tournaments_of(db, &scanned).await?;
+    for participant in scanned {
+        let Some(tournament) = tournaments.get(&participant.tournament).cloned() else {
             continue;
         };
         let champion = tournament.champion.as_ref() == Some(&participant.id);
@@ -120,4 +123,20 @@ pub async fn tournaments(
         });
     }
     Ok(Json(v0::TournamentProfile { entries, trophies }))
+}
+
+/// The tournaments of some entries, by id, in one read
+async fn tournaments_of(
+    db: &Database,
+    entries: &[revolt_models::v0::TournamentParticipant],
+) -> revolt_result::Result<std::collections::HashMap<String, revolt_models::v0::Tournament>> {
+    let mut ids: Vec<String> = entries.iter().map(|p| p.tournament.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    Ok(db
+        .fetch_tournaments_by_ids(&ids)
+        .await?
+        .into_iter()
+        .map(|t| (t.id.clone(), t))
+        .collect())
 }

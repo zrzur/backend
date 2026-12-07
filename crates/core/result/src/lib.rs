@@ -335,6 +335,10 @@ pub enum ErrorType {
     /// hold (commentators, organisers and referees always get in)
     CommentaryRoomFull {
         max: usize,
+        /// The instance's cap for all commentary rooms together
+        /// (`features.tournaments.max_listeners_total`), not the room's own
+        #[cfg_attr(feature = "serde", serde(default))]
+        instance: bool,
     },
     /// A server has at most this many tournaments that are not over
     TooManyTournaments {

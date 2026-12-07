@@ -16,17 +16,61 @@ fn bad(field: &str) -> revolt_result::Error {
     revolt_database::invalid(field, "unknown")
 }
 
+/// The public bracket page may sit in caches this long: a shared link is
+/// opened by many at once and should not load the servers each time
+pub const PUBLIC_CACHE_CONTROL: &str = "public, max-age=60";
+
+/// The public bracket page with `Cache-Control: public, max-age=60`
+pub struct PublicPage(pub v0::PublicTournament);
+
+impl<'r> rocket::response::Responder<'r, 'static> for PublicPage {
+    fn respond_to(self, req: &'r rocket::Request<'_>) -> rocket::response::Result<'static> {
+        rocket::Response::build_from(rocket::response::Responder::respond_to(Json(self.0), req)?)
+            .raw_header("Cache-Control", PUBLIC_CACHE_CONTROL)
+            .ok()
+    }
+}
+
+impl revolt_rocket_okapi::response::OpenApiResponderInner for PublicPage {
+    fn responses(
+        r#gen: &mut revolt_rocket_okapi::r#gen::OpenApiGenerator,
+    ) -> std::result::Result<
+        revolt_rocket_okapi::revolt_okapi::openapi3::Responses,
+        revolt_rocket_okapi::OpenApiError,
+    > {
+        <Json<v0::PublicTournament> as revolt_rocket_okapi::response::OpenApiResponderInner>::responses(r#gen)
+    }
+}
+
+/// What is for the server's members stays there: no account ids, channels,
+/// roles or registration questions on a public page or card
+fn strip_private(tournament: &mut v0::Tournament) {
+    tournament.referees.clear();
+    tournament.announce_channel = None;
+    tournament.participant_role = None;
+    tournament.champion_role = None;
+    tournament.room_category = None;
+    tournament.commentary_channel = None;
+    tournament.questions.clear();
+    tournament.creator = String::new();
+    tournament.mvp = None;
+    if let Some(c) = &mut tournament.commentary {
+        c.commentators.clear();
+    }
+}
+
 /// # List Discover tournaments
 ///
 /// Public tournaments, soonest start first; featured ones (the server's
-/// level includes it) lead each page.
+/// level includes it) lead each page. `next` continues after the page in
+/// start order.
 #[openapi(tag = "Discover")]
 #[get("/tournaments?<options..>")]
 pub async fn list_tournaments(
     db: &State<Database>,
     user: Option<User>,
     options: v0::OptionsDiscoverTournaments,
-) -> Result<Json<Vec<v0::DiscoverTournament>>> {
+) -> Result<Json<v0::DiscoverTournamentPage>> {
     if !tournaments_feature_on().await {
         return Err(create_error!(TournamentsDisabled));
     }
@@ -68,27 +112,48 @@ pub async fn list_tournaments(
             .unwrap_or(false),
         None => false,
     };
+    let page = options
+        .limit
+        .map(|limit| limit.clamp(1, PAGE as i64) as usize)
+        .unwrap_or(PAGE);
     let found = db
         .fetch_public_tournaments(&PublicTournamentQuery {
             game,
             region,
             statuses,
             after,
-            limit: (PAGE * 2) as i64,
+            limit: (page * 2) as i64,
         })
         .await?;
+    let fetched = found.len();
+    // their servers in one read
+    let mut server_ids: Vec<String> = found.iter().map(|t| t.server.clone()).collect();
+    server_ids.sort();
+    server_ids.dedup();
+    let servers: std::collections::HashMap<String, revolt_database::Server> = db
+        .fetch_servers(&server_ids)
+        .await?
+        .into_iter()
+        .map(|s| (s.id.clone(), s))
+        .collect();
     let mut cards = vec![];
+    // the last tournament looked at, in start order: the next page starts
+    // after it whatever was shown
+    let mut last: Option<String> = None;
+    let mut full = false;
     for tournament in found {
-        if cards.len() >= PAGE {
+        if cards.len() >= page {
+            full = true;
             break;
         }
-        let Ok(server) = db.fetch_server(&tournament.server).await else {
+        last = Some(tournament.id.clone());
+        let Some(server) = servers.get(&tournament.server) else {
             continue;
         };
-        if !tournaments_on(&server) || (server.nsfw && !mature) {
+        if !tournaments_on(server) || (server.nsfw && !mature) {
             continue;
         }
-        let featured = server_limits(&server).await.1.flag("tournament_featured");
+        let featured = server_limits(server).await.1.flag("tournament_featured");
         let registered = db
             .count_tournament_participants(
                 &tournament.id,
@@ -98,6 +163,8 @@ pub async fn list_tournaments(
                 ],
             )
             .await? as u32;
+        let mut tournament = tournament;
+        strip_private(&mut tournament);
         cards.push(v0::DiscoverTournament {
             tournament,
             server_name: server.name.clone(),
@@ -108,7 +175,11 @@ pub async fn list_tournaments(
     }
     // stable: featured first, the order by start stays within each part
     cards.sort_by_key(|card| !card.featured);
-    Ok(Json(cards))
+    let more = full || fetched >= page * 2;
+    Ok(Json(v0::DiscoverTournamentPage {
+        tournaments: cards,
+        next: if more { last } else { None },
+    }))
 }
 
 /// # Discover tournaments summary
@@ -189,7 +260,7 @@ pub async fn public_bracket(
     db: &State<Database>,
     user: Option<User>,
     id: &str,
-) -> Result<Json<v0::PublicTournament>> {
+) -> Result<PublicPage> {
     let (mut tournament, server) = public_one(db, &user, id).await?;
     let mut matches = db.fetch_tournament_matches(id).await?;
     let participants = revolt_database::all_participants(db, id).await?;
@@ -200,14 +271,7 @@ pub async fn public_bracket(
         m.voice_channel = None;
         m.proposal = None;
     }
-    // what is for the server's members stays there
-    tournament.referees.clear();
-    tournament.announce_channel = None;
-    tournament.participant_role = None;
-    tournament.champion_role = None;
-    tournament.room_category = None;
-    tournament.commentary_channel = None;
-    tournament.questions.clear();
+    strip_private(&mut tournament);
     // the waitlist is a count, not entries: "5 of 4" would mislead
     let waitlisted = participants
         .iter()
@@ -231,7 +295,7 @@ pub async fn public_bracket(
             group: p.group,
         })
         .collect();
-    Ok(Json(v0::PublicTournament {
+    Ok(PublicPage(v0::PublicTournament {
         tournament,
         server_name: server.name.clone(),
         server_icon: server.icon.clone().map(Into::into),

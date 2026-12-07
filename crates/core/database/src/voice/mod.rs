@@ -643,6 +643,124 @@ pub async fn get_voice_channel_members(channel: &UserVoiceChannel) -> Result<Opt
         .map(|opt| opt.and_then(|v| if v.is_empty() { None } else { Some(v) }))
 }
 
+/// Listeners of a commentary room who were given the screen share
+fn commentary_viewers_key(channel: &str) -> String {
+    format!("commentary_video:{channel}")
+}
+
+/// Note whether a listener of a commentary room gets the screen share
+pub async fn set_commentary_viewer(channel: &str, user_id: &str, video: bool) -> Result<()> {
+    let mut connection = get_connection().await?;
+    if video {
+        connection
+            .sadd::<_, _, ()>(commentary_viewers_key(channel), user_id)
+            .await
+            .to_internal_error()
+    } else {
+        connection
+            .srem::<_, _, ()>(commentary_viewers_key(channel), user_id)
+            .await
+            .to_internal_error()
+    }
+}
+
+/// Seats held for listeners joining a commentary room (scored by when, ms)
+fn commentary_seats_key(channel: &str) -> String {
+    format!("commentary_seats:{channel}")
+}
+
+/// People let into a commentary room as listeners
+fn commentary_listeners_key(channel: &str) -> String {
+    format!("commentary_listen:{channel}")
+}
+
+/// A seat is held this long for a listener on the way in
+const SEAT_HOLD_MS: i64 = 30_000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Hold a seat for a listener joining a commentary room now (noted as a
+/// listener too); returns everyone holding a seat now, this person included
+pub async fn hold_commentary_seat(channel: &str, user_id: &str) -> Result<Vec<String>> {
+    let now = now_ms();
+    let key = commentary_seats_key(channel);
+    let mut connection = get_connection().await?;
+    connection
+        .zrembyscore::<_, _, _, ()>(&key, 0, now - SEAT_HOLD_MS)
+        .await
+        .to_internal_error()?;
+    connection
+        .zadd::<_, _, _, ()>(&key, user_id, now)
+        .await
+        .to_internal_error()?;
+    connection
+        .expire::<_, ()>(&key, 120)
+        .await
+        .to_internal_error()?;
+    connection
+        .sadd::<_, _, ()>(commentary_listeners_key(channel), user_id)
+        .await
+        .to_internal_error()?;
+    connection
+        .zrange::<_, Vec<String>>(&key, 0, -1)
+        .await
+        .to_internal_error()
+}
+
+/// Give a seat back (the join was refused)
+pub async fn release_commentary_seat(channel: &str, user_id: &str) -> Result<()> {
+    let mut connection = get_connection().await?;
+    connection
+        .zrem::<_, _, ()>(commentary_seats_key(channel), user_id)
+        .await
+        .to_internal_error()?;
+    connection
+        .srem::<_, _, ()>(commentary_listeners_key(channel), user_id)
+        .await
+        .to_internal_error()
+}
+
+/// Listeners of a commentary room who are in it or on the way in (a seat
+/// held in the last seconds)
+pub async fn get_commentary_listeners(channel: &UserVoiceChannel) -> Result<Vec<String>> {
+    let mut connection = get_connection().await?;
+    let noted: Vec<String> = connection
+        .smembers::<_, Option<Vec<String>>>(commentary_listeners_key(&channel.id))
+        .await
+        .to_internal_error()?
+        .unwrap_or_default();
+    let held: Vec<String> = connection
+        .zrangebyscore::<_, _, _, Vec<String>>(
+            commentary_seats_key(&channel.id),
+            now_ms() - SEAT_HOLD_MS,
+            "+inf",
+        )
+        .await
+        .to_internal_error()?;
+    let present = get_voice_channel_members(channel).await?.unwrap_or_default();
+    Ok(noted
+        .into_iter()
+        .filter(|id| present.contains(id) || held.contains(id))
+        .collect())
+}
+
+/// Listeners of a commentary room given the screen share who are still in it
+pub async fn get_commentary_viewers(channel: &UserVoiceChannel) -> Result<Vec<String>> {
+    let given: Vec<String> = get_connection()
+        .await?
+        .smembers::<_, Option<Vec<String>>>(commentary_viewers_key(&channel.id))
+        .await
+        .to_internal_error()?
+        .unwrap_or_default();
+    let present = get_voice_channel_members(channel).await?.unwrap_or_default();
+    Ok(given.into_iter().filter(|id| present.contains(id)).collect())
+}
+
 pub async fn get_voice_state(
     channel: &UserVoiceChannel,
     user_id: &str,

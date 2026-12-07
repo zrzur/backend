@@ -671,6 +671,30 @@ auto_derived!(
         pub token: String,
         /// Url of the livekit server to connect to
         pub url: String,
+        /// A commentator joining a tournament's commentary room: the
+        /// highest screen share quality, 720 (720p/30) or 1080 (1080p/60).
+        /// The client caps its screen share to it.
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub screen_quality: Option<u32>,
+        /// A commentator: the highest bitrate of the screen share in bits
+        /// per second (1_500_000 at 720, 3_000_000 at 1080)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub screen_max_bitrate: Option<u32>,
+        /// Joining a commentary room: whether to subscribe to the screen
+        /// share. False when the instance has as many screen viewers as it
+        /// may (`max_screen_viewers_total`): audio only, with a note.
+        /// Organisers, referees and commentators always get true.
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub video: Option<bool>,
     }
 
     /// Voice state for a channel

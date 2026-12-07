@@ -426,10 +426,6 @@ server_events_enabled = false
 # server turns them on in its settings; off here, every application route
 # answers ApplicationsDisabled and the apps hide everything about them.
 applications = true
-# Tournaments. Each server turns them on in its settings; off here, every
-# tournament route answers TournamentsDisabled, crond leaves tournaments alone
-# and the apps hide everything about them.
-tournaments = true
 # The short path from an invite link. On: GET /invites/{code} also lists up to
 # four channels everyone in the server can see, and POST /auth/account/join
 # makes an account from a name, an e-mail address and a month and year of
@@ -645,6 +641,28 @@ emojis = 500_000
 sounds = 512_000
 decorations = 2_500_000
 effects = 2_000_000
+
+[features.tournaments]
+# Tournaments. Each server turns them on in its settings; off here, every
+# tournament route answers TournamentsDisabled, crond leaves tournaments alone
+# and the apps hide everything about them. (`tournaments = false` under
+# [features] still works.)
+enabled = true
+# Caps for the whole instance, whatever the levels allow, so the voice node is
+# never asked for more than it holds (0: no cap). Organisers, referees and
+# commentators always get in, with video. Sized for one voice node (4 vCPU,
+# 16 GB, a 1 Gbit/s uplink and 20 TB of traffic a month, about 60 Mbit/s on
+# average): the screen share is the cost (1.5 Mbit/s per viewer at 720p,
+# 3 Mbit/s at 1080p). A commentary room always lives on a single LiveKit node,
+# so its listeners are limited by that one node, whatever the level allows.
+# Commentary rooms on air at once; one more answers `instance_busy`
+max_live_broadcasts = 5
+# Listeners in all commentary rooms together; one more answers
+# CommentaryRoomFull with `instance: true`
+max_listeners_total = 500
+# Listeners who also get the screen share; past it a listener's join answers
+# `video: false` and the client subscribes to audio only
+max_screen_viewers_total = 150
 
 [features.rich_presence]
 # Rich presence: others see what a person is doing right now ("Playing ...",
@@ -1081,7 +1099,10 @@ tournament_featured = true
 tournament_commentary = true
 tournament_commentators = 2
 tournament_commentary_screen = true
-tournament_listeners = 1000
+tournament_listeners = 500
+tournament_screen_quality = 1080
+tournament_commentary_hours = 0
+tournament_history_days = 0
 tournament_repeat = true
 ticket_panels = 25
 ticket_types = 25
@@ -1120,7 +1141,16 @@ tournament_commentators = 1
 # commentators share their screen (to show the game) on every level
 tournament_commentary_screen = true
 # listeners in the commentary room at once
-tournament_listeners = 50
+tournament_listeners = 25
+# commentators' screen share: 720 (720p/30) or 1080 (1080p/60); the
+# commentator's client applies it, voice-ingress refuses anything larger
+tournament_screen_quality = 720
+# hours of commentary on air per server per UTC day; the room closes when
+# they run out (0: no limit)
+tournament_commentary_hours = 3
+# days a finished tournament keeps its matches, log and votes; then only the
+# summary, final standings and trophies stay (0: kept)
+tournament_history_days = 90
 # a new edition every week by itself
 tournament_repeat = false
 # tickets

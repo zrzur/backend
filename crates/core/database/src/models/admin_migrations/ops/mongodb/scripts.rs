@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 112; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 113; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -119,6 +119,13 @@ const PENDING_APPLICATION_INDEXES: i32 = 110;
 /// moves. Numbered at the 2026-12-08 test merge: teams 109, applications
 /// 110, tournaments 111.
 const PENDING_TOURNAMENT_INDEXES: i32 = 111;
+
+/// Tournaments: indexes for crond's lists (reminders, MVP votes, weekly
+/// editions, rooms on air, rooms to remove). Indexes only. Numbered after
+/// the last revision of the test database (112: teams 109, applications 110,
+/// tournaments 111); kept at 112, the next free revision, at the 2026-12-08
+/// test merge.
+const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2814,6 +2821,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_tournament_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_TOURNAMENT_CROND_INDEXES {
+        info!("Running migration [revision {PENDING_TOURNAMENT_CROND_INDEXES} / 07-12-2026]: Indexes for tournament crond lists");
+        create_tournament_crond_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3320,6 +3332,36 @@ pub async fn create_tournament_indexes(db: &crate::mongodb::Database) {
         (
             "tournament_log",
             doc! { "key": { "tournament": 1_i32, "_id": -1_i32 }, "name": "tournament" },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
+/// Tournaments: what crond looks for on every pass
+pub async fn create_tournament_crond_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "tournament_matches",
+            doc! { "key": { "scheduled_at": 1_i32, "schedule_reminded": 1_i32 }, "name": "scheduled_reminded", "sparse": true },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "mvp_closed": 1_i32, "ended_at": 1_i32 }, "name": "mvp_closed_ended" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "repeat_weekly": 1_i32, "next_edition": 1_i32 }, "name": "repeat_next_edition" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "commentary.on_air_since": 1_i32 }, "name": "commentary_on_air", "sparse": true },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "commentary_channel": 1_i32, "ended_at": 1_i32 }, "name": "commentary_channel_ended", "sparse": true },
         ),
     ] {
         db.run_command(doc! { "createIndexes": collection, "indexes": [index] })

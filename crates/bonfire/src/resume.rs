@@ -442,6 +442,7 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         ApplicationFormUpdate(form) => Scope::Server(&form.server),
         TournamentUpdate(tournament) => Scope::Server(&tournament.server),
         TournamentDelete { server, .. }
+        | TournamentCommentaryClosing { server, .. }
         | TournamentParticipantUpdate { server, .. }
         | TournamentMatchUpdate { server, .. } => Scope::Server(server),
         // an event in a channel only for those who still see the channel
