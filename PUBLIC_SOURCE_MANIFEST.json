@@ -5638,8 +5638,8 @@
     },
     {
       "path": "crates/delta/src/routes/discover/tournaments.rs",
-      "sha256": "c8fb5326b8f6d3d40eab2d83c614fc04ac1d269df3a87f9d58a6ead180f97c6c",
-      "bytes": 12063,
+      "sha256": "22a788ba177a626514c6c8a02cdd481ea4322830153ffc6f8d1a8d6543e3dc4a",
+      "bytes": 12065,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6388,8 +6388,8 @@
     },
     {
       "path": "crates/delta/src/routes/servers/tournaments_tests.rs",
-      "sha256": "88646bf2d3311573db2a7c528435b4f23c39907f23056c4f1edbe92065b8ac6e",
-      "bytes": 120744,
+      "sha256": "bf18290e8681281b174c024cfb50b26841c50ccd603acdc2ed92ad11f20eb6cf",
+      "bytes": 121781,
       "category": "product-source-or-build-manifest"
     },
     {
