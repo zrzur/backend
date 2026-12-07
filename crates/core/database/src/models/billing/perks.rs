@@ -25,25 +25,37 @@ pub async fn server_limits(server: &Server) -> (usize, PerkLimits) {
 /// The limits as the clients read them
 pub async fn server_perks(server: &Server) -> v0::ServerPerks {
     let (level, limits) = server_limits(server).await;
-    perks_of(level, &limits)
+    let top = top_limits().await;
+    perks_of(level, &limits, &top)
 }
 
-/// The client form of a set of limits
-pub fn perks_of(level: usize, limits: &PerkLimits) -> v0::ServerPerks {
+/// The limits at the highest level (level 3, or the top configured one)
+pub async fn top_limits() -> PerkLimits {
+    let billing = config().await.features.billing;
+    billing.limits_at(billing.levels.len().max(3))
+}
+
+fn values(limits: &PerkLimits) -> std::collections::BTreeMap<String, v0::PerkValue> {
+    limits
+        .0
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                PerkValue::Flag(on) => v0::PerkValue::Flag(*on),
+                PerkValue::Count(n) => v0::PerkValue::Count(*n),
+                PerkValue::List(items) => v0::PerkValue::List(items.clone()),
+            };
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// The client form of a set of limits, with the highest level's
+pub fn perks_of(level: usize, limits: &PerkLimits, top: &PerkLimits) -> v0::ServerPerks {
     v0::ServerPerks {
         level: level as u32,
-        limits: limits
-            .0
-            .iter()
-            .map(|(key, value)| {
-                let value = match value {
-                    PerkValue::Flag(on) => v0::PerkValue::Flag(*on),
-                    PerkValue::Count(n) => v0::PerkValue::Count(*n),
-                    PerkValue::List(items) => v0::PerkValue::List(items.clone()),
-                };
-                (key.clone(), value)
-            })
-            .collect(),
+        limits: values(limits),
+        top: values(top),
     }
 }
 
