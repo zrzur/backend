@@ -2059,7 +2059,7 @@ pub async fn tournament_calendar(
         }
     }
     Ok((
-        rocket::http::ContentType::new("text", "calendar"),
+        rocket::http::ContentType::new("text", "calendar").with_params(("charset", "utf-8")),
         calendar(&events, Timestamp::now_utc()),
     ))
 }
