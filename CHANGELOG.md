@@ -26,10 +26,13 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Signing Zrzur Voice in from another session (a handoff) makes a new session only while the session that allowed it still exists, so signing out, a password reset or "sign out everywhere" also cancels handoffs allowed before. An account made from an invite link cannot allow a handoff until its e-mail is confirmed.
 ### Added
 
+- Staff API, admin panel: a person's servers (owned or joined), bots, messages, uploads and purchases; a server's bans, emojis, webhooks, channel messages and moderation log; removing, banning and unbanning members, setting a member's roles, deleting invites, emojis, webhooks, one message or one file, deleting a person's messages (Owners only, 1000 per call) and changing a username; `GET /staff/waiting` counts for the panel's menu. Every change needs a reason and is recorded; most need a fresh step-up.
+- New staff permission `platform.messages.read`, held only by Owners for now: reading what people wrote needs it and a reason, and is always recorded. Direct messages, groups and saved notes stay Owner-only.
 - Staff API, read-only: `GET /staff/servers/<id>/invites`, `/census` (bots and role member counts) and `/reports` for a server, and `GET /staff/users/<id>/overview` (servers and bots of an account); a server's page also lists its categories and which channels are private. Each needs the staff permission its data already needs (`platform.servers.read`, `platform.reports.read`, `platform.users.read`) and returns no tokens or emails.
 - A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.
 ### Changed
 
+- Staff API lists stay fast at any size. User and server search is exact id, exact email (with the PII permission) or a case-blind name prefix. Ticket, invite, message, file and ban lists page by a unique key instead of skipping. The menu counts and statistics are indexed or cached for a minute. A database migration adds the indexes. A server's invites answer `{ items, next }`; a server's icon and banner come as files; member rows carry their timeout.
 - A voice room holds 99 people at most. A room's own limit can be lower, never higher, and the voice server enforces the same cap.
 - Servers at level 3 can share screens at up to 120 FPS (`video_framerate = 120` in the level 3 billing plan).
 
