@@ -188,8 +188,8 @@ pub async fn list_tournaments(
 
 /// # Discover tournaments summary
 ///
-/// How many public tournaments start today (UTC), are open for
-/// registration and are being played now.
+/// How many public tournaments are still to start today (UTC), are open
+/// for registration and are being played now.
 #[openapi(tag = "Discover")]
 #[get("/tournaments/summary")]
 pub async fn tournaments_summary(
@@ -200,14 +200,11 @@ pub async fn tournaments_summary(
     }
     let (from, to) = today_utc(Timestamp::now_utc());
     Ok(Json(v0::DiscoverTournamentSummary {
+        // still to start today: one already running or over is not
+        // "starting" any more (an early start moves `starts_at` to today)
         starting_today: db
             .count_public_tournaments(
-                &[
-                    TournamentStatus::Registration,
-                    TournamentStatus::CheckIn,
-                    TournamentStatus::Running,
-                    TournamentStatus::Finished,
-                ],
+                &[TournamentStatus::Registration, TournamentStatus::CheckIn],
                 Some((from, to)),
             )
             .await? as u32,

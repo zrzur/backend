@@ -3521,3 +3521,29 @@ async fn game_pictures_follow_the_proxy_host() {
     let cover = tournament.game_ref.unwrap().cover.unwrap();
     assert!(cover.starts_with("https://new-proxy.example/proxy?url=https%3A%2F%2Fcdn."), "{cover}");
 }
+
+async fn starting_today(t: &T) -> u64 {
+    let (status, body) = t
+        .owner_call(Method::Get, "/discover/tournaments/summary", None)
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    body["starting_today"].as_u64().unwrap()
+}
+
+/// E2E B12: "starting today" counts only tournaments still to start, not
+/// those running or already over
+#[rocket::async_test]
+async fn starting_today_leaves_out_what_already_started() {
+    let t = T::new().await;
+    let before = starting_today(&t).await;
+    // started early by hand (so it starts today) and played to the end
+    let id = t.open(json!({ "public": true })).await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+    assert_eq!(starting_today(&t).await, before, "running is not starting");
+    t.play_out(&id).await;
+    assert_eq!(t.tournament(&id).await["status"], "Finished");
+    assert_eq!(starting_today(&t).await, before, "finished is not starting");
+}
