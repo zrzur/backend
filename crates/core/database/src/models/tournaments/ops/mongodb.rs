@@ -355,6 +355,21 @@ impl AbstractTournaments for MongoDb {
             .map_err(|_| create_database_error!("count_documents", TOURNAMENTS))
     }
 
+    async fn count_open_registration(&self, now: Timestamp) -> Result<usize> {
+        let filter = doc! {
+            "public": true,
+            "status": {
+                "$in": list_of(&[TournamentStatus::Registration, TournamentStatus::CheckIn], TOURNAMENTS)?
+            },
+            "registration_closes_at": { "$gt": bson_of(&now, TOURNAMENTS)? },
+        };
+        self.col::<Tournament>(TOURNAMENTS)
+            .count_documents(filter)
+            .await
+            .map(|n| n as usize)
+            .map_err(|_| create_database_error!("count_documents", TOURNAMENTS))
+    }
+
     async fn delete_tournament(&self, id: &str) -> Result<()> {
         for collection in [PARTICIPANTS, MATCHES, LOG, VOTES] {
             self.col::<Document>(collection)

@@ -207,9 +207,8 @@ pub async fn tournaments_summary(
                 Some((from, to)),
             )
             .await? as u32,
-        open_registration: db
-            .count_public_tournaments(&[TournamentStatus::Registration], None)
-            .await? as u32,
+        // check-in does not close registration: what still takes entries
+        open_registration: db.count_open_registration(Timestamp::now_utc()).await? as u32,
         live_now: db
             .count_public_tournaments(&[TournamentStatus::Running], None)
             .await? as u32,

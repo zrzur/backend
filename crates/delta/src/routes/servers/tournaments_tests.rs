@@ -3331,3 +3331,145 @@ async fn a_tournament_shows_the_game_from_the_catalogue() {
     assert!(tournament.get("game_ref").is_none(), "{tournament}");
     assert_eq!(tournament["game"]["name"], "Dota 2");
 }
+
+/// E2E E and F: switching the commentary off keeps the object with the
+/// reason; the room's name has no words of one language
+#[rocket::async_test]
+async fn switching_the_commentary_off_says_so() {
+    let t = T::new().await;
+    let db = &t.harness.db;
+    let (id, room, _) = on_air(&t).await;
+    let channel = serde_json::to_value(db.fetch_channel(&room).await.unwrap()).unwrap();
+    assert_eq!(channel["name"], "🎙️ Spring Cup", "{channel}");
+
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "remove": ["Commentary"] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let tournament = t.tournament(&id).await;
+    let c = &tournament["commentary"];
+    assert_eq!(c["enabled"], false, "{tournament}");
+    assert_eq!(c["closed_reason"], "Organiser", "{tournament}");
+    assert!(c["closed_at"].is_string(), "{tournament}");
+    assert!(tournament.get("commentary_channel").is_none(), "{tournament}");
+
+    // switched on again: open, a new room
+    let commentators = c["commentators"].clone();
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "commentary": { "enabled": true, "commentators": commentators } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let tournament = t.tournament(&id).await;
+    assert!(tournament["commentary"].get("closed_reason").is_none(), "{tournament}");
+    assert!(tournament["commentary_channel"].is_string(), "{tournament}");
+}
+
+/// E2E K: started early by hand, the tournament starts now, in its
+/// calendar too
+#[rocket::async_test]
+async fn an_early_start_moves_the_start_time() {
+    let t = T::new().await;
+    let id = t.open(json!({ "public": true })).await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    let client = &t.harness.client;
+    let dtstart = |file: String| {
+        file.lines()
+            .find(|l| l.starts_with("DTSTART"))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    let path = format!("/discover/tournaments/{id}/calendar.ics");
+    let before = dtstart(client.get(path.clone()).dispatch().await.into_string().await.unwrap());
+    assert!(!before.is_empty());
+    t.step(&id, "start").await;
+    let started = t.harness.db.fetch_tournament(&id).await.unwrap();
+    assert!(started.starts_at <= Timestamp::now_utc(), "{:?}", started.starts_at);
+    assert!(started.registration_closes_at <= started.starts_at);
+    let after = dtstart(client.get(path).dispatch().await.into_string().await.unwrap());
+    assert_ne!(before, after);
+}
+
+/// E2E O: a tournament in check-in still taking entries counts as open
+/// for registration on Discover
+#[rocket::async_test]
+async fn check_in_still_counts_as_open_registration() {
+    let t = T::new().await;
+    let (_, before) = t
+        .owner_call(Method::Get, "/discover/tournaments/summary", None)
+        .await;
+    let id = t.open(json!({ "public": true, "checkin_minutes": 30 })).await;
+    t.step(&id, "checkin").await;
+    let (status, after) = t
+        .owner_call(Method::Get, "/discover/tournaments/summary", None)
+        .await;
+    assert_eq!(status, Status::Ok, "{after}");
+    assert_eq!(
+        after["open_registration"].as_u64().unwrap(),
+        before["open_registration"].as_u64().unwrap() + 1,
+        "{after}"
+    );
+}
+
+/// E2E P: who was asked to be a substitute is seen by the captain, the
+/// person asked and the organisers, not by the other members
+#[rocket::async_test]
+async fn substitute_invitations_stay_with_the_captain() {
+    let t = T::new().await;
+    let id = t.open(json!({ "team_size": 2 })).await;
+    let (captain, mate, sub) = (t.person().await, t.person().await, t.person().await);
+    let (_, team) = t
+        .register(&id, &captain, json!({ "team_name": "Falcons" }))
+        .await;
+    let pid = team["_id"].as_str().unwrap().to_string();
+    t.call(
+        Method::Post,
+        &t.path(&format!("/{id}/teams/{pid}/invite")),
+        &captain.session,
+        Some(json!({ "user": mate.user.id })),
+    )
+    .await;
+    let (status, body) = t
+        .call(Method::Post, &t.path(&format!("/{id}/teams/{pid}/accept")), &mate.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/teams/{pid}/substitutes")),
+            &captain.session,
+            Some(json!({ "user": sub.user.id })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let list = t.path(&format!("/{id}/participants"));
+    let invited_seen_by = |list: &Value| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["_id"] == pid.as_str())
+            .map(|p| p["invited_substitutes"].clone())
+            .unwrap_or(Value::Null)
+    };
+    let (_, seen) = t.call(Method::Get, &list, &captain.session, None).await;
+    assert_eq!(invited_seen_by(&seen), json!([sub.user.id]), "{seen}");
+    let (_, seen) = t.call(Method::Get, &list, &sub.session, None).await;
+    assert_eq!(invited_seen_by(&seen), json!([sub.user.id]), "{seen}");
+    let (_, seen) = t.owner_call(Method::Get, &list, None).await;
+    assert_eq!(invited_seen_by(&seen), json!([sub.user.id]), "{seen}");
+    let (_, seen) = t.call(Method::Get, &list, &mate.session, None).await;
+    assert_eq!(invited_seen_by(&seen), Value::Null, "{seen}");
+    let (_, view) = t
+        .call(Method::Get, &t.path(&format!("/{id}")), &mate.session, None)
+        .await;
+    assert!(view["entry"].get("invited_substitutes").is_none(), "{view}");
+}

@@ -815,6 +815,15 @@ async fn start(db: &Database, tournament: Tournament, actor: &str) -> Result<Tou
         }
         was_checkin = t.status == TournamentStatus::CheckIn;
         t.status = TournamentStatus::Running;
+        // started early by hand: the tournament starts now (calendars and
+        // round windows follow), and registration is over
+        let now = Timestamp::now_utc();
+        if now < t.starts_at {
+            t.starts_at = now;
+        }
+        if now < t.registration_closes_at {
+            t.registration_closes_at = now;
+        }
         Ok(())
     })
     .await?;
@@ -1748,7 +1757,8 @@ pub async fn ensure_commentary_room(db: &Database, id: &str) {
         .iter()
         .map(|id| (id.clone(), commentator_rights(&limits)))
         .collect();
-    let name: String = format!("🎙 {} — Commentary", tournament.name)
+    // no words of one language: the microphone says what the room is
+    let name: String = format!("🎙️ {}", tournament.name)
         .chars()
         .take(32)
         .collect();
@@ -2297,6 +2307,34 @@ pub async fn close_commentary(
     )
     .await;
     Ok(saved)
+}
+
+/// An organiser switched the commentary off: a broadcast on air closes,
+/// and the commentary keeps `closed_at` and `closed_reason: Organiser`
+/// (with `enabled: false`) so clients can say why it ended
+pub async fn switch_off_commentary(db: &Database, id: &str) {
+    end_broadcast(db, id, TournamentCommentaryClosedReason::Organiser).await;
+    let now = Timestamp::now_utc();
+    let marked = change_tournament(db, id, |t| {
+        let Some(c) = &mut t.commentary else {
+            return Err(conflict("commentary_off"));
+        };
+        if c.closed_at.is_some() {
+            return Err(conflict("status"));
+        }
+        c.on_air_since = None;
+        c.closes_at = None;
+        c.counted_until = None;
+        c.closed_at = Some(now);
+        c.closed_reason = Some(TournamentCommentaryClosedReason::Organiser);
+        Ok(())
+    })
+    .await;
+    if let Err(error) = marked {
+        if !is_conflict(&error, "status") && !is_conflict(&error, "commentary_off") {
+            log::warn!("commentary of {id}: {error:?}");
+        }
+    }
 }
 
 /// Close the commentary room if it is on air (an organiser switched it off,

@@ -114,6 +114,10 @@ pub trait AbstractTournaments: Sync + Send {
         between: Option<(Timestamp, Timestamp)>,
     ) -> Result<usize>;
 
+    /// Public tournaments that take registrations now: in Registration or
+    /// CheckIn, before `registration_closes_at`
+    async fn count_open_registration(&self, now: Timestamp) -> Result<usize>;
+
     /// Remove a tournament with its entries, matches, log and MVP votes
     async fn delete_tournament(&self, id: &str) -> Result<()>;
 

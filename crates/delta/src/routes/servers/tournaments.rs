@@ -192,6 +192,10 @@ fn shown(mut p: TournamentParticipant, a: &Access, user: &User) -> TournamentPar
     }
     if !referee && !p.members.contains(&user.id) {
         p.invited.retain(|u| u == &user.id);
+    }
+    // who was asked to be a substitute: the captain, organisers, referees
+    // and the person asked
+    if !referee && p.captain != user.id {
         p.invited_substitutes.retain(|u| u == &user.id);
     }
     p
@@ -709,7 +713,14 @@ fn apply_edit(
             v0::FieldsTournament::ParticipantRole => t.participant_role = None,
             v0::FieldsTournament::ChampionRole => t.champion_role = None,
             v0::FieldsTournament::Groups => t.groups = None,
-            v0::FieldsTournament::Commentary => t.commentary = None,
+            // switched off: the object stays (enabled false) so clients
+            // read why the room closed
+            v0::FieldsTournament::Commentary => {
+                if let Some(c) = &mut t.commentary {
+                    c.enabled = false;
+                    c.r#match = None;
+                }
+            }
             v0::FieldsTournament::Veto => t.veto = None,
             v0::FieldsTournament::RoundDays => t.round_days = None,
         }
@@ -812,6 +823,13 @@ fn apply_edit(
         v.closes_at = live.as_ref().and_then(|l| l.closes_at);
         v.counted_until = live.as_ref().and_then(|l| l.counted_until);
         v.closing_notified = live.as_ref().is_some_and(|l| l.closing_notified);
+        // switched on again after an organiser switched it off: open
+        if v.enabled
+            && v.closed_reason == Some(v0::TournamentCommentaryClosedReason::Organiser)
+        {
+            v.closed_at = None;
+            v.closed_reason = None;
+        }
         t.commentary = Some(v);
     }
 }
@@ -942,17 +960,17 @@ pub async fn edit(
         )
         .await;
         let on = saved.commentary.as_ref().is_some_and(|c| c.enabled);
+        let was_on = a.tournament.commentary.as_ref().is_some_and(|c| c.enabled);
         if on {
             ensure_commentary_room(db, id).await;
             sync_commentators(db, &saved, &old_commentators).await;
-        } else if saved.commentary_channel.is_some() {
-            revolt_database::end_broadcast(
-                db,
-                id,
-                v0::TournamentCommentaryClosedReason::Organiser,
-            )
-            .await;
-            remove_commentary_room(db, id).await;
+        } else {
+            if was_on {
+                revolt_database::switch_off_commentary(db, id).await;
+            }
+            if saved.commentary_channel.is_some() {
+                remove_commentary_room(db, id).await;
+            }
         }
     }
     if data.max_participants.is_some() {
