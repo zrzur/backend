@@ -23,6 +23,7 @@ mod reminders;
 mod saved_reminders_tests;
 mod saved;
 mod fetch_profile;
+mod tournaments;
 mod fetch_self;
 mod fetch_user;
 mod fetch_user_flags;
@@ -50,6 +51,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         change_username::change_username,
         get_default_avatar::default_avatar,
         fetch_profile::profile,
+        tournaments::tournaments,
         fetch_mentions::fetch_mentions,
         // Saved messages and reminders
         saved::list,

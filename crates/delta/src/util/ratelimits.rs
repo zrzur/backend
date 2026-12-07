@@ -127,6 +127,14 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 // scheduled events: reading the list (and the interested
                 // list) is common, marking "Interested" a little less;
                 // neither should hold up server actions
+                // tournaments: reading (brackets refresh often) apart from
+                // the actions, which have their own room per server
+                ("servers", Some(_), Method::Get) if extra == Some("tournaments") => {
+                    ("tournaments_read", None)
+                }
+                ("servers", Some(id), _) if extra == Some("tournaments") => {
+                    ("tournaments", Some(id))
+                }
                 ("servers", Some(_), Method::Get) if extra == Some("events") => {
                     ("server_events_read", None)
                 }
@@ -217,6 +225,8 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "message_search" => 5,
             "server_events_read" => 20,
             "server_events" => 10,
+            "tournaments_read" => 30,
+            "tournaments" => 15,
             "server_insights" => 10,
             "auth" => self.auth_limit,
             "auth_delete" => 255,
