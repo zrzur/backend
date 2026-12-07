@@ -13,8 +13,12 @@ AlreadyInServer
 AlreadyOnboarded
 AlreadyPinned
 AlreadySentRequest
+ApplicationConflict
+ApplicationIneligible
+ApplicationInvalid
 ApplicationNotInstalled
 ApplicationOffline
+ApplicationsDisabled
 AutoModBlocked
 Banned
 Blacklisted
@@ -36,6 +40,7 @@ CannotTimeoutYourself
 CantCreateServers
 CaptchaFailed
 CommandAlreadyExists
+CommentaryRoomFull
 CommunityDailyLimit
 CommunityItemConflict
 CompromisedPassword
@@ -173,8 +178,13 @@ TooManySounds
 TooManySpeakers
 TooManySupercharges
 TooManyTeams
+TooManyTournaments
 TooManyVoiceClips
 TotpAlreadyEnabled
+TournamentConflict
+TournamentIneligible
+TournamentInvalid
+TournamentsDisabled
 UnknownApplication
 UnknownAttachment
 UnknownChannel
