@@ -745,6 +745,10 @@ pub struct GlobalLimits {
 /// Defaults follow Discord's published caps where it has one (friends,
 /// invites, categories); the creation paces are Zrzur's own, since Discord
 /// publishes none
+fn tournaments_default() -> bool {
+    true
+}
+
 fn default_bot_creations_per_week() -> usize {
     5
 }
@@ -1796,6 +1800,10 @@ pub struct Features {
     /// Scheduled server events (`/servers/{target}/events`). Unset means off.
     #[serde(default)]
     pub server_events_enabled: bool,
+    /// Tournaments (`/servers/{target}/tournaments`, Discover, profiles).
+    /// On by default; each server still turns them on for itself.
+    #[serde(default = "tournaments_default")]
+    pub tournaments: bool,
     /// The short path from an invite link: the invite page says what is
     /// inside the server, and `POST /auth/account/join` makes an account
     /// that enters the invited server before its e-mail is confirmed.

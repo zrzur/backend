@@ -204,6 +204,39 @@ auto_derived!(
         /// A scheduled server event started (posted in the join message channel)
         #[serde(rename = "event_started")]
         EventStarted { id: String, title: String },
+        /// A tournament opened its registration (posted in its announcement channel)
+        #[serde(rename = "tournament_registration_open")]
+        TournamentRegistrationOpen { id: String, name: String },
+        /// A tournament started
+        #[serde(rename = "tournament_started")]
+        TournamentStarted { id: String, name: String },
+        /// A match of a tournament was decided
+        #[serde(rename = "tournament_match_result")]
+        TournamentMatchResult {
+            id: String,
+            name: String,
+            match_id: String,
+            winner_name: String,
+            loser_name: String,
+            score_winner: u32,
+            score_loser: u32,
+        },
+        /// A tournament has its champion
+        #[serde(rename = "tournament_champion")]
+        TournamentChampion {
+            id: String,
+            name: String,
+            champion: String,
+            champion_name: String,
+        },
+        /// A match is ready to be played (posted in the match room,
+        /// mentioning both sides; again as a reminder before a no-show)
+        #[serde(rename = "tournament_match_ready")]
+        TournamentMatchReady {
+            id: String,
+            name: String,
+            match_id: String,
+        },
     }
 
     /// Name and / or avatar override information
@@ -1267,6 +1300,11 @@ impl Message {
                             v0::SystemMessage::RaidAlert { .. } => {}
                             v0::SystemMessage::PollEnded { .. } => {}
                             v0::SystemMessage::EventStarted { .. } => {}
+                            v0::SystemMessage::TournamentRegistrationOpen { .. }
+                            | v0::SystemMessage::TournamentStarted { .. }
+                            | v0::SystemMessage::TournamentMatchResult { .. }
+                            | v0::SystemMessage::TournamentChampion { .. }
+                            | v0::SystemMessage::TournamentMatchReady { .. } => {}
                             v0::SystemMessage::AutoModAlert { user, .. } => users.push(user.clone()),
                         }
                     }

@@ -84,6 +84,8 @@ auto_derived!(
         CommunityItem,
         ServerEventCover,
         SoundboardSound,
+        TournamentIcon,
+        TournamentEvidence,
     }
 
     /// Information about what the file was used for
@@ -344,6 +346,44 @@ impl File {
             FileUsedFor {
                 id: parent.to_owned(),
                 object_type: FileUsedForType::ServerEventCover,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for the game icon of a tournament
+    pub async fn use_tournament_icon(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "icons",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::TournamentIcon,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use an uploaded screenshot as evidence of a tournament match report
+    pub async fn use_tournament_evidence(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "attachments",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::TournamentEvidence,
             },
             uploader_id.to_owned(),
         )

@@ -1,4 +1,4 @@
-﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerSupercharge, RE_COLOUR};
+﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerSupercharge, ServerTournaments, RE_COLOUR};
 use iso8601_timestamp::Timestamp;
 
 use revolt_permissions::{Override, OverrideField};
@@ -176,6 +176,12 @@ auto_derived_partial!(
             serde(skip_serializing_if = "crate::if_false", default)
         )]
         pub events_enabled: bool,
+        /// Tournament settings (absent: tournaments are off)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub tournaments: Option<ServerTournaments>,
 
         /// Notifications for members who never chose a level for this
         /// server. Missing = `Mentions`.
@@ -1242,6 +1248,9 @@ auto_derived!(
         /// Switch scheduled events on (or back off) in this server; needs
         /// Manage Server
         pub events_enabled: Option<bool>,
+        /// Tournament settings; replaces them all. Needs Manage Server.
+        /// Turning them off cancels the tournaments that are not over.
+        pub tournaments: Option<ServerTournaments>,
         /// Notifications for members who never chose a level for this server
         pub default_notifications: Option<ServerNotificationLevel>,
 

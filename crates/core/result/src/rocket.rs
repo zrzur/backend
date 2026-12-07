@@ -138,6 +138,12 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::ServerEventOverCapacity { .. } => Status::Conflict,
             ErrorType::ServerEventInvalid { .. } => Status::BadRequest,
             ErrorType::LevelRequired { .. } => Status::Forbidden,
+            ErrorType::CommentaryRoomFull { .. } => Status::Conflict,
+            ErrorType::TournamentsDisabled => Status::Forbidden,
+            ErrorType::TournamentInvalid { .. } => Status::BadRequest,
+            ErrorType::TournamentConflict { .. } => Status::Conflict,
+            ErrorType::TournamentIneligible { .. } => Status::Forbidden,
+            ErrorType::TooManyTournaments { .. } => Status::BadRequest,
             ErrorType::TooManyRoles { .. } => Status::BadRequest,
 
             ErrorType::ReachedMaximumBots => Status::BadRequest,

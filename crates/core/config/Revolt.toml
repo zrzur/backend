@@ -422,6 +422,10 @@ polls_enabled = false
 # and the app hides the Events entry. The stable app shows an unknown system
 # message for "event started" until it ships the events screens.
 server_events_enabled = false
+# Tournaments. Each server turns them on in its settings; off here, every
+# tournament route answers TournamentsDisabled, crond leaves tournaments alone
+# and the apps hide everything about them.
+tournaments = true
 # The short path from an invite link. On: GET /invites/{code} also lists up to
 # four channels everyone in the server can see, and POST /auth/account/join
 # makes an account from a name, an e-mail address and a month and year of
@@ -1056,6 +1060,26 @@ video_resolution = [1920, 1080]
 video_framerate = 120
 # custom invite link zrzur.cc/<name>
 vanity_invite = true
+# level 3 tournaments and tickets (anything not set here: as level 2)
+tournaments_active = 10
+tournament_participants = 1024
+tournament_team_size = 10
+tournament_referees = 20
+tournament_waitlist = 256
+tournament_formats = ["SingleElimination", "RoundRobin", "DoubleElimination", "GroupsKnockout"]
+tournament_match_rooms = true
+tournament_featured = true
+tournament_commentary = true
+tournament_commentators = 2
+tournament_commentary_screen = true
+tournament_listeners = 1000
+tournament_repeat = true
+ticket_panels = 25
+ticket_types = 25
+ticket_forms = true
+ticket_custom_messages = true
+ticket_bot = true
+ticket_archive = true
 
 [features.billing.free]
 # Feature limits of a server without a Wings level (proposal 0007), by key:
@@ -1066,6 +1090,32 @@ vanity_invite = true
 # deletes anything: what is above the level stops working until it is back.
 # A key nobody set reads as off / 0 / empty. Clients read the values of their
 # server from GET /servers/{id}/perks.
+
+# tournaments
+tournaments_active = 1
+tournament_participants = 16
+tournament_team_size = 5
+tournament_referees = 1
+tournament_waitlist = 4
+tournament_formats = ["SingleElimination", "RoundRobin"]
+tournament_match_rooms = false
+tournament_featured = false
+# commentary room: on for everyone until decided
+tournament_commentary = true
+tournament_commentators = 1
+# commentators share their screen (to show the game) on every level
+tournament_commentary_screen = true
+# listeners in the commentary room at once
+tournament_listeners = 50
+# a new edition every week by itself
+tournament_repeat = false
+# tickets
+ticket_panels = 1
+ticket_types = 3
+ticket_forms = false
+ticket_custom_messages = false
+ticket_bot = false
+ticket_archive = false
 
 [features.billing.discover]
 # Paid placement on Discover (only while billing is available)

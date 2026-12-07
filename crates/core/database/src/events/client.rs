@@ -459,6 +459,28 @@ pub enum EventV1 {
         server: String,
     },
 
+    /// A tournament is new or changed (sent to the server's members; drafts
+    /// are not sent)
+    TournamentUpdate(revolt_models::v0::Tournament),
+
+    /// A tournament is gone
+    TournamentDelete {
+        id: String,
+        server: String,
+    },
+
+    /// An entry of a tournament is new or changed
+    TournamentParticipantUpdate {
+        server: String,
+        participant: revolt_models::v0::TournamentParticipant,
+    },
+
+    /// A match of a tournament is new or changed
+    TournamentMatchUpdate {
+        server: String,
+        r#match: revolt_models::v0::TournamentMatch,
+    },
+
     /// The answer counts of a scheduled server event changed. It does not
     /// say who answered.
     ServerEventCounts {
