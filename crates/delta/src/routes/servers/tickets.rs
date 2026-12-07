@@ -74,7 +74,7 @@ pub async fn unlock(held: crate::util::redis_lock::Held) {
 
 /// What a member wrote, shown as written inside the server's messages: no
 /// links, mentions or formatting of their own
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -323,7 +323,7 @@ async fn server_face(server: &Server) -> Masquerade {
 }
 
 /// Post a message by the server: its name and picture, the design, no pings
-async fn post_as_server(
+pub(crate) async fn post_as_server(
     db: &Database,
     amqp: &AMQP,
     server: &Server,
@@ -738,16 +738,18 @@ async fn log_design(db: &Database, amqp: &AMQP, server: &Server, design: Vec<Com
 }
 
 /// One filled-in field of a ticket's form: its label and the answer as shown
-struct Answer {
-    label: String,
-    shown: String,
+pub(crate) struct Answer {
+    /// Custom id of the field
+    pub(crate) question: String,
+    pub(crate) label: String,
+    pub(crate) shown: String,
 }
 
 /// What a member filled in on a ticket's form, checked against it: values
 /// from the field's choices, the server's roles and channels, lengths kept.
 /// With `strict`, required fields must be filled (a manager or the ticket
 /// bot opening a ticket for someone may leave them empty).
-async fn form_answers(
+pub(crate) async fn form_answers(
     db: &Database,
     server: &Server,
     form: &v0::Modal,
@@ -936,14 +938,18 @@ async fn form_answers(
             }
             _ => continue,
         };
-        out.push(Answer { label, shown });
+        out.push(Answer {
+            question: id.to_string(),
+            label,
+            shown,
+        });
     }
     Ok(out)
 }
 
 /// The card with what the member filled in: the server's design with
 /// `{answers}` filled in, else a plain card. Long answers are cut short.
-fn answers_card(
+pub(crate) fn answers_card(
     design: Option<&[ComponentBlock]>,
     title: &str,
     answers: &[Answer],
@@ -1921,7 +1927,7 @@ async fn managed_server(db: &Database, user: &User, target: Reference<'_>) -> Re
 
 /// A plain text channel of this server, not a ticket, that the manager sees
 /// and writes in: the server posts there in their name
-async fn panel_channel(db: &Database, user: &User, server: &Server, id: &str) -> Result<Channel> {
+pub(crate) async fn panel_channel(db: &Database, user: &User, server: &Server, id: &str) -> Result<Channel> {
     let channel = db.fetch_channel(id).await?;
     match &channel {
         Channel::TextChannel {

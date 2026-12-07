@@ -85,6 +85,10 @@ database_derived!(
         pub users: Arc<Mutex<HashMap<String, User>>>,
         pub server_bans: Arc<Mutex<HashMap<MemberCompositeKey, ServerBan>>>,
         pub server_join_requests: Arc<Mutex<HashMap<MemberCompositeKey, ServerJoinRequest>>>,
+        pub application_forms:
+            Arc<Mutex<HashMap<String, revolt_models::v0::ApplicationForm>>>,
+        pub server_applications:
+            Arc<Mutex<HashMap<String, revolt_models::v0::ServerApplication>>>,
         pub server_events: Arc<Mutex<HashMap<String, ServerEvent>>>,
         pub server_event_interests:
             Arc<Mutex<HashMap<ServerEventInterestKey, ServerEventInterest>>>,

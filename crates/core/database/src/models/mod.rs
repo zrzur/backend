@@ -44,6 +44,7 @@ mod server_bans;
 mod server_events;
 mod server_insights;
 mod server_join_requests;
+mod server_applications;
 mod server_members;
 mod servers;
 mod sessions;
@@ -99,6 +100,7 @@ pub use server_bans::*;
 pub use server_events::*;
 pub use server_insights::*;
 pub use server_join_requests::*;
+pub use server_applications::*;
 pub use server_members::*;
 pub use servers::*;
 pub use sessions::*;
@@ -141,6 +143,7 @@ pub trait AbstractDatabase:
     + server_events::AbstractServerEvents
     + server_insights::AbstractServerInsights
     + server_join_requests::AbstractServerJoinRequests
+    + server_applications::AbstractServerApplications
     + server_members::AbstractServerMembers
     + servers::AbstractServers
     + user_settings::AbstractUserSettings

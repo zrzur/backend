@@ -92,6 +92,8 @@ pub struct RevoltFeatures {
     /// every team route answers `TeamsDisabled` and clients hide Teams
     #[serde(default)]
     pub teams: bool,
+    /// Whether servers can open application forms
+    pub applications: bool,
     /// Whether an invite link can make an account that enters the server at
     /// once (`POST /auth/account/join`)
     pub join_by_link: bool,
@@ -296,6 +298,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             polls: config.features.polls_enabled,
             server_events: config.features.server_events_enabled,
             teams: config.features.teams.enabled,
+            applications: config.features.applications,
             join_by_link: config.features.join_by_link_enabled
                 && !config.api.smtp.host.is_empty(),
             bot_dms: config.features.bot_dms_enabled,

@@ -185,6 +185,10 @@ impl IntoResponse for Error {
             ErrorType::UnknownNode => StatusCode::BAD_REQUEST,
             ErrorType::InvalidFlagValue => StatusCode::BAD_REQUEST,
             ErrorType::FeatureDisabled { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::ApplicationsDisabled => StatusCode::FORBIDDEN,
+            ErrorType::ApplicationInvalid { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::ApplicationConflict { .. } => StatusCode::CONFLICT,
+            ErrorType::ApplicationIneligible { .. } => StatusCode::FORBIDDEN,
             ErrorType::HeaderTooLarge => StatusCode::BAD_REQUEST,
 
             ErrorType::ProxyError => StatusCode::BAD_REQUEST,

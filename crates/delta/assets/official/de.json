@@ -1078,5 +1078,21 @@
   "month.12": {
     "title": "",
     "body": "Dezember"
+  },
+  "application.accepted": {
+    "title": "✅ Deine Bewerbung wurde angenommen",
+    "body": "Deine Bewerbung „{form}“ auf dem Server „{server}“ wurde angenommen.{roles}\n\n**Begründung des Servers**\n{reason}\n\n-# Diese Nachricht teilt dir eine Entscheidung der Prüfer des Servers mit. Zrzur hat die Begründung weder geschrieben noch geprüft."
+  },
+  "application.refused": {
+    "title": "📋 Deine Bewerbung wurde nicht angenommen",
+    "body": "Deine Bewerbung „{form}“ auf dem Server „{server}“ wurde nicht angenommen.{cooldown}\n\n**Begründung des Servers**\n{reason}\n\n-# Diese Nachricht teilt dir eine Entscheidung der Prüfer des Servers mit. Zrzur hat die Begründung weder geschrieben noch geprüft."
+  },
+  "application.roles": {
+    "title": "",
+    "body": " Der Server hat dir die zugehörigen Rollen gegeben."
+  },
+  "application.cooldown": {
+    "title": "",
+    "body": " Mit diesem Formular kannst du dich ab **{until}** wieder bewerben."
   }
 }

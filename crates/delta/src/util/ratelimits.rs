@@ -55,6 +55,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("users", Some("@me"), Method::Get) if extra == Some("events") => {
                     ("server_events_read", None)
                 }
+                ("users", Some("@me"), Method::Get) if extra == Some("applications") => {
+                    ("applications_read", None)
+                }
                 ("users", target, Method::Patch) => ("user_edit", target),
                 ("users", _, _) => {
                     if let Some("default_avatar") = extra {
@@ -132,6 +135,19 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 }
                 ("servers", Some(id), _) if extra == Some("events") => {
                     ("server_events", Some(id))
+                }
+                // applications: applying is strict (one person, any server),
+                // reviewing has its own room per server, reading is common
+                ("servers", Some(_), Method::Post)
+                    if extra == Some("applications") && request.routed_segment(5) == Some("apply") =>
+                {
+                    ("applications_apply", None)
+                }
+                ("servers", Some(_), Method::Get) if extra == Some("applications") => {
+                    ("applications_read", None)
+                }
+                ("servers", Some(id), _) if extra == Some("applications") => {
+                    ("applications", Some(id))
                 }
                 // insights: switching between ranges never holds up server actions
                 ("servers", Some(_), Method::Get) if extra == Some("insights") => {
@@ -226,6 +242,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "server_events_read" => 20,
             "server_events" => 10,
             "server_insights" => 10,
+            "applications_apply" => 3,
+            "applications_read" => 20,
+            "applications" => 10,
             "auth" => self.auth_limit,
             "auth_delete" => 255,
             "default_avatar" => 255,

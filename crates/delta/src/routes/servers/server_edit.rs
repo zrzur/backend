@@ -51,6 +51,7 @@ pub async fn edit(
         && data.stats.is_none()
         && data.lobby.is_none()
         && data.tickets.is_none()
+        && data.applications.is_none()
         && data.threads_disabled.is_none()
         && data.forums_disabled.is_none()
         && data.events_enabled.is_none()
@@ -73,6 +74,7 @@ pub async fn edit(
         || data.stats.is_some()
         || data.lobby.is_some()
         || data.tickets.is_some()
+        || data.applications.is_some()
         || data.threads_disabled.is_some()
         || data.forums_disabled.is_some()
         || data.events_enabled.is_some()
@@ -131,6 +133,7 @@ pub async fn edit(
         stats,
         lobby,
         tickets,
+        applications,
         threads_disabled,
         forums_disabled,
         events_enabled,
@@ -164,6 +167,7 @@ pub async fn edit(
         stats,
         lobby,
         tickets,
+        applications,
         threads_disabled,
         forums_disabled,
         events_enabled,
@@ -225,6 +229,11 @@ pub async fn edit(
     if let Some(tickets) = &mut partial.tickets {
         super::tickets::check_settings(tickets, &server)?;
         super::tickets::check_bot(db, tickets, &server).await?;
+    }
+
+    // applications: reviewer roles and the log channel of this server
+    if let Some(applications) = &mut partial.applications {
+        super::applications::check_settings(db, &server, applications).await?;
     }
 
     // each counter once, in the order given

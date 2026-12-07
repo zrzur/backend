@@ -436,6 +436,10 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         | ServerRoleRanksUpdate { id, .. } => Scope::Server(id),
         ServerMemberUpdate { id, .. } => Scope::Server(&id.server),
         ApplicationCommandsUpdate { server_id, .. } => Scope::Server(server_id),
+        ApplicationUpdate { server, .. } | ApplicationFormDelete { server, .. } => {
+            Scope::Server(server)
+        }
+        ApplicationFormUpdate(form) => Scope::Server(&form.server),
         // an event in a channel only for those who still see the channel
         ServerEventCreate(event) | ServerEventUpdate { event } => match event.place.channel() {
             Some(channel) => Scope::Channel(channel),

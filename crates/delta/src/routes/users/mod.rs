@@ -64,6 +64,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         // Teams you are in and invites waiting for you
         crate::routes::teams::profile::user_teams,
         crate::routes::teams::requests::mine,
+        // Your applications across your servers
+        crate::routes::servers::applications::mine,
         privacy::fetch_privacy,
         privacy::edit_privacy,
         // Linked accounts

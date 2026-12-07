@@ -108,6 +108,9 @@ auto_derived_partial!(
         /// Tickets: members open a private channel with the staff
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub tickets: Option<v0::ServerTickets>,
+        /// Applications: forms people apply with (missing = off)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub applications: Option<v0::ServerApplications>,
         /// Roles given to everyone who joins, and the welcome message
         /// (`/servers/{id}/on_join`). Stored whole; switched off, it is an
         /// empty object, never removed.
@@ -299,6 +302,7 @@ impl Server {
             stats: None,
             lobby: None,
             tickets: None,
+            applications: None,
             on_join: None,
             threads_disabled: false,
             forums_disabled: false,
@@ -724,6 +728,8 @@ impl Server {
         db.delete_promotions_for_target(&self.id).await?;
         // its insights go with it, not at the end of their retention
         db.delete_server_insights_of(&self.id).await?;
+        // forms and the answers people sent with them go with the server
+        db.delete_applications_of_server(&self.id).await?;
         // its events are called off and kept for their retention time
         crate::ServerEvent::close_all_of_server(db, &self.id).await?;
         db.delete_server(&self.id).await?;
@@ -780,6 +786,9 @@ impl Server {
         );
 
         // optional without a remove field, so outside the macro
+        if partial.applications.is_some() {
+            before.applications = self.applications.clone();
+        }
         if partial.access.is_some() {
             before.access = self.access;
         }
