@@ -4300,8 +4300,8 @@
     },
     {
       "path": "crates/core/result/error-codes.txt",
-      "sha256": "90a052e018a1a901db2ce5fb26601062b526719577533234d966f3d1b5fe6d56",
-      "bytes": 3482,
+      "sha256": "4803f66a46b40f928f742496933e2e4f45ac2cefbcf677cd94d6fe4d1b7a1c8c",
+      "bytes": 3496,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5974,8 +5974,8 @@
     },
     {
       "path": "crates/delta/src/routes/servers/applications_tests.rs",
-      "sha256": "6118c63b1770cf3b318d0a83d86d2a2fdaaecc600a5fdf31e8e6215ed90ad63f",
-      "bytes": 34682,
+      "sha256": "c5dd64dec2694467455e78029a702fa64632849e5a2d1f29ba73b12030c0630a",
+      "bytes": 34732,
       "category": "product-source-or-build-manifest"
     },
     {
