@@ -107,7 +107,7 @@ impl T {
     }
 
     fn path(&self, rest: &str) -> String {
-        format!("/servers/{}/applications{rest}", self.server.id)
+        format!("/servers/{}/member_applications{rest}", self.server.id)
     }
 
     /// A role of the server at this rank (a lower number ranks higher)
@@ -346,10 +346,10 @@ async fn forms_are_managed_by_managers_within_the_free_and_level_three_limits() 
         .call(Method::Get, &format!("/servers/{}/perks", t.server.id), &t.owner.session, None)
         .await;
     assert_eq!(perks["level"], 0, "{perks}");
-    assert_eq!(perks["application_forms"], 1, "{perks}");
-    assert_eq!(perks["application_questions"], 5, "{perks}");
-    assert_eq!(perks["application_roles"], 1, "{perks}");
-    assert_eq!(perks["application_votes"], false, "{perks}");
+    assert_eq!(perks["limits"]["application_forms"], 1, "{perks}");
+    assert_eq!(perks["limits"]["application_questions"], 5, "{perks}");
+    assert_eq!(perks["limits"]["application_roles"], 1, "{perks}");
+    assert_eq!(perks["limits"]["application_votes"], false, "{perks}");
 
     // members do not make forms
     let (status, body) = t
@@ -445,7 +445,7 @@ async fn forms_are_managed_by_managers_within_the_free_and_level_three_limits() 
     let (_, perks) = t
         .call(Method::Get, &format!("/servers/{}/perks", t.server.id), &t.owner.session, None)
         .await;
-    assert_eq!(perks["application_forms"], 20, "{perks}");
+    assert_eq!(perks["limits"]["application_forms"], 20, "{perks}");
     let big = t
         .form(json!({ "form": questions(25), "roles_on_accept": [role_a, role_b] }))
         .await;
@@ -844,4 +844,33 @@ async fn refusing_tells_the_reason_and_withdrawing_is_for_the_applicant() {
     assert_error(status, &body, Status::Conflict, "ApplicationConflict");
     // a withdrawal starts no cooldown
     t.applied(&other, &form).await;
+}
+
+#[rocket::async_test]
+async fn installed_apps_keep_their_own_paths() {
+    // `/servers/<id>/applications` lists the bot apps installed in the
+    // server; member applications live under `member_applications`.
+    let t = T::new().await;
+    let member = t.person().await;
+    let apps = format!("/servers/{}/applications", t.server.id);
+
+    let (status, body) = t.call(Method::Get, &apps, &t.owner.session, None).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body, json!([]), "the installed apps, not member applications");
+
+    // its own permission check answers, not the member applications one
+    let (status, body) = t.call(Method::Get, &apps, &member.session, None).await;
+    assert_error(status, &body, Status::Forbidden, "MissingPermission");
+
+    // and member applications answer on their new path
+    let (status, body) = t.call(Method::Get, &t.path("/forms"), &t.owner.session, None).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body["forms"].is_array(), "{body}");
+
+    // the same holds with member applications switched off
+    let off = T::off().await;
+    let apps = format!("/servers/{}/applications", off.server.id);
+    let (status, body) = off.call(Method::Get, &apps, &off.owner.session, None).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body, json!([]));
 }
