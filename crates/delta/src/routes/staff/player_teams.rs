@@ -5,7 +5,7 @@
 
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    announce_team, disband_team, refresh_shown_tags, team_name_key, teams_view, Database,
+    announce_team, disband_team, refresh_team_tags, team_name_key, teams_view, Database,
     StaffPermission,
 };
 use revolt_models::v0;
@@ -129,7 +129,7 @@ pub async fn act(
             audited(db, record, async {
                 db.save_team(&team).await?;
                 if tag_changed {
-                    refresh_shown_tags(db, &team).await?;
+                    refresh_team_tags(db, &team).await?;
                 }
                 announce_team(db, &team).await
             })

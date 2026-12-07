@@ -1880,6 +1880,7 @@ async fn given_feathers_end_and_bought_ones_wait_while_the_store_is_off() {
         id: "bought:0".to_string(),
         user_id: owner.id.clone(),
         server_id: Some(server.id.clone()),
+        team_id: None,
         source: revolt_models::v0::SuperchargeSource::Purchase,
         created_at: now,
         current_period_end: Some(now + iso8601_timestamp::Duration::days(20)),

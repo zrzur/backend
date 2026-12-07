@@ -204,15 +204,34 @@ pub async fn edit(
 
     // The team tag beside the name: only a team the person is in, with
     // its tag copied here so nothing looks the team up per message
+    // Wearing a team's tag: the choice, and the pill while the team's
+    // level shows it (none below, clearing an older pill)
+    let mut clear_pill = false;
     if let Some(team) = &data.shown_team {
-        if data.remove.contains(&v0::FieldsUser::ShownTeam) {
+        if data.remove.contains(&v0::FieldsUser::ShownTeam)
+            || data.remove.contains(&v0::FieldsUser::TeamTag)
+        {
             return Err(create_error!(InvalidOperation));
         }
-        partial.shown_team = Some(revolt_database::shown_team_for(db, &user, team).await?);
+        let (shown, pill) = revolt_database::wear_team(db, &user, team).await?;
+        partial.shown_team = Some(shown);
+        clear_pill = pill.is_none();
+        partial.team_tag = pill;
     }
 
     // An empty style is the same as removing it
     let mut remove = data.remove;
+    // taking the tag off removes the choice and the pill together
+    if remove.contains(&v0::FieldsUser::ShownTeam) || remove.contains(&v0::FieldsUser::TeamTag) {
+        remove.retain(|field| {
+            !matches!(field, v0::FieldsUser::ShownTeam | v0::FieldsUser::TeamTag)
+        });
+        remove.push(v0::FieldsUser::ShownTeam);
+        remove.push(v0::FieldsUser::TeamTag);
+    }
+    if clear_pill && user.team_tag.is_some() {
+        remove.push(v0::FieldsUser::TeamTag);
+    }
     if let Some(mut style) = data.style {
         // Image ids of community items are filled in here, never by clients
         style.decoration_file = None;

@@ -1,6 +1,6 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    announce_member, hand_over_captaincy, leave_team, refuse_by_plan, team_plan,
+    announce_member, hand_over_captaincy, leave_team, refuse_by_level, team_plan,
     voice::VoiceClient, Database, User,
 };
 use revolt_models::v0::{self, TeamRole};
@@ -69,8 +69,7 @@ pub async fn edit(
     }
 
     if role == TeamRole::CoCaptain {
-        let (_, limits) = team_plan(db, &team).await?;
-        let max = limits.size("team_cocaptains");
+        let max = team_plan(&team).await.limits.size("team_cocaptains");
         let count = db
             .fetch_team_memberships(&team.id)
             .await?
@@ -79,7 +78,7 @@ pub async fn edit(
             .count();
         if count >= max {
             let wanted = count + 1;
-            return Err(refuse_by_plan(
+            return Err(refuse_by_level(
                 "team_cocaptains",
                 |l| l.size("team_cocaptains") >= wanted,
                 create_error!(TeamFull { max }),

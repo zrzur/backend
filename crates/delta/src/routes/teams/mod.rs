@@ -4,9 +4,10 @@
 //!
 //! Who may do what: the captain everything (edit, roles, hand over,
 //! disband); a co-captain invites, decides applications and removes plain
-//! members; a member leaves and shows the tag. Bots may read teams; only
-//! people manage them. The paid side is the captain's Plus (limits in
-//! `[features.teams]`).
+//! members; a member leaves and wears the tag. Bots may read teams; only
+//! people manage them. The paid side is Wings given to the team by its
+//! members (`POST /billing/supercharges` with `team`); the level's limits
+//! are in `[features.teams]`.
 //!
 //! Tournament registration with a team (proposal 0006) calls
 //! `revolt_database::check_team_roster` (see the API notes).
@@ -37,6 +38,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![
         teams::create,
         teams::fetch,
+        teams::perks,
         teams::edit,
         teams::disband,
         members::list,
