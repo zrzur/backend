@@ -730,6 +730,9 @@ impl Server {
         db.delete_server_insights_of(&self.id).await?;
         // its events are called off and kept for their retention time
         crate::ServerEvent::close_all_of_server(db, &self.id).await?;
+        // its tournaments go with it: entries, matches, log and votes (their
+        // match and commentary rooms are its channels and go below)
+        crate::delete_tournaments_of_server(db, &self.id).await?;
         db.delete_server(&self.id).await?;
         // its Partner and Verified Server programs end (no owner badge
         // follows: Verified Server Owner was cancelled, holders keep it)
@@ -780,9 +783,12 @@ impl Server {
                 threads_disabled,
                 forums_disabled,
                 events_enabled,
-                tournaments,
             )
         );
+
+        if partial.tournaments.is_some() {
+            before.tournaments = self.tournaments.clone();
+        }
 
         // optional without a remove field, so outside the macro
         if partial.access.is_some() {

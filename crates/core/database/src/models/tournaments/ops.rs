@@ -86,7 +86,7 @@ pub trait AbstractTournaments: Sync + Send {
         between: Option<(Timestamp, Timestamp)>,
     ) -> Result<usize>;
 
-    /// Remove a tournament with its entries, matches and log
+    /// Remove a tournament with its entries, matches, log and MVP votes
     async fn delete_tournament(&self, id: &str) -> Result<()>;
 
     async fn insert_tournament_participant(

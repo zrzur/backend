@@ -36,6 +36,7 @@ CannotTimeoutYourself
 CantCreateServers
 CaptchaFailed
 CommandAlreadyExists
+CommentaryRoomFull
 CommunityDailyLimit
 CommunityItemConflict
 CompromisedPassword
@@ -85,6 +86,7 @@ IsBot
 IsElevated
 IsNotBot
 LabelMe
+LevelRequired
 LinkedAccountTaken
 LinkedRefreshTooSoon
 LinkedServiceFailed
@@ -164,8 +166,13 @@ TooManyServers
 TooManySounds
 TooManySpeakers
 TooManySupercharges
+TooManyTournaments
 TooManyVoiceClips
 TotpAlreadyEnabled
+TournamentConflict
+TournamentIneligible
+TournamentInvalid
+TournamentsDisabled
 UnknownApplication
 UnknownAttachment
 UnknownChannel

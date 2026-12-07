@@ -24,7 +24,7 @@ use revolt_database::{
     place_entry, progress, promote_waitlist, publish_match, publish_participant,
     remove_commentary_room, score_fits, server_limits, set_role, store_entry, sync_commentators,
     tournament_standings, tournaments_feature_on, tournaments_on, transition, trim_places,
-    Database, File, Member, Server, User, MAX_INVITED,
+    Database, File, Member, Server, User, MAX_TEAM_INVITED,
 };
 use revolt_models::v0::{
     self, Tournament, TournamentBestOf, TournamentDecision, TournamentFormat, TournamentLogAction,
@@ -516,6 +516,7 @@ pub async fn create(
     }
     let defaults = server.tournaments.clone().unwrap_or_default();
     let id = Ulid::new().to_string();
+    let announce_given = data.announce_channel.is_some();
     let mut tournament = Tournament {
         id: id.clone(),
         server: server.id.clone(),
@@ -566,6 +567,8 @@ pub async fn create(
         repeat_weekly: data.repeat_weekly,
         copied_from: None,
         next_edition: None,
+        mvp: None,
+        mvp_closed: false,
         created_at: now,
         updated_at: now,
     };
@@ -574,7 +577,7 @@ pub async fn create(
         .announce_channel
         .as_ref()
         .is_some_and(|c| !server.channels.contains(c))
-        && data.announce_channel.is_none()
+        && !announce_given
     {
         tournament.announce_channel = None;
     }
@@ -1014,6 +1017,11 @@ pub async fn register(
         dq_reason: None,
         answers,
         rules_accepted_at: a.tournament.rules_acceptance.then(Timestamp::now_utc),
+        rules_accepted_by: if a.tournament.rules_acceptance {
+            vec![user.id.clone()]
+        } else {
+            vec![]
+        },
         substitutes: vec![],
         created_at: Timestamp::now_utc(),
     };
@@ -1149,8 +1157,8 @@ pub async fn invite(
     if team.invited.contains(&invited) {
         return Ok(Json(team));
     }
-    if team.members.len() + team.invited.len() >= a.tournament.team_size as usize + MAX_INVITED
-        || team.invited.len() >= MAX_INVITED
+    if team.members.len() + team.invited.len() >= a.tournament.team_size as usize + MAX_TEAM_INVITED
+        || team.invited.len() >= MAX_TEAM_INVITED
         || team.members.len() >= a.tournament.team_size as usize
     {
         return Err(conflict("team_full"));
@@ -1166,19 +1174,25 @@ pub async fn invite(
 /// Join the team you were invited to. A complete team takes a place (or
 /// waits for approval, or on the waitlist).
 #[openapi(tag = "Tournaments")]
-#[post("/<target>/tournaments/<id>/teams/<participant>/accept")]
+#[post("/<target>/tournaments/<id>/teams/<participant>/accept", data = "<data>")]
 pub async fn accept(
     db: &State<Database>,
     user: User,
     target: Reference<'_>,
     id: &str,
     participant: &str,
+    data: Option<Json<v0::DataTournamentAccept>>,
 ) -> Result<Json<TournamentParticipant>> {
+    let data = data.map(|json| json.into_inner()).unwrap_or_default();
     let a = access(db, &user, &target, id).await?;
     registration_open(&a.tournament)?;
     let mut team = entry_of(db, &a, participant).await?;
     if !team.invited.contains(&user.id) {
         return Err(conflict("not_invited"));
+    }
+    // every member accepts the rules for themselves
+    if a.tournament.rules_acceptance && !data.accept_rules {
+        return Err(invalid("accept_rules", "required"));
     }
     check_eligible(db, &a, &user).await?;
     if taken(db, id, &user.id).await? {
@@ -1190,6 +1204,9 @@ pub async fn accept(
     let had_place = team.status.has_place();
     team.invited.retain(|u| u != &user.id);
     team.members.push(user.id.clone());
+    if a.tournament.rules_acceptance && !team.rules_accepted_by.contains(&user.id) {
+        team.rules_accepted_by.push(user.id.clone());
+    }
     place_entry(db, &a.tournament, &mut team).await?;
     store_entry(db, &a.tournament, &team, had_place).await?;
     if team.status.has_place() {
