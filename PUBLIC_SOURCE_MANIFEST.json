@@ -190,8 +190,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "7439c52d9c8f1c48b970322cc8d6d485681e8d953b91ab5b3726ff83f43e0fd3",
-      "bytes": 209186,
+      "sha256": "6ad96d4cb9580765999e9794bde768679bbc1f6e3e000f50ff51d7d654c9a051",
+      "bytes": 209335,
       "category": "public-documentation"
     },
     {
@@ -4300,8 +4300,8 @@
     },
     {
       "path": "crates/core/result/error-codes.txt",
-      "sha256": "4c9f40d358f6047ac78f8ef48a91b58c8f0c10272fcc8f3593082e39ba36ca80",
-      "bytes": 3400,
+      "sha256": "90a052e018a1a901db2ce5fb26601062b526719577533234d966f3d1b5fe6d56",
+      "bytes": 3482,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5968,14 +5968,14 @@
     },
     {
       "path": "crates/delta/src/routes/servers/applications.rs",
-      "sha256": "2e3296c589ea0c1c4ff100880e862dbc58d4bdccaff48d8b85b082a5e2f55529",
-      "bytes": 51683,
+      "sha256": "ed8456910bf3be6d3e1b2b865e2bd0cbca5bed54837f74470745b093eb830bb3",
+      "bytes": 51774,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/servers/applications_tests.rs",
-      "sha256": "50c0969190edbf33f57ad960bbb203449007042ec08eeb0f8d4e0ee22cc3d819",
-      "bytes": 33322,
+      "sha256": "6118c63b1770cf3b318d0a83d86d2a2fdaaecc600a5fdf31e8e6215ed90ad63f",
+      "bytes": 34682,
       "category": "product-source-or-build-manifest"
     },
     {
