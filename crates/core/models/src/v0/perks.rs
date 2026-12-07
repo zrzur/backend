@@ -20,5 +20,8 @@ auto_derived!(
         pub level: u32,
         /// Limits by key, e.g. `{"widgets": 1, "fancy_widgets": false}`
         pub limits: BTreeMap<String, PerkValue>,
+        /// The same keys at the highest level, for hints such as "up to 16;
+        /// 1024 with Level 3"
+        pub top: BTreeMap<String, PerkValue>,
     }
 );
