@@ -100,7 +100,7 @@ mod tests {
     async fn a_session_without_a_declared_age_is_refused() {
         use lapin::{options::ExchangeDeclareOptions, types::FieldTable, ExchangeKind};
 
-        crate::database_test!(|db| async move {
+        database_test!(|db| async move {
             let token = session_of(&db, None).await;
             let error = extract(&db, &token).await.unwrap_err();
             assert!(matches!(error.error_type, ErrorType::AgeNotDeclared), "{error:?}");

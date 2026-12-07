@@ -3861,7 +3861,9 @@ mod release_integrity_tests {
             vec!["api.security.captcha.turnstile_secret"]
         );
         // the dev stack and tests keep their test values
-        assert!(s.example_secrets_for(false, false).is_empty());
+        let mut dev = shipped();
+        dev.api.smtp.username = "smtp".into();
+        assert!(dev.example_secrets_for(false, false).is_empty());
         // own values pass
         assert!(own_secrets().example_secrets_for(true, true).is_empty());
     }
