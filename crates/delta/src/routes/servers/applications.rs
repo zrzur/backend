@@ -626,7 +626,7 @@ async fn view(db: &Database, user: &User, application: ServerApplication, review
 /// also the forms they review, managers every form. Says whether you
 /// manage the forms and which forms you review.
 #[openapi(tag = "Server Applications")]
-#[get("/<target>/applications/forms", rank = 1)]
+#[get("/<target>/member_applications/forms", rank = 1)]
 pub async fn forms(
     db: &State<Database>,
     user: User,
@@ -656,7 +656,7 @@ pub async fn forms(
 /// questions and roles given on accept are limited by the server's level
 /// (`application_forms`, `application_questions`, `application_roles`).
 #[openapi(tag = "Server Applications")]
-#[post("/<target>/applications/forms", data = "<data>")]
+#[post("/<target>/member_applications/forms", data = "<data>")]
 pub async fn form_create(
     db: &State<Database>,
     user: User,
@@ -715,7 +715,7 @@ pub async fn form_create(
 /// server's level (a level lost) stays usable; only the part that is
 /// changed must fit the level.
 #[openapi(tag = "Server Applications")]
-#[patch("/<target>/applications/forms/<form>", data = "<data>")]
+#[patch("/<target>/member_applications/forms/<form>", data = "<data>")]
 pub async fn form_edit(
     db: &State<Database>,
     user: User,
@@ -790,7 +790,7 @@ pub async fn form_edit(
 /// Removes a form, its posted panel and every application sent with it.
 /// For managers of the server.
 #[openapi(tag = "Server Applications")]
-#[delete("/<target>/applications/forms/<form>")]
+#[delete("/<target>/member_applications/forms/<form>")]
 pub async fn form_delete(
     db: &State<Database>,
     user: User,
@@ -818,7 +818,7 @@ pub async fn form_delete(
 /// form). A panel posted before is taken down. For managers of the server
 /// who may write in the channel.
 #[openapi(tag = "Server Applications")]
-#[post("/<target>/applications/forms/<form>/panel", data = "<data>")]
+#[post("/<target>/member_applications/forms/<form>/panel", data = "<data>")]
 pub async fn panel(
     db: &State<Database>,
     amqp: &State<AMQP>,
@@ -923,7 +923,7 @@ async fn check_eligible(db: &Database, user: &User, seen: &Seen, form: &Applicat
 /// waiting out a refusal; the form holds at most `max_pending` pending
 /// applications. Its reviewers are told, and the log channel shows it.
 #[openapi(tag = "Server Applications")]
-#[post("/<target>/applications/forms/<form>/apply", data = "<data>")]
+#[post("/<target>/member_applications/forms/<form>/apply", data = "<data>")]
 pub async fn apply(
     db: &State<Database>,
     amqp: &State<AMQP>,
@@ -1004,7 +1004,7 @@ pub async fn apply(
 /// (50). `pending` counts the pending applications of every form you
 /// review. For reviewers.
 #[openapi(tag = "Server Applications")]
-#[get("/<target>/applications?<form>&<status>&<after>&<limit>")]
+#[get("/<target>/member_applications?<form>&<status>&<after>&<limit>")]
 pub async fn list(
     db: &State<Database>,
     user: User,
@@ -1079,7 +1079,7 @@ pub async fn list(
 /// One application, for its reviewers (with votes, notes and who decided)
 /// and for the person who sent it (without them).
 #[openapi(tag = "Server Applications")]
-#[get("/<target>/applications/<application>", rank = 2)]
+#[get("/<target>/member_applications/<application>", rank = 2)]
 pub async fn fetch(
     db: &State<Database>,
     user: User,
@@ -1101,7 +1101,7 @@ pub async fn fetch(
 /// Your vote (`Yes` or `No`) on a pending application, replacing your
 /// earlier one. For reviewers; needs Level 3 (`application_votes`).
 #[openapi(tag = "Server Applications")]
-#[post("/<target>/applications/<application>/vote", data = "<data>")]
+#[post("/<target>/member_applications/<application>/vote", data = "<data>")]
 pub async fn vote(
     db: &State<Database>,
     user: User,
@@ -1138,7 +1138,7 @@ pub async fn vote(
 /// never does. For reviewers; needs Level 3 (`application_votes`). At most
 /// 100 notes per application.
 #[openapi(tag = "Server Applications")]
-#[post("/<target>/applications/<application>/notes", data = "<data>")]
+#[post("/<target>/member_applications/<application>/notes", data = "<data>")]
 pub async fn note(
     db: &State<Database>,
     user: User,
@@ -1190,7 +1190,7 @@ fn clean_reason(reason: Option<String>) -> Option<String> {
 /// decision goes to the audit log and the log channel. For reviewers. The
 /// applicant must still be in the server (`not_a_member`).
 #[openapi(tag = "Server Applications")]
-#[post("/<target>/applications/<application>/accept", data = "<data>")]
+#[post("/<target>/member_applications/<application>/accept", data = "<data>")]
 pub async fn accept(
     db: &State<Database>,
     amqp: &State<AMQP>,
@@ -1349,7 +1349,7 @@ pub async fn accept(
 /// cooldown starts now), and the decision goes to the audit log and the log
 /// channel. For reviewers.
 #[openapi(tag = "Server Applications")]
-#[post("/<target>/applications/<application>/refuse", data = "<data>")]
+#[post("/<target>/member_applications/<application>/refuse", data = "<data>")]
 pub async fn refuse(
     db: &State<Database>,
     amqp: &State<AMQP>,
@@ -1435,7 +1435,7 @@ pub async fn refuse(
 ///
 /// Takes back your pending application. Its reviewers are told.
 #[openapi(tag = "Server Applications")]
-#[delete("/<target>/applications/<application>", rank = 2)]
+#[delete("/<target>/member_applications/<application>", rank = 2)]
 pub async fn withdraw(
     db: &State<Database>,
     amqp: &State<AMQP>,
