@@ -1,7 +1,8 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    announce_request, check_team_room, check_team_slots, join_team, team_leader_ids, teams_view,
-    Database, RelationshipStatus, Team, TeamRequest, User,
+    announce_request, check_team_room, check_team_slots, join_team, push_team_request,
+    team_leader_ids, teams_view, Database, RelationshipStatus, Team, TeamPush, TeamRequest, User,
+    AMQP,
 };
 use revolt_models::v0::{self, TeamRequestKind, TeamRequestStatus, TeamRole};
 use revolt_result::{create_error, Result};
@@ -122,6 +123,7 @@ async fn optional_text(
 #[post("/<target>/invites", data = "<data>")]
 pub async fn invite(
     db: &State<Database>,
+    amqp: &State<AMQP>,
     user: User,
     target: &str,
     data: Json<v0::DataTeamInvite>,
@@ -146,6 +148,7 @@ pub async fn invite(
     let request = new_request(&team, &invited.id, TeamRequestKind::Invite, &user.id, message, vec![]);
     db.save_team_request(&request).await?;
     announce_request(db, &request).await?;
+    push_team_request(amqp, &invited, &team, TeamPush::Invited).await;
     Ok(Json(request.into()))
 }
 
@@ -292,6 +295,7 @@ async fn team_request(db: &Database, team: &Team, id: &str) -> Result<TeamReques
 #[post("/<target>/requests/<request>/accept")]
 pub async fn accept(
     db: &State<Database>,
+    amqp: &State<AMQP>,
     user: User,
     target: &str,
     request: &str,
@@ -310,6 +314,7 @@ pub async fn accept(
     check_team_room(db, &team).await?;
     decide(db, &mut request, TeamRequestStatus::Accepted, None).await?;
     let membership = join_team(db, &team, &applicant, &user.id).await?;
+    push_team_request(amqp, &applicant, &team, TeamPush::Accepted).await;
     Ok(Json(membership.into()))
 }
 
@@ -321,6 +326,7 @@ pub async fn accept(
 #[post("/<target>/requests/<request>/refuse", data = "<data>")]
 pub async fn refuse(
     db: &State<Database>,
+    amqp: &State<AMQP>,
     user: User,
     target: &str,
     request: &str,
@@ -340,6 +346,9 @@ pub async fn refuse(
         None => None,
     };
     decide(db, &mut request, TeamRequestStatus::Refused, reason).await?;
+    if let Ok(applicant) = db.fetch_user(&request.user).await {
+        push_team_request(amqp, &applicant, &team, TeamPush::Refused).await;
+    }
     Ok(Json(request.into()))
 }
 

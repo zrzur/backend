@@ -686,3 +686,73 @@ pub async fn record_team_result(
     db.save_team(&team).await?;
     announce_team(db, &team).await
 }
+
+// ----- push notifications ----------------------------------------------------------
+
+/// Which push a team request sends
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamPush {
+    /// To the person invited
+    Invited,
+    /// To the applicant
+    Accepted,
+    /// To the applicant
+    Refused,
+}
+
+/// Title and text of a team push in the person's language (`ar`, `de`,
+/// else English)
+pub fn team_push_text(kind: TeamPush, locale: Option<&str>, team: &str, tag: &str) -> (String, String) {
+    let lang = locale
+        .and_then(|l| l.split(['-', '_']).next())
+        .unwrap_or("en")
+        .to_ascii_lowercase();
+    let title = format!("{team} [{tag}]");
+    let body = match (kind, lang.as_str()) {
+        (TeamPush::Invited, "ar") => "دعاك الفريق للانضمام إليه.",
+        (TeamPush::Invited, "de") => "Das Team hat dich eingeladen.",
+        (TeamPush::Invited, _) => "The team invited you to join.",
+        (TeamPush::Accepted, "ar") => "قُبل طلب انضمامك. أنت الآن في الفريق.",
+        (TeamPush::Accepted, "de") => "Deine Bewerbung wurde angenommen. Du bist jetzt im Team.",
+        (TeamPush::Accepted, _) => "Your application was accepted. You are in the team now.",
+        (TeamPush::Refused, "ar") => "لم يُقبل طلب انضمامك هذه المرة.",
+        (TeamPush::Refused, "de") => "Deine Bewerbung wurde diesmal nicht angenommen.",
+        (TeamPush::Refused, _) => "Your application was not accepted this time.",
+    };
+    (title, body.to_string())
+}
+
+/// Send a team push to `user` (best effort: a push that fails to queue is
+/// dropped, the request itself stands). A click opens `/team/<id>`.
+pub async fn push_team_request(amqp: &crate::AMQP, user: &User, team: &Team, kind: TeamPush) {
+    if user.bot.is_some() {
+        return;
+    }
+    let (title, body) = team_push_text(kind, user.locale.as_deref(), &team.name, &team.tag);
+    let autumn = config().await.hosts.autumn.trim_end_matches('/').to_string();
+    let icon = team
+        .logo
+        .as_ref()
+        .map(|logo| format!("{autumn}/icons/{}", logo.id));
+    let _ = amqp
+        .generic_message(user, title, body, icon, None, Some(format!("/team/{}", team.id)))
+        .await;
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::{team_push_text, TeamPush};
+
+    #[test]
+    fn team_pushes_speak_the_persons_language() {
+        let (title, body) = team_push_text(TeamPush::Invited, Some("ar"), "Desert Falcons", "FAL");
+        assert_eq!(title, "Desert Falcons [FAL]");
+        assert!(body.contains("الفريق"));
+        let (_, body) = team_push_text(TeamPush::Accepted, Some("de-AT"), "X", "XX");
+        assert!(body.contains("angenommen"));
+        let (_, body) = team_push_text(TeamPush::Refused, None, "X", "XX");
+        assert_eq!(body, "Your application was not accepted this time.");
+        let (_, body) = team_push_text(TeamPush::Refused, Some("fr"), "X", "XX");
+        assert!(body.starts_with("Your application"));
+    }
+}
