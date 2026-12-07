@@ -61,6 +61,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         reminders::delete,
         // Your events across your servers
         crate::routes::servers::events::mine,
+        // Your applications across your servers
+        crate::routes::servers::applications::mine,
         privacy::fetch_privacy,
         privacy::edit_privacy,
         // Linked accounts

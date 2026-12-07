@@ -254,6 +254,39 @@ pub async fn program_decision(
     deliver(db, sender_of(key), user_id, render(language, key, &vars)).await;
 }
 
+/// A server's decision on an application (proposal 0011), in the
+/// applicant's language. Server name, form title and reason come from the
+/// server and must already be plain text (no links, mentions or formatting
+/// of their own). `until`: the refused person may apply again from then.
+pub async fn application_decision(
+    db: &Database,
+    user_id: &str,
+    accepted: bool,
+    server: &str,
+    form: &str,
+    reason: Option<&str>,
+    roles_given: bool,
+    until: Option<&str>,
+) {
+    let language = language_for(db, user_id).await;
+    let key = if accepted { "application.accepted" } else { "application.refused" };
+    let roles = if accepted && roles_given { text(language, "application.roles").body } else { String::new() };
+    let cooldown = match until {
+        Some(until) if !accepted => fill(&text(language, "application.cooldown").body, &[("until", until.to_string())]),
+        _ => String::new(),
+    };
+    // the pieces start with a space; `fill` trims the whole text, not them
+    let cooldown = if cooldown.is_empty() { cooldown } else { format!(" {cooldown}") };
+    let vars: Vec<(&str, String)> = vec![
+        ("server", server.to_string()),
+        ("form", form.to_string()),
+        ("roles", roles),
+        ("cooldown", cooldown),
+        ("reason", reason.map(quote).unwrap_or_default()),
+    ];
+    deliver(db, sender_of(key), user_id, render(language, key, &vars)).await;
+}
+
 /// A badge program ended because its condition ended (ownership moved,
 /// server or bot deleted or suspended): a plain notice (legal T6(d))
 pub async fn program_ended(db: &Database, user_id: &str, program: &str, reason: &str, note: Option<&str>) {

@@ -88,6 +88,8 @@ pub struct RevoltFeatures {
     pub polls: bool,
     /// Whether servers can schedule events
     pub server_events: bool,
+    /// Whether servers can open application forms
+    pub applications: bool,
     /// Whether an invite link can make an account that enters the server at
     /// once (`POST /auth/account/join`)
     pub join_by_link: bool,
@@ -291,6 +293,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             forwarding: config.features.message_forwarding_enabled,
             polls: config.features.polls_enabled,
             server_events: config.features.server_events_enabled,
+            applications: config.features.applications,
             join_by_link: config.features.join_by_link_enabled
                 && !config.api.smtp.host.is_empty(),
             bot_dms: config.features.bot_dms_enabled,

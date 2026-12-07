@@ -1078,5 +1078,21 @@
   "month.12": {
     "title": "",
     "body": "December"
+  },
+  "application.accepted": {
+    "title": "✅ Your application was accepted",
+    "body": "Your application “{form}” to the server “{server}” was accepted.{roles}\n\n**Reason from the server**\n{reason}\n\n-# This message tells you a decision of the server's reviewers. Zrzur did not write the reason and does not check it."
+  },
+  "application.refused": {
+    "title": "📋 Your application was not accepted",
+    "body": "Your application “{form}” to the server “{server}” was not accepted.{cooldown}\n\n**Reason from the server**\n{reason}\n\n-# This message tells you a decision of the server's reviewers. Zrzur did not write the reason and does not check it."
+  },
+  "application.roles": {
+    "title": "",
+    "body": " The server gave you its roles for it."
+  },
+  "application.cooldown": {
+    "title": "",
+    "body": " You can apply with this form again from **{until}**."
   }
 }

@@ -11,6 +11,7 @@ mod channel_create;
 mod discover;
 mod emoji_list;
 pub(crate) mod events;
+pub(crate) mod applications;
 mod perks;
 mod insights;
 mod invites_fetch;
@@ -86,6 +87,8 @@ mod message_search_tests;
 
 #[cfg(test)]
 mod events_tests;
+#[cfg(test)]
+mod applications_tests;
 
 #[cfg(test)]
 mod events_answers_tests;
@@ -138,6 +141,19 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         tickets::panel_edit,
         tickets::panel_delete,
         tickets::room_create,
+        applications::forms,
+        applications::form_create,
+        applications::form_edit,
+        applications::form_delete,
+        applications::panel,
+        applications::apply,
+        applications::list,
+        applications::fetch,
+        applications::vote,
+        applications::note,
+        applications::accept,
+        applications::refuse,
+        applications::withdraw,
         lobby_answer::answer,
         lobby_answer::remove,
         vanity::claim,
