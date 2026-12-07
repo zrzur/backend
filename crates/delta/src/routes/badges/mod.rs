@@ -343,6 +343,9 @@ pub async fn admin_search(
     if !perms.has(PlatformPermission::BadgesGrant) && !perms.has(PlatformPermission::BetaManage) {
         require(&perms, PlatformPermission::BadgesGrant)?;
     }
+    // beta staff need an authenticator app here as on every beta route
+    crate::util::admin_mfa::require_admin_mfa(db, &user, &perms, &[PlatformPermission::BetaManage])
+        .await?;
     let options = validated(options)?;
     let ids: Vec<String> = match (
         options.query.as_deref().map(str::trim).filter(|q| !q.is_empty()),

@@ -40,6 +40,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Staff can no longer rename the account of the founder or another owner from the staff desk.
 - When the staff desk asks for a code for each change, confirming a change now uses up a code as well.
 - Reading security bug reports needs a two-step sign-in for staff, like the rest of the staff tools.
+- Beta staff need a two-step sign-in to search users for the beta program, like on the other beta tools.
 ### Added
 
 - A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.

@@ -643,6 +643,33 @@ async fn bot_creation_does_not_need_creator() {
     assert_eq!(badges_of(&harness, &user).await, 0);
 }
 
+/// Beta staff search users to invite testers: that takes an authenticator app
+/// like every other beta route
+#[rocket::async_test]
+async fn searching_users_as_beta_staff_needs_two_step_sign_in() {
+    let harness = TestHarness::new().await;
+    let (_, session, user) = harness.new_user().await;
+    harness
+        .db
+        .save_platform_role(&PlatformRole {
+            id: user.id.clone(),
+            permissions: vec![PlatformPermission::BetaManage],
+            creator: None,
+            show_public_name: false,
+            updated_at: 0,
+            updated_by: "test".to_string(),
+        })
+        .await
+        .unwrap();
+    let res = get(&harness, &session, "/badges/admin/users?query=a").await;
+    assert_eq!(res.status(), Status::Forbidden);
+    let text = res.into_string().await.unwrap();
+    assert!(text.contains("MfaRequired"), "{text}");
+    harness.enable_totp(&user.id).await;
+    let res = get(&harness, &session, "/badges/admin/users?query=a").await;
+    assert_eq!(res.status(), Status::Ok);
+}
+
 #[rocket::async_test]
 async fn beta_access_comes_from_membership() {
     let harness = TestHarness::new().await;
