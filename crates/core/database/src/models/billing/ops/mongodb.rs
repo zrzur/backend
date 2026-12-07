@@ -607,7 +607,8 @@ impl AbstractBilling for MongoDb {
             ORDERS,
             filter,
             FindOptions::builder()
-                .sort(doc! { "created_at": -1 })
+                // a unique order, on the `created_id` index
+                .sort(doc! { "created_at": -1, "_id": -1 })
                 .limit(limit)
                 .build(),
         )

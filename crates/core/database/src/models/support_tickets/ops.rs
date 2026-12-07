@@ -17,6 +17,9 @@ pub struct SupportTicketQuery<'a> {
     pub category: Option<&'a str>,
     /// Updated before this (paging)
     pub before: Option<i64>,
+    /// With `before`: the id of the last ticket seen, so tickets updated in
+    /// the same millisecond are neither repeated nor skipped
+    pub before_id: Option<&'a str>,
     pub priority: Option<SupportTicketPriority>,
     /// A ticket id or a user id (exact), or part of the subject (any
     /// capitals)
@@ -40,11 +43,11 @@ pub struct SupportTicketCounts {
 
 /// Does a ticket match the search text of [SupportTicketQuery]? The same
 /// rule as the database query: the id or user id exactly, or the subject
-/// containing the text in any capitals.
+/// starting with the text in any capitals.
 pub fn support_ticket_matches(ticket: &SupportTicket, search: &str) -> bool {
     ticket.id == search
         || ticket.user_id == search
-        || ticket.subject.to_lowercase().contains(&search.to_lowercase())
+        || ticket.subject.to_lowercase().starts_with(&search.to_lowercase())
 }
 
 /// Is the ticket waiting for the support team: open, and the last message
