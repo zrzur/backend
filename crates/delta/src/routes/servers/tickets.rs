@@ -1421,9 +1421,11 @@ pub async fn open(
                     PartialServer {
                         channels: Some(channels),
                         categories,
+                        // the stored settings, not the ones in force: a
+                        // level lost keeps what it does not use now
                         tickets: Some(v0::ServerTickets {
                             opened: number,
-                            ..settings
+                            ..server.tickets.clone().unwrap_or(settings)
                         }),
                         ..Default::default()
                     },
