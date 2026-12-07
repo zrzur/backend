@@ -5,7 +5,8 @@
 
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    announce_team, disband_team, refresh_team_tags, team_name_key, teams_view, Database,
+    announce_team, disband_team, refresh_team_tags, save_team_changes, team_name_key,
+    teams_view, Database,
     StaffPermission,
 };
 use revolt_models::v0;
@@ -94,6 +95,7 @@ pub async fn act(
     let data = data.into_inner();
     let why = reason(&data.reason)?;
     let mut team = db.fetch_team(id).await?;
+    let before = team.clone();
 
     let mut record = staff.record("staff.team.action", Some(StaffPermission::ServersRestrict));
     record.target_kind = Some("team".to_string());
@@ -127,7 +129,7 @@ pub async fn act(
             }
             team.updated_at = Timestamp::now_utc();
             audited(db, record, async {
-                db.save_team(&team).await?;
+                save_team_changes(db, &before, &team).await?;
                 if tag_changed {
                     refresh_team_tags(db, &team).await?;
                 }
@@ -148,7 +150,7 @@ pub async fn act(
             team.logo = None;
             team.updated_at = Timestamp::now_utc();
             audited(db, record, async {
-                db.save_team(&team).await?;
+                save_team_changes(db, &before, &team).await?;
                 db.mark_attachment_as_deleted(&logo.id).await.ok();
                 announce_team(db, &team).await
             })

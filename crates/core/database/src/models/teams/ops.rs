@@ -2,7 +2,7 @@ use iso8601_timestamp::Timestamp;
 use revolt_models::v0::{ServerSupercharge, TeamRequestKind, TeamRequestStatus, TeamRole};
 use revolt_result::Result;
 
-use crate::{Team, TeamDiscoverQuery, TeamMembership, TeamRequest};
+use crate::{FieldsTeam, PartialTeam, Team, TeamDiscoverQuery, TeamMembership, TeamRequest};
 
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -24,6 +24,10 @@ pub trait AbstractTeams: Sync + Send {
 
     /// Write a team as it is now (`TeamNameTaken` when a new name is in use)
     async fn save_team(&self, team: &Team) -> Result<()>;
+
+    /// Write only these fields of a team (`TeamNameTaken` when a new name is
+    /// in use)
+    async fn update_team(&self, id: &str, set: &PartialTeam, remove: &[FieldsTeam]) -> Result<()>;
 
     /// Write a team's Wings count and level (only those fields)
     async fn set_team_wings(&self, id: &str, wings: &ServerSupercharge) -> Result<()>;

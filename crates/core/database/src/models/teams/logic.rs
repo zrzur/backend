@@ -125,6 +125,16 @@ pub async fn refuse_by_level(
     }
 }
 
+// ----- writing ---------------------------------------------------------------
+
+/// Write what changed on a team since `before` (the copy it was read as),
+/// field by field: an edit made from an older copy never puts back an old
+/// Wings count, level or member count
+pub async fn save_team_changes(db: &Database, before: &Team, after: &Team) -> Result<()> {
+    let (set, remove) = after.changes_since(before);
+    db.update_team(&after.id, &set, &remove).await
+}
+
 // ----- the client form -----------------------------------------------------
 
 impl Team {
@@ -540,11 +550,12 @@ pub async fn hand_over_captaincy(db: &Database, team: &mut Team, to: &str) -> Re
         return Err(create_error!(IsBot));
     }
     let old = team.captain.clone();
+    let before = team.clone();
     db.set_team_role(&team.id, to, TeamRole::Captain).await?;
     db.set_team_role(&team.id, &old, TeamRole::CoCaptain).await?;
     team.captain = to.to_string();
     team.updated_at = Timestamp::now_utc();
-    db.save_team(team).await?;
+    save_team_changes(db, &before, team).await?;
     team_chat_owner(db, team, to).await?;
     for (user, role) in [(to, TeamRole::Captain), (old.as_str(), TeamRole::CoCaptain)] {
         let membership = db.fetch_team_membership(&team.id, user).await?;
@@ -796,6 +807,7 @@ pub async fn record_team_result(
     let Ok(mut team) = db.fetch_team(team).await else {
         return Ok(());
     };
+    let before = team.clone();
     team.record.tournaments += 1;
     team.record.matches_won += matches_won;
     team.record.matches_lost += matches_lost;
@@ -806,8 +818,8 @@ pub async fn record_team_result(
         team.trophies.push(trophy);
     }
     team.updated_at = Timestamp::now_utc();
-    db.save_team(&team).await?;
-    announce_team(db, &team).await
+    save_team_changes(db, &before, &team).await?;
+    announce_team(db, &db.fetch_team(&team.id).await?).await
 }
 
 // ----- push notifications ----------------------------------------------------------

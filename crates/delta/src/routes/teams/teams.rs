@@ -1,7 +1,8 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
     announce_team, check_team_slots, create_team_chat, disband_team, events::client::EventV1,
-    refresh_team_tags, refuse_by_level, team_level_required, team_name_key, team_plan, Database,
+    refresh_team_tags, refuse_by_level, save_team_changes, team_level_required, team_name_key,
+    team_plan, Database,
     File, PartialChannel, Team, TeamMembership, User,
 };
 use revolt_models::v0::{self, FieldsTeam, TeamRecord, TeamRecruiting, TeamRole, TEAM_BADGES};
@@ -195,6 +196,7 @@ pub async fn edit(
     data.validate().map_err(|e| validation(&e))?;
     let mut team = db.fetch_team(target).await?;
     require_role(db, &team, &user.id, TeamRole::Captain).await?;
+    let before = team.clone();
     let plan = team_plan(&team).await;
     let limits = &plan.limits;
 
@@ -308,7 +310,10 @@ pub async fn edit(
     }
 
     team.updated_at = Timestamp::now_utc();
-    db.save_team(&team).await?;
+    // only what this edit changed: the Wings state and member count stay as
+    // they are now, whatever this copy of the team says
+    save_team_changes(db, &before, &team).await?;
+    let team = db.fetch_team(&team.id).await?;
     for id in released {
         db.mark_attachment_as_deleted(&id).await.ok();
     }
@@ -334,6 +339,7 @@ pub async fn edit(
         refresh_team_tags(db, &team).await?;
     }
     announce_team(db, &team).await?;
+    let plan = team_plan(&team).await;
     Ok(Json(team.into_view(&plan, true)))
 }
 

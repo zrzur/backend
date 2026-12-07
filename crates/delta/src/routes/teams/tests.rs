@@ -713,6 +713,43 @@ async fn members_give_wings_and_the_level_rises_and_falls() {
     assert!(left.iter().all(|item| item.team_id.is_none()), "{left:?}");
 }
 
+/// An edit writes only what it changed: made from a copy of the team read
+/// before Wings arrived, it never puts back the old Wings count or level
+#[rocket::async_test]
+async fn an_edit_from_a_stale_copy_keeps_the_wings_and_level() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, cap) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Stale Copy", "STL").await;
+    // the copy an edit started from, before any Wings
+    let stale = harness.db.fetch_team(&team).await.unwrap();
+    assert!(stale.wings.is_none());
+
+    give_wings(&harness, &cap_s, &cap, &team, 2).await;
+    let wings = |t: &revolt_database::Team| t.wings.as_ref().map(|w| (w.count, w.level));
+    assert_eq!(wings(&harness.db.fetch_team(&team).await.unwrap()), Some((2, 1)));
+
+    // the edit lands after the Wings, from the old copy
+    let mut edited = stale.clone();
+    edited.description = Some("Written from an old copy".to_string());
+    edited.updated_at = Timestamp::now_utc();
+    revolt_database::save_team_changes(&harness.db, &stale, &edited).await.unwrap();
+    let stored = harness.db.fetch_team(&team).await.unwrap();
+    assert_eq!(stored.description.as_deref(), Some("Written from an old copy"));
+    assert_eq!(wings(&stored), Some((2, 1)), "the Wings stay");
+    assert_eq!(stored.member_count, 1);
+
+    // the same through the API; removing a field clears only that field
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "description": "Through the API" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!((body["perks"]["level"].as_u64(), body["perks"]["wings"].as_u64()), (Some(1), Some(2)), "{body}");
+    let (status, _) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "remove": ["Description"] })).await;
+    assert_eq!(status, Status::Ok);
+    let stored = harness.db.fetch_team(&team).await.unwrap();
+    assert!(stored.description.is_none());
+    assert_eq!(wings(&stored), Some((2, 1)));
+    assert_eq!(stored.tag, "STL");
+}
+
 // ----- blocks --------------------------------------------------------------------------
 
 #[rocket::async_test]
