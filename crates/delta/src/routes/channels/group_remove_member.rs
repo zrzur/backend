@@ -30,6 +30,8 @@ pub async fn remove_member(
     }
 
     let channel = group_id.as_channel(db).await?;
+    // a team chat follows its team's roster
+    revolt_database::refuse_team_chat(db, &channel).await?;
 
     if let Channel::Group {
         owner, recipients, ..

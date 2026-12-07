@@ -11,6 +11,7 @@ mod channel_create;
 mod discover;
 mod emoji_list;
 pub(crate) mod events;
+mod perks;
 mod insights;
 mod invites_fetch;
 mod join_requests;
@@ -18,7 +19,7 @@ mod on_join;
 mod lobby_answer;
 mod tickets;
 pub(crate) mod vanity;
-mod vanity_reserved;
+pub(crate) mod vanity_reserved;
 mod member_edit;
 mod member_experimental_query;
 mod member_fetch;
@@ -146,6 +147,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         ban_create::ban,
         ban_remove::unban,
         ban_list::list,
+        perks::perks,
         events::list,
         events::create,
         events::fetch,

@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 109; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 110; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -106,6 +106,11 @@ const PENDING_DATA_BROWSER_INDEXES: i32 = 107;
 /// Create Polls is new: every existing server and group keeps polls, as new
 /// ones get the right by default (the coordinator gives the number at merge)
 const PENDING_CREATE_POLLS: i32 = 108;
+/// Teams (proposal 0008): the unique case-blind name, Discover's
+/// "Recruiting now", captains, team chats, memberships by person and by
+/// team, and requests by team and by person. Indexes only, no data moves.
+/// (The coordinator gives the number at merge.)
+const PENDING_TEAM_INDEXES: i32 = 109;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2786,6 +2791,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         grant_create_polls(&db.db()).await;
     }
 
+    if revision <= PENDING_TEAM_INDEXES {
+        info!("Running migration [revision {PENDING_TEAM_INDEXES} / 07-12-2026]: Indexes for teams, their memberships and requests");
+        create_team_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3028,6 +3038,39 @@ pub async fn create_data_browser_indexes(db: &mongodb::Database) {
 
 /// The e-mail log (`email_log`): newest first, by kind, by outcome. Safe
 /// to run twice (creating an index that exists is a no-op).
+pub async fn create_team_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "teams",
+        "indexes": [
+            { "key": { "name_ci": 1_i32 }, "name": "name_ci", "unique": true },
+            { "key": { "recruiting.open": 1_i32, "recruiting.games": 1_i32, "_id": -1_i32 }, "name": "recruiting_open_games" },
+            { "key": { "captain": 1_i32 }, "name": "captain" },
+            { "key": { "chat": 1_i32 }, "name": "chat", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the team indexes");
+    db.run_command(doc! {
+        "createIndexes": "team_memberships",
+        "indexes": [
+            { "key": { "_id.user": 1_i32 }, "name": "user" },
+            { "key": { "_id.team": 1_i32, "role": 1_i32 }, "name": "team_role" }
+        ]
+    })
+    .await
+    .expect("Failed to create the team membership indexes");
+    db.run_command(doc! {
+        "createIndexes": "team_requests",
+        "indexes": [
+            { "key": { "team": 1_i32, "status": 1_i32 }, "name": "team_status" },
+            { "key": { "user": 1_i32, "status": 1_i32 }, "name": "user_status" },
+            { "key": { "team": 1_i32, "user": 1_i32, "kind": 1_i32 }, "name": "team_user_kind" }
+        ]
+    })
+    .await
+    .expect("Failed to create the team request indexes");
+}
+
 pub async fn create_email_log_indexes(db: &mongodb::Database) {
     db.run_command(doc! {
         "createIndexes": "email_log",

@@ -168,6 +168,7 @@ pub async fn edit(
         && data.badges.is_none()
         && data.flags.is_none()
         && data.style.is_none()
+        && data.shown_team.is_none()
         && data.remove.is_empty()
     {
         return Ok(Json(user.into_self(false).await));
@@ -200,6 +201,15 @@ pub async fn edit(
         flags: data.flags,
         ..Default::default()
     };
+
+    // The team tag beside the name: only a team the person is in, with
+    // its tag copied here so nothing looks the team up per message
+    if let Some(team) = &data.shown_team {
+        if data.remove.contains(&v0::FieldsUser::ShownTeam) {
+            return Err(create_error!(InvalidOperation));
+        }
+        partial.shown_team = Some(revolt_database::shown_team_for(db, &user, team).await?);
+    }
 
     // An empty style is the same as removing it
     let mut remove = data.remove;

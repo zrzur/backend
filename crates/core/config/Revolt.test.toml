@@ -160,3 +160,8 @@ bots = 1000
 [features.billing]
 # the billing tests were written with US dollar amounts
 currency = "USD"
+
+# Teams: the tests check the free caps against Plus given by staff, so a
+# closed store does not hand every captain the Plus values here
+[features.teams]
+plus_when_store_closed = false

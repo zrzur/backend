@@ -64,6 +64,8 @@ pub async fn create_invite(
     calculate_channel_permissions(&mut query)
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::InviteOthers)?;
+    // nobody joins a team chat by invite: it follows the team's roster
+    revolt_database::refuse_team_chat(db, &channel).await?;
 
     let invite = Invite::create_channel_invite(db, &user, &channel, data.max_uses, data.expires).await?;
 

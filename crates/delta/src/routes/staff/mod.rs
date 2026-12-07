@@ -29,6 +29,7 @@ mod official;
 mod owner_grant;
 mod panel;
 mod platform;
+mod player_teams;
 mod policies;
 mod ranks;
 mod review;
@@ -241,7 +242,10 @@ pub fn routes() -> Vec<Route> {
         disable_member,
         revoke_member_sessions,
         audit,
-        verify_audit
+        verify_audit,
+        player_teams::list,
+        player_teams::fetch,
+        player_teams::act,
     ];
     // Zrzur Desk, called only by the configured bot (`/staff/desk/...`)
     all.extend(desk::routes());

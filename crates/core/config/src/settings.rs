@@ -1,6 +1,10 @@
 #[cfg(feature = "test")]
 use std::sync::OnceLock;
-use std::{collections::HashMap, path::Path, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::LazyLock,
+};
 
 use cached::proc_macro::cached;
 use config::{Config, Environment, File, FileFormat};
@@ -835,6 +839,85 @@ pub struct SuperchargeLevel {
     /// The server may claim a custom invite link (zrzur.cc/<name>)
     #[serde(default)]
     pub vanity_invite: bool,
+    /// Feature limits of this level (proposal 0007): every key not used by
+    /// the fields above. What a level does not set comes from the level
+    /// below (level 1 from `[features.billing.free]`).
+    #[serde(flatten, default)]
+    pub limits: PerkLimits,
+}
+
+/// One feature limit: a switch, a number or a list of names
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum PerkValue {
+    Flag(bool),
+    Count(u64),
+    List(Vec<String>),
+}
+
+/// Feature limits by key (proposal 0007), e.g. `widgets = 1`,
+/// `fancy_widgets = false`, `widget_kinds = ["A", "B"]`. The free
+/// values live in `[features.billing.free]`; each `[[features.billing.levels]]`
+/// entry may raise any of them. A key nobody set reads as off / 0 / empty.
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct PerkLimits(pub BTreeMap<String, PerkValue>);
+
+impl PerkLimits {
+    pub fn get(&self, key: &str) -> Option<&PerkValue> {
+        self.0.get(key)
+    }
+
+    /// A switch (a number above 0 and a list with something in it count as on)
+    pub fn flag(&self, key: &str) -> bool {
+        match self.get(key) {
+            Some(PerkValue::Flag(on)) => *on,
+            Some(PerkValue::Count(n)) => *n > 0,
+            Some(PerkValue::List(items)) => !items.is_empty(),
+            None => false,
+        }
+    }
+
+    /// A number (a list counts its items, a switch is 0 or 1)
+    pub fn count(&self, key: &str) -> u64 {
+        match self.get(key) {
+            Some(PerkValue::Count(n)) => *n,
+            Some(PerkValue::Flag(on)) => *on as u64,
+            Some(PerkValue::List(items)) => items.len() as u64,
+            None => 0,
+        }
+    }
+
+    /// A number, as a size
+    pub fn size(&self, key: &str) -> usize {
+        usize::try_from(self.count(key)).unwrap_or(usize::MAX)
+    }
+
+    /// A list of names
+    pub fn list(&self, key: &str) -> &[String] {
+        match self.get(key) {
+            Some(PerkValue::List(items)) => items,
+            _ => &[],
+        }
+    }
+
+    /// Whether a list holds this name
+    pub fn allows(&self, key: &str, name: &str) -> bool {
+        self.list(key).iter().any(|item| item == name)
+    }
+
+    /// Set a value (tests, and levels raising the one below)
+    pub fn set(&mut self, key: &str, value: PerkValue) -> &mut Self {
+        self.0.insert(key.to_string(), value);
+        self
+    }
+
+    /// The values of `over` replace these
+    pub fn apply(&mut self, over: &PerkLimits) {
+        for (key, value) in &over.0 {
+            self.0.insert(key.clone(), value.clone());
+        }
+    }
 }
 
 /// Lowest level (1-based) whose perks include a custom invite link
@@ -1197,6 +1280,11 @@ pub struct FeaturesBilling {
     /// Discover promotion
     #[serde(default)]
     pub discover: DiscoverPromotionConfig,
+
+    /// Feature limits of a server without a level (levels 1 and 2 keep
+    /// them unless they set their own)
+    #[serde(default)]
+    pub free: PerkLimits,
 }
 
 fn default_max_supercharges() -> usize {
@@ -1562,6 +1650,33 @@ impl FeaturesBilling {
         vanity_level_of(&self.levels)
     }
 
+    /// Feature limits at a level: the free values, raised by every level up
+    /// to it
+    pub fn limits_at(&self, level: usize) -> PerkLimits {
+        let mut limits = self.free.clone();
+        for entry in self.levels.iter().take(level) {
+            limits.apply(&entry.limits);
+        }
+        limits
+    }
+
+    /// The limits a server at `level` has right now. With the store closed
+    /// (self-hosted, or billing off) every server gets level 3: limits are
+    /// there to sell Wings, not to hold back self-hosters.
+    pub fn server_limits(&self, level: usize) -> (usize, PerkLimits) {
+        if !self.available() {
+            let top = self.levels.len().max(3);
+            (3, self.limits_at(top))
+        } else {
+            (level, self.limits_at(level))
+        }
+    }
+
+    /// The lowest level whose limits pass `allowed` (None: no level does)
+    pub fn level_allowing(&self, allowed: impl Fn(&PerkLimits) -> bool) -> Option<usize> {
+        (0..=self.levels.len()).find(|&level| allowed(&self.limits_at(level)))
+    }
+
     /// Perks of a level, if it is above 0
     pub fn perks(&self, level: usize) -> Option<&SuperchargeLevel> {
         level.checked_sub(1).and_then(|i| self.levels.get(i))
@@ -1657,6 +1772,65 @@ fn default_join_confirm_hours() -> u64 {
     72
 }
 
+/// Teams (proposal 0008). A team belongs to people, not to a server, so its
+/// paid side is the captain's Plus: the free values in `free`, raised by
+/// `plus` while the captain has Plus. Keys: `team_members`,
+/// `team_cocaptains`, `team_banner`, `team_animated_logo`,
+/// `team_questions`, `team_featured`, `teams_per_user`. Losing Plus never
+/// deletes anything: the team keeps its members but adds none beyond the
+/// free cap, and the paid looks pause.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesTeams {
+    /// Teams on this instance. Off: every team route answers `TeamsDisabled`
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// While the store is closed (billing off, self-hosted) every captain
+    /// gets the Plus values, as every server gets level 3 (proposal 0007)
+    #[serde(default = "default_true")]
+    pub plus_when_store_closed: bool,
+    /// Limits of a team whose captain has no Plus
+    #[serde(default)]
+    pub free: PerkLimits,
+    /// What Plus raises (any key not set here keeps its free value)
+    #[serde(default)]
+    pub plus: PerkLimits,
+}
+
+impl Default for FeaturesTeams {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            plus_when_store_closed: true,
+            free: PerkLimits::default(),
+            plus: PerkLimits::default(),
+        }
+    }
+}
+
+impl FeaturesTeams {
+    /// The limits of a team: the free values, raised by Plus when the
+    /// captain has it
+    pub fn limits(&self, plus: bool) -> PerkLimits {
+        let mut limits = self.free.clone();
+        if plus {
+            limits.apply(&self.plus);
+        }
+        limits
+    }
+
+    /// The lowest plan whose limits pass `allowed`: `Some(false)` free,
+    /// `Some(true)` Plus, `None` neither
+    pub fn plan_allowing(&self, allowed: impl Fn(&PerkLimits) -> bool) -> Option<bool> {
+        if allowed(&self.limits(false)) {
+            Some(false)
+        } else if allowed(&self.limits(true)) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Features {
     pub limits: FeaturesLimitsCollection,
@@ -1701,6 +1875,11 @@ pub struct Features {
     /// a share link then works for members only.
     #[serde(default)]
     pub server_event_public_links: bool,
+
+    /// Teams (proposal 0008): `/teams`, Discover's Teams tab, the tag next
+    /// to names. Their paid side is the captain's Plus.
+    #[serde(default)]
+    pub teams: FeaturesTeams,
 
     #[serde(default)]
     pub advanced: FeaturesAdvanced,
@@ -2597,7 +2776,84 @@ mod vanity_level_tests {
             video_resolution: [0, 0],
             video_framerate: 30,
             vanity_invite,
+            limits: Default::default(),
         }
+    }
+
+    #[test]
+    fn limits_come_from_free_and_each_level_raises_them() {
+        use super::PerkValue::{Count, Flag};
+        let mut billing = super::FeaturesBilling::default();
+        billing.free.set("panels", Count(1)).set("bot", Flag(false));
+        let mut three = level(true);
+        three.limits.set("active", Count(10)).set("bot", Flag(true));
+        let mut two = level(false);
+        two.limits.set("panels", Count(4));
+        billing.levels = vec![level(false), two, three];
+
+        let free = billing.limits_at(0);
+        assert_eq!(free.count("panels"), 1);
+        assert!(!free.flag("bot"));
+        assert_eq!(free.count("unknown"), 0, "a key nobody set is 0");
+        assert_eq!(billing.limits_at(1), free, "level 1 inherits the free values");
+        assert_eq!(billing.limits_at(2).count("panels"), 4);
+        let top = billing.limits_at(3);
+        assert_eq!(top.count("panels"), 4, "level 3 keeps what level 2 raised");
+        assert_eq!(top.count("active"), 10);
+        assert!(top.flag("bot"));
+        assert_eq!(billing.level_allowing(|l| l.flag("bot")), Some(3));
+        assert_eq!(billing.level_allowing(|l| l.count("panels") >= 2), Some(2));
+        assert_eq!(billing.level_allowing(|l| l.count("panels") >= 100), None);
+
+        // the store closed: everyone gets level 3
+        assert!(!billing.available());
+        assert_eq!(billing.server_limits(0), (3, top));
+    }
+
+    #[test]
+    fn team_limits_come_from_free_and_plus_raises_them() {
+        use config::{Config, File, FileFormat};
+        let settings: super::Settings = Config::builder()
+            .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .expect("default config");
+        let teams = settings.features.teams;
+        assert!(teams.enabled);
+        let free = teams.limits(false);
+        let plus = teams.limits(true);
+        assert_eq!(free.count("team_members"), 10);
+        assert_eq!(plus.count("team_members"), 50);
+        assert_eq!(free.count("team_cocaptains"), 1);
+        assert_eq!(plus.count("team_cocaptains"), 5);
+        assert_eq!(free.count("team_questions"), 1);
+        assert_eq!(plus.count("team_questions"), 3);
+        assert!(!free.flag("team_banner") && plus.flag("team_banner"));
+        assert!(!free.flag("team_animated_logo") && plus.flag("team_animated_logo"));
+        assert!(!free.flag("team_featured") && plus.flag("team_featured"));
+        assert_eq!(free.count("teams_per_user"), 3);
+        assert_eq!(plus.count("teams_per_user"), 3);
+        assert_eq!(teams.plan_allowing(|l| l.flag("team_banner")), Some(true));
+        assert_eq!(teams.plan_allowing(|l| l.count("team_members") >= 10), Some(false));
+        assert_eq!(teams.plan_allowing(|l| l.count("team_members") > 50), None);
+    }
+
+    #[test]
+    fn the_shipped_config_reads_its_limits() {
+        use config::{Config, File, FileFormat};
+        let settings: super::Settings = Config::builder()
+            .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .expect("default config");
+        let billing = settings.features.billing;
+        // every key of a level is a known field or a limit
+        for level in 0..=3 {
+            let _ = billing.limits_at(level);
+        }
+        assert!(billing.limits_at(3).0.len() >= billing.limits_at(0).0.len());
     }
 
     #[test]

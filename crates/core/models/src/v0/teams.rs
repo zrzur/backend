@@ -1,0 +1,375 @@
+//! Teams (proposal 0008): lasting groups of players across Zrzur, with a
+//! name, a tag shown beside their members' names, a captain, a team chat, a
+//! record and trophies. A team belongs to people, not to a server.
+
+use std::collections::BTreeMap;
+
+use iso8601_timestamp::Timestamp;
+
+#[cfg(feature = "rocket")]
+use rocket::FromForm;
+#[cfg(feature = "validator")]
+use validator::Validate;
+
+use super::{File, PerkValue, User};
+
+auto_derived!(
+    /// A person's place in a team
+    pub enum TeamRole {
+        /// One per team: everything, hands over the captaincy, disbands
+        Captain,
+        /// Invites, accepts applications, removes members (not the captain
+        /// or other co-captains), registers for tournaments
+        CoCaptain,
+        /// Leaves, shows the tag, plays in rosters
+        Member,
+    }
+
+    /// What a team has done in tournaments
+    #[derive(Default)]
+    pub struct TeamRecord {
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub tournaments: u32,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub wins: u32,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub matches_won: u32,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub matches_lost: u32,
+    }
+
+    /// A place a team won in a tournament
+    pub struct TeamTrophy {
+        /// Tournament id
+        pub tournament: String,
+        /// The tournament's name when it was won (kept, so clients need no
+        /// other fetch and it stays readable after the tournament is gone)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub tournament_name: String,
+        /// Server the tournament ran in
+        pub server: String,
+        /// The server's name when it was won
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub server_name: String,
+        /// 1 for the champion
+        pub placed: u32,
+        /// When it was won
+        pub at: Timestamp,
+    }
+
+    /// Whether and how a team looks for players on Discover
+    #[derive(Default)]
+    pub struct TeamRecruiting {
+        /// Listed under "Recruiting now"; applications are open
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub open: bool,
+        /// Games the team looks for players in (at most 5)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub games: Vec<String>,
+        /// A short note for applicants (at most 200 characters)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub note: Option<String>,
+        /// Questions an applicant answers (each at most 100 characters; as
+        /// many as the team's `team_questions` limit)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub questions: Vec<String>,
+    }
+
+    /// What a team may do with its captain's plan, by key (`team_members`,
+    /// `team_cocaptains`, `team_banner`, `team_animated_logo`,
+    /// `team_questions`, `team_featured`, `teams_per_user`). Clients show a
+    /// lock on what is above it.
+    pub struct TeamPerks {
+        /// The captain's Plus counts for the team right now
+        pub plus: bool,
+        #[cfg_attr(feature = "serde", serde(flatten))]
+        pub limits: BTreeMap<String, PerkValue>,
+    }
+
+    /// A team
+    pub struct Team {
+        /// Unique id
+        #[cfg_attr(feature = "serde", serde(rename = "_id"))]
+        pub id: String,
+        /// Name, 2 to 32 characters, unique whatever the capitals
+        pub name: String,
+        /// Tag of 2 to 4 letters (A-Z, Arabic) or digits, shown beside the
+        /// members' names. Rendered left to right inside right-to-left text.
+        pub tag: String,
+        /// Logo (an animated one shows still while `perks.team_animated_logo`
+        /// is off)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub logo: Option<File>,
+        /// Banner; only while the captain has Plus (kept, not shown, without)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub banner: Option<File>,
+        /// Colour of the tag (`#rrggbb`); only while the captain has Plus
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub tag_colour: Option<String>,
+        /// At most 500 characters
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub description: Option<String>,
+        /// Games the team plays (at most 5 names)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub games: Vec<String>,
+        /// Region, e.g. `Gulf`, `Levant`, `Egypt`, `Maghreb`, `Europe`
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub region: Option<String>,
+        /// Languages the team speaks (codes such as `ar`, `en`, `de`)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub languages: Vec<String>,
+        /// The captain's user id
+        pub captain: String,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub recruiting: TeamRecruiting,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub record: TeamRecord,
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub trophies: Vec<TeamTrophy>,
+        /// How many people are in the team
+        pub member_count: u32,
+        /// The team's group chat (only for its members)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub chat: Option<String>,
+        /// Highlighted in "Recruiting now" (the captain's Plus)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "crate::if_false"))]
+        pub featured: bool,
+        /// What the team may do right now
+        pub perks: TeamPerks,
+        pub created_at: Timestamp,
+        pub updated_at: Timestamp,
+    }
+
+    /// A person in a team
+    pub struct TeamMember {
+        pub team: String,
+        pub user: String,
+        pub role: TeamRole,
+        pub joined_at: Timestamp,
+    }
+
+    /// The team asked the person, or the person asked the team
+    pub enum TeamRequestKind {
+        /// The captain or a co-captain invited the person
+        Invite,
+        /// The person applied
+        Application,
+    }
+
+    /// Where a request stands. A pending request runs out after 14 days.
+    pub enum TeamRequestStatus {
+        Pending,
+        Accepted,
+        /// Refused by the team (an application) or declined by the person
+        /// (an invite). The same request cannot be made again for 7 days.
+        Refused,
+        /// Taken back by whoever made it, or ended because the team went
+        Withdrawn,
+    }
+
+    /// An invite to a team or an application to join one
+    pub struct TeamRequest {
+        #[cfg_attr(feature = "serde", serde(rename = "_id"))]
+        pub id: String,
+        pub team: String,
+        /// The person invited or applying
+        pub user: String,
+        pub kind: TeamRequestKind,
+        /// Who made it (the inviting captain or co-captain, or the applicant)
+        pub by: String,
+        /// A short message (at most 300 characters)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub message: Option<String>,
+        /// Answers to the team's questions, in their order
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub answers: Vec<String>,
+        pub status: TeamRequestStatus,
+        /// Why it was refused (at most 200 characters)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub reason: Option<String>,
+        pub created_at: Timestamp,
+        /// When it was accepted, refused or withdrawn
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub decided_at: Option<Timestamp>,
+        /// When a pending request runs out
+        pub expires_at: Timestamp,
+    }
+
+    /// The tag a person shows beside their name: the team and its tag
+    pub struct ShownTeam {
+        /// Team id
+        pub id: String,
+        /// The team's tag
+        pub tag: String,
+    }
+
+    /// The members of a team with their users
+    pub struct TeamMemberList {
+        pub members: Vec<TeamMember>,
+        pub users: Vec<User>,
+    }
+
+    /// Requests with the teams and people they name
+    pub struct TeamRequestList {
+        pub requests: Vec<TeamRequest>,
+        pub teams: Vec<Team>,
+        pub users: Vec<User>,
+    }
+
+    /// A person's teams and their place in each
+    pub struct UserTeams {
+        pub teams: Vec<Team>,
+        pub memberships: Vec<TeamMember>,
+    }
+
+    /// A page of teams on Discover
+    pub struct DiscoverTeams {
+        pub teams: Vec<Team>,
+        /// Give it as `after` for the next page; absent on the last page
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub next: Option<String>,
+    }
+
+    /// Fields of a team that can be cleared
+    pub enum FieldsTeam {
+        Logo,
+        Banner,
+        TagColour,
+        Description,
+        Region,
+    }
+
+    /// A new team
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataCreateTeam {
+        /// 2 to 32 characters after spaces are collapsed (checked by the
+        /// route, which answers `TeamInvalid`)
+        #[cfg_attr(feature = "validator", validate(length(max = 100)))]
+        pub name: String,
+        /// 2 to 4 letters or digits (checked by the route)
+        #[cfg_attr(feature = "validator", validate(length(max = 16)))]
+        pub tag: String,
+        #[cfg_attr(feature = "validator", validate(length(max = 500)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub description: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub games: Vec<String>,
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub region: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub languages: Vec<String>,
+        /// Id of an uploaded icon (`icons`)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub logo: Option<String>,
+    }
+
+    /// Recruiting settings; what is absent stays
+    #[derive(Default)]
+    pub struct DataTeamRecruiting {
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub open: Option<bool>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub games: Option<Vec<String>>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub note: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub questions: Option<Vec<String>>,
+    }
+
+    /// Changes to a team; what is absent stays
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    #[derive(Default)]
+    pub struct DataEditTeam {
+        #[cfg_attr(feature = "validator", validate(length(max = 100)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub name: Option<String>,
+        #[cfg_attr(feature = "validator", validate(length(max = 16)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub tag: Option<String>,
+        #[cfg_attr(feature = "validator", validate(length(max = 500)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub description: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub games: Option<Vec<String>>,
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub region: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub languages: Option<Vec<String>>,
+        /// Id of an uploaded icon (`icons`)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub logo: Option<String>,
+        /// Id of an uploaded banner (`banners`); Plus
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub banner: Option<String>,
+        /// `#rrggbb`; Plus
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub tag_colour: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub recruiting: Option<DataTeamRecruiting>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub remove: Vec<FieldsTeam>,
+    }
+
+    /// The team's name, typed again to confirm disbanding
+    pub struct DataDeleteTeam {
+        pub name: String,
+    }
+
+    /// A new role for a member: `CoCaptain` or `Member`
+    pub struct DataEditTeamMember {
+        pub role: TeamRole,
+    }
+
+    /// Who becomes captain (a member of the team)
+    pub struct DataTeamCaptain {
+        pub user: String,
+    }
+
+    /// Invite a person
+    pub struct DataTeamInvite {
+        pub user: String,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub message: Option<String>,
+    }
+
+    /// Apply to a team
+    #[derive(Default)]
+    pub struct DataTeamApply {
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub message: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub answers: Vec<String>,
+    }
+
+    /// Refuse an application (or decline an invite)
+    #[derive(Default)]
+    pub struct DataTeamRefuse {
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub reason: Option<String>,
+    }
+
+    /// Which requests to list
+    #[cfg_attr(feature = "rocket", derive(FromForm))]
+    pub struct OptionsTeamRequests {
+        /// `Pending` (default), `Accepted`, `Refused` or `Withdrawn`
+        pub status: Option<String>,
+    }
+
+    /// Filters of Discover's Teams tab
+    #[cfg_attr(feature = "rocket", derive(FromForm))]
+    pub struct OptionsDiscoverTeams {
+        /// Only teams recruiting for this game
+        pub game: Option<String>,
+        pub region: Option<String>,
+        pub language: Option<String>,
+        /// `next` of the page before
+        pub after: Option<String>,
+        /// 1 to 50 (default 20)
+        pub limit: Option<i64>,
+    }
+);

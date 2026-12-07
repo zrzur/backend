@@ -29,6 +29,7 @@ mod soundboard_library;
 mod staff;
 mod support;
 mod sync;
+pub(crate) mod teams;
 pub(crate) mod users;
 mod webhooks;
 mod account;
@@ -83,6 +84,8 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/oauth2" => oauth::routes(),
             "/channels" => channels::routes(),
             "/servers" => servers::routes(),
+            "/teams" => teams::routes(),
+            "/team-requests" => teams::request_routes(),
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),
             "/discover" => discover::routes(),
@@ -118,6 +121,8 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/oauth2" => oauth::routes(),
             "/channels" => channels::routes(),
             "/servers" => servers::routes(),
+            "/teams" => teams::routes(),
+            "/team-requests" => teams::request_routes(),
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),
             "/discover" => discover::routes(),
@@ -207,6 +212,12 @@ fn custom_openapi_spec() -> OpenApi {
               "Server Members",
               "Server Permissions",
               "Server Events"
+            ]
+          },
+          {
+            "name": "Teams",
+            "tags": [
+              "Teams"
             ]
           },
           {
@@ -372,6 +383,14 @@ fn custom_openapi_spec() -> OpenApi {
             Tag {
                 name: "Server Events".to_owned(),
                 description: Some("Schedule events in servers and mark them Interested".to_owned()),
+                ..Default::default()
+            },
+            Tag {
+                name: "Teams".to_owned(),
+                description: Some(
+                    "Lasting teams of players across Zrzur: members, invites, applications and Discover"
+                        .to_owned(),
+                ),
                 ..Default::default()
             },
             Tag {
