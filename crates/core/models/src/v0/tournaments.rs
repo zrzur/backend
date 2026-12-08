@@ -984,6 +984,9 @@ auto_derived!(
         /// Featured (the server's level includes it): shown first
         #[cfg_attr(feature = "serde", serde(default))]
         pub featured: bool,
+        /// A match of it is being played now (LIVE only then)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub in_play: bool,
     }
 
     /// The Discover summary line
@@ -993,7 +996,7 @@ auto_derived!(
         pub starting_today: u32,
         /// Public tournaments open for registration
         pub open_registration: u32,
-        /// Public tournaments being played now
+        /// Public tournaments with a match being played now
         pub live_now: u32,
     }
 

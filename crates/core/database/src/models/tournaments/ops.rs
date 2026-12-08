@@ -118,6 +118,13 @@ pub trait AbstractTournaments: Sync + Send {
     /// CheckIn, before `registration_closes_at`
     async fn count_open_registration(&self, now: Timestamp) -> Result<usize>;
 
+    /// Ids of the tournaments with a match being played now
+    async fn fetch_tournament_ids_in_play(&self) -> Result<Vec<String>>;
+
+    /// Public running tournaments with a match being played now (LIVE on
+    /// Discover means a match in play, not only the Running status)
+    async fn count_public_tournaments_in_play(&self) -> Result<usize>;
+
     /// Remove a tournament with its entries, matches, log and MVP votes
     async fn delete_tournament(&self, id: &str) -> Result<()>;
 

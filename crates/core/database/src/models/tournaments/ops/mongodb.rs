@@ -358,6 +358,36 @@ impl AbstractTournaments for MongoDb {
             .map_err(|_| create_database_error!("count_documents", TOURNAMENTS))
     }
 
+    async fn fetch_tournament_ids_in_play(&self) -> Result<Vec<String>> {
+        Ok(self
+            .col::<Document>(MATCHES)
+            .distinct(
+                "tournament",
+                doc! { "status": bson_of(&TournamentMatchStatus::Running, MATCHES)? },
+            )
+            .await
+            .map_err(|_| create_database_error!("distinct", MATCHES))?
+            .into_iter()
+            .filter_map(|value| value.as_str().map(ToString::to_string))
+            .collect())
+    }
+
+    async fn count_public_tournaments_in_play(&self) -> Result<usize> {
+        let ids = self.fetch_tournament_ids_in_play().await?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        self.col::<Tournament>(TOURNAMENTS)
+            .count_documents(doc! {
+                "_id": { "$in": ids },
+                "public": true,
+                "status": bson_of(&TournamentStatus::Running, TOURNAMENTS)?,
+            })
+            .await
+            .map(|n| n as usize)
+            .map_err(|_| create_database_error!("count_documents", TOURNAMENTS))
+    }
+
     async fn count_open_registration(&self, now: Timestamp) -> Result<usize> {
         let filter = doc! {
             "public": true,
