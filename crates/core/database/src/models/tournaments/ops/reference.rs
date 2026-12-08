@@ -247,7 +247,11 @@ impl AbstractTournaments for ReferenceDb {
             .await
             .values()
             .filter(|t| t.public && query.statuses.contains(&t.status))
-            .filter(|t| query.region.is_none_or(|region| t.region == region))
+            .filter(|t| {
+                query
+                    .region
+                    .is_none_or(|region| region.covers().contains(&t.region))
+            })
             .filter(|t| {
                 game.as_ref()
                     .is_none_or(|game| &t.game.name.to_lowercase() == game)

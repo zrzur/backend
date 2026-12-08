@@ -197,7 +197,10 @@ impl AbstractTeams for MongoDb {
             filter.insert("recruiting.games", game);
         }
         if let Some(region) = &query.region {
-            filter.insert("region", region);
+            filter.insert(
+                "region",
+                doc! { "$in": revolt_models::v0::region_family(region) },
+            );
         }
         if let Some(language) = &query.language {
             filter.insert("languages", language);

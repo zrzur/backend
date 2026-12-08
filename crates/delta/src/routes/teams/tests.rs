@@ -1004,6 +1004,13 @@ async fn discover_lists_recruiting_teams_page_by_page() {
     let (_, page) = call(&harness, None, Method::Get, "/discover/teams?region=Gulf", None).await;
     assert_eq!(page["teams"].as_array().unwrap().len(), 1);
     assert_eq!(page["teams"][0]["_id"], recruiting[0].as_str());
+    // the Middle East and North Africa takes in the older Gulf and Levant
+    let (_, page) = call(&harness, None, Method::Get, "/discover/teams?region=Mena", None).await;
+    let found: Vec<&str> = page["teams"].as_array().unwrap().iter().map(|t| t["_id"].as_str().unwrap()).collect();
+    assert!(found.len() >= 2, "{page}");
+    assert!(found.contains(&recruiting[0].as_str()), "the Gulf team is in it");
+    let (_, page) = call(&harness, None, Method::Get, "/discover/teams?region=Europe", None).await;
+    assert!(page["teams"].as_array().unwrap().is_empty());
     let (_, page) = call(&harness, None, Method::Get, "/discover/teams?game=Chess", None).await;
     assert!(page["teams"].as_array().unwrap().is_empty());
 }

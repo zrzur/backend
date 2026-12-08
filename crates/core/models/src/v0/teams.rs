@@ -141,7 +141,9 @@ auto_derived!(
         /// Games the team plays (at most 5 names)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
         pub games: Vec<String>,
-        /// Region, e.g. `Gulf`, `Levant`, `Egypt`, `Maghreb`, `Europe`
+        /// Region, e.g. `Europe`, `NorthAmerica`, `Mena`, `Asia` (as
+        /// `TournamentRegion`; older teams may hold `Gulf`, `Levant`, `Egypt`,
+        /// `Maghreb`, found under `Mena`)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         pub region: Option<String>,
         /// Languages the team speaks (codes such as `ar`, `en`, `de`)
