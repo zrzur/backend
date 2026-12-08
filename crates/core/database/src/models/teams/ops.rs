@@ -46,6 +46,10 @@ pub trait AbstractTeams: Sync + Send {
     /// Recruiting teams for Discover, newest first
     async fn fetch_discover_teams(&self, query: &TeamDiscoverQuery) -> Result<Vec<Team>>;
 
+    /// Teams whose home is this server, most members first (at most
+    /// `limit`)
+    async fn fetch_server_teams(&self, server: &str, limit: i64) -> Result<Vec<Team>>;
+
     /// Teams by name (any part, any case) or id, for staff; newest first
     async fn search_teams(&self, text: Option<&str>, after: Option<&str>, limit: i64)
         -> Result<Vec<Team>>;

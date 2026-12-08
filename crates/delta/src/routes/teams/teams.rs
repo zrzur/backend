@@ -2,7 +2,7 @@ use iso8601_timestamp::Timestamp;
 use revolt_database::{
     announce_team, check_team_slots, create_team_chat, disband_team, events::client::EventV1,
     refresh_team_tags, refuse_by_level, save_team_changes, team_level_required, team_name_key,
-    team_plan, team_slots, Database,
+    team_plan, team_slots, with_home, Database,
     File, PartialChannel, Team, TeamMembership, User,
 };
 use revolt_models::v0::{self, FieldsTeam, TeamRecord, TeamRecruiting, TeamRole, TEAM_BADGES};
@@ -13,7 +13,7 @@ use rocket_empty::EmptyResponse;
 use validator::Validate;
 
 use super::validate::{
-    check_colour, check_languages, check_list, check_name, check_region, check_tag, check_text,
+    check_colour, check_crest, check_languages, check_list, check_name, check_region, check_tag, check_text,
     invalid,
 };
 use super::{person, require_role, teams_on};
@@ -62,11 +62,21 @@ async fn check_logo(db: &Database, file: &File, limits: &PerkLimits) -> Result<(
     Ok(())
 }
 
+/// The home server of a team: one the person is a member of (`NotFound`
+/// otherwise, as for any server they cannot see)
+async fn check_home(db: &Database, server: &str, user: &str) -> Result<String> {
+    db.fetch_member(server, user)
+        .await
+        .map_err(|_| create_error!(NotFound))?;
+    Ok(server.to_string())
+}
+
 /// # Create Team
 ///
-/// Create a team with you as its captain, and its group chat. You can be in
-/// at most `teams_per_user` teams. Names are unique whatever the capitals;
-/// tags may repeat.
+/// Create a team with you as its captain, and its group chat. `server` is
+/// the team's home: a server you are a member of. You can be in at most
+/// `teams_per_user` teams. Names are unique whatever the capitals; tags may
+/// repeat. `crest` (shape, symbol, colour from the fixed lists) is free.
 #[openapi(tag = "Teams")]
 #[post("/", data = "<data>")]
 pub async fn create(
@@ -79,6 +89,8 @@ pub async fn create(
     revolt_database::Account::assert_confirmed(db, &user.id).await?;
     let data = data.into_inner();
     data.validate().map_err(|e| validation(&e))?;
+    let server = check_home(db, &data.server, &user.id).await?;
+    let crest = data.crest.as_ref().map(check_crest).transpose()?;
 
     check_team_slots(db, &user.id).await?;
     let name = check_name(db, &data.name).await?;
@@ -103,6 +115,8 @@ pub async fn create(
         tag,
         tag_badge: None,
         logo: None,
+        crest,
+        server: Some(server),
         banner: None,
         tag_colour: None,
         description,
@@ -154,7 +168,7 @@ pub async fn create(
     team.chat = Some(chat.id().to_string());
     db.save_team(&team).await?;
 
-    let view = team.clone().into_view(&plan, true);
+    let view = with_home(db, team.clone().into_view(&plan, true)).await;
     EventV1::TeamUpdate(view.clone()).private(user.id.clone()).await;
     Ok(Json(view))
 }
@@ -191,7 +205,8 @@ pub async fn fetch(db: &State<Database>, user: User, target: &str) -> Result<Jso
 ///
 /// Captain only. The badge, the tag colour, the banner, an animated logo and
 /// more application questions need the team's Wings level
-/// (`LevelRequired`).
+/// (`LevelRequired`). `server` moves the team's home to another server you
+/// are a member of; it cannot be cleared. `crest` is free.
 #[openapi(tag = "Teams")]
 #[patch("/<target>", data = "<data>")]
 pub async fn edit(
@@ -249,6 +264,12 @@ pub async fn edit(
         }
         team.tag_badge = Some(badge.clone());
     }
+    if let Some(server) = &data.server {
+        team.server = Some(check_home(db, server, &user.id).await?);
+    }
+    if let Some(crest) = &data.crest {
+        team.crest = Some(check_crest(crest)?);
+    }
     if let Some(recruiting) = &data.recruiting {
         if let Some(games) = &recruiting.games {
             team.recruiting.games =
@@ -299,6 +320,7 @@ pub async fn edit(
             FieldsTeam::TagBadge => team.tag_badge = None,
             FieldsTeam::Description => team.description = None,
             FieldsTeam::Region => team.region = None,
+            FieldsTeam::Crest => team.crest = None,
         }
     }
 
@@ -350,7 +372,7 @@ pub async fn edit(
     }
     announce_team(db, &team).await?;
     let plan = team_plan(&team).await;
-    Ok(Json(team.into_view(&plan, true)))
+    Ok(Json(with_home(db, team.into_view(&plan, true)).await))
 }
 
 /// # Disband Team

@@ -43,6 +43,13 @@ auto_derived_partial!(
         pub tag_badge: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub logo: Option<File>,
+        /// Ready-made crest (free)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub crest: Option<v0::TeamCrest>,
+        /// Home server id (teams made before homes have none; it is never
+        /// cleared, only changed)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub server: Option<String>,
         /// Kept below `team_banner`; shown only with it
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub banner: Option<File>,
@@ -97,6 +104,7 @@ auto_derived!(
         Chat,
         Wings,
         TagLevel,
+        Crest,
     }
 
     /// Team and person
@@ -281,6 +289,7 @@ impl Team {
             FieldsTeam::Chat => self.chat = None,
             FieldsTeam::Wings => self.wings = None,
             FieldsTeam::TagLevel => self.tag_level = None,
+            FieldsTeam::Crest => self.crest = None,
         }
     }
 
@@ -320,8 +329,13 @@ impl Team {
             tag_colour => FieldsTeam::TagColour,
             description => FieldsTeam::Description,
             region => FieldsTeam::Region,
-            chat => FieldsTeam::Chat
+            chat => FieldsTeam::Chat,
+            crest => FieldsTeam::Crest
         );
+        // the home server is changed, never cleared
+        if self.server != before.server && self.server.is_some() {
+            set.server = self.server.clone();
+        }
         (set, remove)
     }
 }

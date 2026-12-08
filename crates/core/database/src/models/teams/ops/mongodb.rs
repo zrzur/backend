@@ -126,6 +126,7 @@ impl AbstractTeams for MongoDb {
                     FieldsTeam::Chat => "chat",
                     FieldsTeam::Wings => "wings",
                     FieldsTeam::TagLevel => "tag_level",
+                    FieldsTeam::Crest => "crest",
                 },
                 1_i32,
             );
@@ -210,6 +211,16 @@ impl AbstractTeams for MongoDb {
         }
         self.teams_find_sorted(TEAMS, filter, doc! { "_id": -1_i32 }, Some(query.limit))
             .await
+    }
+
+    async fn fetch_server_teams(&self, server: &str, limit: i64) -> Result<Vec<Team>> {
+        self.teams_find_sorted(
+            TEAMS,
+            doc! { "server": server },
+            doc! { "member_count": -1_i32, "_id": 1_i32 },
+            Some(limit),
+        )
+        .await
     }
 
     async fn search_teams(

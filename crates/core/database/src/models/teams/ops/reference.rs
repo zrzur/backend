@@ -163,6 +163,20 @@ impl AbstractTeams for ReferenceDb {
         Ok(list)
     }
 
+    async fn fetch_server_teams(&self, server: &str, limit: i64) -> Result<Vec<Team>> {
+        let mut teams: Vec<Team> = self
+            .teams
+            .lock()
+            .await
+            .values()
+            .filter(|team| team.server.as_deref() == Some(server))
+            .cloned()
+            .collect();
+        teams.sort_by(|a, b| b.member_count.cmp(&a.member_count).then_with(|| a.id.cmp(&b.id)));
+        teams.truncate(usize::try_from(limit).unwrap_or(0));
+        Ok(teams)
+    }
+
     async fn search_teams(
         &self,
         text: Option<&str>,

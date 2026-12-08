@@ -8,7 +8,7 @@
 
 use iso8601_timestamp::{Duration, Timestamp};
 use revolt_database::{
-    Channel, Database, RelationshipStatus, Session, TeamMembership, User,
+    Channel, Database, Member, RelationshipStatus, Session, TeamMembership, User,
 };
 use revolt_models::v0::{self, TeamRole};
 use rocket::http::{ContentType, Header, Method, Status};
@@ -63,9 +63,24 @@ fn error_type(body: &Value) -> &str {
     body["type"].as_str().unwrap_or("")
 }
 
+/// A server the person owns and is a member of; its id
+async fn home(harness: &TestHarness, session: &Session) -> String {
+    let user = harness.db.fetch_user(&session.user_id).await.unwrap();
+    let (server, _) = harness.new_server(&user).await;
+    Member::create(&harness.db, &server, &user, None).await.unwrap();
+    server.id
+}
+
+/// A new team's body with a home server the person is in
+async fn homed(harness: &TestHarness, session: &Session, mut body: Value) -> Value {
+    body["server"] = json!(home(harness, session).await);
+    body
+}
+
 /// A team made through the API; its id
 async fn new_team(harness: &TestHarness, session: &Session, name: &str, tag: &str) -> String {
-    let (status, body) = post(harness, session, "/teams", json!({ "name": name, "tag": tag })).await;
+    let body = homed(harness, session, json!({ "name": name, "tag": tag })).await;
+    let (status, body) = post(harness, session, "/teams", body).await;
     assert_eq!(status, Status::Ok, "{body}");
     body["_id"].as_str().unwrap().to_string()
 }
@@ -184,10 +199,9 @@ async fn a_team_has_a_unique_name_and_no_reserved_words() {
     let (_, alice_s, alice) = harness.new_user().await;
     let (_, bob_s, _) = harness.new_user().await;
 
-    let (status, team) = post(
+    let body = homed(
         &harness,
         &alice_s,
-        "/teams",
         json!({
             "name": "  Desert   Falcons ",
             "tag": "fal",
@@ -198,6 +212,7 @@ async fn a_team_has_a_unique_name_and_no_reserved_words() {
         }),
     )
     .await;
+    let (status, team) = post(&harness, &alice_s, "/teams", body).await;
     assert_eq!(status, Status::Ok, "{team}");
     assert_eq!(team["name"], "Desert Falcons");
     assert_eq!(team["tag"], "FAL");
@@ -214,14 +229,25 @@ async fn a_team_has_a_unique_name_and_no_reserved_words() {
     assert_eq!(chat_people(&harness.db, id).await, vec![alice.id.clone()]);
 
     // the same name in other capitals and spacing is taken
-    let (status, body) =
-        post(&harness, &bob_s, "/teams", json!({ "name": "DESERT falcons", "tag": "FAL" })).await;
+    let bob_home = home(&harness, &bob_s).await;
+    let (status, body) = post(
+        &harness,
+        &bob_s,
+        "/teams",
+        json!({ "name": "DESERT falcons", "tag": "FAL", "server": bob_home }),
+    )
+    .await;
     assert_eq!(status, Status::Conflict, "{body}");
     assert_eq!(error_type(&body), "TeamNameTaken");
 
     // tags may repeat
-    let (status, body) =
-        post(&harness, &bob_s, "/teams", json!({ "name": "Night Owls", "tag": "FAL" })).await;
+    let (status, body) = post(
+        &harness,
+        &bob_s,
+        "/teams",
+        json!({ "name": "Night Owls", "tag": "FAL", "server": bob_home }),
+    )
+    .await;
     assert_eq!(status, Status::Ok, "{body}");
 
     // names and tags kept for Zrzur, and broken ones
@@ -234,8 +260,13 @@ async fn a_team_has_a_unique_name_and_no_reserved_words() {
         ("Good Name", "A-B", "tag", "characters"),
         ("<b>Bold</b>", "BB", "name", "characters"),
     ] {
-        let (status, body) =
-            post(&harness, &bob_s, "/teams", json!({ "name": name, "tag": tag })).await;
+        let (status, body) = post(
+            &harness,
+            &bob_s,
+            "/teams",
+            json!({ "name": name, "tag": tag, "server": bob_home }),
+        )
+        .await;
         assert_eq!(status, Status::BadRequest, "{name} / {tag}: {body}");
         assert_eq!(error_type(&body), "TeamInvalid", "{body}");
         assert_eq!(body["field"], field, "{body}");
@@ -262,7 +293,11 @@ async fn a_team_has_a_unique_name_and_no_reserved_words() {
         .post("/teams")
         .header(ContentType::JSON)
         .header(Header::new("x-bot-token", bot.token.clone()))
-        .body(json!({ "name": "Bot Team", "tag": "BOT1" }).to_string())
+        // a full body, so the refusal is for being a bot
+        .body(
+            json!({ "name": "Bot Team", "tag": "BOT1", "server": "01HZZZZZZZZZZZZZZZZZZZZZZZ" })
+                .to_string(),
+        )
         .dispatch()
         .await;
     assert_eq!(response.status(), Status::BadRequest);
@@ -518,7 +553,8 @@ async fn a_person_is_in_at_most_three_teams() {
     for (name, tag) in [("One Team", "ONE"), ("Two Team", "TWO"), ("Three Team", "THR")] {
         new_team(&harness, &ana_s, name, tag).await;
     }
-    let (status, body) = post(&harness, &ana_s, "/teams", json!({ "name": "Four Team", "tag": "FOR" })).await;
+    let body = homed(&harness, &ana_s, json!({ "name": "Four Team", "tag": "FOR" })).await;
+    let (status, body) = post(&harness, &ana_s, "/teams", body).await;
     assert_eq!(status, Status::BadRequest, "{body}");
     assert_eq!(error_type(&body), "TooManyTeams");
     assert_eq!(body["max"], 3);
@@ -1192,8 +1228,14 @@ async fn a_logo_is_1_mib_free_and_larger_and_animated_at_level_2() {
 
     // free: over 1 MiB is refused with the level that takes it, and the file is let go
     let big = logo(&harness, &cap, MIB + 1, "image/png").await;
-    let (status, body) =
-        post(&harness, &cap_s, "/teams", json!({ "name": "Logo Test", "tag": "LGO", "logo": big })).await;
+    let cap_home = home(&harness, &cap_s).await;
+    let (status, body) = post(
+        &harness,
+        &cap_s,
+        "/teams",
+        json!({ "name": "Logo Test", "tag": "LGO", "logo": big, "server": cap_home }),
+    )
+    .await;
     assert_eq!(status, Status::BadRequest, "{body}");
     assert_eq!(error_type(&body), "TeamLogoTooLarge");
     assert_eq!(body["max"], MIB);
@@ -1202,8 +1244,13 @@ async fn a_logo_is_1_mib_free_and_larger_and_animated_at_level_2() {
 
     // exactly 1 MiB is fine, and the limit is on the team
     let fits = logo(&harness, &cap, MIB, "image/png").await;
-    let (status, team) =
-        post(&harness, &cap_s, "/teams", json!({ "name": "Logo Test", "tag": "LGO", "logo": fits })).await;
+    let (status, team) = post(
+        &harness,
+        &cap_s,
+        "/teams",
+        json!({ "name": "Logo Test", "tag": "LGO", "logo": fits, "server": cap_home }),
+    )
+    .await;
     assert_eq!(status, Status::Ok, "{team}");
     assert_eq!(team["perks"]["limits"]["team_logo_size"], MIB);
     assert_eq!(team["logo"]["_id"], fits.as_str());
@@ -1238,4 +1285,198 @@ async fn a_logo_is_1_mib_free_and_larger_and_animated_at_level_2() {
     assert_eq!(status, Status::BadRequest, "{body}");
     assert_eq!(body["max"], 2_500_000);
     assert!(body["level"].is_null() && body["level_max"].is_null(), "no level takes it: {body}");
+}
+
+// ----- the home server and the crest -------------------------------------------
+
+#[rocket::async_test]
+async fn a_team_lives_in_a_server_its_captain_is_in() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, _) = harness.new_user().await;
+    let (_, member_s, member) = harness.new_user().await;
+    let (_, _, stranger) = harness.new_user().await;
+    let cap_home = home(&harness, &cap_s).await;
+    let (elsewhere, _) = harness.new_server(&stranger).await;
+    Member::create(&harness.db, &elsewhere, &stranger, None).await.unwrap();
+
+    // no server: the body is refused
+    let (status, body) =
+        post(&harness, &cap_s, "/teams", json!({ "name": "No Home", "tag": "NOH" })).await;
+    assert_eq!(status, Status::UnprocessableEntity, "{body}");
+    // a server the captain is not in: as if it did not exist
+    let (status, body) = post(
+        &harness,
+        &cap_s,
+        "/teams",
+        json!({ "name": "No Home", "tag": "NOH", "server": elsewhere.id }),
+    )
+    .await;
+    assert_eq!((status, error_type(&body)), (Status::NotFound, "NotFound"), "{body}");
+    let (status, body) = post(
+        &harness,
+        &cap_s,
+        "/teams",
+        json!({ "name": "No Home", "tag": "NOH", "server": "01ABCDEFGHJKMNPQRSTVWXYZ00" }),
+    )
+    .await;
+    assert_eq!((status, error_type(&body)), (Status::NotFound, "NotFound"), "{body}");
+
+    // its own server: `server` and the preview in `home`
+    let (status, team) = post(
+        &harness,
+        &cap_s,
+        "/teams",
+        json!({ "name": "Home Team", "tag": "HOM", "server": cap_home }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{team}");
+    assert_eq!(team["server"], cap_home.as_str());
+    assert_eq!(team["home"], json!({ "_id": cap_home, "name": "Test Server" }));
+    let id = team["_id"].as_str().unwrap().to_string();
+
+    // only the captain moves it, and only to a server they are in
+    let (status, invite) =
+        post(&harness, &cap_s, &format!("/teams/{id}/invites"), json!({ "user": member.id })).await;
+    assert_eq!(status, Status::Ok, "{invite}");
+    let request = invite["_id"].as_str().unwrap();
+    let (status, body) =
+        post(&harness, &member_s, &format!("/team-requests/{request}/accept"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let member_home = home(&harness, &member_s).await;
+    let (status, body) =
+        patch(&harness, &member_s, &format!("/teams/{id}"), json!({ "server": member_home })).await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "TeamRoleRequired"), "{body}");
+    let (status, body) =
+        patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "server": elsewhere.id })).await;
+    assert_eq!((status, error_type(&body)), (Status::NotFound, "NotFound"), "{body}");
+    assert_eq!(
+        harness.db.fetch_team(&id).await.unwrap().server.as_deref(),
+        Some(cap_home.as_str()),
+        "the home stays"
+    );
+    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "remove": ["Server"] })).await;
+    assert_eq!(status, Status::UnprocessableEntity, "the home cannot be cleared: {body}");
+
+    let next_home = home(&harness, &cap_s).await;
+    let (status, moved) =
+        patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "server": next_home })).await;
+    assert_eq!(status, Status::Ok, "{moved}");
+    assert_eq!(moved["server"], next_home.as_str());
+    assert_eq!(moved["home"]["_id"], next_home.as_str());
+
+    // a server that is gone: the id stays, the preview goes
+    harness.db.delete_server(&next_home).await.unwrap();
+    let (status, seen) = get(&harness, &member_s, &format!("/teams/{id}")).await;
+    assert_eq!(status, Status::Ok, "{seen}");
+    assert_eq!(seen["server"], next_home.as_str());
+    assert!(seen.get("home").is_none(), "{seen}");
+    let (status, mine) = get(&harness, &member_s, "/users/@me/teams").await;
+    assert_eq!(status, Status::Ok, "{mine}");
+    assert!(mine["teams"][0].get("home").is_none(), "{mine}");
+
+    // a team from before homes has neither
+    let mut old = harness.db.fetch_team(&id).await.unwrap();
+    old.server = None;
+    harness.db.save_team(&old).await.unwrap();
+    let (_, seen) = get(&harness, &member_s, &format!("/teams/{id}")).await;
+    assert!(seen.get("server").is_none() && seen.get("home").is_none(), "{seen}");
+}
+
+#[rocket::async_test]
+async fn a_crest_comes_from_the_fixed_lists_and_is_free() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, _) = harness.new_user().await;
+
+    for (crest, field) in [
+        (json!({ "shape": "circle", "symbol": "wolf", "colour": "teal" }), "crest.shape"),
+        (json!({ "shape": "shield", "symbol": "cat", "colour": "teal" }), "crest.symbol"),
+        (json!({ "shape": "shield", "symbol": "wolf", "colour": "#00ff00" }), "crest.colour"),
+    ] {
+        let body = homed(&harness, &cap_s, json!({ "name": "Crest Team", "tag": "CRS", "crest": crest })).await;
+        let (status, body) = post(&harness, &cap_s, "/teams", body).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        assert_eq!((error_type(&body), body["field"].as_str(), body["reason"].as_str()), ("TeamInvalid", Some(field), Some("unknown")), "{body}");
+    }
+
+    // free: a team at level 0 sets it on create and on edit
+    let crest = json!({ "shape": "shield", "symbol": "wolf", "colour": "raspberry" });
+    let body = homed(&harness, &cap_s, json!({ "name": "Crest Team", "tag": "CRS", "crest": crest })).await;
+    let (status, team) = post(&harness, &cap_s, "/teams", body).await;
+    assert_eq!(status, Status::Ok, "{team}");
+    assert_eq!(team["perks"]["level"], 0);
+    assert_eq!(team["crest"], crest);
+    let id = team["_id"].as_str().unwrap().to_string();
+
+    let (status, body) = patch(
+        &harness,
+        &cap_s,
+        &format!("/teams/{id}"),
+        json!({ "crest": { "shape": "pennant", "symbol": "controller", "colour": "pink" } }),
+    )
+    .await;
+    assert_eq!((status, body["field"].as_str()), (Status::BadRequest, Some("crest.colour")), "{body}");
+    let next = json!({ "shape": "hexagon", "symbol": "controller", "colour": "night" });
+    let (status, team) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "crest": next })).await;
+    assert_eq!(status, Status::Ok, "{team}");
+    assert_eq!(team["crest"], next);
+    let (_, seen) = get(&harness, &cap_s, &format!("/teams/{id}")).await;
+    assert_eq!(seen["crest"], next);
+
+    let (status, team) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "remove": ["Crest"] })).await;
+    assert_eq!(status, Status::Ok, "{team}");
+    assert!(team.get("crest").is_none(), "{team}");
+    assert!(harness.db.fetch_team(&id).await.unwrap().crest.is_none());
+}
+
+#[rocket::async_test]
+async fn a_servers_teams_for_its_members_only() {
+    let harness = TestHarness::new().await;
+    let (_, owner_s, owner) = harness.new_user().await;
+    let (_, outsider_s, _) = harness.new_user().await;
+    let shared = home(&harness, &owner_s).await;
+    let server = harness.db.fetch_server(&shared).await.unwrap();
+
+    let mut ids = vec![];
+    for (name, tag, extra) in [("Small Team", "SML", 0), ("Big Team", "BIG", 3), ("Mid Team", "MID", 1)] {
+        let (_, cap_s, cap) = harness.new_user().await;
+        Member::create(&harness.db, &server, &cap, None).await.unwrap();
+        let (status, team) = post(
+            &harness,
+            &cap_s,
+            "/teams",
+            json!({ "name": name, "tag": tag, "server": shared }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{team}");
+        let id = team["_id"].as_str().unwrap().to_string();
+        fill(&harness, &id, extra).await;
+        ids.push(id);
+    }
+    // a team elsewhere is not listed
+    new_team(&harness, &owner_s, "Away Team", "AWY").await;
+
+    let (status, list) = get(&harness, &owner_s, &format!("/servers/{shared}/teams")).await;
+    assert_eq!(status, Status::Ok, "{list}");
+    let names: Vec<&str> = list.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Big Team", "Mid Team", "Small Team"], "most members first");
+    assert_eq!(list[0]["member_count"], 4);
+    assert_eq!(list[0]["home"], json!({ "_id": shared, "name": "Test Server" }));
+    assert!(list[0].get("chat").is_none(), "the owner is in none of them: {list}");
+
+    // not a member: as if the server did not exist
+    let (status, body) = get(&harness, &outsider_s, &format!("/servers/{shared}/teams")).await;
+    assert_eq!((status, error_type(&body)), (Status::NotFound, "NotFound"), "{body}");
+
+    // a bot in the server reads it
+    let (bot, bot_user) = harness.new_bot(&owner).await;
+    Member::create(&harness.db, &server, &bot_user, None).await.unwrap();
+    let response = harness
+        .client
+        .get(format!("/servers/{shared}/teams"))
+        .header(Header::new("x-bot-token", bot.token.clone()))
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    let list: Value = response.into_json().await.unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 3);
 }

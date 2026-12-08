@@ -1,6 +1,8 @@
 //! What teams do: plans and limits, joining and leaving, the captaincy,
 //! disbanding, the tag beside names, and the check tournaments call.
 
+use std::collections::HashMap;
+
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, PerkLimits, PerkValue};
 use revolt_models::v0::{self, MessageAuthor, TeamRole};
@@ -159,6 +161,10 @@ impl Team {
             name: self.name,
             tag: self.tag,
             logo: self.logo.map(Into::into),
+            crest: self.crest,
+            server: self.server,
+            // filled from the servers by `with_homes`
+            home: None,
             description: self.description,
             games: self.games,
             region: self.region,
@@ -173,21 +179,62 @@ impl Team {
         }
     }
 
-    /// [`Team::into_view`] with the level looked up
+    /// [`Team::into_view`] with the level and the home server looked up
     pub async fn view_for(self, db: &Database, viewer: Option<&str>) -> Result<v0::Team> {
         let plan = team_plan(&self).await;
         let member = match viewer {
             Some(user) => db.fetch_team_membership(&self.id, user).await.is_ok(),
             None => false,
         };
-        Ok(self.into_view(&plan, member))
+        Ok(with_home(db, self.into_view(&plan, member)).await)
     }
 }
 
-/// Many teams as clients see them (no lookup: the level is on each team).
-/// `member_of`: ids of the teams the viewer is in.
+/// Fill `home` (the home server's name and icon) on teams as clients see
+/// them, with one fetch for all their servers. A server that is gone leaves
+/// `home` out.
+pub async fn with_homes(db: &Database, mut views: Vec<v0::Team>) -> Vec<v0::Team> {
+    let mut ids: Vec<String> = views.iter().filter_map(|team| team.server.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return views;
+    }
+    let servers: HashMap<String, v0::TeamHome> = db
+        .fetch_servers(&ids)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|server| {
+            (
+                server.id.clone(),
+                v0::TeamHome {
+                    id: server.id,
+                    name: server.name,
+                    icon: server.icon.map(Into::into),
+                },
+            )
+        })
+        .collect();
+    for view in &mut views {
+        view.home = view.server.as_ref().and_then(|id| servers.get(id).cloned());
+    }
+    views
+}
+
+/// [`with_homes`] for one team
+pub async fn with_home(db: &Database, view: v0::Team) -> v0::Team {
+    with_homes(db, vec![view])
+        .await
+        .pop()
+        .expect("one team in, one out")
+}
+
+/// Many teams as clients see them (the level is on each team; the home
+/// servers come in one fetch). `member_of`: ids of the teams the viewer is
+/// in.
 pub async fn teams_view(
-    _db: &Database,
+    db: &Database,
     teams: Vec<Team>,
     member_of: &[String],
 ) -> Result<Vec<v0::Team>> {
@@ -197,7 +244,7 @@ pub async fn teams_view(
         let member = member_of.contains(&team.id);
         views.push(team.into_view(&plan, member));
     }
-    Ok(views)
+    Ok(with_homes(db, views).await)
 }
 
 // ----- Wings -------------------------------------------------------------------
@@ -253,7 +300,7 @@ pub async fn team_leader_ids(db: &Database, team: &str) -> Result<Vec<String>> {
 pub async fn announce_team(db: &Database, team: &Team) -> Result<()> {
     let ids = team_member_ids(db, &team.id).await?;
     let plan = team_plan(team).await;
-    EventV1::TeamUpdate(team.clone().into_view(&plan, true))
+    EventV1::TeamUpdate(with_home(db, team.clone().into_view(&plan, true)).await)
         .private_broadcast(ids)
         .await;
     Ok(())

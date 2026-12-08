@@ -5,6 +5,7 @@
 //! custom invite links, `servers::vanity_reserved`).
 
 use revolt_database::{Database, passes_for_official};
+use revolt_models::v0;
 use revolt_result::{Result, create_error};
 
 use crate::routes::servers::vanity_reserved::is_reserved;
@@ -205,6 +206,25 @@ pub fn check_colour(colour: &str) -> Result<String> {
     Ok(colour.to_lowercase())
 }
 
+/// A crest: a shape, a symbol and a colour, each from its fixed list
+/// (`TeamInvalid` with `crest.shape`, `crest.symbol` or `crest.colour` and
+/// `unknown`)
+pub fn check_crest(crest: &v0::TeamCrest) -> Result<v0::TeamCrest> {
+    let pick = |field: &str, value: &str, list: &[&str]| -> Result<String> {
+        let value = value.trim();
+        if list.contains(&value) {
+            Ok(value.to_string())
+        } else {
+            Err(invalid(field, "unknown"))
+        }
+    };
+    Ok(v0::TeamCrest {
+        shape: pick("crest.shape", &crest.shape, v0::TEAM_CREST_SHAPES)?,
+        symbol: pick("crest.symbol", &crest.symbol, v0::TEAM_BADGES)?,
+        colour: pick("crest.colour", &crest.colour, v0::TEAM_CREST_COLOURS)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +272,19 @@ mod tests {
         assert_eq!(check_languages(&["ar".into(), "AR".into(), "en".into()]).unwrap(), vec!["ar", "en"]);
         assert!(check_languages(&["a".into()]).is_err());
         assert!(check_languages(&["ar;drop".into()]).is_err());
+    }
+
+    #[test]
+    fn crests_come_from_the_fixed_lists() {
+        let crest = |shape: &str, symbol: &str, colour: &str| v0::TeamCrest {
+            shape: shape.into(),
+            symbol: symbol.into(),
+            colour: colour.into(),
+        };
+        assert!(check_crest(&crest("shield", "wolf", "raspberry")).is_ok());
+        assert!(check_crest(&crest("pennant", "controller", "night")).is_ok());
+        assert!(check_crest(&crest("circle", "wolf", "raspberry")).is_err());
+        assert!(check_crest(&crest("shield", "cat", "raspberry")).is_err());
+        assert!(check_crest(&crest("shield", "wolf", "#ff0000")).is_err());
     }
 }

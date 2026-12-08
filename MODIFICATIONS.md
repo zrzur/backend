@@ -14,6 +14,7 @@ Size of the change against that commit, before publication cleaning: 671 files c
 - 2026-12-07: server applications (forms, reviews, votes and notes, roles on accept) with their own collections, routes, gateway events and audit log entries; ticket form checks shared with them.
 - 2026-12-07: Team Wings and tags (proposal 0008): supercharges can be placed on a team (`team_id`), team levels and limits by level (`[[features.teams.levels]]`), the tag badge and the `team_tag` pill on users.
 - 2026-12-08: server applications hardened: their own rate-limit buckets apply, a daily cap on applying, closed forms told to reviewers only, answer files served to the applicant and reviewers only and deleted with the form, atomic votes, notes and pending limit.
+- 2026-12-08: Team home server and crest (proposal 0008): `server`/`home` and `crest` on teams, `GET /servers/<id>/teams`.
 
 Individual files generally carry no upstream header, so this file is the record of changes.
 Git history was not carried over; this repository starts with a single initial commit.
