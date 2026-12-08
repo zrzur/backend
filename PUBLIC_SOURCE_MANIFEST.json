@@ -3214,20 +3214,20 @@
     },
     {
       "path": "crates/core/database/src/models/tournaments/ops.rs",
-      "sha256": "2209684d6b03ae66b9735e01c5f6e73a869b20fc7f3438cbc6a1ca44cd3869d6",
-      "bytes": 9456,
+      "sha256": "486202c6949be65dff30880840e8e9ed322b10cf4ac1a8bcbcf43fd36cb95284",
+      "bytes": 9806,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/database/src/models/tournaments/ops/mongodb.rs",
-      "sha256": "5b6566e7cecafea80896192ca0bda008267d230377c237e569f3d3fdf4b38945",
-      "bytes": 26996,
+      "sha256": "9793f7fb9cbd0d5ac123a4271acc0856c8155dc20eaa093f1083c52a409627fa",
+      "bytes": 28078,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/database/src/models/tournaments/ops/reference.rs",
-      "sha256": "312a96b2c2f9c01dc2eff392a707e5a74a2513e20d67bb921a2396172ce61191",
-      "bytes": 22784,
+      "sha256": "514a07391d3f15c4b886bd2c8d2ea21c2b88a769ee457b1e05f62e5b916a3040",
+      "bytes": 23585,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4186,8 +4186,8 @@
     },
     {
       "path": "crates/core/models/src/v0/tournaments.rs",
-      "sha256": "457377d672a7f342c2316dfdfc8818844de427e9d859397ccffb9f95a5ffa95e",
-      "bytes": 58315,
+      "sha256": "930964737dbab7325f1abe04adc00bb15746e7a5dd54ba641f9b7b370e96779a",
+      "bytes": 58473,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5680,8 +5680,8 @@
     },
     {
       "path": "crates/delta/src/routes/discover/tournaments.rs",
-      "sha256": "22a788ba177a626514c6c8a02cdd481ea4322830153ffc6f8d1a8d6543e3dc4a",
-      "bytes": 12065,
+      "sha256": "d8441545940637a18e46f8643c21d9af9dc1c5aeb02bd50a28a3f120b94b1b3f",
+      "bytes": 12478,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6430,8 +6430,8 @@
     },
     {
       "path": "crates/delta/src/routes/servers/tournaments_tests.rs",
-      "sha256": "7e6899d9b4f6736d977911251d7a7da2841015df54789c34c82fe8b6507abfac",
-      "bytes": 133513,
+      "sha256": "b68d8fb58fcaa8da40430ad3baafd0446aa49799bdc894389511bea4e5e2f37b",
+      "bytes": 134847,
       "category": "product-source-or-build-manifest"
     },
     {
