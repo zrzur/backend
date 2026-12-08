@@ -684,6 +684,7 @@ pub async fn create(
         status: TournamentStatus::Draft,
         champion: None,
         no_show_minutes: data.no_show_minutes,
+        checkin_reminded: false,
         manual_seeding: false,
         room_category: None,
         commentary: data.commentary,
@@ -994,7 +995,7 @@ pub async fn edit(
     let (_, limits) = server_limits(&a.server).await;
     // written onto a fresh copy each time: what others changed meanwhile
     // (referees, the match being commented on, the broadcast) stays
-    let mut done: Option<(Tournament, Vec<String>)> = None;
+    let mut done: Option<(Tournament, Vec<String>, Tournament)> = None;
     for _ in 0..8 {
         let mut t = db.fetch_tournament(id).await?;
         if !t.status.is_open() {
@@ -1010,6 +1011,10 @@ pub async fn edit(
         }
         let before = t.clone();
         apply_edit(&mut t, &data, &icon, &game_ref);
+        if t.starts_at != before.starts_at {
+            // the reminder before the check-in closes follows the new time
+            t.checkin_reminded = false;
+        }
         check_settings(db, &a.server, &t, &limits, Some(&before)).await?;
         if save_tournament(db, &mut t).await? {
             let old_commentators = before
@@ -1017,12 +1022,37 @@ pub async fn edit(
                 .as_ref()
                 .map(|c| c.commentators.clone())
                 .unwrap_or_default();
-            done = Some((t, old_commentators));
+            done = Some((t, old_commentators, before));
             break;
         }
     }
-    let (saved, old_commentators) = done.ok_or_else(|| conflict("busy"))?;
+    let (saved, old_commentators, before) = done.ok_or_else(|| conflict("busy"))?;
     log_tournament(db, id, &user.id, TournamentLogAction::Edit, None, None).await;
+    // a new time before the start: everyone entered is told
+    if matches!(
+        saved.status,
+        TournamentStatus::Registration | TournamentStatus::CheckIn
+    ) && (saved.starts_at != before.starts_at || saved.checkin_minutes != before.checkin_minutes)
+    {
+        let entered = revolt_database::all_participants(db, id).await?;
+        revolt_database::tell(
+            db,
+            &saved,
+            revolt_database::SystemMessage::TournamentRescheduled {
+                id: saved.id.clone(),
+                name: saved.name.clone(),
+                starts_at: saved.starts_at,
+                checkin_minutes: saved.checkin_minutes,
+            },
+            revolt_database::members_of(entered.iter().filter(|p| {
+                matches!(
+                    p.status,
+                    PS::Pending | PS::Registered | PS::CheckedIn | PS::Waitlisted
+                )
+            })),
+        )
+        .await;
+    }
     if data.commentary.is_some() || data.remove.contains(&v0::FieldsTournament::Commentary) {
         log_tournament(
             db,
@@ -1476,6 +1506,15 @@ pub async fn invite(
     team.invited.push(invited);
     save_participant(db, &mut team).await?;
     publish_participant(&team).await;
+    // the invited person gets a push of their own (as a Zrzur team's
+    // invitation does); a click opens the tournament
+    revolt_database::push_to(
+        &target_user,
+        &a.tournament,
+        a.tournament.name.clone(),
+        revolt_database::invite_push_text(target_user.locale.as_deref(), &team.name),
+    )
+    .await;
     Ok(Json(team))
 }
 
@@ -2796,6 +2835,18 @@ pub async fn report(
         Ok(())
     })
     .await?;
+    if let Some(after) = matches.iter().find(|x| x.id == m) {
+        if after.status == TournamentMatchStatus::Disputed {
+            // the reports differ: a referee decides (told once, when it
+            // became disputed)
+            if found.status != TournamentMatchStatus::Disputed {
+                revolt_database::match_disputed(db, &a.tournament, after, "reports_differ").await;
+            }
+        } else if after.is_open() {
+            // the other side confirms with the same report
+            revolt_database::result_reported(db, &a.tournament, after, slot, &report).await;
+        }
+    }
     // evidence no report uses any more is deleted
     replaced.retain(|file| !report.evidence.contains(file));
     if !replaced.is_empty() {

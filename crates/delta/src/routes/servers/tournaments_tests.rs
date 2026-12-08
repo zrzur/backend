@@ -4261,3 +4261,373 @@ async fn a_timed_out_commentator_cannot_steer_the_commentary() {
         .await;
     assert_eq!(status, Status::Forbidden, "{error}");
 }
+
+/// A text channel of the test server, for announcements
+async fn announce_channel(t: &T) -> String {
+    let server = t.harness.db.fetch_server(&t.server.id).await.unwrap();
+    t.harness.new_channel(&server).await.id().to_string()
+}
+
+/// The system messages of a channel, oldest first
+async fn notices_in(t: &T, channel: &str) -> Vec<revolt_database::Message> {
+    let mut messages = t
+        .harness
+        .db
+        .fetch_messages(revolt_database::MessageQuery {
+            filter: revolt_database::MessageFilter {
+                channel: Some(channel.to_string()),
+                ..Default::default()
+            },
+            limit: Some(100),
+            time_period: revolt_database::MessageTimePeriod::Absolute {
+                before: None,
+                after: None,
+                sort: None,
+            },
+        })
+        .await
+        .unwrap();
+    messages.retain(|m| m.system.is_some());
+    messages.sort_by(|a, b| a.id.cmp(&b.id));
+    messages
+}
+
+fn mentioned(message: &revolt_database::Message) -> Vec<String> {
+    let mut people = message.mentions.clone().unwrap_or_default();
+    people.sort();
+    people
+}
+
+fn sorted(people: &[&Person]) -> Vec<String> {
+    let mut ids: Vec<String> = people.iter().map(|p| p.user.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+#[rocket::async_test]
+async fn opening_the_check_in_mentions_who_has_to_check_in_and_reminds_once() {
+    let t = T::new().await;
+    let channel = announce_channel(&t).await;
+    let id = t
+        .open(json!({
+            "max_participants": 4,
+            "checkin_minutes": 30,
+            "starts_at": at(60),
+            "registration_closes_at": at(20),
+            "announce_channel": channel,
+        }))
+        .await;
+    let (a, b, c, gone) = (
+        t.person().await,
+        t.person().await,
+        t.person().await,
+        t.person().await,
+    );
+    for p in [&a, &b, &c, &gone] {
+        t.registered(&id, p).await;
+    }
+    // who left the server is not mentioned any more
+    let db = &t.harness.db;
+    let server = db.fetch_server(&t.server.id).await.unwrap();
+    db.fetch_member(&t.server.id, &gone.user.id)
+        .await
+        .unwrap()
+        .remove(db, &server, revolt_database::RemovalIntention::Leave, true)
+        .await
+        .unwrap();
+
+    t.step(&id, "checkin").await;
+    let open: Vec<_> = notices_in(&t, &channel)
+        .await
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                &m.system,
+                Some(revolt_database::SystemMessage::TournamentCheckinOpen { id: of, .. }) if of == &id
+            )
+        })
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(mentioned(&open[0]), sorted(&[&a, &b, &c]));
+
+    // a and c check in; ten minutes before the start b is reminded, once
+    for p in [&a, &c] {
+        let (status, body) = t
+            .call(Method::Post, &t.path(&format!("/{id}/checkin")), &p.session, None)
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+    let report = revolt_database::run_tournament_pass(db, Timestamp::now_utc() + Duration::minutes(40))
+        .await
+        .unwrap();
+    assert_eq!(report.checkin_reminders, 0, "too early: {report:?}");
+    for expected in [1, 0] {
+        let report =
+            revolt_database::run_tournament_pass(db, Timestamp::now_utc() + Duration::minutes(51))
+                .await
+                .unwrap();
+        assert_eq!(report.checkin_reminders, expected, "{report:?}");
+    }
+    let reminders: Vec<_> = notices_in(&t, &channel)
+        .await
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                &m.system,
+                Some(revolt_database::SystemMessage::TournamentCheckinReminder { .. })
+            )
+        })
+        .collect();
+    assert_eq!(reminders.len(), 1);
+    assert_eq!(mentioned(&reminders[0]), sorted(&[&b]));
+
+    // at the start b, who never checked in, is told they lost the place
+    t.step(&id, "start").await;
+    let missed: Vec<_> = notices_in(&t, &channel)
+        .await
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                &m.system,
+                Some(revolt_database::SystemMessage::TournamentCheckinMissed { .. })
+            )
+        })
+        .collect();
+    assert_eq!(missed.len(), 1);
+    assert_eq!(mentioned(&missed[0]), sorted(&[&b]));
+}
+
+#[rocket::async_test]
+async fn cancelling_tells_everyone_entered() {
+    let t = T::new().await;
+    let channel = announce_channel(&t).await;
+    let id = t.open(json!({ "announce_channel": channel })).await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "cancel").await;
+    let cancelled: Vec<_> = notices_in(&t, &channel)
+        .await
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                &m.system,
+                Some(revolt_database::SystemMessage::TournamentCancelled { id: of, reason: None, .. }) if of == &id
+            )
+        })
+        .collect();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(mentioned(&cancelled[0]), sorted(&[&a, &b]));
+
+    // too few at the start: called off on its own, and it says why
+    let lonely = t
+        .create(json!({
+            "starts_at": at(30),
+            "registration_closes_at": at(15),
+            "announce_channel": channel,
+        }))
+        .await;
+    t.step(&lonely, "open").await;
+    t.registered(&lonely, &a).await;
+    let report = revolt_database::run_tournament_pass(
+        &t.harness.db,
+        Timestamp::now_utc() + Duration::minutes(31),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.cancelled, 1, "{report:?}");
+    let cancelled: Vec<_> = notices_in(&t, &channel)
+        .await
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                &m.system,
+                Some(revolt_database::SystemMessage::TournamentCancelled { id: of, reason: Some(reason), .. })
+                    if of == &lonely && reason == "not_enough_participants"
+            )
+        })
+        .collect();
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(mentioned(&cancelled[0]), sorted(&[&a]));
+}
+
+#[rocket::async_test]
+async fn a_new_start_time_tells_everyone_entered() {
+    let t = T::new().await;
+    let channel = announce_channel(&t).await;
+    let id = t.open(json!({ "announce_channel": channel })).await;
+    let a = t.person().await;
+    t.registered(&id, &a).await;
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "starts_at": at(180) })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let moved: Vec<_> = notices_in(&t, &channel)
+        .await
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                &m.system,
+                Some(revolt_database::SystemMessage::TournamentRescheduled { .. })
+            )
+        })
+        .collect();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(mentioned(&moved[0]), sorted(&[&a]));
+    // a change of the name alone tells nobody
+    let (status, _) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "name": "Winter Cup" })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(notices_in(&t, &channel).await.len(), 2, "opened, moved");
+}
+
+#[rocket::async_test]
+async fn a_team_invitation_reaches_the_invited_person() {
+    let t = T::new().await;
+    let id = t.open(json!({ "team_size": 2 })).await;
+    let captain = t.person().await;
+    let (status, team) = t
+        .register(&id, &captain, json!({ "team_name": "Falcons" }))
+        .await;
+    assert_eq!(status, Status::Ok, "{team}");
+    let pid = team["_id"].as_str().unwrap();
+    let invited = t.person().await;
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/teams/{pid}/invite")),
+            &captain.session,
+            Some(json!({ "user": invited.user.id })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let sent = revolt_database::sent_tournament_notices::of(&id);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].pushed, vec![invited.user.id.clone()]);
+    assert!(sent[0].mentioned.is_empty());
+    assert!(sent[0].body.contains("Falcons"), "{}", sent[0].body);
+}
+
+#[rocket::async_test]
+async fn without_rooms_a_match_is_called_in_the_announcement_channel() {
+    let t = free_server().await;
+    let channel = announce_channel(&t).await;
+    let id = t.open(json!({ "announce_channel": channel })).await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+    let m = t.matches(&id).await.remove(0);
+    assert!(m["text_channel"].is_null(), "no rooms on the free level");
+    assert!(m["called_at"].is_string(), "{m}");
+    let calls: Vec<_> = notices_in(&t, &channel)
+        .await
+        .into_iter()
+        .filter(|x| {
+            matches!(
+                &x.system,
+                Some(revolt_database::SystemMessage::TournamentMatchReady { match_id, .. })
+                    if Some(match_id.as_str()) == m["_id"].as_str()
+            )
+        })
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(mentioned(&calls[0]), sorted(&[&a, &b]));
+}
+
+#[rocket::async_test]
+async fn a_match_nobody_was_called_to_is_never_a_no_show() {
+    let t = free_server().await;
+    let id = t.open(json!({})).await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+    let m = t.matches(&id).await.remove(0);
+    assert!(m["called_at"].is_null(), "no room, no channel: {m}");
+    let db = &t.harness.db;
+    let report = revolt_database::run_tournament_pass(db, Timestamp::now_utc() + Duration::minutes(11))
+        .await
+        .unwrap();
+    assert_eq!(report.no_shows + report.disputed, 0, "{report:?}");
+    assert_eq!(t.matches(&id).await[0]["status"], "Ready");
+
+    // a channel set later: crond calls them, and the wait counts from then
+    let channel = announce_channel(&t).await;
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "announce_channel": channel })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let report = revolt_database::run_tournament_pass(db, Timestamp::now_utc() + Duration::minutes(12))
+        .await
+        .unwrap();
+    assert_eq!(report.called, 1, "{report:?}");
+    assert_eq!(report.no_shows + report.disputed, 0, "{report:?}");
+    assert!(t.matches(&id).await[0]["called_at"].is_string());
+    let report = revolt_database::run_tournament_pass(db, Timestamp::now_utc() + Duration::minutes(11))
+        .await
+        .unwrap();
+    assert_eq!(report.disputed, 1, "{report:?}");
+}
+
+#[rocket::async_test]
+async fn a_report_asks_the_other_side_and_a_dispute_the_referees() {
+    let t = T::new().await;
+    let (id, a, b, m) = duel(&t).await;
+    let room = t.matches(&id).await[0]["text_channel"]
+        .as_str()
+        .expect("a room")
+        .to_string();
+    t.call(
+        Method::Post,
+        &report_path(&t, &id, &m),
+        &a.session,
+        Some(json!({ "score_a": 1, "score_b": 0 })),
+    )
+    .await;
+    let asked: Vec<_> = notices_in(&t, &room)
+        .await
+        .into_iter()
+        .filter(|x| {
+            matches!(
+                &x.system,
+                Some(revolt_database::SystemMessage::TournamentResultReported { score_a: 1, score_b: 0, .. })
+            )
+        })
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(mentioned(&asked[0]), sorted(&[&b]));
+    t.call(
+        Method::Post,
+        &report_path(&t, &id, &m),
+        &b.session,
+        Some(json!({ "score_a": 0, "score_b": 1 })),
+    )
+    .await;
+    let disputed: Vec<_> = notices_in(&t, &room)
+        .await
+        .into_iter()
+        .filter(|x| {
+            matches!(
+                &x.system,
+                Some(revolt_database::SystemMessage::TournamentMatchDisputed { reason, .. }) if reason == "reports_differ"
+            )
+        })
+        .collect();
+    assert_eq!(disputed.len(), 1);
+    // no referee named: the organiser who made it
+    assert_eq!(mentioned(&disputed[0]), vec![t.owner.id.clone()]);
+}

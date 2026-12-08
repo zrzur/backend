@@ -77,6 +77,7 @@ pub(crate) fn new_match(
         ready_a: false,
         ready_b: false,
         reminded: false,
+        called_at: None,
         text_channel: None,
         voice_channel: None,
         stream_url: None,
@@ -618,6 +619,7 @@ pub fn refeed(matches: &mut [TournamentMatch], now: Timestamp) {
         next.ready_a = false;
         next.ready_b = false;
         next.reminded = false;
+        next.called_at = None;
         next.reports = Default::default();
         next.veto = vec![];
         next.updated_at = now;

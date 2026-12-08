@@ -764,6 +764,59 @@ impl From<crate::SystemMessage> for SystemMessage {
             crate::SystemMessage::TournamentMatchReady { id, name, match_id } => {
                 Self::TournamentMatchReady { id, name, match_id }
             }
+            crate::SystemMessage::TournamentCheckinOpen { id, name, closes_at } => {
+                Self::TournamentCheckinOpen { id, name, closes_at }
+            }
+            crate::SystemMessage::TournamentCheckinReminder { id, name, closes_at } => {
+                Self::TournamentCheckinReminder { id, name, closes_at }
+            }
+            crate::SystemMessage::TournamentCheckinMissed { id, name } => {
+                Self::TournamentCheckinMissed { id, name }
+            }
+            crate::SystemMessage::TournamentCancelled { id, name, reason } => {
+                Self::TournamentCancelled { id, name, reason }
+            }
+            crate::SystemMessage::TournamentRescheduled {
+                id,
+                name,
+                starts_at,
+                checkin_minutes,
+            } => Self::TournamentRescheduled {
+                id,
+                name,
+                starts_at,
+                checkin_minutes,
+            },
+            crate::SystemMessage::TournamentPromoted { id, name } => {
+                Self::TournamentPromoted { id, name }
+            }
+            crate::SystemMessage::TournamentWaitlisted { id, name } => {
+                Self::TournamentWaitlisted { id, name }
+            }
+            crate::SystemMessage::TournamentMatchDisputed {
+                id,
+                name,
+                match_id,
+                reason,
+            } => Self::TournamentMatchDisputed {
+                id,
+                name,
+                match_id,
+                reason,
+            },
+            crate::SystemMessage::TournamentResultReported {
+                id,
+                name,
+                match_id,
+                score_a,
+                score_b,
+            } => Self::TournamentResultReported {
+                id,
+                name,
+                match_id,
+                score_a,
+                score_b,
+            },
             crate::SystemMessage::AutoModAlert {
                 user,
                 rule,
