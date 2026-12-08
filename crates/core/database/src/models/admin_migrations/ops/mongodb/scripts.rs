@@ -3045,7 +3045,8 @@ pub async fn create_team_indexes(db: &mongodb::Database) {
             { "key": { "name_ci": 1_i32 }, "name": "name_ci", "unique": true },
             { "key": { "recruiting.open": 1_i32, "recruiting.games": 1_i32, "_id": -1_i32 }, "name": "recruiting_open_games" },
             { "key": { "captain": 1_i32 }, "name": "captain" },
-            { "key": { "chat": 1_i32 }, "name": "chat", "sparse": true }
+            { "key": { "chat": 1_i32 }, "name": "chat", "sparse": true },
+            { "key": { "server": 1_i32, "member_count": -1_i32 }, "name": "server_members", "sparse": true }
         ]
     })
     .await

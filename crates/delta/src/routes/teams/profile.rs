@@ -4,7 +4,7 @@ use revolt_database::{
 };
 use revolt_models::v0;
 use revolt_permissions::{calculate_user_permissions, UserPermission};
-use revolt_result::Result;
+use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 
 use super::teams_on;
@@ -55,6 +55,35 @@ pub async fn user_teams(
         teams,
         memberships: memberships.into_iter().map(Into::into).collect(),
     }))
+}
+
+/// Most teams `GET /servers/<id>/teams` lists
+const SERVER_TEAMS_MAX: i64 = 100;
+
+/// # Fetch Server Teams
+///
+/// The teams whose home is this server, most members first (at most 100).
+/// Members of the server only (bots too); `NotFound` for anyone else.
+#[openapi(tag = "Teams")]
+#[get("/<target>/teams")]
+pub async fn server_teams(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+) -> Result<Json<Vec<v0::Team>>> {
+    teams_on().await?;
+    let server = target.as_server(db).await?;
+    db.fetch_member(&server.id, &user.id)
+        .await
+        .map_err(|_| create_error!(NotFound))?;
+    let teams = db.fetch_server_teams(&server.id, SERVER_TEAMS_MAX).await?;
+    let mine: Vec<String> = db
+        .fetch_user_team_memberships(&user.id)
+        .await?
+        .into_iter()
+        .map(|m| m.id.team)
+        .collect();
+    Ok(Json(teams_view(db, teams, &mine).await?))
 }
 
 /// # Discover Teams

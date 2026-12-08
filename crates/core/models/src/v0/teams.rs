@@ -1,6 +1,7 @@
 //! Teams (proposal 0008): lasting groups of players across Zrzur, with a
 //! name, a tag shown beside their members' names, a captain, a team chat, a
-//! record and trophies. A team belongs to people, not to a server.
+//! record and trophies. A team belongs to people and has a home server it
+//! was made in (shown like an invite preview).
 
 use std::collections::BTreeMap;
 
@@ -19,6 +20,15 @@ pub const TEAM_BADGES: &[&str] = &[
     "sword", "shield", "crown", "flame", "star", "bolt", "skull", "dragon", "wolf", "falcon",
     "lion", "bird", "trophy", "target", "rocket", "gem", "heart", "moon", "sun", "leaf", "wave",
     "mountain", "ghost", "controller",
+];
+
+/// The shapes of a team crest, by id (the apps draw each one)
+pub const TEAM_CREST_SHAPES: &[&str] = &["shield", "round", "hexagon", "diamond", "badge", "pennant"];
+
+/// The colours of a team crest, by id (the apps map each to their palette)
+pub const TEAM_CREST_COLOURS: &[&str] = &[
+    "raspberry", "ember", "gold", "lime", "emerald", "teal", "sky", "cobalt", "violet", "rose",
+    "slate", "night",
 ];
 
 auto_derived!(
@@ -109,6 +119,27 @@ auto_derived!(
         pub limits: BTreeMap<String, PerkValue>,
     }
 
+    /// A ready-made crest: a shape, a symbol (any of [`TEAM_BADGES`]) and a
+    /// colour, all from fixed lists. Free at every level.
+    pub struct TeamCrest {
+        /// One of [`TEAM_CREST_SHAPES`]
+        pub shape: String,
+        /// One of [`TEAM_BADGES`]
+        pub symbol: String,
+        /// One of [`TEAM_CREST_COLOURS`]
+        pub colour: String,
+    }
+
+    /// A team's home server as a preview: only its name and icon
+    pub struct TeamHome {
+        /// Server id
+        #[cfg_attr(feature = "serde", serde(rename = "_id"))]
+        pub id: String,
+        pub name: String,
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub icon: Option<File>,
+    }
+
     /// A team
     pub struct Team {
         /// Unique id
@@ -127,6 +158,16 @@ auto_derived!(
         /// off)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         pub logo: Option<File>,
+        /// Ready-made crest (shape, symbol, colour)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub crest: Option<TeamCrest>,
+        /// Id of the home server (teams made before homes have none)
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub server: Option<String>,
+        /// The home server's name and icon; absent when the team has no home
+        /// or the server is gone
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub home: Option<TeamHome>,
         /// Banner; only while the level has `team_banner` (kept, not shown,
         /// below it)
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
@@ -282,6 +323,7 @@ auto_derived!(
         TagBadge,
         Description,
         Region,
+        Crest,
     }
 
     /// A new team
@@ -308,6 +350,12 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         #[cfg_attr(feature = "serde", serde(default))]
         pub logo: Option<String>,
+        /// Home server id; you must be a member of it
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        pub server: String,
+        /// Ready-made crest (free)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub crest: Option<TeamCrest>,
     }
 
     /// Recruiting settings; what is absent stays
@@ -360,6 +408,14 @@ auto_derived!(
         pub tag_badge: Option<String>,
         #[cfg_attr(feature = "serde", serde(default))]
         pub recruiting: Option<DataTeamRecruiting>,
+        /// New home server id (captain only; you must be a member of it).
+        /// It cannot be cleared.
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub server: Option<String>,
+        /// Ready-made crest (free)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub crest: Option<TeamCrest>,
         #[cfg_attr(feature = "serde", serde(default))]
         pub remove: Vec<FieldsTeam>,
     }

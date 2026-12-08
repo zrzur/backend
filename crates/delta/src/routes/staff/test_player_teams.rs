@@ -10,13 +10,17 @@ use crate::util::test::TestHarness;
 use revolt_database::StaffRole;
 
 async fn team_with_member(harness: &TestHarness) -> (String, String) {
-    let (_, session, _) = harness.new_user().await;
+    let (_, session, user) = harness.new_user().await;
+    let (server, _) = harness.new_server(&user).await;
+    revolt_database::Member::create(&harness.db, &server, &user, None)
+        .await
+        .unwrap();
     let res = harness
         .client
         .post("/teams")
         .header(Header::new("x-session-token", session.token.clone()))
         .header(ContentType::JSON)
-        .body(json!({ "name": "Case Study", "tag": "CSE" }).to_string())
+        .body(json!({ "name": "Case Study", "tag": "CSE", "server": server.id }).to_string())
         .dispatch()
         .await;
     assert_eq!(res.status(), Status::Ok);

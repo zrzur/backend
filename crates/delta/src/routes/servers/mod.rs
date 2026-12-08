@@ -191,6 +191,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         category_permissions::set_category_role_permission,
         category_permissions::set_category_default_permission,
         emoji_list::list_emoji,
+        super::teams::profile::server_teams,
         soundboard::list_sounds,
         soundboard::create_sound,
         soundboard::add_library_sound,
