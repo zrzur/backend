@@ -3548,5 +3548,47 @@ async fn owner_gives_program_badges_from_the_panel() {
         .any(|g| g["badge"] == "partner" && g["held"] == true));
 }
 
+#[rocket::async_test]
+async fn staff_cannot_refund_their_own_order() {
+    use rocket::http::Method::Post;
+    let harness = TestHarness::new().await;
+    let (_, _, other) = harness.new_user().await;
+    let billing = member(&harness, vec![StaffRole::Billing]).await;
+    let token = sign_in(&harness, &billing, -1).await;
+    let (status, _) = send(&harness, &billing, &token, Post, "/staff/session/step-up", json!({ "totp_code": code(0) })).await;
+    assert_eq!(status, Status::Ok);
+
+    let paid = |owner: &str| {
+        let mut order = revolt_database::BillingOrder::new(
+            ulid::Ulid::new().to_string(),
+            owner.to_string(),
+            revolt_models::v0::OrderProduct::Plus,
+            500,
+            "EUR".to_string(),
+            "test",
+            true,
+        );
+        order.status = revolt_models::v0::OrderStatus::Paid;
+        order.paid_at = Some(1);
+        order
+    };
+    let own = paid(&billing.user.id);
+    let foreign = paid(&other.id);
+    harness.db.insert_order(&own).await.unwrap();
+    harness.db.insert_order(&foreign).await.unwrap();
+
+    // their own purchase: another member of the team has to decide
+    let (status, body) = send(&harness, &billing, &token, Post, &format!("/staff/billing/orders/{}/refund", own.id),
+        json!({ "reason": "test refund", "amount": 100, "revoke": false })).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    let stored = harness.db.fetch_order(&own.id).await.unwrap();
+    assert_eq!(stored.status, revolt_models::v0::OrderStatus::Paid);
+
+    // anybody else's still works
+    let (status, body) = send(&harness, &billing, &token, Post, &format!("/staff/billing/orders/{}/refund", foreign.id),
+        json!({ "reason": "test refund", "amount": 100, "revoke": false })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
+
 #[path = "test_player_teams.rs"]
 mod player_teams_tests;

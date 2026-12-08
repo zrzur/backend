@@ -84,9 +84,16 @@ pub async fn store_vanity(
     };
     let replaced = same_name && db.replace_server_invite(&invite).await?;
     if !replaced {
-        db.insert_invite(&invite)
-            .await
-            .map_err(|_| create_error!(VanityTaken))?;
+        if db.insert_invite(&invite).await.is_err() {
+            // the name is held by another server: the record must not keep
+            // naming a code this server no longer holds
+            if same_name {
+                server
+                    .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
+                    .await?;
+            }
+            return Err(create_error!(VanityTaken));
+        }
     }
     if let Some(previous) = previous.as_ref().filter(|_| !same_name) {
         db.delete_server_invite(&previous.code, &server.id).await.ok();

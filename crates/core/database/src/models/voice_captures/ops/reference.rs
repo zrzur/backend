@@ -65,6 +65,25 @@ impl AbstractVoiceCaptures for ReferenceDb {
             .collect())
     }
 
+    async fn sum_voice_episode_seconds_since(
+        &self,
+        server_id: &str,
+        since_id: &str,
+    ) -> Result<u64> {
+        Ok(self
+            .voice_captures
+            .lock()
+            .await
+            .values()
+            .filter(|capture| {
+                capture.kind == VoiceCaptureKind::Episode
+                    && capture.id.as_str() >= since_id
+                    && capture.server == server_id
+            })
+            .map(|capture| u64::from(capture.duration))
+            .sum())
+    }
+
     async fn fetch_voice_episodes_before(
         &self,
         before_id: &str,

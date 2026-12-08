@@ -68,10 +68,11 @@ pub async fn fetch_mentions(
             continue;
         }
 
+        // what the message routes need to read: the channel and its history
         let mut query = DatabasePermissionQuery::new(db, &user).channel(channel);
-        if calculate_channel_permissions(&mut query)
-            .await
-            .has_channel_permission(ChannelPermission::ViewChannel)
+        let permissions = calculate_channel_permissions(&mut query).await;
+        if permissions.has_channel_permission(ChannelPermission::ViewChannel)
+            && permissions.has_channel_permission(ChannelPermission::ReadMessageHistory)
         {
             visible.push(channel.id().to_string());
         }
@@ -202,5 +203,63 @@ mod test {
             }
         };
         assert_eq!(ids, vec![a]);
+    }
+
+    /// The inbox shows what the message routes would show: a channel whose
+    /// history you may not read gives nothing here either
+    #[rocket::async_test]
+    async fn mentions_respect_the_history_permission() {
+        let harness = TestHarness::new().await;
+        let (_, _, author) = harness.new_user().await;
+        let (_, session, me) = harness.new_user().await;
+        let (server, channels) = harness.new_server(&author).await;
+        Member::create(&harness.db, &server, &author, Some(channels.clone())).await.unwrap();
+        Member::create(&harness.db, &server, &me, Some(channels.clone())).await.unwrap();
+        let mut channel = channels[0].clone();
+        channel
+            .update(
+                &harness.db,
+                PartialChannel {
+                    default_permissions: Some(OverrideField {
+                        a: 0,
+                        d: ChannelPermission::ReadMessageHistory as i64,
+                    }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let id = ulid::Ulid::new().to_string();
+        harness
+            .db
+            .insert_message(&Message {
+                id: id.clone(),
+                channel: channel.id().to_string(),
+                author: author.id.clone(),
+                content: Some("hello".to_string()),
+                mentions: Some(vec![me.id.clone()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let response = harness
+            .client
+            .get(format!("/channels/{}/messages", channel.id()))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Forbidden);
+
+        let response = harness
+            .client
+            .get("/users/@me/mentions")
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let body = response.into_string().await.unwrap();
+        assert!(!body.contains(&id), "{body}");
     }
 }

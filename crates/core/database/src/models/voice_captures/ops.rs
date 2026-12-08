@@ -32,6 +32,14 @@ pub trait AbstractVoiceCaptures: Sync + Send {
         since_id: &str,
     ) -> Result<Vec<VoiceCapture>>;
 
+    /// The seconds of every episode saved since `since_id` in a server,
+    /// removed ones included, however many there are
+    async fn sum_voice_episode_seconds_since(
+        &self,
+        server_id: &str,
+        since_id: &str,
+    ) -> Result<u64>;
+
     /// Episodes saved before `before_id` that are not removed yet, oldest
     /// first
     async fn fetch_voice_episodes_before(

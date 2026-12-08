@@ -833,3 +833,33 @@ async fn direct_calls_and_text_channels_are_never_captured() {
     let (status, ..) = call(&s.harness, &outsider_session, "GET", path(&s, ""), None).await;
     assert!(status == Status::Forbidden || status == Status::NotFound, "{status}");
 }
+
+/// The month's recorded seconds are the sum of every episode, however many
+/// episodes the server saved
+#[rocket::async_test]
+async fn the_recorded_seconds_of_a_month_count_every_episode() {
+    let harness = TestHarness::new().await;
+    let server = ulid::Ulid::new().to_string();
+    let episode = |duration: u32| v0::VoiceCapture {
+        id: ulid::Ulid::new().to_string(),
+        kind: v0::VoiceCaptureKind::Episode,
+        channel: "channel".to_string(),
+        server: server.clone(),
+        author: "author".to_string(),
+        file: String::new(),
+        shared_in: String::new(),
+        message: String::new(),
+        duration,
+        included: vec![],
+        title: None,
+        removed: false,
+    };
+    for _ in 0..2_001 {
+        harness.db.insert_voice_capture(&episode(1)).await.unwrap();
+    }
+    harness.db.insert_voice_capture(&episode(20_000)).await.unwrap();
+    let seconds = revolt_database::recorded_seconds_this_month(&harness.db, &server)
+        .await
+        .unwrap();
+    assert_eq!(seconds, 2_001 + 20_000);
+}

@@ -63,12 +63,7 @@ pub async fn clips_this_month(db: &Database, user_id: &str) -> Result<u32> {
 /// Seconds this server recorded this month (removed episodes count)
 pub async fn recorded_seconds_this_month(db: &Database, server_id: &str) -> Result<u64> {
     let since = first_id_at(month_start_ms(now_ms()));
-    Ok(db
-        .fetch_voice_captures_since(VoiceCaptureKind::Episode, None, Some(server_id), &since)
-        .await?
-        .iter()
-        .map(|episode| u64::from(episode.duration))
-        .sum())
+    db.sum_voice_episode_seconds_since(server_id, &since).await
 }
 
 /// What is left of the month, from the numbers alone

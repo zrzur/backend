@@ -231,4 +231,46 @@ mod tests {
         assert!(!stored.roles.contains(&first.id));
         for role in [&second.id, &unrelated.id] { assert!(stored.roles.contains(role)); }
     }
+
+    /// A role a member picks for themselves never puts them above the people
+    /// who moderate: the kick of a moderator still works.
+    #[rocket::async_test]
+    async fn a_chosen_role_does_not_outrank_moderators() {
+        let h = TestHarness::new().await;
+        let (_, owner_session, owner) = h.new_user().await;
+        let (_, session, user) = h.new_user().await;
+        let (_, moderator_session, moderator) = h.new_user().await;
+        let (server, channels) = h.new_server(&owner).await;
+        Member::create(&h.db, &server, &owner, Some(channels.clone())).await.unwrap();
+        let _ = Member::create(&h.db, &server, &user, Some(channels.clone())).await.unwrap();
+        let (moderator_member, _) = Member::create(&h.db, &server, &moderator, Some(channels)).await.unwrap();
+        // the public role is made first, so it is the senior one
+        let games = Role::create(&h.db, &server, "Games".into()).await.unwrap();
+        let server = h.db.fetch_server(&server.id).await.unwrap();
+        let staff = h
+            .new_role(&server, 1, Some(OverrideField { a: ChannelPermission::KickMembers as i64, d: 0 }))
+            .await;
+        h.db.add_member_role(&moderator_member.id, &staff.id).await.unwrap();
+        let _ = &owner_session;
+
+        let config = json!({"lobby": {"enabled": true, "onboarding": [{
+            "id": "interests", "question": "What do you like?", "options": [
+                {"id": "games", "label": "Games", "role": games.id}
+            ]
+        }]}});
+        let response = h.client.patch(format!("/servers/{}", server.id))
+            .header(ContentType::JSON).header(Header::new("x-session-token", owner_session.token.clone()))
+            .body(config.to_string()).dispatch().await;
+        assert_eq!(response.status(), Status::Ok);
+
+        let response = h.client.post(format!("/servers/{}/lobby/answers", server.id)).header(ContentType::JSON)
+            .header(Header::new("x-session-token", session.token.clone()))
+            .body(json!({"question":"interests","option":"games"}).to_string()).dispatch().await;
+        assert_eq!(response.status(), Status::Ok);
+
+        let response = h.client.delete(format!("/servers/{}/members/{}", server.id, user.id))
+            .header(Header::new("x-session-token", moderator_session.token.clone()))
+            .dispatch().await;
+        assert_eq!(response.status(), Status::NoContent, "{:?}", response.into_string().await);
+    }
 }
