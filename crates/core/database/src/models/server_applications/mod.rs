@@ -3,6 +3,8 @@
 //! (`revolt_models::v0::{ApplicationForm, ServerApplication}`), stored as
 //! they are.
 
+mod logic;
 mod ops;
 
+pub use logic::*;
 pub use ops::*;

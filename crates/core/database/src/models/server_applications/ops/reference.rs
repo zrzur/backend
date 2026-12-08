@@ -4,7 +4,7 @@ use revolt_models::v0::{
 };
 use revolt_result::Result;
 
-use crate::ReferenceDb;
+use crate::{AbstractAttachments, FileUsedForType, ReferenceDb};
 
 use super::{AbstractServerApplications, ApplicationQuery};
 
@@ -53,23 +53,19 @@ impl AbstractServerApplications for ReferenceDb {
     }
 
     async fn delete_application_form(&self, id: &str) -> Result<()> {
+        self.delete_applications_where(|application| application.form == id)
+            .await?;
         self.application_forms.lock().await.remove(id);
-        self.server_applications
-            .lock()
-            .await
-            .retain(|_, application| application.form != id);
         Ok(())
     }
 
     async fn delete_applications_of_server(&self, server: &str) -> Result<()> {
+        self.delete_applications_where(|application| application.server == server)
+            .await?;
         self.application_forms
             .lock()
             .await
             .retain(|_, form| form.server != server);
-        self.server_applications
-            .lock()
-            .await
-            .retain(|_, application| application.server != server);
         Ok(())
     }
 
@@ -193,14 +189,39 @@ impl AbstractServerApplications for ReferenceDb {
         }
     }
 
-    async fn add_application_note(&self, id: &str, note: &ApplicationNote) -> Result<()> {
+    async fn add_application_note(&self, id: &str, note: &ApplicationNote, max: usize) -> Result<bool> {
         let mut all = self.server_applications.lock().await;
         match all.get_mut(id) {
-            Some(application) => {
+            Some(application) if application.notes.len() < max => {
                 application.notes.push(note.clone());
-                Ok(())
+                Ok(true)
             }
-            None => Err(create_error!(NotFound)),
+            _ => Ok(false),
         }
+    }
+}
+
+impl ReferenceDb {
+    /// Remove the applications `which` picks, their files first (marked
+    /// deleted, as MongoDB does)
+    async fn delete_applications_where(
+        &self,
+        which: impl Fn(&ServerApplication) -> bool + Send,
+    ) -> Result<()> {
+        let ids: Vec<String> = self
+            .server_applications
+            .lock()
+            .await
+            .values()
+            .filter(|application| which(application))
+            .map(|application| application.id.clone())
+            .collect();
+        self.mark_files_used_by_as_deleted(FileUsedForType::ServerApplication, &ids)
+            .await?;
+        self.server_applications
+            .lock()
+            .await
+            .retain(|id, _| !ids.contains(id));
+        Ok(())
     }
 }

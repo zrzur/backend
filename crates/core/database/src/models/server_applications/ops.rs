@@ -32,10 +32,12 @@ pub trait AbstractServerApplications: Sync + Send {
     /// Write the whole form
     async fn update_application_form(&self, form: &ApplicationForm) -> Result<()>;
 
-    /// Remove a form with every application sent with it
+    /// Remove a form with every application sent with it; the files sent
+    /// with them are marked deleted
     async fn delete_application_form(&self, id: &str) -> Result<()>;
 
-    /// Remove every form and application of a server (the server is gone)
+    /// Remove every form and application of a server (the server is gone);
+    /// the files sent with them are marked deleted
     async fn delete_applications_of_server(&self, server: &str) -> Result<()>;
 
     async fn insert_application(&self, application: &ServerApplication) -> Result<()>;
@@ -84,6 +86,7 @@ pub trait AbstractServerApplications: Sync + Send {
     /// one. False when it is no longer pending.
     async fn vote_application(&self, id: &str, vote: &ApplicationVote) -> Result<bool>;
 
-    /// Add a reviewer's note
-    async fn add_application_note(&self, id: &str, note: &ApplicationNote) -> Result<()>;
+    /// Add a reviewer's note while the application holds fewer than `max`,
+    /// checked in the same step as the write. False when it is full (or gone).
+    async fn add_application_note(&self, id: &str, note: &ApplicationNote, max: usize) -> Result<bool>;
 }

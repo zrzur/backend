@@ -8,7 +8,7 @@ use revolt_models::v0::{
 use revolt_result::Result;
 use serde::de::DeserializeOwned;
 
-use crate::MongoDb;
+use crate::{AbstractAttachments, FileUsedForType, MongoDb};
 
 use super::{AbstractServerApplications, ApplicationQuery};
 
@@ -39,6 +39,26 @@ impl MongoDb {
             found.push(item.map_err(|_| create_database_error!("find", collection))?);
         }
         Ok(found)
+    }
+
+    /// Remove the applications this filter finds, their files first (marked
+    /// deleted, so nobody downloads them and they leave the storage)
+    async fn delete_applications_where(&self, filter: Document) -> Result<()> {
+        let ids: Vec<String> = self
+            .col::<Document>(APPLICATIONS)
+            .distinct("_id", filter.clone())
+            .await
+            .map_err(|_| create_database_error!("distinct", APPLICATIONS))?
+            .into_iter()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect();
+        self.mark_files_used_by_as_deleted(FileUsedForType::ServerApplication, &ids)
+            .await?;
+        self.col::<Document>(APPLICATIONS)
+            .delete_many(filter)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_many", APPLICATIONS))
     }
 }
 
@@ -78,10 +98,7 @@ impl AbstractServerApplications for MongoDb {
     }
 
     async fn delete_application_form(&self, id: &str) -> Result<()> {
-        self.col::<Document>(APPLICATIONS)
-            .delete_many(doc! { "form": id })
-            .await
-            .map_err(|_| create_database_error!("delete_many", APPLICATIONS))?;
+        self.delete_applications_where(doc! { "form": id }).await?;
         self.col::<Document>(FORMS)
             .delete_one(doc! { "_id": id })
             .await
@@ -90,10 +107,7 @@ impl AbstractServerApplications for MongoDb {
     }
 
     async fn delete_applications_of_server(&self, server: &str) -> Result<()> {
-        self.col::<Document>(APPLICATIONS)
-            .delete_many(doc! { "server": server })
-            .await
-            .map_err(|_| create_database_error!("delete_many", APPLICATIONS))?;
+        self.delete_applications_where(doc! { "server": server }).await?;
         self.col::<Document>(FORMS)
             .delete_many(doc! { "server": server })
             .await
@@ -204,38 +218,48 @@ impl AbstractServerApplications for MongoDb {
     }
 
     async fn vote_application(&self, id: &str, vote: &ApplicationVote) -> Result<bool> {
-        let col = self.col::<Document>(APPLICATIONS);
-        let pulled = col
+        // one step: the earlier vote of this reviewer is dropped and the new
+        // one added together, so two votes at once can't leave two behind
+        let user = vote.user.as_str();
+        let vote = bson_of(vote, APPLICATIONS)?;
+        self.col::<Document>(APPLICATIONS)
             .update_one(
                 doc! { "_id": id, "status": "Pending" },
-                doc! { "$pull": { "votes": { "user": &vote.user } } },
+                vec![doc! {
+                    "$set": {
+                        "votes": {
+                            "$concatArrays": [
+                                {
+                                    "$filter": {
+                                        "input": { "$ifNull": ["$votes", []] },
+                                        "cond": { "$ne": ["$$this.user", { "$literal": user }] }
+                                    }
+                                },
+                                { "$literal": [vote] }
+                            ]
+                        }
+                    }
+                }],
             )
             .await
-            .map_err(|_| create_database_error!("update_one", APPLICATIONS))?;
-        if pulled.matched_count == 0 {
-            return Ok(false);
-        }
-        col.update_one(
-            doc! { "_id": id, "status": "Pending" },
-            doc! { "$push": { "votes": bson_of(vote, APPLICATIONS)? } },
-        )
-        .await
-        .map(|result| result.matched_count == 1)
-        .map_err(|_| create_database_error!("update_one", APPLICATIONS))
+            .map(|result| result.matched_count == 1)
+            .map_err(|_| create_database_error!("update_one", APPLICATIONS))
     }
 
-    async fn add_application_note(&self, id: &str, note: &ApplicationNote) -> Result<()> {
-        let result = self
-            .col::<Document>(APPLICATIONS)
+    async fn add_application_note(&self, id: &str, note: &ApplicationNote, max: usize) -> Result<bool> {
+        if max == 0 {
+            return Ok(false);
+        }
+        // the limit is part of the filter: notes added at once can't pass it
+        let mut filter = doc! { "_id": id };
+        filter.insert(format!("notes.{}", max - 1), doc! { "$exists": false });
+        self.col::<Document>(APPLICATIONS)
             .update_one(
-                doc! { "_id": id },
+                filter,
                 doc! { "$push": { "notes": bson_of(note, APPLICATIONS)? } },
             )
             .await
-            .map_err(|_| create_database_error!("update_one", APPLICATIONS))?;
-        if result.matched_count == 0 {
-            return Err(create_error!(NotFound));
-        }
-        Ok(())
+            .map(|result| result.matched_count == 1)
+            .map_err(|_| create_database_error!("update_one", APPLICATIONS))
     }
 }

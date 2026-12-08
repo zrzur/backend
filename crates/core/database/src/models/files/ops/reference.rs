@@ -2,6 +2,7 @@ use revolt_result::Result;
 
 use crate::File;
 use crate::FileUsedFor;
+use crate::FileUsedForType;
 use crate::ReferenceDb;
 
 use super::AbstractAttachments;
@@ -193,6 +194,37 @@ impl AbstractAttachments for ReferenceDb {
             }
         }
 
+        Ok(())
+    }
+
+    async fn mark_files_used_by_as_deleted(
+        &self,
+        object_type: FileUsedForType,
+        ids: &[String],
+    ) -> Result<()> {
+        let mut files = self.files.lock().await;
+        for file in files.values_mut() {
+            if file
+                .used_for
+                .as_ref()
+                .is_some_and(|used| used.object_type == object_type && ids.contains(&used.id))
+            {
+                file.deleted = Some(true);
+            }
+        }
+        Ok(())
+    }
+
+    async fn release_attachments(&self, ids: &[String], parent: &str) -> Result<()> {
+        let mut files = self.files.lock().await;
+        for id in ids {
+            if let Some(file) = files.get_mut(id) {
+                // only files this parent took: another's claim is never undone
+                if file.used_for.as_ref().is_some_and(|used| used.id == parent) {
+                    file.used_for = None;
+                }
+            }
+        }
         Ok(())
     }
 

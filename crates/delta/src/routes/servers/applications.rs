@@ -77,8 +77,12 @@ const PAGE: i64 = 50;
 const MAX_PAGE: i64 = 100;
 /// People an application update is sent to at most
 const MAX_REVIEWERS_TOLD: usize = 500;
-/// How long applying holds the lock of one person and form
+/// How long applying holds the lock of a form
 const LOCK_SECONDS: u64 = 10;
+/// Applications one person sends with one form in a day, whatever became
+/// of them: applying and withdrawing again and again can't flood the
+/// reviewers and the log channel
+const MAX_APPLIES_PER_DAY: usize = 3;
 
 fn invalid(field: &str, reason: &str) -> Error {
     create_error!(ApplicationInvalid {
@@ -572,6 +576,32 @@ async fn publish(db: &Database, server: &Server, form: &ApplicationForm, applica
     }
 }
 
+/// Tell about a new or changed form. An open form goes to the whole
+/// server; a closed one only to its reviewers and the managers, as members
+/// don't see it in the list either. A form that was open (`was_open`) and
+/// is closed now is first taken from everyone's list, then given back to
+/// the reviewers.
+async fn tell_form(db: &Database, server: &Server, form: &ApplicationForm, was_open: bool) {
+    if form.open {
+        EventV1::ApplicationFormUpdate(form.clone())
+            .p(server.id.clone())
+            .await;
+        return;
+    }
+    if was_open {
+        EventV1::ApplicationFormDelete {
+            id: form.id.clone(),
+            server: server.id.clone(),
+        }
+        .p(server.id.clone())
+        .await;
+    }
+    let reviewers = reviewer_ids(db, server, form).await;
+    EventV1::ApplicationFormUpdate(form.clone())
+        .private_broadcast(reviewers)
+        .await;
+}
+
 /// A line in the server's applications log channel, when it keeps one
 async fn log_line(db: &Database, amqp: &AMQP, server: &Server, text: String, card: Vec<ComponentBlock>) {
     let Some(log) = server.applications.as_ref().and_then(|a| a.log_channel.clone()) else {
@@ -693,9 +723,7 @@ pub async fn form_create(
     )
     .await?;
     db.insert_application_form(&form).await?;
-    EventV1::ApplicationFormUpdate(form.clone())
-        .p(seen.server.id.clone())
-        .await;
+    tell_form(db, &seen.server, &form, false).await;
     Ok(Json(form))
 }
 
@@ -770,9 +798,7 @@ pub async fn form_edit(
     if form.title != before.title || form.description != before.description || form.open != before.open {
         refresh_panel(db, &form).await;
     }
-    EventV1::ApplicationFormUpdate(form.clone())
-        .p(seen.server.id.clone())
-        .await;
+    tell_form(db, &seen.server, &form, before.open).await;
     Ok(Json(form))
 }
 
@@ -841,9 +867,7 @@ pub async fn panel(
     });
     form.updated_at = Timestamp::now_utc();
     db.update_application_form(&form).await?;
-    EventV1::ApplicationFormUpdate(form.clone())
-        .p(seen.server.id.clone())
-        .await;
+    tell_form(db, &seen.server, &form, form.open).await;
     Ok(Json(form))
 }
 
@@ -886,6 +910,20 @@ async fn check_eligible(db: &Database, user: &User, seen: &Seen, form: &Applicat
     let history = db.fetch_applications_of_user_for_form(&user.id, &form.id).await?;
     if history.iter().any(|application| application.status.is_pending()) {
         return Err(conflict("already_pending"));
+    }
+    // a few a day, withdrawn ones too; the wait ends when the oldest of
+    // them is a day old
+    let mut ends: Vec<Timestamp> = history
+        .iter()
+        .filter_map(|application| application.created_at.checked_add(Duration::days(1)))
+        .filter(|end| *end > now)
+        .collect();
+    if ends.len() >= MAX_APPLIES_PER_DAY {
+        ends.sort();
+        return Err(create_error!(ApplicationIneligible {
+            reason: "cooldown".to_string(),
+            until: Some(iso(ends[ends.len() - MAX_APPLIES_PER_DAY]))
+        }));
     }
     if form.cooldown_days > 0 {
         let last_refusal = history
@@ -933,9 +971,10 @@ pub async fn apply(
         return Err(conflict("form_closed"));
     }
 
-    // one application at a time per person and form
-    let held = crate::util::redis_lock::take(format!("applications:{}:{}", form.id, user.id), LOCK_SECONDS).await?;
-    let made: Result<ServerApplication> = async {
+    // one application at a time per form: the pending count and the
+    // insert can't race, between people or for one person
+    let held = crate::util::redis_lock::take(format!("applications:{}", form.id), LOCK_SECONDS).await?;
+    let made: Result<(ServerApplication, Vec<tickets::Answer>)> = async {
         check_eligible(db, &user, &seen, &form).await?;
         let pending = db
             .count_applications(&seen.server.id, &[form.id.clone()], ApplicationStatus::Pending)
@@ -946,6 +985,10 @@ pub async fn apply(
         let mut answers = tickets::form_answers(db, &seen.server, &form.form, &data.answers, true).await?;
         let id = Ulid::new().to_string();
         let files = file_answers(db, &user, &form.form, &data.answers, &id).await?;
+        let taken: Vec<String> = files
+            .iter()
+            .flat_map(|(_, _, sent)| sent.iter().map(|file| file.id.clone()))
+            .collect();
         let mut kept: Vec<v0::ApplicationAnswer> = answers
             .iter()
             .map(|answer| v0::ApplicationAnswer {
@@ -989,21 +1032,24 @@ pub async fn apply(
             created_at: Timestamp::now_utc(),
             decided_at: None,
         };
-        db.insert_application(&application).await?;
-        let card = tickets::answers_card(None, &form.title, &answers, &[]);
-        log_line(
-            db,
-            amqp,
-            &seen.server,
-            format!("📥 <@{}> applied: **{}**", user.id, tickets::plain(&form.title)),
-            card,
-        )
-        .await;
-        Ok(application)
+        if let Err(error) = db.insert_application(&application).await {
+            release_files(db, &taken, &application.id).await;
+            return Err(error);
+        }
+        Ok((application, answers))
     }
     .await;
     crate::util::redis_lock::release(held).await;
-    let application = made?;
+    let (application, answers) = made?;
+    let card = tickets::answers_card(None, &form.title, &answers, &[]);
+    log_line(
+        db,
+        amqp,
+        &seen.server,
+        format!("📥 <@{}> applied: **{}**", user.id, tickets::plain(&form.title)),
+        card,
+    )
+    .await;
     publish(db, &seen.server, &form, &application, true).await;
     Ok(Json(application))
 }
@@ -1069,18 +1115,31 @@ async fn file_answers(
     }
 
     let mut out = Vec::new();
-    for (question, label, ids) in pending {
+    for (question, label, ids) in &pending {
         let mut files = Vec::new();
-        for id in &ids {
-            files.push(
-                File::use_application_file(db, id, application, &user.id)
-                    .await
-                    .map_err(|_| invalid("answers", "file"))?,
-            );
+        for id in ids {
+            match File::use_application_file(db, id, application, &user.id).await {
+                Ok(file) => files.push(file),
+                Err(_) => {
+                    // taken by something else meanwhile: give back the
+                    // files this application took so far
+                    let all: Vec<String> = pending.iter().flat_map(|(_, _, ids)| ids.clone()).collect();
+                    release_files(db, &all, application).await;
+                    return Err(invalid("answers", "file"));
+                }
+            }
         }
-        out.push((question, label, files));
+        out.push((question.clone(), label.clone(), files));
     }
     Ok(out)
+}
+
+/// Give back the files an application that was never saved took (only
+/// those it took; best effort)
+async fn release_files(db: &Database, ids: &[String], application: &str) {
+    if let Err(error) = db.release_attachments(ids, application).await {
+        log::warn!("files of unsaved application {application}: {error:?}");
+    }
 }
 
 /// # Fetch Applications
@@ -1249,15 +1308,20 @@ pub async fn note(
     if application.notes.len() >= MAX_NOTES {
         return Err(invalid("text", "too_many"));
     }
-    db.add_application_note(
-        &application.id,
-        &v0::ApplicationNote {
-            user: user.id.clone(),
-            text: data.text,
-            at: Timestamp::now_utc(),
-        },
-    )
-    .await?;
+    let added = db
+        .add_application_note(
+            &application.id,
+            &v0::ApplicationNote {
+                user: user.id.clone(),
+                text: data.text,
+                at: Timestamp::now_utc(),
+            },
+            MAX_NOTES,
+        )
+        .await?;
+    if !added {
+        return Err(invalid("text", "too_many"));
+    }
     let application = db.fetch_application(&application.id).await?;
     publish(db, &seen.server, &form, &application, false).await;
     Ok(Json(view(db, &user, application, true).await?))

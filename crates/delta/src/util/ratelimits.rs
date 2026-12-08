@@ -144,17 +144,20 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("servers", Some(id), _) if extra == Some("events") => {
                     ("server_events", Some(id))
                 }
-                // applications: applying is strict (one person, any server),
-                // reviewing has its own room per server, reading is common
+                // member applications (`/servers/<id>/member_applications/...`;
+                // `applications` there are the installed bot apps): applying
+                // is strict (one person, any server), reviewing has its own
+                // room per server, reading is common
                 ("servers", Some(_), Method::Post)
-                    if extra == Some("applications") && request.routed_segment(5) == Some("apply") =>
+                    if extra == Some("member_applications")
+                        && request.routed_segment(5) == Some("apply") =>
                 {
                     ("applications_apply", None)
                 }
-                ("servers", Some(_), Method::Get) if extra == Some("applications") => {
+                ("servers", Some(_), Method::Get) if extra == Some("member_applications") => {
                     ("applications_read", None)
                 }
-                ("servers", Some(id), _) if extra == Some("applications") => {
+                ("servers", Some(id), _) if extra == Some("member_applications") => {
                     ("applications", Some(id))
                 }
                 // insights: switching between ranges never holds up server actions
@@ -362,6 +365,45 @@ mod test {
         assert_eq!(test_limit.as_deref(), Some("5"));
         assert_eq!(send_limit.as_deref(), Some("100"));
         assert_ne!(token_bucket, send_bucket);
+    }
+
+    /// Member applications have their buckets: applying (3), reading (20)
+    /// and reviewing (10); the installed bot apps of a server stay with the
+    /// server actions (5)
+    #[rocket::async_test]
+    async fn member_applications_have_their_own_buckets() {
+        let harness = TestHarness::new().await;
+        let limit_of = |method: rocket::http::Method, path: &'static str| {
+            let harness = &harness;
+            async move {
+                let res = harness
+                    .client
+                    .req(method, path)
+                    .header(Header::new("content-type", "application/json"))
+                    .body("{}")
+                    .dispatch()
+                    .await;
+                (
+                    res.headers().get_one("x-ratelimit-limit").map(str::to_string),
+                    res.headers().get_one("x-ratelimit-bucket").map(str::to_string),
+                )
+            }
+        };
+        use rocket::http::Method::{Get, Post};
+        let (apply, apply_bucket) =
+            limit_of(Post, "/servers/x/member_applications/forms/y/apply").await;
+        let (read, read_bucket) = limit_of(Get, "/servers/x/member_applications/forms").await;
+        let (one, _) = limit_of(Get, "/servers/x/member_applications/y").await;
+        let (vote, vote_bucket) = limit_of(Post, "/servers/x/member_applications/y/vote").await;
+        let (apps, apps_bucket) = limit_of(Get, "/servers/x/applications").await;
+        assert_eq!(apply.as_deref(), Some("3"));
+        assert_eq!(read.as_deref(), Some("20"));
+        assert_eq!(one.as_deref(), Some("20"));
+        assert_eq!(vote.as_deref(), Some("10"));
+        assert_eq!(apps.as_deref(), Some("5"));
+        assert_ne!(apply_bucket, read_bucket);
+        assert_ne!(read_bucket, vote_bucket);
+        assert_ne!(vote_bucket, apps_bucket);
     }
 
     /// The default stays strict whatever a test stack sets

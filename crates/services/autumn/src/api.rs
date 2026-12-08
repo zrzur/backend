@@ -16,7 +16,8 @@ use lazy_static::lazy_static;
 use revolt_config::{config, report_internal_error, CorsOrigins, DesignTier, FilesLimit};
 use revolt_database::{
     CommunityFileAccess, CommunityImageError, CommunityImageLimits, Database, FileHash, Metadata,
-    PlatformPermission, User, check_effect_image, community_file_access,
+    FileUsedForType, PlatformPermission, User, application_file_access, check_effect_image,
+    community_file_access,
     iso8601_timestamp::Timestamp,
 };
 use revolt_files::{
@@ -840,6 +841,28 @@ async fn community_gate(
     }
 }
 
+/// Check who may download a file sent with a server application: only the
+/// applicant and the form's reviewers (and the server's managers), so such
+/// a file is always private (served, but not cacheable). Other files pass.
+async fn application_gate(
+    db: &Database,
+    file: &revolt_database::File,
+    viewer: Option<&User>,
+) -> Result<bool> {
+    let for_application = file
+        .used_for
+        .as_ref()
+        .is_some_and(|used| used.object_type == FileUsedForType::ServerApplication);
+    if !for_application {
+        return Ok(false);
+    }
+    if application_file_access(db, file, viewer).await? {
+        Ok(true)
+    } else {
+        Err(create_error!(NotFound))
+    }
+}
+
 /// Fetch preview of file
 ///
 /// This route will only return image content. <br>
@@ -904,6 +927,8 @@ async fn fetch_preview(
     // Community designs: only the current image of a published design is
     // public; the rest only for its creator and reviewers, never cached
     let private = community_gate(&db, tag_str, &file, viewer.as_ref()).await?;
+    // Answers to a server application: the applicant and its reviewers only
+    let private = application_gate(&db, &file, viewer.as_ref()).await? || private;
 
     let hash = file.as_hash(&db).await?;
 
@@ -1045,6 +1070,8 @@ async fn fetch_file(
     // Community designs: only the current image of a published design is
     // public; the rest only for its creator and reviewers, never cached
     let private = community_gate(&db, tag, &file, viewer.as_ref()).await?;
+    // Answers to a server application: the applicant and its reviewers only
+    let private = application_gate(&db, &file, viewer.as_ref()).await? || private;
 
     // Ensure filename is correct
     if file_name != file.filename {

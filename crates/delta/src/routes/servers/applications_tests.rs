@@ -997,3 +997,113 @@ async fn a_file_question_takes_the_applicants_own_files_of_its_kinds() {
         .await;
     assert_error(status, &body, Status::BadRequest, "ApplicationInvalid");
 }
+
+#[rocket::async_test]
+async fn applying_and_withdrawing_is_limited_to_three_a_day() {
+    let t = T::new().await;
+    let form = t.form(json!({})).await;
+    let person = t.person().await;
+
+    // three tries, each taken back at once
+    for _ in 0..3 {
+        let id = t.applied(&person, &form).await;
+        let (status, _) = t.call(Method::Delete, &t.path(&format!("/{id}")), &person.session, None).await;
+        assert_eq!(status, Status::NoContent);
+    }
+    // the fourth waits until the first is a day old
+    let (status, body) = t.apply(&person, &form, good_answers()).await;
+    assert_error(status, &body, Status::Forbidden, "ApplicationIneligible");
+    assert_eq!(body["reason"], "cooldown", "{body}");
+    assert!(body["until"].is_string(), "{body}");
+
+    // someone else is not held up
+    let other = t.person().await;
+    t.applied(&other, &form).await;
+}
+
+#[rocket::async_test]
+async fn notes_stop_at_the_limit_in_the_write_itself() {
+    let t = T::new().await;
+    let form = t.form(json!({})).await;
+    let person = t.person().await;
+    let id = t.applied(&person, &form).await;
+    let note = v0::ApplicationNote {
+        user: t.owner.user.id.clone(),
+        text: "ok".to_string(),
+        at: revolt_database::iso8601_timestamp::Timestamp::now_utc(),
+    };
+    assert!(t.harness.db.add_application_note(&id, &note, 2).await.unwrap());
+    assert!(t.harness.db.add_application_note(&id, &note, 2).await.unwrap());
+    assert!(!t.harness.db.add_application_note(&id, &note, 2).await.unwrap(), "full");
+    let stored = t.harness.db.fetch_application(&id).await.unwrap();
+    assert_eq!(stored.notes.len(), 2);
+}
+
+#[rocket::async_test]
+async fn application_files_are_for_the_applicant_and_reviewers_and_go_with_the_form() {
+    let t = T::new().await;
+    let reviewers = t.role(5).await;
+    let form = t
+        .form(json!({ "reviewer_roles": [reviewers], "form": { "custom_id": "x", "title": "x", "components": [
+            question("why", true),
+            { "type": "Field", "label": "Screenshot",
+              "component": { "type": "FileUpload", "custom_id": "shot", "file_types": ["image"] } }
+        ] } }))
+        .await;
+    let applicant = t.person().await;
+    let reviewer = t.person().await;
+    let member = t.person().await;
+    t.give(&reviewer, &reviewers).await;
+    let shot = upload(&t, &applicant.user.id, "shot.png", "image/png").await;
+    let (status, body) = t
+        .apply(
+            &applicant,
+            &form,
+            json!([{ "custom_id": "why", "value": "I referee well" }, { "custom_id": "shot", "values": [shot] }]),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let application = body["_id"].as_str().unwrap().to_string();
+
+    // who may download it
+    let file = t.harness.db.fetch_attachment("attachments", &shot).await.unwrap();
+    let (_, _, outsider) = t.harness.new_user().await;
+    for (viewer, allowed) in [
+        (Some(&applicant.user), true),
+        (Some(&reviewer.user), true),
+        (Some(&t.owner.user), true),
+        (Some(&member.user), false),
+        (Some(&outsider), false),
+        (None, false),
+    ] {
+        assert_eq!(
+            revolt_database::application_file_access(&t.harness.db, &file, viewer).await.unwrap(),
+            allowed,
+            "{:?}",
+            viewer.map(|user| &user.id)
+        );
+    }
+
+    // a file given back is only given back by the application that took it
+    t.harness
+        .db
+        .release_attachments(&[shot.clone()], "someone-else")
+        .await
+        .unwrap();
+    let still = t.harness.db.fetch_attachment("attachments", &shot).await.unwrap();
+    assert_eq!(still.used_for.map(|used| used.id), Some(application.clone()));
+
+    // the form goes, and with it the application and its file
+    let (status, _) = t
+        .call(
+            Method::Delete,
+            &t.path(&format!("/forms/{}", form["_id"].as_str().unwrap())),
+            &t.owner.session,
+            None,
+        )
+        .await;
+    assert_eq!(status, Status::NoContent);
+    assert!(t.harness.db.fetch_application(&application).await.is_err());
+    let gone = t.harness.db.fetch_attachment("attachments", &shot).await.unwrap();
+    assert_eq!(gone.deleted, Some(true));
+}
