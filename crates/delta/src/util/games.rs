@@ -6,7 +6,9 @@
 //! - IGDB (with the server's Twitch app token) when `[api.games]` has its
 //!   client id and secret; else, or when IGDB fails, the Steam store's
 //!   public search (no key).
-//! - Answers are cached in Redis for `cache_hours`.
+//! - Answers are cached in Redis for `cache_hours`; an id the source does
+//!   not know for 10 minutes. This server asks the sources at most
+//!   [MAX_CALLS_PER_MINUTE] times a minute (beyond: catalogue unavailable).
 //! - Pictures are addresses on Zrzur's proxy (january), never the source's.
 //!   Only names and picture ids are kept from an answer; Steam app ids in
 //!   `no_picture_appids` get no picture.
@@ -26,6 +28,31 @@ const MAX_NAME: usize = 128;
 pub const MAX_LIMIT: usize = 20;
 /// Results of a search when no limit is given
 pub const DEFAULT_LIMIT: usize = 10;
+/// How long an id the source does not know is remembered as such
+const MISSING_SECONDS: u64 = 600;
+/// Searches and lookups sent to the sources per minute, by this process
+pub const MAX_CALLS_PER_MINUTE: u32 = 120;
+
+/// Take one of this minute's calls to the sources; false when none is left
+fn take_call() -> bool {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static WINDOW: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+    let Ok(mut window) = WINDOW.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    match &mut *window {
+        Some((start, count)) if now.duration_since(*start) < Duration::from_secs(60) => {
+            if *count >= MAX_CALLS_PER_MINUTE {
+                return false;
+            }
+            *count += 1;
+        }
+        _ => *window = Some((now, 1)),
+    }
+    true
+}
 
 /// What a source said about a game, before the pictures go through the proxy
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,6 +432,10 @@ fn id_key(id: &str) -> String {
     format!("games:id:{id}")
 }
 
+fn missing_key(id: &str) -> String {
+    format!("games:missing:{id}")
+}
+
 async fn cached<T: for<'de> Deserialize<'de>>(key: &str) -> Option<T> {
     let mut conn = get_connection().await.ok()?;
     let text: Option<String> = conn.get(key).await.ok()?;
@@ -412,10 +443,13 @@ async fn cached<T: for<'de> Deserialize<'de>>(key: &str) -> Option<T> {
 }
 
 async fn keep<T: serde::Serialize>(key: &str, value: &T, hours: u64) {
+    keep_for(key, value, hours.max(1) * 3_600).await
+}
+
+async fn keep_for<T: serde::Serialize>(key: &str, value: &T, seconds: u64) {
     let Ok(text) = serde_json::to_string(value) else { return };
     if let Ok(mut conn) = get_connection().await {
-        let _: std::result::Result<(), _> =
-            conn.set_ex(key, text, (hours.max(1) * 3_600) as usize).await;
+        let _: std::result::Result<(), _> = conn.set_ex(key, text, seconds as usize).await;
     }
 }
 
@@ -424,6 +458,7 @@ pub async fn forget(q: &str, limit: usize, ids: &[&str]) {
     if let Ok(mut conn) = get_connection().await {
         let mut keys = vec![search_key(q, limit)];
         keys.extend(ids.iter().map(|id| id_key(id)));
+        keys.extend(ids.iter().map(|id| missing_key(id)));
         let _: std::result::Result<(), _> = conn.del(keys).await;
     }
 }
@@ -464,6 +499,9 @@ pub async fn search(q: &str, limit: Option<usize>) -> Result<Vec<Game>> {
     if let Some(stored) = cached::<Vec<Stored>>(&key).await {
         return Ok(stored.into_iter().map(|s| shown(s.into(), &hosts)).collect());
     }
+    if !take_call() {
+        return Err(create_error!(GameCatalogueUnavailable));
+    }
     let mut found = None;
     if games.igdb() {
         match igdb_search(games, &q, limit).await {
@@ -496,12 +534,25 @@ pub async fn get_found(id: &str) -> Result<Found> {
     if let Some(stored) = cached::<Stored>(&key).await {
         return Ok(stored.into());
     }
-    let found = match source {
-        GameSource::Igdb if games.igdb() => igdb_get(games, number).await?,
-        GameSource::Steam if games.steam => steam_get(games, number).await?,
-        _ => return Err(create_error!(GameCatalogueUnavailable)),
+    // an id the source did not know a little while ago is not asked again
+    if cached::<bool>(&missing_key(id)).await.is_some() {
+        return Err(create_error!(GameNotFound));
     }
-    .ok_or_else(|| create_error!(GameNotFound))?;
+    let available = match source {
+        GameSource::Igdb => games.igdb(),
+        GameSource::Steam => games.steam,
+    };
+    if !available || !take_call() {
+        return Err(create_error!(GameCatalogueUnavailable));
+    }
+    let found = match source {
+        GameSource::Igdb => igdb_get(games, number).await?,
+        GameSource::Steam => steam_get(games, number).await?,
+    };
+    let Some(found) = found else {
+        keep_for(&missing_key(id), &true, MISSING_SECONDS).await;
+        return Err(create_error!(GameNotFound));
+    };
     keep(&key, &Stored::from(found.clone()), games.cache_hours).await;
     Ok(found)
 }

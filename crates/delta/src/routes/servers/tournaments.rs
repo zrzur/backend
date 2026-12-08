@@ -23,7 +23,8 @@ use revolt_database::{
     ensure_commentary_room, ineligible, invalid, is_commentator, is_named_referee,
     log_tournament, place_entry, progress, promote_waitlist, publish_match, publish_participant,
     remove_commentary_room, rooms_needed, save_participant, save_tournament, score_fits,
-    server_limits, set_role, store_entry, sync_commentators, tournament_standings,
+    server_limits, set_role, store_entry, strip_tournament_private, sync_commentators,
+    tournament_standings,
     tournaments_feature_on, tournaments_on, transition, trim_places, Database, File, Member,
     Server, User, MAX_TEAM_INVITED,
 };
@@ -126,12 +127,30 @@ impl Access {
     }
 
     fn require_referee(&self, user: &User) -> Result<()> {
-        if self.referee(user) && self.member.as_ref().is_some_and(|m| !m.in_timeout()) {
+        if self.referee(user) && self.current_member() {
             Ok(())
         } else {
             Err(missing_permission())
         }
     }
+
+    /// A member of the server who is not timed out
+    fn current_member(&self) -> bool {
+        self.member.as_ref().is_some_and(|m| !m.in_timeout())
+    }
+}
+
+/// A tournament as somebody outside the server sees it: what is for the
+/// members stays out. The questions stay while outsiders may register,
+/// they have to answer them.
+fn for_outsider(tournament: &mut Tournament) {
+    let questions = if tournament.eligibility.members_only {
+        vec![]
+    } else {
+        std::mem::take(&mut tournament.questions)
+    };
+    strip_tournament_private(tournament);
+    tournament.questions = questions;
 }
 
 async fn organiser(db: &Database, user: &User, server: &Server, member: &Option<Member>) -> bool {
@@ -173,8 +192,12 @@ async fn view(db: &Database, user: &User, a: &Access) -> Result<v0::TournamentVi
         .fetch_tournament_entry_of(&a.tournament.id, &user.id, true)
         .await?
         .map(|entry| shown(entry, a, user));
+    let mut tournament = revolt_database::presented(a.tournament.clone()).await;
+    if a.member.is_none() {
+        for_outsider(&mut tournament);
+    }
     Ok(v0::TournamentView {
-        tournament: revolt_database::presented(a.tournament.clone()).await,
+        tournament,
         registered: registered as u32,
         waitlisted: waitlisted as u32,
         entry,
@@ -239,6 +262,49 @@ fn may_give_role(
         Some(found) if found.rank > rank => Ok(()),
         _ => Err(create_error!(NotElevated)),
     }
+}
+
+/// Roles set on a tournament are handed out later by whoever takes the
+/// step (approving, starting, deciding the final): they must still rank
+/// above the role then, as when it was set (`NotElevated` otherwise)
+fn may_hand_out(a: &Access, user: &User, role: &Option<String>) -> Result<()> {
+    may_give_role(&a.server, user, &a.member, role)
+}
+
+/// Whether deciding these matches (`deciding`) could crown the champion:
+/// no other match is open and none of them is a group match (the end of
+/// the groups starts the knockout). The champion role then needs a rank
+/// above it.
+async fn check_champion_role(
+    db: &Database,
+    a: &Access,
+    user: &User,
+    deciding: impl Fn(&TournamentMatch) -> bool,
+) -> Result<()> {
+    if a.tournament.champion_role.is_none() || a.tournament.status != TournamentStatus::Running {
+        return Ok(());
+    }
+    let matches = db.fetch_tournament_matches(&a.tournament.id).await?;
+    let others_open = matches.iter().any(|m| m.is_open() && !deciding(m));
+    let group = matches
+        .iter()
+        .any(|m| deciding(m) && matches!(m.bracket, v0::TournamentBracket::Group { .. }));
+    if others_open || group {
+        return Ok(());
+    }
+    may_hand_out(a, user, &a.tournament.champion_role)
+}
+
+/// Whether this person plays for one of the match's sides
+async fn own_match(db: &Database, m: &TournamentMatch, user: &str) -> bool {
+    for side in [&m.a, &m.b].into_iter().flatten() {
+        if let Ok(p) = db.fetch_tournament_participant(side).await {
+            if p.members.contains(&user.to_string()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 async fn check_members(db: &Database, server: &str, users: &[String], field: &str) -> Result<()> {
@@ -525,6 +591,9 @@ pub async fn list(
         })
         .map(|mut t| {
             revolt_database::present_tournament(&mut t, &hosts);
+            if member.is_none() {
+                for_outsider(&mut t);
+            }
             t
         })
         .collect();
@@ -1004,7 +1073,19 @@ pub async fn state(
 ) -> Result<Json<v0::TournamentView>> {
     let a = access(db, &user, &target, id).await?;
     a.require_organiser()?;
-    let tournament = transition(db, id, data.into_inner().to, &user.id).await?;
+    let to = data.into_inner().to;
+    // starting hands the participant role to who moves up from the
+    // waitlist, finishing the champion role to the winner
+    match to {
+        v0::TournamentTransition::Start => {
+            may_hand_out(&a, &user, &a.tournament.participant_role)?
+        }
+        v0::TournamentTransition::Finish => {
+            may_hand_out(&a, &user, &a.tournament.champion_role)?
+        }
+        _ => {}
+    }
+    let tournament = transition(db, id, to, &user.id).await?;
     let a = Access { tournament, ..a };
     Ok(Json(view(db, &user, &a).await?))
 }
@@ -1614,6 +1695,8 @@ pub async fn approve(
     if entry.status != PS::Pending {
         return Err(conflict("status"));
     }
+    // approving hands out the participant role
+    may_hand_out(&a, &user, &a.tournament.participant_role)?;
     entry.approved = true;
     place_entry(db, &a.tournament, &mut entry).await?;
     store_entry(db, &a.tournament, &mut entry, false).await?;
@@ -1695,7 +1778,8 @@ pub async fn reject(
 /// # Disqualify Participant
 ///
 /// A referee or organiser disqualifies an entry, with a reason. While the
-/// tournament runs, its open match goes to the other side.
+/// tournament runs, its open match goes to the other side. Never their own
+/// entry or the one they are playing against (`own_match`).
 #[openapi(tag = "Tournaments")]
 #[post(
     "/<target>/tournaments/<id>/participants/<participant>/disqualify",
@@ -1723,6 +1807,23 @@ pub async fn disqualify(
     let mut entry = entry_of(db, &a, participant).await?;
     if entry.status.is_out() {
         return Err(conflict("status"));
+    }
+    // never your own entry, nor the side you are playing against (its open
+    // match would go to you)
+    if entry.members.contains(&user.id) {
+        return Err(conflict("own_match"));
+    }
+    let involves = |m: &TournamentMatch| {
+        m.is_open() && (m.a.as_ref() == Some(&entry.id) || m.b.as_ref() == Some(&entry.id))
+    };
+    if a.tournament.status == TournamentStatus::Running {
+        for m in db.fetch_tournament_matches(id).await? {
+            if involves(&m) && own_match(db, &m, &user.id).await {
+                return Err(conflict("own_match"));
+            }
+        }
+        // the open match going to the other side may decide the final
+        check_champion_role(db, &a, &user, involves).await?;
     }
     let had_place = entry.status.has_place();
     entry.status = PS::Disqualified;
@@ -1823,6 +1924,15 @@ pub async fn matches(
         let side = [&m.a, &m.b].into_iter().flatten().any(|p| mine.contains(p));
         if !referee && !side {
             m.reports = Default::default();
+        }
+        // the match rooms are the server's channels; a time being agreed
+        // stays between the sides
+        if a.member.is_none() {
+            m.text_channel = None;
+            m.voice_channel = None;
+            if !side {
+                m.proposal = None;
+            }
         }
     }
     Ok(Json(v0::TournamentMatches { matches, standings }))
@@ -1964,6 +2074,12 @@ pub async fn run_again(
         None => revolt_database::weeks_ahead(a.tournament.starts_at, now),
     };
     let mut copy = revolt_database::new_edition(&a.tournament, shift, &user.id, now);
+    // roles you could not set yourself are not copied
+    for role in [&mut copy.participant_role, &mut copy.champion_role] {
+        if may_give_role(&a.server, &user, &a.member, role).is_err() {
+            *role = None;
+        }
+    }
     // the copy keeps to today's limits (a level lost since)
     if copy.repeat_weekly && !limits.flag("tournament_repeat") {
         copy.repeat_weekly = false;
@@ -2398,7 +2514,9 @@ pub async fn schedule(
     if at < Timestamp::now_utc() {
         return Err(invalid("at", "past"));
     }
-    let referee = a.referee(&user) && a.member.as_ref().is_some_and(|m| !m.in_timeout());
+    // a referee playing in the match schedules it as a side
+    let referee =
+        a.referee(&user) && a.current_member() && !own_match(db, &found, &user.id).await;
     if !referee {
         if let Some((from, until)) = revolt_database::round_window(&a.tournament, &found) {
             if at < from || at >= until {
@@ -2558,6 +2676,8 @@ pub async fn report(
         at: Timestamp::now_utc(),
     };
     let match_id = m.to_string();
+    // the evidence of the report this one replaces
+    let mut replaced: Vec<String> = vec![];
     let matches = progress(db, &a.tournament, |all| {
         let index = all
             .iter()
@@ -2572,10 +2692,11 @@ pub async fn report(
         ) {
             return Err(conflict("status"));
         }
-        match slot {
-            TournamentSlot::A => x.reports.a = Some(report.clone()),
-            TournamentSlot::B => x.reports.b = Some(report.clone()),
-        }
+        let previous = match slot {
+            TournamentSlot::A => x.reports.a.replace(report.clone()),
+            TournamentSlot::B => x.reports.b.replace(report.clone()),
+        };
+        replaced = previous.map(|r| r.evidence).unwrap_or_default();
         x.updated_at = Timestamp::now_utc();
         if let (Some(ra), Some(rb)) = (&x.reports.a, &x.reports.b) {
             if (ra.score_a, ra.score_b) == (rb.score_a, rb.score_b) {
@@ -2597,6 +2718,13 @@ pub async fn report(
         Ok(())
     })
     .await?;
+    // evidence no report uses any more is deleted
+    replaced.retain(|file| !report.evidence.contains(file));
+    if !replaced.is_empty() {
+        if let Err(error) = db.mark_attachments_as_deleted(&replaced).await {
+            ::log::warn!("tournament evidence {m}: {error:?}");
+        }
+    }
     matches
         .into_iter()
         .find(|x| x.id == m)
@@ -2630,13 +2758,11 @@ pub async fn resolve(
         return Err(conflict("status"));
     }
     let found = match_of(db, &a, m).await?;
-    for side in [&found.a, &found.b].into_iter().flatten() {
-        if let Ok(p) = db.fetch_tournament_participant(side).await {
-            if p.members.contains(&user.id) {
-                return Err(conflict("own_match"));
-            }
-        }
+    if own_match(db, &found, &user.id).await {
+        return Err(conflict("own_match"));
     }
+    // deciding the last match crowns the champion
+    check_champion_role(db, &a, &user, |x| x.id == found.id).await?;
     let winner_is_a = if found.a.as_ref() == Some(&data.winner) {
         true
     } else if found.b.as_ref() == Some(&data.winner) {
@@ -2731,7 +2857,9 @@ pub async fn stream(
     validated(&data)?;
     let a = access(db, &user, &target, id).await?;
     let found = match_of(db, &a, m).await?;
-    let referee = a.referee(&user);
+    // a referee playing in the match sets it as a side
+    let referee =
+        a.referee(&user) && a.current_member() && !own_match(db, &found, &user.id).await;
     if !referee {
         your_side(db, &found, &user, false).await?;
     }
@@ -2774,7 +2902,8 @@ pub async fn commentary_match(
     data: Json<v0::DataTournamentCommentaryMatch>,
 ) -> Result<Json<Tournament>> {
     let a = access(db, &user, &target, id).await?;
-    if !a.organiser && !is_commentator(&a.tournament, &user.id) {
+    // commentators are current members, not timed out
+    if !a.organiser && !(a.current_member() && is_commentator(&a.tournament, &user.id)) {
         return Err(missing_permission());
     }
     if !a.tournament.commentary.as_ref().is_some_and(|c| c.enabled) {
@@ -2818,9 +2947,11 @@ pub async fn commentary_open(
     id: &str,
 ) -> Result<Json<Tournament>> {
     let a = access(db, &user, &target, id).await?;
+    // commentators and referees are current members, not timed out
     if !a.organiser
-        && !is_commentator(&a.tournament, &user.id)
-        && !is_named_referee(&a.tournament, &user.id)
+        && !(a.current_member()
+            && (is_commentator(&a.tournament, &user.id)
+                || is_named_referee(&a.tournament, &user.id)))
     {
         return Err(missing_permission());
     }

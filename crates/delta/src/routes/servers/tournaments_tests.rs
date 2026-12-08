@@ -3604,3 +3604,396 @@ async fn game_pictures_follow_the_proxy_host() {
     let cover = tournament.game_ref.unwrap().cover.unwrap();
     assert!(cover.starts_with("https://new-proxy.example/proxy?url=https%3A%2F%2Fcdn."), "{cover}");
 }
+
+async fn starting_today(t: &T) -> u64 {
+    let (status, body) = t
+        .owner_call(Method::Get, "/discover/tournaments/summary", None)
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    body["starting_today"].as_u64().unwrap()
+}
+
+/// E2E B12: "starting today" counts only tournaments still to start, not
+/// those running or already over
+#[rocket::async_test]
+async fn starting_today_leaves_out_what_already_started() {
+    let t = T::new().await;
+    let before = starting_today(&t).await;
+    // started early by hand (so it starts today) and played to the end
+    let id = t.open(json!({ "public": true })).await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+    assert_eq!(starting_today(&t).await, before, "running is not starting");
+    t.play_out(&id).await;
+    assert_eq!(t.tournament(&id).await["status"], "Finished");
+    assert_eq!(starting_today(&t).await, before, "finished is not starting");
+}
+
+/// Empty, or left out of the JSON
+fn empty(value: &Value) -> bool {
+    value.is_null() || value.as_array().is_some_and(|a| a.is_empty())
+}
+
+/// Security review: people outside the server see a public tournament as
+/// Discover shows it, in the server's own routes too: no referees,
+/// commentators, creator or match rooms
+#[rocket::async_test]
+async fn outsiders_see_no_member_details_of_a_tournament() {
+    let t = T::new().await;
+    let (referee, commentator) = (t.person().await, t.person().await);
+    let id = t.open(json!({ "public": true })).await;
+    let (status, body) = t
+        .owner_call(
+            Method::Put,
+            &t.path(&format!("/{id}/referees")),
+            Some(json!({ "referees": [referee.user.id] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "commentary": { "enabled": true, "commentators": [commentator.user.id] } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+
+    let outsider = t.outsider().await;
+    let private = [&referee.user.id, &commentator.user.id, &t.owner.id];
+    let (status, view) = t
+        .call(Method::Get, &t.path(&format!("/{id}")), &outsider.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{view}");
+    let text = view.to_string();
+    for id in private {
+        assert!(!text.contains(id.as_str()), "{text}");
+    }
+    assert!(empty(&view["tournament"]["referees"]), "{view}");
+    let (status, list) = t
+        .call(Method::Get, &t.path(""), &outsider.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{list}");
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let text = list.to_string();
+    for id in private {
+        assert!(!text.contains(id.as_str()), "{text}");
+    }
+
+    // the match rooms are the server's: members see them, outsiders do not
+    let (status, outside) = t
+        .call(Method::Get, &t.path(&format!("/{id}/matches")), &outsider.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{outside}");
+    let m = &outside["matches"][0];
+    assert!(m["text_channel"].is_null() && m["voice_channel"].is_null(), "{m}");
+    let (status, inside) = t
+        .call(Method::Get, &t.path(&format!("/{id}/matches")), &a.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{inside}");
+    assert!(inside["matches"][0]["text_channel"].is_string(), "{inside}");
+    // members still see who referees
+    let (_, view) = t
+        .call(Method::Get, &t.path(&format!("/{id}")), &b.session, None)
+        .await;
+    assert_eq!(view["tournament"]["referees"], json!([referee.user.id]));
+}
+
+/// Security review: a profile shows outsiders what Discover shows; who
+/// accepted the rules stays with the entry; nothing of an age-restricted
+/// server for those who may not open it, nor of a server with tournaments
+/// off
+#[rocket::async_test]
+async fn a_profile_shows_outsiders_only_what_discover_shows() {
+    let t = T::new().await;
+    let referee = t.person().await;
+    let id = t
+        .open(json!({ "public": true, "rules": "Be fair", "rules_acceptance": true }))
+        .await;
+    let (status, body) = t
+        .owner_call(
+            Method::Put,
+            &t.path(&format!("/{id}/referees")),
+            Some(json!({ "referees": [referee.user.id] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (a, b) = (t.person().await, t.person().await);
+    let (status, body) = t.register(&id, &a, json!({ "accept_rules": true })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    // somebody under age who shares another server with `a`, not this one
+    let (mut account, viewer_session, viewer) = t.harness.new_user().await;
+    let now = Timestamp::now_utc();
+    account.age = Some(revolt_database::AccountAge::declare((
+        now.year() - 16,
+        u8::from(now.month()),
+    )));
+    account.save(&t.harness.db).await.unwrap();
+    let (other, _) = t.harness.new_server(&a.user).await;
+    for user in [&a.user, &viewer] {
+        Member::create(&t.harness.db, &other, user, None).await.ok();
+    }
+    let profile = format!("/users/{}/tournaments", a.user.id);
+    let (status, seen) = t.call(Method::Get, &profile, &viewer_session, None).await;
+    assert_eq!(status, Status::Ok, "{seen}");
+    assert_eq!(seen["entries"].as_array().unwrap().len(), 1, "{seen}");
+    let text = seen.to_string();
+    assert!(!text.contains(&referee.user.id), "{text}");
+    assert!(!text.contains(&t.owner.id), "{text}");
+    assert!(empty(&seen["entries"][0]["participant"]["rules_accepted_by"]), "{seen}");
+
+    // a member sees the referees, still not who accepted the rules
+    let (_, seen) = t.call(Method::Get, &profile, &b.session, None).await;
+    assert_eq!(seen["entries"][0]["tournament"]["referees"], json!([referee.user.id]));
+    assert!(empty(&seen["entries"][0]["participant"]["rules_accepted_by"]), "{seen}");
+    // the person sees their own entry whole
+    let (_, seen) = t.call(Method::Get, &profile, &a.session, None).await;
+    assert_eq!(
+        seen["entries"][0]["participant"]["rules_accepted_by"],
+        json!([a.user.id])
+    );
+
+    // age-restricted: not for somebody who may not open it
+    let db = &t.harness.db;
+    db.update_server(
+        &t.server.id,
+        &revolt_database::PartialServer {
+            nsfw: Some(true),
+            ..Default::default()
+        },
+        vec![],
+    )
+    .await
+    .unwrap();
+    let (_, seen) = t.call(Method::Get, &profile, &viewer_session, None).await;
+    assert_eq!(seen["entries"], json!([]), "{seen}");
+    db.update_server(
+        &t.server.id,
+        &revolt_database::PartialServer {
+            nsfw: Some(false),
+            ..Default::default()
+        },
+        vec![],
+    )
+    .await
+    .unwrap();
+
+    // tournaments off: nothing, even for members
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &format!("/servers/{}", t.server.id),
+            Some(json!({ "tournaments": { "enabled": false } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (_, seen) = t.call(Method::Get, &profile, &b.session, None).await;
+    assert_eq!(seen["entries"], json!([]), "{seen}");
+}
+
+/// Security review: a named referee who also plays has no referee powers
+/// over their own matches: no disqualifying their own entry or the side
+/// they play, and they schedule and set the stream as a side
+#[rocket::async_test]
+async fn a_playing_referee_has_no_say_over_their_own_matches() {
+    let t = T::new().await;
+    let id = t
+        .open(json!({ "format": "RoundRobin", "round_days": 2, "starts_at": at(10), "registration_closes_at": at(5) }))
+        .await;
+    let (referee, b) = (t.person().await, t.person().await);
+    let (status, body) = t
+        .owner_call(
+            Method::Put,
+            &t.path(&format!("/{id}/referees")),
+            Some(json!({ "referees": [referee.user.id] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let own = t.registered(&id, &referee).await["_id"].as_str().unwrap().to_string();
+    let other = t.registered(&id, &b).await["_id"].as_str().unwrap().to_string();
+    t.step(&id, "start").await;
+    let m = match_id(&t.matches(&id).await.remove(0));
+
+    for entry in [&other, &own] {
+        let (status, error) = t
+            .call(
+                Method::Post,
+                &t.path(&format!("/{id}/participants/{entry}/disqualify")),
+                &referee.session,
+                Some(json!({ "reason": "cheating" })),
+            )
+            .await;
+        assert_eq!(status, Status::Conflict, "{error}");
+        assert_eq!(error["reason"], "own_match");
+    }
+
+    // a time is proposed, not set
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/matches/{m}/schedule")),
+            &referee.session,
+            Some(json!({ "at": at(60 * 24) })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body["proposal"].is_object(), "{body}");
+    assert!(body.get("scheduled_at").is_none(), "{body}");
+
+    // the stream is set as a side: no referee decision in the log
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/matches/{m}/stream")),
+            &referee.session,
+            Some(json!({ "url": "https://example.com/live" })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (_, log) = t
+        .owner_call(Method::Get, &t.path(&format!("/{id}/log")), None)
+        .await;
+    assert!(
+        !log.as_array().unwrap().iter().any(|e| e["action"] == "Stream"),
+        "{log}"
+    );
+}
+
+/// Security review: the roles set on a tournament are handed out only by
+/// those who rank above them: approving, starting and deciding the final;
+/// running it again leaves out the roles you could not set
+#[rocket::async_test]
+async fn roles_are_handed_out_only_by_those_above_them() {
+    let t = T::new().await;
+    // made first: it ranks above the organiser's role
+    let prize = t.harness.new_role(&t.server, 0, None).await;
+    let organiser = t.person().await;
+    t.grant(&organiser.user.id, ChannelPermission::ManageTournaments as u64)
+        .await;
+    let id = t
+        .open(json!({
+            "eligibility": { "approval_required": true },
+            "participant_role": prize.id,
+            "champion_role": prize.id
+        }))
+        .await;
+    let (p, q) = (t.person().await, t.person().await);
+    let mut entries = vec![];
+    for person in [&p, &q] {
+        let (status, entry) = t.register(&id, person, json!({})).await;
+        assert_eq!(status, Status::Ok, "{entry}");
+        assert_eq!(entry["status"], "Pending");
+        entries.push(entry["_id"].as_str().unwrap().to_string());
+    }
+    let approve = t.path(&format!("/{id}/participants/{}/approve", entries[0]));
+    let (status, error) = t.call(Method::Post, &approve, &organiser.session, None).await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    assert_eq!(error["type"], "NotElevated");
+    for entry in &entries {
+        let (status, body) = t
+            .owner_call(
+                Method::Post,
+                &t.path(&format!("/{id}/participants/{entry}/approve")),
+                None,
+            )
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+
+    // a copy by the organiser leaves the roles out
+    let (status, copy) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/clone")),
+            &organiser.session,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{copy}");
+    assert!(copy["tournament"]["participant_role"].is_null(), "{copy}");
+    assert!(copy["tournament"]["champion_role"].is_null(), "{copy}");
+
+    let (status, error) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/state")),
+            &organiser.session,
+            Some(json!({ "to": "start" })),
+        )
+        .await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    assert_eq!(error["type"], "NotElevated");
+    t.step(&id, "start").await;
+
+    // the final: a named referee without the rank may not decide it
+    let referee = t.person().await;
+    let (status, body) = t
+        .owner_call(
+            Method::Put,
+            &t.path(&format!("/{id}/referees")),
+            Some(json!({ "referees": [referee.user.id] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let m = t.matches(&id).await.remove(0);
+    let decision = json!({ "score_a": 1, "score_b": 0, "winner": m["a"], "reason": "played" });
+    let (status, error) =
+        resolve_as(&t, &id, &match_id(&m), &referee.session, decision.clone()).await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    assert_eq!(error["type"], "NotElevated");
+    let (status, body) =
+        resolve_as(&t, &id, &match_id(&m), &t.owner_session, decision).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(t.tournament(&id).await["status"], "Finished");
+}
+
+/// Security review: commentators (and referees) act on the commentary only
+/// while they are members who are not timed out
+#[rocket::async_test]
+async fn a_timed_out_commentator_cannot_steer_the_commentary() {
+    let t = T::new().await;
+    let (id, _room, commentator) = on_air(&t).await;
+    let m = match_id(&t.matches(&id).await.remove(0));
+    let point = t.path(&format!("/{id}/commentary/match"));
+    let (status, body) = t
+        .call(Method::Post, &point, &commentator.session, Some(json!({ "match": m })))
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    let db = &t.harness.db;
+    let mut member = db
+        .fetch_member(&t.server.id, &commentator.user.id)
+        .await
+        .unwrap();
+    member
+        .update(
+            db,
+            revolt_database::PartialMember {
+                timeout: Some(Timestamp::now_utc() + Duration::hours(1)),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+    let (status, error) = t
+        .call(Method::Post, &point, &commentator.session, Some(json!({ "match": m })))
+        .await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    let (status, error) = t
+        .call(
+            Method::Post,
+            &t.path(&format!("/{id}/commentary/open")),
+            &commentator.session,
+            None,
+        )
+        .await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+}
