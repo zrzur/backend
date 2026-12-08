@@ -284,6 +284,33 @@ impl AbstractTournaments for ReferenceDb {
             .count())
     }
 
+    async fn fetch_tournament_ids_in_play(&self) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = self
+            .tournament_matches
+            .lock()
+            .await
+            .values()
+            .filter(|m| m.status == TournamentMatchStatus::Running)
+            .map(|m| m.tournament.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    async fn count_public_tournaments_in_play(&self) -> Result<usize> {
+        let ids = self.fetch_tournament_ids_in_play().await?;
+        Ok(self
+            .tournaments
+            .lock()
+            .await
+            .values()
+            .filter(|t| {
+                t.public && t.status == TournamentStatus::Running && ids.contains(&t.id)
+            })
+            .count())
+    }
+
     async fn count_open_registration(&self, now: Timestamp) -> Result<usize> {
         Ok(self
             .tournaments

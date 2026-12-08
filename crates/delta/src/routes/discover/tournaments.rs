@@ -136,6 +136,15 @@ pub async fn list_tournaments(
         .into_iter()
         .map(|s| (s.id.clone(), s))
         .collect();
+    // which of them have a match in play now (LIVE only then)
+    let playing: std::collections::HashSet<String> = if found
+        .iter()
+        .any(|t| t.status == TournamentStatus::Running)
+    {
+        db.fetch_tournament_ids_in_play().await?.into_iter().collect()
+    } else {
+        Default::default()
+    };
     let mut cards = vec![];
     // the last tournament looked at, in start order: the next page starts
     // after it whatever was shown
@@ -169,7 +178,9 @@ pub async fn list_tournaments(
             &mut tournament,
             &revolt_database::util::activity::Hosts::from_config().await,
         );
+        let in_play = playing.contains(&tournament.id);
         cards.push(v0::DiscoverTournament {
+            in_play,
             tournament,
             server_name: server.name.clone(),
             server_icon: server.icon.clone().map(Into::into),
@@ -210,9 +221,8 @@ pub async fn tournaments_summary(
             .await? as u32,
         // check-in does not close registration: what still takes entries
         open_registration: db.count_open_registration(Timestamp::now_utc()).await? as u32,
-        live_now: db
-            .count_public_tournaments(&[TournamentStatus::Running], None)
-            .await? as u32,
+        // LIVE means a match in play, not only the Running status
+        live_now: db.count_public_tournaments_in_play().await? as u32,
     }))
 }
 

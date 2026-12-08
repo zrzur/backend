@@ -1328,6 +1328,40 @@ async fn discover_lists_public_tournaments_and_counts_them() {
     t.registered(&public, &a).await;
     t.registered(&public, &b).await;
     t.step(&public, "start").await;
+    // running, but no match in play yet: not live
+    let (_, started) = t
+        .owner_call(Method::Get, "/discover/tournaments/summary", None)
+        .await;
+    assert_eq!(started["live_now"], before["live_now"]);
+    let card_in_play = |list: &Value| {
+        list["tournaments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["tournament"]["_id"] == public.as_str())
+            .map(|card| card["in_play"].as_bool().unwrap())
+    };
+    let (_, list) = t
+        .owner_call(Method::Get, "/discover/tournaments?game=chess", None)
+        .await;
+    assert_eq!(card_in_play(&list), Some(false), "{list}");
+
+    // both sides ready: the match is in play, the tournament is live
+    let mid = t.matches(&public).await[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for side in [&a, &b] {
+        let (status, body) = t
+            .call(
+                Method::Post,
+                &t.path(&format!("/{public}/matches/{mid}/ready")),
+                &side.session,
+                None,
+            )
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
     let (_, live) = t
         .owner_call(Method::Get, "/discover/tournaments/summary", None)
         .await;
@@ -1335,6 +1369,10 @@ async fn discover_lists_public_tournaments_and_counts_them() {
         live["live_now"].as_u64().unwrap(),
         before["live_now"].as_u64().unwrap() + 1
     );
+    let (_, list) = t
+        .owner_call(Method::Get, "/discover/tournaments?game=chess", None)
+        .await;
+    assert_eq!(card_in_play(&list), Some(true), "{list}");
 
     // switched off: cancelled, gone from Discover
     let (status, _) = t
