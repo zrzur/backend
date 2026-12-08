@@ -206,8 +206,9 @@ pub fn check_colour(colour: &str) -> Result<String> {
     Ok(colour.to_lowercase())
 }
 
-/// A crest: a shape, a symbol and a colour, each from its fixed list
-/// (`TeamInvalid` with `crest.shape`, `crest.symbol` or `crest.colour` and
+/// A crest: a shape, a symbol (a badge or a drawn figure), a colour and an
+/// optional second colour, each from its fixed list (`TeamInvalid` with
+/// `crest.shape`, `crest.symbol`, `crest.colour` or `crest.accent` and
 /// `unknown`)
 pub fn check_crest(crest: &v0::TeamCrest) -> Result<v0::TeamCrest> {
     let pick = |field: &str, value: &str, list: &[&str]| -> Result<String> {
@@ -220,8 +221,16 @@ pub fn check_crest(crest: &v0::TeamCrest) -> Result<v0::TeamCrest> {
     };
     Ok(v0::TeamCrest {
         shape: pick("crest.shape", &crest.shape, v0::TEAM_CREST_SHAPES)?,
-        symbol: pick("crest.symbol", &crest.symbol, v0::TEAM_BADGES)?,
+        symbol: if v0::TEAM_CREST_FIGURES.contains(&crest.symbol.trim()) {
+            crest.symbol.trim().to_string()
+        } else {
+            pick("crest.symbol", &crest.symbol, v0::TEAM_BADGES)?
+        },
         colour: pick("crest.colour", &crest.colour, v0::TEAM_CREST_COLOURS)?,
+        accent: match &crest.accent {
+            Some(accent) => Some(pick("crest.accent", accent, v0::TEAM_CREST_COLOURS)?),
+            None => None,
+        },
     })
 }
 
@@ -280,8 +289,19 @@ mod tests {
             shape: shape.into(),
             symbol: symbol.into(),
             colour: colour.into(),
+            accent: None,
         };
         assert!(check_crest(&crest("shield", "wolf", "raspberry")).is_ok());
+        assert!(check_crest(&crest("blade", "khatam", "obsidian")).is_ok());
+        assert!(check_crest(&crest("roundel", "crossed-swords", "aurum")).is_ok());
+        // the first drawn figures are gone
+        assert!(check_crest(&crest("blade", "samurai", "obsidian")).is_err());
+        let with_accent = |accent: &str| v0::TeamCrest {
+            accent: Some(accent.into()),
+            ..crest("royal", "lion-head", "crimson")
+        };
+        assert!(check_crest(&with_accent("gold")).is_ok());
+        assert!(check_crest(&with_accent("#ffffff")).is_err());
         assert!(check_crest(&crest("pennant", "controller", "night")).is_ok());
         assert!(check_crest(&crest("circle", "wolf", "raspberry")).is_err());
         assert!(check_crest(&crest("shield", "cat", "raspberry")).is_err());
