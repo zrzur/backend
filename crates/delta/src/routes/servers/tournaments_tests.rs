@@ -544,8 +544,9 @@ async fn eligibility_rules_hold() {
     assert_eq!(status, Status::NotFound);
 }
 
-/// A Zrzur team (proposal 0008) led by `captain`, with `others` put
-/// straight in under their roles; its id
+/// A Zrzur team (proposal 0008) led by `captain`, at home on the
+/// tournament's server, with `others` put straight in under their roles;
+/// its id
 async fn zrzur_team(t: &T, captain: &Person, others: &[(&Person, v0::TeamRole)]) -> String {
     let code: String = TestHarness::rand_string()
         .to_uppercase()
@@ -558,7 +559,8 @@ async fn zrzur_team(t: &T, captain: &Person, others: &[(&Person, v0::TeamRole)])
             Method::Post,
             "/teams",
             &captain.session,
-            Some(json!({ "name": format!("Team {code}"), "tag": code })),
+            // a team belongs to a home server (0008): the tournament's server
+            Some(json!({ "name": format!("Team {code}"), "tag": code, "server": t.server.id })),
         )
         .await;
     assert_eq!(status, Status::Ok, "{team}");

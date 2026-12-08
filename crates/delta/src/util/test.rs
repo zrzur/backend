@@ -641,6 +641,8 @@ async fn production_starts_on_own_values() {
         config.api.security.captcha.turnstile_secret = "not-an-example".into();
         config.api.security.captcha.turnstile_sitekey = "not-an-example".into();
         config.january.embed_key = "not-an-example".into();
+        config.api.smtp.username = "not-an-example".into();
+        config.api.smtp.password = "not-an-example".into();
     })
     .await;
     let harness = TestHarness::new().await;

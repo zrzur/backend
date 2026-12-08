@@ -656,8 +656,8 @@ mod test {
         let harness = TestHarness::new().await;
         let (_, _, user) = harness.new_user().await;
         let (server, channels) = harness.new_server(&user).await;
-        let channel = harness.new_channel(&server).await;
-        let (_, member, message) = harness.new_message(&user, &server, channels).await;
+        // a reply stays in the channel of the message it answers
+        let (channel, member, message) = harness.new_message(&user, &server, channels).await;
 
         // Send a message with a reply
         // Should succeed
