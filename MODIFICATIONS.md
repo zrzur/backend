@@ -12,6 +12,7 @@ Size of the change against that commit, before publication cleaning: 671 files c
 - Security: webhook and proxy request hardening, fail-closed configuration, no default upstream hosts.
 - 2026-12-07: Teams of players (proposal 0008): teams, memberships and requests, team chat on group channels, `shown_team` on users, Discover, staff actions and team reports.
 - 2026-12-07: Tournaments take Zrzur teams: team registration with a roster, `team` on entries, team records and trophies on finish.
+- 2026-12-08: Tournament notices that push: check-in open and its reminder, a missed check-in, a place won or lost on the waitlist, a new time, a tournament called off, a report or a dispute, a match call in the announcement channel when there is no room (`called_at`: the no-show wait counts from the call), and a push to a person invited to a tournament team.
 - 2026-12-07: Team Wings and tags (proposal 0008): supercharges can be placed on a team (`team_id`), team levels and limits by level (`[[features.teams.levels]]`), the tag badge and the `team_tag` pill on users.
 
 Individual files generally carry no upstream header, so this file is the record of changes.

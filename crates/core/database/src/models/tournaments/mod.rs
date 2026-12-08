@@ -16,6 +16,7 @@
 
 pub mod bracket;
 pub mod calendar;
+pub mod notices;
 mod ops;
 pub mod veto;
 
@@ -25,7 +26,7 @@ use iso8601_timestamp::{Duration, Timestamp};
 use rand::seq::SliceRandom;
 use revolt_config::{config, PerkLimits};
 use revolt_models::v0::{
-    self, MessageAuthor, Tournament, TournamentBracket, TournamentDecision, TournamentFormat,
+    self, Tournament, TournamentBracket, TournamentDecision, TournamentFormat,
     TournamentLogAction, TournamentLogEntry, TournamentMatch, TournamentMatchStatus,
     TournamentParticipant, TournamentParticipantStatus as PS, TournamentResult, TournamentSlot,
     TournamentStanding, TournamentStatus, TournamentTransition,
@@ -43,6 +44,7 @@ use crate::{
 };
 
 pub use bracket::BestOf;
+pub use notices::*;
 pub use ops::*;
 
 /// Invitations a team may have open at once
@@ -507,6 +509,7 @@ pub async fn trim_places(db: &Database, tournament: &Tournament) -> Result<()> {
     if total <= max {
         return Ok(());
     }
+    let mut moved = vec![];
     for participant in placed.into_iter().rev().take(total - max) {
         let Ok(participant) = change_participant(db, &participant.id, |p| {
             if p.status != PS::Registered {
@@ -529,7 +532,18 @@ pub async fn trim_places(db: &Database, tournament: &Tournament) -> Result<()> {
         )
         .await;
         publish_participant(&participant).await;
+        moved.push(participant);
     }
+    tell(
+        db,
+        tournament,
+        SystemMessage::TournamentWaitlisted {
+            id: tournament.id.clone(),
+            name: tournament.name.clone(),
+        },
+        members_of(&moved),
+    )
+    .await;
     Ok(())
 }
 
@@ -609,6 +623,7 @@ pub async fn promote_waitlist(db: &Database, tournament: &Tournament, actor: &st
         .fetch_tournament_participants(&tournament.id, &[PS::Waitlisted], None, 2000)
         .await?;
     waiting.sort_by(|a, b| (a.waitlist_at, &a.id).cmp(&(b.waitlist_at, &b.id)));
+    let mut promoted = vec![];
     for mut participant in waiting.into_iter().take(free) {
         participant.status = if participant.checked_in_at.is_some()
             && tournament.status == TournamentStatus::CheckIn
@@ -631,7 +646,18 @@ pub async fn promote_waitlist(db: &Database, tournament: &Tournament, actor: &st
             None,
         )
         .await;
+        promoted.push(participant);
     }
+    tell(
+        db,
+        tournament,
+        SystemMessage::TournamentPromoted {
+            id: tournament.id.clone(),
+            name: tournament.name.clone(),
+        },
+        members_of(&promoted),
+    )
+    .await;
     Ok(())
 }
 
@@ -720,6 +746,7 @@ pub async fn transition(
             })
             .await?;
             log_tournament(db, id, actor, TournamentLogAction::CheckIn, None, None).await;
+            checkin_opened(db, &tournament).await;
             Ok(tournament)
         }
         TournamentTransition::Start => start(db, tournament, actor).await,
@@ -737,9 +764,73 @@ pub async fn transition(
     }
 }
 
+/// Who is asked to check in: the entries with a place, and those on the
+/// waitlist (checked in, they are ready to move up)
+fn to_check_in(p: &TournamentParticipant) -> bool {
+    matches!(p.status, PS::Registered | PS::Waitlisted)
+}
+
+/// The check-in opened: everyone who has to check in is told (mentioned in
+/// the announcement channel, so it pushes)
+async fn checkin_opened(db: &Database, t: &Tournament) {
+    let Ok(all) = all_participants(db, &t.id).await else {
+        return;
+    };
+    tell(
+        db,
+        t,
+        SystemMessage::TournamentCheckinOpen {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            closes_at: t.starts_at,
+        },
+        members_of(all.iter().filter(|p| to_check_in(p))),
+    )
+    .await;
+}
+
+/// Minutes before the check-in closes that who has not checked in yet is
+/// reminded (once; only when the check-in is longer than that)
+pub const CHECKIN_REMINDER_MINUTES: i64 = 10;
+
+/// The reminder before the check-in closes, once (`checkin_reminded` is
+/// claimed first, so two crond passes never send it twice; a new start time
+/// clears it). True when it went out.
+async fn remind_checkin(db: &Database, id: &str) -> bool {
+    let Ok(t) = change_tournament(db, id, |t| {
+        if t.status != TournamentStatus::CheckIn || t.checkin_reminded {
+            return Err(conflict("status"));
+        }
+        t.checkin_reminded = true;
+        Ok(())
+    })
+    .await
+    else {
+        return false;
+    };
+    let Ok(all) = all_participants(db, &t.id).await else {
+        return true;
+    };
+    tell(
+        db,
+        &t,
+        SystemMessage::TournamentCheckinReminder {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            closes_at: t.starts_at,
+        },
+        members_of(
+            all.iter()
+                .filter(|p| to_check_in(p) && p.checked_in_at.is_none()),
+        ),
+    )
+    .await;
+    true
+}
+
 /// Call a tournament off: open matches close without a result (crond has
 /// nothing left to do with them), rooms go, the participant role is taken
-/// back
+/// back, and everyone entered is told
 pub async fn cancel(
     db: &Database,
     id: &str,
@@ -755,7 +846,7 @@ pub async fn cancel(
         Ok(())
     })
     .await?;
-    log_tournament(db, id, actor, TournamentLogAction::Cancel, None, reason).await;
+    log_tournament(db, id, actor, TournamentLogAction::Cancel, None, reason.clone()).await;
     end_broadcast(db, id, TournamentCommentaryClosedReason::TournamentOver).await;
     for m in db.fetch_tournament_matches(id).await.unwrap_or_default() {
         let mut current = m;
@@ -789,8 +880,24 @@ pub async fn cancel(
             remove_rooms(db, &tournament.server, current).await;
         }
     }
-    if tournament.participant_role.is_some() {
-        if let Ok(all) = all_participants(db, id).await {
+    if let Ok(all) = all_participants(db, id).await {
+        tell(
+            db,
+            &tournament,
+            SystemMessage::TournamentCancelled {
+                id: tournament.id.clone(),
+                name: tournament.name.clone(),
+                reason: reason.clone(),
+            },
+            members_of(all.iter().filter(|p| {
+                matches!(
+                    p.status,
+                    PS::Pending | PS::Registered | PS::CheckedIn | PS::Waitlisted
+                )
+            })),
+        )
+        .await;
+        if tournament.participant_role.is_some() {
             let people: Vec<String> = all.into_iter().flat_map(|p| p.members).collect();
             set_role(db, &tournament.server, &tournament.participant_role, &people, false).await;
         }
@@ -936,6 +1043,7 @@ async fn draw(
         return Err(conflict("not_enough_participants"));
     }
 
+    let mut dropped = vec![];
     for p in missed {
         if let Ok(p) = change_participant(db, &p.id, |p| {
             if p.status != PS::Registered {
@@ -955,8 +1063,20 @@ async fn draw(
                 false,
             )
             .await;
+            dropped.push(p);
         }
     }
+    tell(
+        db,
+        &tournament,
+        SystemMessage::TournamentCheckinMissed {
+            id: tournament.id.clone(),
+            name: tournament.name.clone(),
+        },
+        members_of(&dropped),
+    )
+    .await;
+    let mut moved_up = vec![];
     for p in promoted {
         match change_participant(db, &p.id, |p| {
             if p.status != PS::Waitlisted {
@@ -987,11 +1107,22 @@ async fn draw(
                     None,
                 )
                 .await;
+                moved_up.push(p.clone());
                 players.push(p);
             }
             Err(_) => continue,
         }
     }
+    tell(
+        db,
+        &tournament,
+        SystemMessage::TournamentPromoted {
+            id: tournament.id.clone(),
+            name: tournament.name.clone(),
+        },
+        members_of(&moved_up),
+    )
+    .await;
 
     let players = seeded(&tournament, players);
     let ids: Vec<String> = players.iter().map(|p| p.id.clone()).collect();
@@ -1333,9 +1464,7 @@ fn after_changes<'a>(
             if m.status == TournamentMatchStatus::Ready
                 && was_status != Some(TournamentMatchStatus::Ready)
             {
-                if limits.flag("tournament_match_rooms") {
-                    to_open.push(m.clone());
-                }
+                to_open.push(m.clone());
             }
             // newly decided: the result, and who is out
             if m.status == TournamentMatchStatus::Done
@@ -1383,20 +1512,36 @@ fn after_changes<'a>(
             }
         }
 
-        // no more than MAX_MATCH_ROOMS matches have rooms at once; a few
-        // rooms are made here, more in the background, so a start does not
-        // wait for them
-        let open_now = after.iter().filter(|m| m.text_channel.is_some()).count();
-        to_open.truncate(MAX_MATCH_ROOMS.saturating_sub(open_now));
+        // both sides of a newly ready match are called (`call_match`): in
+        // a room of its own when the level has rooms (no more than
+        // MAX_MATCH_ROOMS matches have rooms at once; one over that waits
+        // uncalled until crond finds a room free), else in the announcement
+        // channel. A few are called here, more in the background, so a
+        // start does not wait for them.
+        let rooms = limits.flag("tournament_match_rooms");
+        if rooms {
+            let mut free = MAX_MATCH_ROOMS
+                .saturating_sub(after.iter().filter(|m| m.text_channel.is_some()).count());
+            to_open.retain(|m| {
+                if m.text_channel.is_some() {
+                    return true;
+                }
+                if free == 0 {
+                    return false;
+                }
+                free -= 1;
+                true
+            });
+        }
         if to_open.len() <= 4 {
             for m in &to_open {
-                open_rooms(db, &tournament, m, &names).await;
+                call_match(db, &tournament, m, &names, rooms).await;
             }
         } else {
             let (db, tournament, names) = (db.clone(), tournament.clone(), names.clone());
             tokio::spawn(async move {
                 for m in &to_open {
-                    open_rooms(&db, &tournament, m, &names).await;
+                    call_match(&db, &tournament, m, &names, rooms).await;
                 }
             });
         }
@@ -1697,25 +1842,181 @@ async fn make_channel(
     Ok(channel)
 }
 
-/// Rooms of a ready match: a private text and voice channel for both
-/// sides, the referees and the organiser who made it, and a call that
-/// mentions both sides
-async fn open_rooms(
+/// The people of a match's sides
+fn side_members(m: &TournamentMatch, names: &HashMap<String, TournamentParticipant>) -> Vec<String> {
+    members_of(
+        [&m.a, &m.b]
+            .into_iter()
+            .flatten()
+            .filter_map(|p| names.get(p)),
+    )
+}
+
+/// The "match ready" message of a match
+fn ready_notice(tournament: &Tournament, m: &TournamentMatch) -> SystemMessage {
+    SystemMessage::TournamentMatchReady {
+        id: tournament.id.clone(),
+        name: tournament.name.clone(),
+        match_id: m.id.clone(),
+    }
+}
+
+/// When the no-show wait of a match may count from: when its sides were
+/// called. A match called before `called_at` existed (it has a room) counts
+/// from when it became ready, as it did then.
+pub fn called_from(m: &TournamentMatch) -> Option<Timestamp> {
+    m.called_at
+        .or_else(|| m.text_channel.as_ref().and(m.ready_at))
+}
+
+/// Claim the call of a ready match nobody called yet: `called_at` is set
+/// now (two calls at once: one wins). None when it is not ready any more
+/// or was called meanwhile.
+async fn claim_call(db: &Database, server: &str, id: &str) -> Option<TournamentMatch> {
+    for _ in 0..8 {
+        let mut current = db.fetch_tournament_match(id).await.ok()?;
+        if current.status != TournamentMatchStatus::Ready || current.called_at.is_some() {
+            return None;
+        }
+        let previous = current.updated_at;
+        current.called_at = Some(whole_ms(Timestamp::now_utc()));
+        current.updated_at = next_stamp(previous);
+        match db.update_tournament_match(&current, previous).await {
+            Ok(true) => {
+                publish_match(server, &current).await;
+                return Some(current);
+            }
+            Ok(false) => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// The call did not go out: the match is uncalled again, so its no-show
+/// wait does not run (crond tries again)
+async fn unclaim_call(db: &Database, server: &str, id: &str, claimed: Option<Timestamp>) {
+    for _ in 0..8 {
+        let Ok(mut current) = db.fetch_tournament_match(id).await else {
+            return;
+        };
+        if current.called_at != claimed {
+            return;
+        }
+        let previous = current.updated_at;
+        current.called_at = None;
+        current.updated_at = next_stamp(previous);
+        match db.update_tournament_match(&current, previous).await {
+            Ok(true) => {
+                publish_match(server, &current).await;
+                return;
+            }
+            Ok(false) => continue,
+            Err(_) => return,
+        }
+    }
+}
+
+/// Call both sides of a ready match, once. Where (the least surprising
+/// rule, owner's request 2026-12-08: a match is never decided by a call
+/// nobody got):
+/// - in its own room (a private text channel) when the server's level has
+///   match rooms (`with_room`), made now when it has none;
+/// - else, or when the room could not be made, in the tournament's
+///   announcement channel, mentioning both sides;
+/// - with neither, nobody is called: `called_at` stays empty, so the
+///   no-show wait never starts and nobody loses for not coming (the sides
+///   can still play and report, a referee can still decide). crond tries
+///   again on each pass, so a channel set later still calls them.
+///
+/// The no-show wait counts from `called_at`, when the call went out.
+async fn call_match(
     db: &Database,
     tournament: &Tournament,
     m: &TournamentMatch,
     names: &HashMap<String, TournamentParticipant>,
+    with_room: bool,
 ) {
-    if m.text_channel.is_some() {
+    let Some(claimed) = claim_call(db, &tournament.server, &m.id).await else {
         return;
+    };
+    let players = side_members(&claimed, names);
+    if with_room {
+        if let Some(room) = match_room(db, tournament, &claimed, names).await {
+            if post_notice(db, tournament, &room, ready_notice(tournament, &claimed), players.clone())
+                .await
+            {
+                return;
+            }
+        }
     }
-    let mut people: Vec<String> = [&m.a, &m.b]
-        .into_iter()
-        .flatten()
-        .filter_map(|p| names.get(p))
-        .flat_map(|p| p.members.clone())
+    if let Some(channel) = announce_room(db, tournament).await {
+        if post_notice(db, tournament, &channel, ready_notice(tournament, &claimed), players).await {
+            return;
+        }
+    }
+    unclaim_call(db, &tournament.server, &m.id, claimed.called_at).await;
+}
+
+/// Ready matches nobody called yet are called once they can be: a match
+/// room came free (no more than `MAX_MATCH_ROOMS` at once), a room that
+/// failed is tried again, an announcement channel was set (crond, each
+/// pass)
+pub async fn call_waiting(db: &Database, tournament: &Tournament) -> Result<usize> {
+    let matches = db.fetch_tournament_matches(&tournament.id).await?;
+    let waiting: Vec<&TournamentMatch> = matches
+        .iter()
+        .filter(|m| m.status == TournamentMatchStatus::Ready && called_from(m).is_none())
         .collect();
-    let players = people.clone();
+    if waiting.is_empty() {
+        return Ok(0);
+    }
+    let names: HashMap<String, TournamentParticipant> = all_participants(db, &tournament.id)
+        .await?
+        .into_iter()
+        .map(|p| (p.id.clone(), p))
+        .collect();
+    let rooms = limits_of(db, &tournament.server)
+        .await
+        .flag("tournament_match_rooms");
+    let mut free = MAX_MATCH_ROOMS
+        .saturating_sub(matches.iter().filter(|m| m.text_channel.is_some()).count());
+    let mut called = 0;
+    for m in waiting {
+        if rooms && m.text_channel.is_none() {
+            if free == 0 {
+                // waits for a room
+                continue;
+            }
+            free -= 1;
+        }
+        call_match(db, tournament, m, &names, rooms).await;
+        if db
+            .fetch_tournament_match(&m.id)
+            .await
+            .is_ok_and(|x| x.called_at.is_some())
+        {
+            called += 1;
+        }
+    }
+    Ok(called)
+}
+
+/// The room of a match: the one it has, else a private text and voice
+/// channel made now for both sides, the referees and the organiser who made
+/// it. None when it could not be made.
+async fn match_room(
+    db: &Database,
+    tournament: &Tournament,
+    m: &TournamentMatch,
+    names: &HashMap<String, TournamentParticipant>,
+) -> Option<Channel> {
+    if let Some(room) = &m.text_channel {
+        if let Ok(room) = db.fetch_channel(room).await {
+            return Some(room);
+        }
+    }
+    let mut people: Vec<String> = side_members(m, names);
     people.extend(tournament.referees.iter().cloned());
     people.push(tournament.creator.clone());
     people.sort();
@@ -1743,7 +2044,7 @@ async fn open_rooms(
         Ok(channel) => channel,
         Err(error) => {
             log::warn!("match room for {}: {error:?}", m.id);
-            return;
+            return None;
         }
     };
     let voice = make_channel(db, &tournament.id, name, true, hidden, allow, None)
@@ -1771,43 +2072,102 @@ async fn open_rooms(
             Err(_) => break,
         }
     }
-    call_sides(db, tournament, m, &text, players).await;
+    Some(text)
 }
 
-/// A message in the match room that mentions these people
-async fn call_sides(
+/// Where the people of a match are told something: its room, else the
+/// tournament's announcement channel
+async fn match_channel(db: &Database, tournament: &Tournament, m: &TournamentMatch) -> Option<Channel> {
+    if let Some(room) = &m.text_channel {
+        if let Ok(room) = db.fetch_channel(room).await {
+            return Some(room);
+        }
+    }
+    announce_room(db, tournament).await
+}
+
+/// A notice about a match (in its room, else the announcement channel)
+/// that mentions these people
+async fn match_notice(
     db: &Database,
     tournament: &Tournament,
     m: &TournamentMatch,
-    room: &Channel,
+    notice: SystemMessage,
     people: Vec<String>,
 ) {
-    let mut message = SystemMessage::TournamentMatchReady {
-        id: tournament.id.clone(),
-        name: tournament.name.clone(),
-        match_id: m.id.clone(),
+    if let Some(channel) = match_channel(db, tournament, m).await {
+        post_notice(db, tournament, &channel, notice, people).await;
     }
-    .into_message(room.id().to_string());
-    if !people.is_empty() {
-        message.mentions = Some(people);
+}
+
+/// The people of these entries of a match, read now
+async fn people_of(db: &Database, sides: Vec<Option<String>>) -> Vec<String> {
+    let mut people = vec![];
+    for side in sides.into_iter().flatten() {
+        if let Ok(p) = db.fetch_tournament_participant(&side).await {
+            people.extend(p.members);
+        }
     }
-    if let Err(error) = message
-        .send(
-            db,
-            None,
-            MessageAuthor::System {
-                username: "Zrzur",
-                avatar: None,
-            },
-            None,
-            None,
-            room,
-            false,
-        )
-        .await
-    {
-        log::warn!("match call {}: {error:?}", m.id);
-    }
+    people
+}
+
+/// A match went to the referees: they are told where it is played (the
+/// referees named, else the organiser who made the tournament)
+pub async fn match_disputed(db: &Database, tournament: &Tournament, m: &TournamentMatch, reason: &str) {
+    let referees = if tournament.referees.is_empty() {
+        vec![tournament.creator.clone()]
+    } else {
+        tournament.referees.clone()
+    };
+    match_notice(
+        db,
+        tournament,
+        m,
+        SystemMessage::TournamentMatchDisputed {
+            id: tournament.id.clone(),
+            name: tournament.name.clone(),
+            match_id: m.id.clone(),
+            reason: reason.to_string(),
+        },
+        referees,
+    )
+    .await;
+}
+
+/// One side reported a result: the other side is asked to confirm it (the
+/// same report decides the match)
+pub async fn result_reported(
+    db: &Database,
+    tournament: &Tournament,
+    m: &TournamentMatch,
+    reporter: TournamentSlot,
+    report: &v0::TournamentReport,
+) {
+    let other = match reporter {
+        TournamentSlot::A => &m.b,
+        TournamentSlot::B => &m.a,
+    };
+    let people = people_of(db, vec![other.clone()]).await;
+    match_notice(
+        db,
+        tournament,
+        m,
+        SystemMessage::TournamentResultReported {
+            id: tournament.id.clone(),
+            name: tournament.name.clone(),
+            match_id: m.id.clone(),
+            score_a: report.score_a,
+            score_b: report.score_b,
+        },
+        people,
+    )
+    .await;
+}
+
+/// A call again (a reminder): in the match room, else the announcement
+/// channel, mentioning these people
+async fn call_sides(db: &Database, tournament: &Tournament, m: &TournamentMatch, people: Vec<String>) {
+    match_notice(db, tournament, m, ready_notice(tournament, m), people).await;
 }
 
 /// Remove the rooms of a match
@@ -2651,20 +3011,24 @@ pub async fn reopen_rooms(db: &Database, tournament: &Tournament, id: &str) {
     let Ok(m) = db.fetch_tournament_match(id).await else {
         return;
     };
-    if m.status != TournamentMatchStatus::Ready
-        || !limits_of(db, &tournament.server)
-            .await
-            .flag("tournament_match_rooms")
-    {
+    if m.status != TournamentMatchStatus::Ready {
         return;
     }
+    // a call that went to the old rooms went with them
+    if m.called_at.is_some() {
+        unclaim_call(db, &tournament.server, id, m.called_at).await;
+    }
+    let rooms = limits_of(db, &tournament.server)
+        .await
+        .flag("tournament_match_rooms");
     let names: HashMap<String, TournamentParticipant> = all_participants(db, &tournament.id)
         .await
         .unwrap_or_default()
         .into_iter()
         .map(|p| (p.id.clone(), p))
         .collect();
-    open_rooms(db, tournament, &m, &names).await;
+    // the new sides are called (the old call went to the old ones)
+    call_match(db, tournament, &m, &names, rooms).await;
 }
 
 /// A swap of players: the open rooms of a match let the substitute in and
@@ -2706,6 +3070,10 @@ pub struct TournamentPassReport {
     pub no_shows: usize,
     pub disputed: usize,
     pub reminders: usize,
+    /// Ready matches called late (a room came free, a channel was set)
+    pub called: usize,
+    /// Reminders before the check-in closes
+    pub checkin_reminders: usize,
     pub rooms_removed: usize,
     pub repeated: usize,
     pub mvps: usize,
@@ -2742,11 +3110,11 @@ pub fn round_window(t: &Tournament, m: &TournamentMatch) -> Option<(Timestamp, T
     Some((from, until))
 }
 
-/// When the no-show wait of a ready match starts (None: not yet): at the
-/// agreed time; a league or group match with `round_days` and no agreed time
+/// When the no-show wait of a ready match starts (None: not yet, or its
+/// sides were never called): when they were called, or at the agreed time; a league or group match with `round_days` and no agreed time
 /// waits for the end of its round's days
 fn wait_from(t: &Tournament, m: &TournamentMatch) -> Option<Timestamp> {
-    let ready_at = m.ready_at?;
+    let ready_at = called_from(m)?;
     if let Some(at) = m.scheduled_at {
         return Some(if at > ready_at { at } else { ready_at });
     }
@@ -2813,16 +3181,16 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
             // the check-in never opened (crond was away): it opens now and
             // the start moves by its minutes, so nobody misses it
             let minutes = Duration::minutes(t.checkin_minutes as i64);
-            if change_tournament(db, &t.id, |x| {
+            if let Ok(fresh) = change_tournament(db, &t.id, |x| {
                 if x.status != TournamentStatus::Registration {
                     return Err(conflict("status"));
                 }
                 x.status = TournamentStatus::CheckIn;
                 x.starts_at = now + minutes;
+                x.checkin_reminded = false;
                 Ok(())
             })
             .await
-            .is_ok()
             {
                 log_tournament(
                     db,
@@ -2833,6 +3201,7 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
                     Some("late".into()),
                 )
                 .await;
+                checkin_opened(db, &fresh).await;
                 report.checkin += 1;
             }
         } else if now >= t.starts_at {
@@ -2858,6 +3227,13 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
                 .is_ok()
         {
             report.checkin += 1;
+        } else if t.status == TournamentStatus::CheckIn
+            && !t.checkin_reminded
+            && t.checkin_minutes as i64 > CHECKIN_REMINDER_MINUTES
+            && now >= t.starts_at - Duration::minutes(CHECKIN_REMINDER_MINUTES)
+            && remind_checkin(db, &t.id).await
+        {
+            report.checkin_reminders += 1;
         }
     }
 
@@ -2913,17 +3289,8 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
             }
             publish_match(&tournament.server, &current).await;
             report.reminders += 1;
-            if let Some(room) = &current.text_channel {
-                if let Ok(room) = db.fetch_channel(room).await {
-                    let mut everyone = vec![];
-                    for side in [&current.a, &current.b].into_iter().flatten() {
-                        if let Ok(p) = db.fetch_tournament_participant(side).await {
-                            everyone.extend(p.members);
-                        }
-                    }
-                    call_sides(db, &tournament, &current, &room, everyone).await;
-                }
-            }
+            let everyone = people_of(db, vec![current.a.clone(), current.b.clone()]).await;
+            call_sides(db, &tournament, &current, everyone).await;
         }
         if last_page {
             break;
@@ -2931,7 +3298,9 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
     }
 
     // no-shows and reminders (the shortest wait is 5 minutes, the reminder
-    // halfway)
+    // halfway); a match nobody called yet is called when it can be (its
+    // tournament's waiting matches all at once)
+    let mut called: HashSet<String> = HashSet::new();
     let mut after: Option<String> = None;
     loop {
         let page = listed(
@@ -2952,6 +3321,15 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
             if tournament.status != TournamentStatus::Running
                 || !server_on(db, &mut on, &tournament.server).await
             {
+                continue;
+            }
+            if called_from(&m).is_none() {
+                if called.insert(tournament.id.clone()) {
+                    match call_waiting(db, &tournament).await {
+                        Ok(n) => report.called += n,
+                        Err(error) => log::warn!("calling the matches of {}: {error:?}", tournament.id),
+                    }
+                }
                 continue;
             }
             no_show(db, &tournament, &m, now, &mut report).await;
@@ -3217,6 +3595,7 @@ async fn no_result(
             Some("no_result".into()),
         )
         .await;
+        match_disputed(db, tournament, &current, "no_result").await;
         report.disputed += 1;
     }
 }
@@ -3283,6 +3662,7 @@ async fn no_show(
                         Some("both_absent".into()),
                     )
                     .await;
+                    match_disputed(db, tournament, &current, "both_absent").await;
                     report.disputed += 1;
                 }
             }
@@ -3294,20 +3674,16 @@ async fn no_show(
         current.updated_at = next_stamp(previous);
         if matches!(db.update_tournament_match(&current, previous).await, Ok(true)) {
             report.reminders += 1;
-            if let Some(room) = &current.text_channel {
-                if let Ok(room) = db.fetch_channel(room).await {
-                    let mut late = vec![];
-                    for (side, ready) in [(&current.a, current.ready_a), (&current.b, current.ready_b)]
-                    {
-                        if let (Some(side), false) = (side, ready) {
-                            if let Ok(p) = db.fetch_tournament_participant(side).await {
-                                late.extend(p.members);
-                            }
-                        }
-                    }
-                    call_sides(db, tournament, &current, &room, late).await;
-                }
-            }
+            let late: Vec<Option<String>> = [
+                (current.a.clone(), current.ready_a),
+                (current.b.clone(), current.ready_b),
+            ]
+            .into_iter()
+            .filter(|(_, ready)| !ready)
+            .map(|(side, _)| side)
+            .collect();
+            let late = people_of(db, late).await;
+            call_sides(db, tournament, &current, late).await;
         }
     }
 }
@@ -3395,6 +3771,7 @@ pub fn new_edition(t: &Tournament, shift: Duration, creator: &str, now: Timestam
     copy.registration_closes_at = t.registration_closes_at + shift;
     copy.starts_at = t.starts_at + shift;
     copy.status = TournamentStatus::Draft;
+    copy.checkin_reminded = false;
     copy.champion = None;
     copy.room_category = None;
     copy.commentary_channel = None;

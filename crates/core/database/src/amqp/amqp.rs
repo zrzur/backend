@@ -23,6 +23,12 @@ pub fn get_amqp() -> &'static AMQP {
     AMQP_INSTANCE.get().expect("No AMQP instance set.")
 }
 
+/// The AMQP instance, when this process has one (a notice is dropped,
+/// never a panic, where none was set up)
+pub fn try_get_amqp() -> Option<&'static AMQP> {
+    AMQP_INSTANCE.get()
+}
+
 #[derive(Clone)]
 pub struct AMQP {
     friend_request_accepted: Arc<Channel>,

@@ -446,9 +446,12 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub champion: Option<String>,
-        /// A side not ready this many minutes after its match became ready
+        /// A side not ready this many minutes after its match was called
         /// loses (5 to 60)
         pub no_show_minutes: u32,
+        /// The reminder before the check-in closes went out
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub checkin_reminded: bool,
         /// Seeds come from the organiser's order (`PUT .../seeds`); else
         /// they are drawn at random when it starts
         #[cfg_attr(feature = "serde", serde(default))]
@@ -775,6 +778,15 @@ auto_derived!(
         /// The no-show reminder went out
         #[cfg_attr(feature = "serde", serde(default))]
         pub reminded: bool,
+        /// When both sides were called (the "match ready" message went
+        /// out, in the match room or the announcement channel); the no-show
+        /// wait counts from here. None while nobody was called yet (no room
+        /// free, no channel to call in): then nobody loses for not coming.
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub called_at: Option<Timestamp>,
         /// Private text channel of the match
         #[cfg_attr(
             feature = "serde",

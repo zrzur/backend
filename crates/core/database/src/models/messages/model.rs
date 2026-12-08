@@ -237,6 +237,72 @@ auto_derived!(
             name: String,
             match_id: String,
         },
+        /// The check-in opened (posted in the announcement channel,
+        /// mentioning the entries with a place that still have to check in)
+        #[serde(rename = "tournament_checkin_open")]
+        TournamentCheckinOpen {
+            id: String,
+            name: String,
+            /// When the check-in closes (the start)
+            closes_at: Timestamp,
+        },
+        /// The check-in closes soon (mentioning who has not checked in yet)
+        #[serde(rename = "tournament_checkin_reminder")]
+        TournamentCheckinReminder {
+            id: String,
+            name: String,
+            /// When the check-in closes (the start)
+            closes_at: Timestamp,
+        },
+        /// Entries that did not check in lost their place at the start
+        /// (mentioning them)
+        #[serde(rename = "tournament_checkin_missed")]
+        TournamentCheckinMissed { id: String, name: String },
+        /// The tournament was called off (mentioning everyone entered);
+        /// `reason` is set when it was called off on its own
+        /// (`not_enough_participants`, `tournaments_turned_off`)
+        #[serde(rename = "tournament_cancelled")]
+        TournamentCancelled {
+            id: String,
+            name: String,
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            reason: Option<String>,
+        },
+        /// The start or the check-in moved (mentioning everyone entered)
+        #[serde(rename = "tournament_rescheduled")]
+        TournamentRescheduled {
+            id: String,
+            name: String,
+            starts_at: Timestamp,
+            /// Check-in opens this many minutes before the start (0: none)
+            checkin_minutes: u32,
+        },
+        /// Entries moved up from the waitlist to a place (mentioning them)
+        #[serde(rename = "tournament_promoted")]
+        TournamentPromoted { id: String, name: String },
+        /// Entries went back to the waitlist, the places being fewer than
+        /// the entries (mentioning them)
+        #[serde(rename = "tournament_waitlisted")]
+        TournamentWaitlisted { id: String, name: String },
+        /// A match needs a referee (mentioning the referees); `reason` is
+        /// `reports_differ`, `no_result` or `both_absent`
+        #[serde(rename = "tournament_match_disputed")]
+        TournamentMatchDisputed {
+            id: String,
+            name: String,
+            match_id: String,
+            reason: String,
+        },
+        /// One side reported a result (mentioning the other side, who
+        /// confirms it with the same report)
+        #[serde(rename = "tournament_result_reported")]
+        TournamentResultReported {
+            id: String,
+            name: String,
+            match_id: String,
+            score_a: u32,
+            score_b: u32,
+        },
     }
 
     /// Name and / or avatar override information
@@ -1304,7 +1370,16 @@ impl Message {
                             | v0::SystemMessage::TournamentStarted { .. }
                             | v0::SystemMessage::TournamentMatchResult { .. }
                             | v0::SystemMessage::TournamentChampion { .. }
-                            | v0::SystemMessage::TournamentMatchReady { .. } => {}
+                            | v0::SystemMessage::TournamentMatchReady { .. }
+                            | v0::SystemMessage::TournamentCheckinOpen { .. }
+                            | v0::SystemMessage::TournamentCheckinReminder { .. }
+                            | v0::SystemMessage::TournamentCheckinMissed { .. }
+                            | v0::SystemMessage::TournamentCancelled { .. }
+                            | v0::SystemMessage::TournamentRescheduled { .. }
+                            | v0::SystemMessage::TournamentPromoted { .. }
+                            | v0::SystemMessage::TournamentWaitlisted { .. }
+                            | v0::SystemMessage::TournamentMatchDisputed { .. }
+                            | v0::SystemMessage::TournamentResultReported { .. } => {}
                             v0::SystemMessage::AutoModAlert { user, .. } => users.push(user.clone()),
                         }
                     }
