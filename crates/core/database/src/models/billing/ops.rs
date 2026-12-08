@@ -358,4 +358,8 @@ pub trait AbstractBilling: Sync + Send {
     /// Take an order's time off a place again. Returns whether it was there.
     async fn remove_promotion_time(&self, id: &str, order_id: &str, remove_ms: i64)
         -> Result<bool>;
+
+    /// End a running place now (its listing left Discover). Returns whether
+    /// it was still running.
+    async fn end_promotion(&self, id: &str, now_ms: i64) -> Result<bool>;
 }

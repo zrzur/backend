@@ -287,22 +287,34 @@ impl AbstractBilling for MongoDb {
     }
 
     async fn purchase_promotion(&self, purchase: PromotionPurchase<'_>) -> Result<bool> {
+        // Places are shared by sandbox and live purchases: a place held in
+        // either world is taken, and only the same server in the same world
+        // adds time onto it (a test purchase never takes over or extends a
+        // live place, nor the other way round)
+        let same_world = if purchase.test {
+            bson::Bson::Boolean(true)
+        } else {
+            bson::Bson::Document(doc! { "$ne": true })
+        };
         let mut filter = doc! { "_id": purchase.id };
         if purchase.only_if_free {
             filter.insert(
                 "$or",
                 vec![
                     doc! { "ends_at": { "$lte": purchase.now_ms } },
-                    doc! { "server_id": purchase.server_id },
-                    // a place held in the other world (sandbox vs live) is free here
-                    doc! { "test": { "$ne": purchase.test } },
+                    doc! { "server_id": purchase.server_id, "test": same_world },
                 ],
             );
         }
 
-        // Same server: keep its start and counters and add the time on;
-        // otherwise start fresh
-        let same = doc! { "$eq": ["$server_id", purchase.server_id] };
+        // Same server in the same world: keep its start and counters and add
+        // the time on; otherwise start fresh
+        let same = doc! {
+            "$and": [
+                { "$eq": ["$server_id", purchase.server_id] },
+                { "$eq": [{ "$ifNull": ["$test", false] }, purchase.test] },
+            ]
+        };
         let pipeline = vec![doc! {
             "$set": {
                 "kind": purchase.kind,
@@ -1013,6 +1025,17 @@ impl AbstractBilling for MongoDb {
                     "$inc": { "ends_at": -remove_ms },
                     "$pull": { "orders": order_id },
                 },
+            )
+            .await
+            .map(|result| result.modified_count == 1)
+            .map_err(|_| create_database_error!("update_one", PROMOTIONS))
+    }
+
+    async fn end_promotion(&self, id: &str, now_ms: i64) -> Result<bool> {
+        self.col::<DiscoverPromotion>(PROMOTIONS)
+            .update_one(
+                doc! { "_id": id, "ends_at": { "$gt": now_ms } },
+                doc! { "$set": { "ends_at": now_ms } },
             )
             .await
             .map(|result| result.modified_count == 1)
