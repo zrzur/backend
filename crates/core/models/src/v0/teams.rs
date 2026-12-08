@@ -28,12 +28,15 @@ pub const TEAM_CREST_SHAPES: &[&str] = &[
     "star", "chevron",
 ];
 
-/// The drawn figures a crest can carry instead of a badge (mascot heads,
-/// warriors' helmets, creatures of legend), by id (the apps draw each one)
+/// The drawn emblems a crest can carry instead of a badge, by collection
+/// (Arena, Sky, Levant, Beasts), by id (the apps draw each one). No id is
+/// also a badge's, as both are a crest's `symbol`.
 pub const TEAM_CREST_FIGURES: &[&str] = &[
-    "wolf", "eagle", "lion", "dragon", "tiger", "shark", "bull", "panther", "fox", "bear", "viper",
-    "raven", "phoenix", "spartan", "knight", "viking", "samurai", "ninja", "reaper", "cyborg",
-    "astronaut", "oni", "demon", "golem", "cyclops",
+    "gamepad", "headset", "crossed-swords", "bow", "royal-crown", "cup", "lightning", "fire",
+    "bullseye", "sword-shield", "rocket-ship", "dice", "starling", "feather", "wings", "crescent",
+    "comet", "north-star", "storm", "jasmine", "khatam", "lantern", "khanjar", "saker", "horse",
+    "olive", "palm", "wolf-head", "lion-head", "eagle-head", "dragon-head", "viper-head",
+    "bear-head",
 ];
 
 /// The colours of a team crest, by id (the apps map each to their palette)

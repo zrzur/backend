@@ -1408,8 +1408,8 @@ async fn a_crest_comes_from_the_fixed_lists_and_is_free() {
     )
     .await;
     assert_eq!((status, body["field"].as_str()), (Status::BadRequest, Some("crest.colour")), "{body}");
-    // a drawn figure with a second colour
-    let drawn = json!({ "shape": "royal", "symbol": "samurai", "colour": "obsidian", "accent": "crimson" });
+    // a drawn emblem with a second colour
+    let drawn = json!({ "shape": "royal", "symbol": "saker", "colour": "obsidian", "accent": "crimson" });
     let (status, team) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "crest": drawn })).await;
     assert_eq!(status, Status::Ok, "{team}");
     assert_eq!(team["crest"], drawn);
@@ -1417,7 +1417,7 @@ async fn a_crest_comes_from_the_fixed_lists_and_is_free() {
         &harness,
         &cap_s,
         &format!("/teams/{id}"),
-        json!({ "crest": { "shape": "royal", "symbol": "samurai", "colour": "night", "accent": "pink" } }),
+        json!({ "crest": { "shape": "royal", "symbol": "saker", "colour": "night", "accent": "pink" } }),
     )
     .await;
     assert_eq!((status, body["field"].as_str()), (Status::BadRequest, Some("crest.accent")), "{body}");

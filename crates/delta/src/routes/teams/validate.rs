@@ -292,11 +292,13 @@ mod tests {
             accent: None,
         };
         assert!(check_crest(&crest("shield", "wolf", "raspberry")).is_ok());
-        assert!(check_crest(&crest("blade", "samurai", "obsidian")).is_ok());
-        assert!(check_crest(&crest("roundel", "oni", "aurum")).is_ok());
+        assert!(check_crest(&crest("blade", "khatam", "obsidian")).is_ok());
+        assert!(check_crest(&crest("roundel", "crossed-swords", "aurum")).is_ok());
+        // the first drawn figures are gone
+        assert!(check_crest(&crest("blade", "samurai", "obsidian")).is_err());
         let with_accent = |accent: &str| v0::TeamCrest {
             accent: Some(accent.into()),
-            ..crest("royal", "lion", "crimson")
+            ..crest("royal", "lion-head", "crimson")
         };
         assert!(check_crest(&with_accent("gold")).is_ok());
         assert!(check_crest(&with_accent("#ffffff")).is_err());
