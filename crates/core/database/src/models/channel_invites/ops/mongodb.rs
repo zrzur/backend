@@ -96,6 +96,25 @@ impl AbstractChannelInvites for MongoDb {
             .map_err(|_| create_database_error!("find_one_and_update", COL))
     }
 
+    async fn replace_server_invite(&self, invite: &Invite) -> Result<bool> {
+        let Invite::Server { code, server, .. } = invite else {
+            return Ok(false);
+        };
+        self.col::<Invite>(COL)
+            .replace_one(doc! { "_id": code, "server": server }, invite)
+            .await
+            .map(|result| result.matched_count > 0)
+            .map_err(|_| create_database_error!("replace_one", COL))
+    }
+
+    async fn delete_server_invite(&self, code: &str, server_id: &str) -> Result<()> {
+        self.col::<Invite>(COL)
+            .delete_one(doc! { "_id": code, "server": server_id })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_one", COL))
+    }
+
     async fn release_invite_use(&self, code: &str) -> Result<()> {
         self.col::<Invite>(COL)
             .update_one(

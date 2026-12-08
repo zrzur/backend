@@ -1,6 +1,6 @@
 use crate::{
     AbstractAccounts, Account, DataExport, ExportSource, MongoDb, DATA_EXPORT_CHUNK_BYTES,
-    DATA_EXPORT_MAX_MESSAGES,
+    DATA_EXPORT_MAX_FILES, DATA_EXPORT_MAX_MESSAGES,
 };
 use bson::Document;
 use futures::TryStreamExt;
@@ -171,6 +171,18 @@ impl AbstractAccounts for MongoDb {
             .with_options(UpdateOptions::builder().upsert(true).build())
             .await
             .map_err(|_| create_database_error!("find_one", COL))
+            .map(|_| ())
+    }
+
+    async fn save_account_own_changes(&self, account: &Account) -> Result<()> {
+        let mut document =
+            to_document(account).map_err(|_| create_database_error!("to_document", COL))?;
+        document.remove("disabled");
+        document.remove("deletion");
+        self.col::<Account>(COL)
+            .update_one(doc! { "_id": &account.id }, doc! { "$set": document })
+            .await
+            .map_err(|_| create_database_error!("update_one", COL))
             .map(|_| ())
     }
 
@@ -358,8 +370,8 @@ impl AbstractAccounts for MongoDb {
             ExportSource::Files => (
                 "attachments",
                 doc! { "uploader_id": user_id, "deleted": { "$ne": true } },
-                None,
-                0,
+                Some(doc! { "_id": -1 }),
+                DATA_EXPORT_MAX_FILES,
             ),
             ExportSource::Memberships => ("server_members", doc! { "_id.user": user_id }, None, 0),
             ExportSource::Reports => ("safety_reports", doc! { "author_id": user_id }, None, 0),

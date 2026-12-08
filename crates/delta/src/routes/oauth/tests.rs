@@ -858,3 +858,91 @@ async fn security_events_end_app_access() {
     let (status, _) = s.bearer_json("/oauth2/@me/servers", &access).await;
     assert_eq!(status, Status::Unauthorized);
 }
+
+/// A suspended app (or one whose owner is suspended) is answered by none of
+/// its tokens, gets no new ones, and is not offered for approval
+#[rocket::async_test]
+async fn a_suspended_app_gets_no_answers_and_no_tokens() {
+    let s = setup().await;
+    let db = &s.harness.db;
+
+    let (status, redirect) = s
+        .authorize(&s.owner_session, s.authorize_body("identify servers.read", true, json!({})))
+        .await;
+    assert_eq!(status, Status::Ok);
+    let (status, tokens) = s.exchange(&code_of(&redirect.unwrap())).await;
+    assert_eq!(status, Status::Ok, "{tokens}");
+    let access = tokens["access_token"].as_str().unwrap().to_string();
+    let refresh = tokens["refresh_token"].as_str().unwrap().to_string();
+    assert_eq!(s.bearer_get("/oauth2/@me", &access).await, Status::Ok);
+
+    // a second code, kept for after the suspension
+    let (status, redirect) = s
+        .authorize(&s.owner_session, s.authorize_body("identify", true, json!({})))
+        .await;
+    assert_eq!(status, Status::Ok);
+    let code = code_of(&redirect.unwrap());
+
+    // Trust & Safety suspends the app
+    let mut bot = db.fetch_bot(&s.bot.id).await.unwrap();
+    bot.update(
+        db,
+        revolt_database::PartialBot {
+            flags: Some(bot.flags.unwrap_or_default() | revolt_database::BOT_FLAG_SUSPENDED),
+            ..Default::default()
+        },
+        vec![],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(s.bearer_get("/oauth2/@me", &access).await, Status::Unauthorized);
+    assert_eq!(s.bearer_get("/oauth2/@me/servers", &access).await, Status::Unauthorized);
+    let (status, _) = s
+        .token(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh),
+            ("client_id", &s.bot.id),
+            ("client_secret", &s.secret),
+        ])
+        .await;
+    assert_eq!(status, Status::Unauthorized);
+    let (status, _) = s.exchange(&code).await;
+    assert_eq!(status, Status::Unauthorized);
+    let (status, _) = s
+        .authorize(&s.owner_session, s.authorize_body("identify", true, json!({})))
+        .await;
+    assert_ne!(status, Status::Ok);
+}
+
+/// The redirect addresses decide where an approved code goes: the owner sets
+/// them, the bot's own token does not
+#[rocket::async_test]
+async fn the_bots_own_token_cannot_change_the_redirect_addresses() {
+    let s = setup().await;
+    let patch = |uris: Value| {
+        s.harness
+            .client
+            .patch(format!("/applications/{}/oauth", s.bot.id))
+            .header(Header::new("x-bot-token", s.bot.token.clone()))
+            .header(ContentType::JSON)
+            .body(json!({ "redirect_uris": uris }).to_string())
+    };
+    let response = patch(json!(["https://attacker.example/cb"])).dispatch().await;
+    assert_ne!(response.status(), Status::Ok);
+    drop(response);
+    let client = s.harness.db.fetch_oauth_client(&s.bot.id).await.unwrap().unwrap();
+    assert_eq!(client.redirect_uris, vec![REDIRECT.to_string()]);
+
+    // the owner still can
+    let response = s
+        .harness
+        .client
+        .patch(format!("/applications/{}/oauth", s.bot.id))
+        .header(Header::new("x-session-token", s.owner_session.clone()))
+        .header(ContentType::JSON)
+        .body(json!({ "redirect_uris": ["https://app.example/cb"] }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+}

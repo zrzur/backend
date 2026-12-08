@@ -208,6 +208,50 @@ mod tests {
         assert_eq!(claim(&harness, &handoff).await.0, Status::NotFound);
     }
 
+    /// A header sent by someone on the open internet does not make two
+    /// networks one: the same network is the one that connected
+    #[rocket::async_test]
+    async fn a_forwarding_header_from_a_stranger_does_not_prove_the_network() {
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+        let from = |ip: &str| -> std::net::SocketAddr { format!("{ip}:40000").parse().unwrap() };
+
+        let res = harness
+            .client
+            .post("/auth/session/handoff")
+            .remote(from("203.0.113.10"))
+            .header(Header::new("X-Forwarded-For", "198.51.100.77"))
+            .header(ContentType::JSON)
+            .body(r#"{"name":"Zrzur Voice on Mac"}"#)
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Ok);
+        let handoff: v0::SessionHandoff = res.into_json().await.unwrap();
+
+        // another network, claiming in a header to be the first one
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .remote(from("192.0.2.50"))
+            .header(Header::new("X-Forwarded-For", "198.51.100.77"))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_ne!(res.status(), Status::NoContent);
+        drop(res);
+        assert_waiting(&harness, &handoff).await;
+
+        // the network that started it still can
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .remote(from("203.0.113.10"))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::NoContent);
+    }
+
     #[rocket::async_test]
     async fn allowing_needs_a_session() {
         let harness = TestHarness::new().await;

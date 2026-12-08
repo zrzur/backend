@@ -23,7 +23,7 @@ pub async fn totp_enable(
     account.mfa.enable_totp(data.into_inner())?;
 
     // Save model to database
-    account.save(db).await?;
+    account.save_own_changes(db).await?;
 
     // a new second step locks out whoever else was signed in: every other
     // session ends (review 2026-12-06, lower 9)

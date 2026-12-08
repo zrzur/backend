@@ -38,13 +38,75 @@ where
             let session = Session::from_token(&db, session_token)
                 .await
                 .map_err(User::token_lookup_error)?;
-            Ok(db
+            let user = db
                 .fetch_user(&session.user_id)
                 .await?
                 .confirm_privileged(&db, Some(&session.id))
-                .await)
+                .await;
+            // the server refuses everything until an age is declared, the
+            // files and GIF services too (as the API's own guard does)
+            if !crate::util::age::has_declared_age(&db, &user).await {
+                return Err(create_error!(AgeNotDeclared));
+            }
+            Ok(user)
         } else {
             Err(create_error!(NotAuthenticated))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{extract::FromRequestParts, http::Request};
+    use revolt_result::ErrorType;
+
+    use crate::{Account, AccountAge, Database, EmailVerification, User};
+
+    async fn session_of(db: &Database, age: Option<AccountAge>) -> String {
+        let user = User::create(db, format!("age{}", ulid::Ulid::new()).chars().take(20).collect(), None, None)
+            .await
+            .unwrap();
+        let account = Account {
+            id: user.id.clone(),
+            email: format!("{}@zrzur.cc", user.id),
+            email_normalised: format!("{}@zrzur.cc", user.id),
+            password: String::new(),
+            disabled: false,
+            verification: EmailVerification::Verified,
+            password_reset: None,
+            deletion: None,
+            lockout: None,
+            mfa: Default::default(),
+            age,
+            terms: None,
+            provisional: None,
+        };
+        db.save_account(&account).await.unwrap();
+        account.create_session(db, String::new()).await.unwrap().token
+    }
+
+    async fn extract(db: &Database, token: &str) -> revolt_result::Result<User> {
+        let (mut parts, _) = Request::builder()
+            .header("x-session-token", token)
+            .body(())
+            .unwrap()
+            .into_parts();
+        User::from_request_parts(&mut parts, db).await
+    }
+
+    /// The files and GIF services take their user from this extractor: an
+    /// account that has not declared an age gets nothing there either
+    #[tokio::test]
+    async fn a_session_without_a_declared_age_is_refused() {
+        use lapin::{options::ExchangeDeclareOptions, types::FieldTable, ExchangeKind};
+
+        database_test!(|db| async move {
+            let token = session_of(&db, None).await;
+            let error = extract(&db, &token).await.unwrap_err();
+            assert!(matches!(error.error_type, ErrorType::AgeNotDeclared), "{error:?}");
+
+            let token = session_of(&db, Some(AccountAge::declare((2000, 1)))).await;
+            assert!(extract(&db, &token).await.is_ok());
+        });
     }
 }

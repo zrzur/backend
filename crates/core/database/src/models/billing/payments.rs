@@ -623,7 +623,25 @@ pub async fn fulfil_order(db: &Database, order_id: &str) -> Result<()> {
         return Ok(());
     }
     let order = db.fetch_order(order_id).await?;
+    if order.revoked {
+        // the money was returned before the delivery took its turn (the
+        // order reads Paid until the refund is booked): nothing to give
+        db.finish_fulfilment(order_id, true, None).await?;
+        return Ok(());
+    }
     let result = grant(db, &order).await;
+    // and a refund that came while this ran: what was just given is taken
+    // back at once (revoke looks again after it flags the order, so one of
+    // the two always sees what the other did)
+    if result.is_ok() {
+        if let Ok(fresh) = db.fetch_order(order_id).await {
+            if fresh.revoked {
+                take_back(db, &fresh, false).await?;
+                db.finish_fulfilment(order_id, true, None).await?;
+                return Ok(());
+            }
+        }
+    }
     match &result {
         Ok(()) => {
             db.finish_fulfilment(order_id, true, None).await?;
@@ -940,6 +958,34 @@ async fn place_or_queue(
 
 /// Take back what an order gave (refund or lost dispute). Safe to repeat.
 pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &str) -> Result<()> {
+    take_back(db, order, true).await?;
+    db.update_order(
+        &order.id,
+        &OrderChanges {
+            revoked: Some(true),
+            ..Default::default()
+        },
+    )
+    .await?;
+    audit(
+        db,
+        actor,
+        "order.revoked",
+        Some(&order.id),
+        Some(beneficiary(order)),
+        Some(reason.to_string()),
+    )
+    .await;
+    // a delivery of this order that was running while the above read what
+    // there was to take back may have added to it since: look again now that
+    // the order is flagged (a delivery that ends after this sees the flag
+    // and takes back what it gave itself)
+    take_back(db, order, false).await
+}
+
+/// End what an order gave. `cancel_at_provider` also stops the provider's
+/// subscription (once is enough).
+async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool) -> Result<()> {
     let billing = config().await.features.billing;
     let provider = provider_named(&billing, &order.provider);
     let now = Timestamp::now_utc();
@@ -953,7 +999,9 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
                     .await?
                     .filter(|sub| sub.order_id.as_deref() == Some(order.id.as_str())),
             };
-            if let (Some(id), Some(provider)) = (&order.provider_subscription_id, &provider) {
+            if let (true, Some(id), Some(provider)) =
+                (cancel_at_provider, &order.provider_subscription_id, &provider)
+            {
                 // no more charges for a subscription that was refunded
                 if let Err(error) = provider.cancel_subscription_now(id).await {
                     log::warn!("billing: cancelling {id} after refund failed: {error:?}");
@@ -993,7 +1041,7 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
             let mut items = db.fetch_supercharges_by_order(&order.id).await?;
             if let Some(id) = &order.provider_subscription_id {
                 items.extend(db.fetch_supercharges_by_provider_subscription(id).await?);
-                if let Some(provider) = &provider {
+                if let (true, Some(provider)) = (cancel_at_provider, &provider) {
                     if let Err(error) = provider.cancel_subscription_now(id).await {
                         log::warn!("billing: cancelling {id} after refund failed: {error:?}");
                     }
@@ -1019,23 +1067,6 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
         }
     }
 
-    db.update_order(
-        &order.id,
-        &OrderChanges {
-            revoked: Some(true),
-            ..Default::default()
-        },
-    )
-    .await?;
-    audit(
-        db,
-        actor,
-        "order.revoked",
-        Some(&order.id),
-        Some(beneficiary(order)),
-        Some(reason.to_string()),
-    )
-    .await;
     Ok(())
 }
 

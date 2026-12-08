@@ -1326,3 +1326,37 @@ async fn desk_lifts_a_ban_and_a_suspension_by_the_person() {
     assert_eq!(user.flags.unwrap_or_default() & revolt_models::v0::UserFlags::Banned as i32, 0);
     recorded(&s, &owner, "staff.user.lift").await;
 }
+
+/// With the panel gate asking a code for each change, a desk confirmation
+/// uses one up, as a console change does: a second change needs its own
+#[rocket::async_test]
+async fn desk_changes_follow_the_gate_that_asks_a_code_for_each() {
+    let s = stage().await;
+    all_areas(&s);
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&owner, -1).await;
+    let command = register_offered(&s).await;
+    let open = s.harness.db.fetch_staff_panel_gate().await.unwrap().unwrap();
+    let each = revolt_database::StaffPanelGate {
+        version: open.version + 1,
+        each_change_needs_code: true,
+        ..open.clone()
+    };
+    assert!(s.harness.db.save_staff_panel_gate(&each, Some(open.version)).await.unwrap());
+
+    let (_, _, first) = s.harness.new_user().await;
+    let (_, _, second) = s.harness.new_user().await;
+    let warn = |id: &str| {
+        json!([user_opt(id), text("category", "Spam"), text("reason", "Please stop sending spam")])
+    };
+    let c = card(&s, &owner, &command, "user", "warn", warn(&first.id)).await;
+    step_up(&s, &owner, 0).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    // that code is used up
+    let c = card(&s, &owner, &command, "user", "warn", warn(&second.id)).await;
+    let (status, body) = confirm(&s, &owner, &c).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(error_type(&body), "NotElevated");
+}

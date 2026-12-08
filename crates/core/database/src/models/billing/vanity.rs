@@ -269,7 +269,7 @@ pub async fn release_official_server_link(db: &Database, server_id: &str) -> Res
     if vanity.via != Some(VanityPath::VerifiedBot) {
         return Ok(());
     }
-    db.delete_invite(&vanity.code).await.ok();
+    db.delete_server_invite(&vanity.code, &server.id).await.ok();
     server
         .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
         .await
@@ -374,7 +374,7 @@ pub async fn sync_vanity_invites(db: &Database, now: Timestamp, fresh: bool) -> 
         }
 
         if vanity_state(vanity.below_level_since, vanity.via, now).await == VanityState::Release {
-            db.delete_invite(&vanity.code).await.ok();
+            db.delete_server_invite(&vanity.code, &server.id).await.ok();
             server
                 .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
                 .await?;

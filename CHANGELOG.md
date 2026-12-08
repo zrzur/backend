@@ -35,6 +35,23 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - The virus scan now follows the configured list of file types for every kind of file, not only for files of an unknown kind.
 - Link previews and the media proxy: one address can only use a share of the download places, a slow remote host can no longer hold a place for long, downloaded files count against the memory limit until they are checked, GIF and video checks use the same limited workers as images, a failed fetch is no longer remembered for a minute, and the link previews of the API are no longer limited together as one address.
 - The GIF search refuses over-long searches, and the trending GIFs are cached as intended.
+- Staff who may recover accounts can no longer recover the account of a staff member who holds permissions they lack.
+- Wrong answers to the two-step prompt now count at once, however many requests arrive together, so the limit of three tries per ticket and five per account holds.
+- Changing a password, e-mail address, age or two-step settings can no longer undo a ban or a closed account that was set while the change was running.
+- A suspended app (or one whose owner is suspended or banned) no longer answers with its OAuth tokens, gets no new ones and is not offered for approval; the redirect addresses of an app can only be changed by its owner, not by the bot's own token.
+- The address of a client is taken from the connection, and from a forwarding header only when it comes from the server's own proxy or Cloudflare (when set up), so a client can no longer pick the address that limits and handoffs are counted against.
+- The files and GIF services now ask for a declared age like the rest of the API.
+- A suspension that runs out no longer lifts a ban, and an earlier suspension no longer cuts a longer one short.
+- Money returned for an order while it is being delivered no longer leaves the Plus time or perks behind.
+- The data export lists at most the newest 50,000 uploaded files.
+- An app's interaction token stops working when its bot or the bot's owner is suspended or banned, and typing into a command option no longer lets a bot write in a chat nobody started.
+- A custom invite link of one server can no longer be removed or replaced by another server's claim of the same name.
+- Text embeds are checked for scam links in every part (author, fields, footer and picture addresses), not only the title link.
+- A release run refuses the public example mail login and Cloudflare's captcha test secrets.
+- Staff can no longer rename the account of the founder or another owner from the staff desk.
+- When the staff desk asks for a code for each change, confirming a change now uses up a code as well.
+- Reading security bug reports needs a two-step sign-in for staff, like the rest of the staff tools.
+- Beta staff need a two-step sign-in to search users for the beta program, like on the other beta tools.
 ### Added
 
 - Applications: a server opens forms people apply with (staff, a team, a partner programme). Reviewers read the answers, vote and leave private notes, and accept (the form's roles are given, within role ranking) or refuse with a reason; the applicant is told in their private messages and can withdraw. Forms have requirements (account and member age, roles), a cooldown after a refusal, a pending limit and a panel message with an Apply button. Free servers have 1 form with 5 questions and 1 role on accept; Level 3 has 20 forms, 25 questions, 10 roles, votes and notes. Off by default per server; `[features] applications` switches the whole feature. Routes live under `/servers/{id}/member_applications` (`/servers/{id}/applications` stays the installed bot apps) and `GET /users/@me/applications`.

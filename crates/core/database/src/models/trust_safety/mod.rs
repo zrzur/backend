@@ -108,7 +108,9 @@ pub async fn expire_safety_suspensions(db: &crate::Database) -> revolt_result::R
     for mut action in expired {
         if let Some(subject) = &action.subject_user_id
             && let Ok(mut user) = db.fetch_user(subject).await
-            && user.suspended_until.is_some()
+            && user
+                .suspended_until
+                .is_some_and(|until| until <= iso8601_timestamp::Timestamp::now_utc())
         {
             user.unsuspend(db).await?;
         }

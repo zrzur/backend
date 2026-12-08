@@ -46,7 +46,7 @@ pub async fn fetch_oauth_settings(
 /// # Edit OAuth2 Settings
 ///
 /// Replace the redirect URIs: https, or http for localhost only; exact match
-/// is required when authorizing.
+/// is required when authorizing. Only the owner (not the bot's own token).
 #[openapi(tag = "OAuth2")]
 #[patch("/<application_id>/oauth", data = "<data>")]
 pub async fn edit_oauth_settings(
@@ -55,7 +55,12 @@ pub async fn edit_oauth_settings(
     application_id: &str,
     data: Json<DataEditOAuthClient>,
 ) -> Result<Json<OAuthClientSettings>> {
-    manageable_application(db, &user, application_id).await?;
+    let bot = manageable_application(db, &user, application_id).await?;
+    // The redirect addresses decide where an approved sign-in code is sent:
+    // only the owner may change them, never the bot's own token
+    if user.id != bot.owner || user.bot.is_some() {
+        return Err(create_error!(NotOwner));
+    }
     let data = data.into_inner();
     if data.redirect_uris.len() > oauth_limits::MAX_REDIRECT_URIS {
         return Err(create_error!(FailedValidation {

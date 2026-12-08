@@ -41,7 +41,7 @@ pub async fn change_password(
     account.password = hash_password(data.password)?;
 
     // Commit to database
-    account.save(db).await?;
+    account.save_own_changes(db).await?;
 
     // Whoever got in with the old password is out; this device stays signed in
     account.delete_all_sessions(db, Some(session.id)).await?;

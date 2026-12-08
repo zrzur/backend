@@ -21,7 +21,7 @@ pub async fn generate_recovery(
     let codes = account.mfa.generate_recovery_codes();
 
     // Save account model
-    account.save(db).await?;
+    account.save_own_changes(db).await?;
 
     mail::account::security_notice(db, &account, "recovery-codes").await;
 

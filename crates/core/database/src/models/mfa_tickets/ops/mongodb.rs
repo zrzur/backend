@@ -48,6 +48,18 @@ impl AbstractMFATickets for MongoDb {
             .map(|_| ())
     }
 
+    /// Take one try of the ticket in one step
+    async fn take_ticket_attempt(&self, id: &str) -> Result<u8> {
+        let ticket = self
+            .col::<MFATicket>(COL)
+            .find_one_and_update(doc! { "_id": id }, doc! { "$inc": { "attempts": 1_i32 } })
+            .return_document(mongodb::options::ReturnDocument::After)
+            .await
+            .map_err(|_| create_database_error!("find_one_and_update", COL))?
+            .ok_or_else(|| create_error!(InvalidToken))?;
+        Ok(ticket.attempts)
+    }
+
     /// Delete ticket
     async fn delete_ticket(&self, id: &str) -> Result<()> {
         query!(self, delete_one_by_id, COL, id).and_then(|resp| {

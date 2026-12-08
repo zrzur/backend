@@ -2676,6 +2676,17 @@ const ALLOW_EXAMPLE_SECRETS: &str = "ZRZUR_ALLOW_EXAMPLE_SECRETS";
 /// and the test config. `api.livekit.nodes` has no shipped default to compare.
 const EXAMPLE_LIVEKIT_SECRETS: [&str; 2] = ["ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0", "secret"];
 
+/// The mail login of `Revolt.docker.toml.example` (the local mail catcher)
+const EXAMPLE_SMTP_LOGIN: &str = "smtp";
+
+/// Cloudflare's published Turnstile test secrets: they accept every answer
+/// (always passes, always fails, and the token-already-spent one)
+const TURNSTILE_TEST_SECRETS: [&str; 3] = [
+    "1x0000000000000000000000000000000AA",
+    "2x0000000000000000000000000000000AA",
+    "3x0000000000000000000000000000000AA",
+];
+
 /// A database URL with no password in it
 fn has_no_password(url: &str) -> bool {
     !url.contains('@')
@@ -2707,6 +2718,17 @@ impl Settings {
             if shipped_default(name).as_deref() == Some(value.as_str()) {
                 bad.push(name);
             }
+        }
+        // the mail login of the example file is public
+        if self.api.smtp.password == EXAMPLE_SMTP_LOGIN {
+            bad.push("api.smtp.password");
+        }
+        if self.api.smtp.username == EXAMPLE_SMTP_LOGIN {
+            bad.push("api.smtp.username");
+        }
+        // a captcha with a test secret checks nothing
+        if TURNSTILE_TEST_SECRETS.contains(&self.api.security.captcha.turnstile_secret.as_str()) {
+            bad.push("api.security.captcha.turnstile_secret");
         }
         if has_no_password(&self.database.mongodb) {
             bad.push("database.mongodb");
@@ -4331,6 +4353,29 @@ mod release_integrity_tests {
             },
         );
         assert_eq!(s.example_secrets_for(true, true), vec!["api.livekit.nodes.<node>.secret"]);
+    }
+
+    #[test]
+    fn the_example_mail_login_and_a_test_captcha_secret_are_refused() {
+        let mut s = own_secrets();
+        s.api.smtp.username = "smtp".into();
+        s.api.smtp.password = "smtp".into();
+        assert_eq!(
+            s.example_secrets_for(true, true),
+            vec!["api.smtp.password", "api.smtp.username"]
+        );
+        let mut s = own_secrets();
+        s.api.security.captcha.turnstile_secret = "1x0000000000000000000000000000000AA".into();
+        assert_eq!(
+            s.example_secrets_for(true, true),
+            vec!["api.security.captcha.turnstile_secret"]
+        );
+        // the dev stack and tests keep their test values
+        let mut dev = shipped();
+        dev.api.smtp.username = "smtp".into();
+        assert!(dev.example_secrets_for(false, false).is_empty());
+        // own values pass
+        assert!(own_secrets().example_secrets_for(true, true).is_empty());
     }
 
     /// A deploy where every secret was filled in

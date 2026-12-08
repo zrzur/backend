@@ -21,7 +21,7 @@ pub async fn totp_generate_secret(
     let secret = account.mfa.generate_new_totp_secret()?;
 
     // Save model to database
-    account.save(db).await?;
+    account.save_own_changes(db).await?;
 
     // Send secret to user
     Ok(Json(v0::ResponseTotpSecret { secret }))

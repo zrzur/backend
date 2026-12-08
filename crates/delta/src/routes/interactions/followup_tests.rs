@@ -414,3 +414,42 @@ async fn ephemeral_messages_cannot_be_fetched_as_channel_messages() {
         .await;
     assert_eq!(response.status(), Status::NotFound);
 }
+
+/// What the interaction token allows stops with the standing of the app: a
+/// bot whose owner was banned (or suspended) writes nothing more with the
+/// tokens it already holds
+#[rocket::async_test]
+async fn a_banned_owners_bot_cannot_answer_with_a_token_it_holds() {
+    let s = setup().await;
+    let mut bot_events = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let (id, token) = s.invoke(&mut bot_events).await;
+    let (status, _) = s
+        .send("POST", format!("/interactions/{id}/{token}/callback"), Some(json!({ "type": "DeferredMessage" })))
+        .await;
+    assert_eq!(status, Status::NoContent);
+
+    // the owner is banned
+    s.harness
+        .db
+        .update_user(
+            &s.bot.owner,
+            &revolt_database::PartialUser {
+                flags: Some(v0::UserFlags::Banned as i32),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+    revolt_database::forget_owner_standing(&s.bot.owner);
+
+    let (status, _) = s
+        .send("POST", format!("/interactions/{id}/{token}/followups"), Some(json!({ "content": "still here" })))
+        .await;
+    assert_ne!(status, Status::Ok);
+    let (status, _) = s
+        .send("PATCH", format!("/interactions/{id}/{token}/original"), Some(json!({ "content": "edited" })))
+        .await;
+    assert_ne!(status, Status::NoContent);
+    assert_ne!(status, Status::Ok);
+}

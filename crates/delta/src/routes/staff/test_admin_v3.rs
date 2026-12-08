@@ -178,6 +178,43 @@ async fn support_removes_two_step_sign_in_after_an_identity_check() {
 }
 
 #[rocket::async_test]
+async fn recovery_never_reaches_staff_with_more_access_than_the_caller() {
+    let harness = TestHarness::new().await;
+    let security = member(&harness, vec![StaffRole::Security]).await;
+    let token = sign_in(&harness, &security, 0).await;
+    step_up(&harness, &security, &token).await;
+    let owner = member(&harness, vec![StaffRole::Owner]).await;
+    let owner_token = sign_in(&harness, &owner, 0).await;
+    step_up(&harness, &owner, &owner_token).await;
+    let billing = member(&harness, vec![StaffRole::Billing]).await;
+    let analyst = member(&harness, vec![StaffRole::Analyst]).await;
+    let good = json!({ "reason": "Lost their phone", "identity_note": "Video call, showed the ID card" });
+
+    // Billing holds permissions Security lacks: both recovery routes refuse
+    let path = format!("/staff/users/{}/remove-2fa", billing.user.id);
+    let (status, body) = send(&harness, &security, &token, Post, &path, good.clone()).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    let mut with_email = good.clone();
+    with_email["email"] = json!("takeover@valid.com");
+    let path = format!("/staff/users/{}/set-email", billing.user.id);
+    let (status, body) = send(&harness, &security, &token, Post, &path, with_email.clone()).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    let account = harness.db.fetch_account(&billing.user.id).await.unwrap();
+    assert!(account.mfa.is_active(), "two-step sign-in is still on");
+    assert_ne!(account.email, "takeover@valid.com");
+
+    // staff whose permissions the caller holds are still recoverable
+    let path = format!("/staff/users/{}/remove-2fa", analyst.user.id);
+    let (status, body) = send(&harness, &security, &token, Post, &path, good.clone()).await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    // an Owner may recover any staff account that is not an Owner's
+    let path = format!("/staff/users/{}/remove-2fa", billing.user.id);
+    let (status, body) = send(&harness, &owner, &owner_token, Post, &path, good).await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
+
+#[rocket::async_test]
 async fn support_sets_the_sign_in_address_and_lists_sessions() {
     let harness = TestHarness::new().await;
     let (_, session, person) = harness.new_user().await;

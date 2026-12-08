@@ -1240,6 +1240,46 @@ async fn failed_delivery_is_retried_without_double_grant() {
     assert_eq!(deliveries(&harness, &order_id).await, 1);
 }
 
+/// An order taken back (refunded or withdrawn) while its delivery had not
+/// started gives nothing when the delivery comes after
+#[rocket::async_test]
+async fn an_order_taken_back_is_not_delivered_afterwards() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (_, _, friend) = harness.new_user().await;
+    let (_, checkout) = buy(
+        &harness,
+        &session,
+        json!({ "type": "PlusGift", "user": friend.id, "months": 1 }),
+    )
+    .await;
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    mock.pay(&session_id_of(&checkout));
+
+    // paid, and the money was returned (the order is revoked) before the
+    // delivery took its turn: the order still reads Paid
+    harness
+        .db
+        .move_order(&order_id, OrderStatus::Paid, &Default::default())
+        .await
+        .unwrap();
+    harness
+        .db
+        .update_order(
+            &order_id,
+            &revolt_database::OrderChanges {
+                revoked: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    revolt_database::fulfil_order(&harness.db, &order_id).await.unwrap();
+
+    assert!(!has_plus(&harness, &friend).await, "nothing is given for money returned");
+    assert_eq!(deliveries(&harness, &order_id).await, 0);
+}
+
 #[rocket::async_test]
 async fn staff_tools_need_privilege() {
     let (harness, _mock) = sandbox(|_| {}).await;

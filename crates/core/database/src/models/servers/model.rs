@@ -721,7 +721,7 @@ impl Server {
         if let Some(vanity) = &self.vanity_invite {
             if let Ok(crate::Invite::Server { server, .. }) = db.fetch_invite(&vanity.code).await {
                 if server == self.id {
-                    db.delete_invite(&vanity.code).await.ok();
+                    db.delete_server_invite(&vanity.code, &self.id).await.ok();
                 }
             }
         }

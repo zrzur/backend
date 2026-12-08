@@ -1734,13 +1734,23 @@ impl User {
 
         account.delete_all_sessions(db, None).await?;
 
+        // what else the account is marked with (a ban) stays, and a
+        // suspension already running is never cut short by a later one
+        let flags = self.flags.unwrap_or_default();
+        let mut until = duration_days.and_then(|dur| {
+            Timestamp::now_utc().checked_add(iso8601_timestamp::Duration::days(dur as i64))
+        });
+        if flags & UserFlags::SuspendedUntil as i32 != 0
+            && let (Some(running), Some(new)) = (self.suspended_until, until)
+            && running > new
+        {
+            until = Some(running);
+        }
         self.update(
             db,
             PartialUser {
-                flags: Some(UserFlags::SuspendedUntil as i32),
-                suspended_until: duration_days.and_then(|dur| {
-                    Timestamp::now_utc().checked_add(iso8601_timestamp::Duration::days(dur as i64))
-                }),
+                flags: Some(flags | UserFlags::SuspendedUntil as i32),
+                suspended_until: until,
                 ..Default::default()
             },
             vec![],
@@ -1753,7 +1763,10 @@ impl User {
     /// Unsuspend the user
     pub async fn unsuspend(&mut self, db: &Database) -> Result<()> {
         let mut account = db.fetch_account(&self.id).await?;
-        if account.disabled {
+        // a banned account stays closed: ending a suspension (or its time
+        // running out) is no unban
+        let banned = self.flags.unwrap_or_default() & UserFlags::Banned as i32 != 0;
+        if account.disabled && !banned {
             account.disabled = false;
             account.save(db).await?;
         }

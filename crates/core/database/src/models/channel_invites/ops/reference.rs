@@ -54,6 +54,28 @@ impl AbstractChannelInvites for ReferenceDb {
             .collect())
     }
 
+    async fn replace_server_invite(&self, invite: &Invite) -> Result<bool> {
+        let Invite::Server { code, server, .. } = invite else {
+            return Ok(false);
+        };
+        let mut invites = self.channel_invites.lock().await;
+        match invites.get(code) {
+            Some(Invite::Server { server: held, .. }) if held == server => {
+                invites.insert(code.clone(), invite.clone());
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn delete_server_invite(&self, code: &str, server_id: &str) -> Result<()> {
+        let mut invites = self.channel_invites.lock().await;
+        if matches!(invites.get(code), Some(Invite::Server { server, .. }) if server == server_id) {
+            invites.remove(code);
+        }
+        Ok(())
+    }
+
     /// Delete an invite by its code
     async fn delete_invite(&self, code: &str) -> Result<()> {
         let mut invites = self.channel_invites.lock().await;
