@@ -20,7 +20,7 @@ use revolt_config::{config, PerkLimits};
 use revolt_database::util::reference::Reference;
 use revolt_database::{
     allows_format, can_manage_tournaments, change_participant, change_tournament, conflict, counts,
-    ensure_commentary_room, ineligible, invalid, is_commentator, is_named_referee,
+    ensure_commentary_room, ineligible, ineligible_player, invalid, is_commentator, is_named_referee,
     log_tournament, place_entry, progress, promote_waitlist, publish_match, publish_participant,
     remove_commentary_room, rooms_needed, save_participant, save_tournament, score_fits,
     server_limits, set_role, store_entry, strip_tournament_private, sync_commentators,
@@ -1181,7 +1181,9 @@ async fn waitlist_overfull(db: &Database, a: &Access) -> Result<bool> {
 /// # Register for Tournament
 ///
 /// Register alone, or (team tournaments) as the captain of a new team
-/// with `team_name`. With approval the entry waits for an organiser; a
+/// with `team_name`, or a Zrzur team with `team`, `roster` and `subs` (its
+/// captain or a co-captain, playing in the roster; the other players and
+/// substitutes accept like a team invitation). With approval the entry waits for an organiser; a
 /// team waits until it is complete; when every place is taken it waits on
 /// the waitlist.
 #[openapi(tag = "Tournaments")]
@@ -1205,21 +1207,46 @@ pub async fn register(
         return Err(invalid("accept_rules", "required"));
     }
     let answers = check_answers(&a.tournament.questions, data.answers)?;
-    let name = if a.tournament.team_size > 1 {
+    let zrzur_team = match &data.team {
+        Some(team) => Some(check_team_entry(db, &a, &user, team, &data.roster, &data.subs).await?),
+        None if !data.roster.is_empty() || !data.subs.is_empty() => {
+            return Err(invalid("team", "required"))
+        }
+        None => None,
+    };
+    let name = if let Some(team) = &zrzur_team {
+        team.name.clone()
+    } else if a.tournament.team_size > 1 {
         clean(data.team_name).ok_or_else(|| invalid("team_name", "empty"))?
     } else {
         user.display_name
             .clone()
             .unwrap_or_else(|| user.username.clone())
     };
+    // a Zrzur team's other players and substitutes accept like any team
+    // invitation (each with their own rules acceptance)
+    let (invited, invited_substitutes) = if zrzur_team.is_some() {
+        (
+            data.roster.iter().filter(|u| *u != &user.id).cloned().collect(),
+            data.subs.clone(),
+        )
+    } else {
+        (vec![], vec![])
+    };
     let mut participant = TournamentParticipant {
         id: Ulid::new().to_string(),
         tournament: id.to_string(),
         server: a.server.id.clone(),
         name,
+        team: zrzur_team.as_ref().map(|t| t.id.clone()),
+        team_tag: zrzur_team.as_ref().map(|t| t.tag.clone()),
+        team_logo: zrzur_team
+            .as_ref()
+            .and_then(|t| t.logo.clone())
+            .map(|logo| logo.into()),
         captain: user.id.clone(),
         members: vec![user.id.clone()],
-        invited: vec![],
+        invited,
         status: PS::Pending,
         approved: false,
         waitlist_at: None,
@@ -1235,7 +1262,7 @@ pub async fn register(
             vec![]
         },
         substitutes: vec![],
-        invited_substitutes: vec![],
+        invited_substitutes,
         revision: 0,
         created_at: Timestamp::now_utc(),
     };
@@ -1273,6 +1300,57 @@ pub async fn register(
     Ok(Json(
         db.fetch_tournament_participant(&participant.id).await?,
     ))
+}
+
+/// Registering a Zrzur team (proposal 0008): the caller leads it and plays
+/// in the roster; `team_size` players and up to 2 substitutes, all its
+/// members, each able to play here and in no other entry; one entry per
+/// team
+async fn check_team_entry(
+    db: &Database,
+    a: &Access,
+    user: &User,
+    team: &str,
+    roster: &[String],
+    subs: &[String],
+) -> Result<revolt_database::Team> {
+    crate::routes::teams::teams_on().await?;
+    if a.tournament.team_size < 2 {
+        return Err(invalid("team", "solo"));
+    }
+    let team = revolt_database::check_team_roster(db, team, &user.id, roster, subs).await?;
+    if roster.len() != a.tournament.team_size as usize {
+        return Err(invalid("roster", "size"));
+    }
+    if subs.len() > MAX_SUBSTITUTES {
+        return Err(invalid("subs", "too_many"));
+    }
+    if !roster.contains(&user.id) {
+        return Err(invalid("roster", "without_you"));
+    }
+    for player in roster.iter().chain(subs.iter()) {
+        if player == &user.id {
+            continue;
+        }
+        let person = db
+            .fetch_user(player)
+            .await
+            .map_err(|_| invalid("roster", "unknown"))?;
+        check_eligible(db, a, &person)
+            .await
+            .map_err(|error| ineligible_player(error, player))?;
+        if taken(db, &a.tournament.id, player).await? {
+            return Err(conflict("already_registered"));
+        }
+    }
+    if revolt_database::all_participants(db, &a.tournament.id)
+        .await?
+        .iter()
+        .any(|p| p.team.as_deref() == Some(team.id.as_str()) && p.status != PS::Withdrawn)
+    {
+        return Err(conflict("team_registered"));
+    }
+    Ok(team)
 }
 
 /// The entry you captain (solo: your own)

@@ -573,6 +573,25 @@ auto_derived!(
         pub server: String,
         /// Team name, or the person's name
         pub name: String,
+        /// The Zrzur team (proposal 0008) this entry plays for; its name,
+        /// tag and logo were copied from the team when it registered
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub team: Option<String>,
+        /// The team's tag (Zrzur team entries)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub team_tag: Option<String>,
+        /// The team's logo (Zrzur team entries)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub team_logo: Option<File>,
         /// Registers, invites and reports (the person, when solo)
         pub captain: String,
         /// Everyone in the entry, the captain included
@@ -1235,15 +1254,29 @@ auto_derived!(
         pub referees: Vec<String>,
     }
 
-    /// Registering: alone, or as the captain of a new team
+    /// Registering: alone, as the captain of a new team (`team_name`), or
+    /// with a Zrzur team (`team`, `roster`, `subs`)
     #[cfg_attr(feature = "validator", derive(Validate))]
     #[derive(Default)]
     pub struct DataTournamentRegister {
         /// Team name (1 to 32 characters); needed when the team size is
-        /// above 1
+        /// above 1 and no `team` is given
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
         #[cfg_attr(feature = "serde", serde(default))]
         pub team_name: Option<String>,
+        /// A Zrzur team (proposal 0008) to register; the caller is its
+        /// captain or a co-captain
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub team: Option<String>,
+        /// The players (`team_size` of them, the caller included), all
+        /// members of `team`
+        #[cfg_attr(feature = "validator", validate(length(max = 20)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub roster: Vec<String>,
+        /// Substitutes (up to 2), members of `team`
+        #[cfg_attr(feature = "validator", validate(length(max = 2)))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub subs: Vec<String>,
         /// Answers to the registration questions
         #[cfg_attr(feature = "validator", validate(length(max = 5)))]
         #[cfg_attr(feature = "serde", serde(default))]

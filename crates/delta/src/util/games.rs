@@ -484,6 +484,23 @@ impl From<Stored> for Found {
     }
 }
 
+/// The best match first: the name itself (case-blind), then names that
+/// start with what was asked, then the rest in the source's order
+pub fn rank(mut found: Vec<Found>, q: &str) -> Vec<Found> {
+    let q = q.trim().to_lowercase();
+    found.sort_by_key(|f| {
+        let name = f.name.to_lowercase();
+        if name == q {
+            0
+        } else if name.starts_with(&q) {
+            1
+        } else {
+            2
+        }
+    });
+    found
+}
+
 /// Games found by name: IGDB first when it is set, the Steam store
 /// otherwise or when IGDB fails
 pub async fn search(q: &str, limit: Option<usize>) -> Result<Vec<Game>> {
@@ -497,7 +514,11 @@ pub async fn search(q: &str, limit: Option<usize>) -> Result<Vec<Game>> {
     let hosts = Hosts::from_config().await;
     let key = search_key(&q, limit);
     if let Some(stored) = cached::<Vec<Stored>>(&key).await {
-        return Ok(stored.into_iter().map(|s| shown(s.into(), &hosts)).collect());
+        let found = rank(stored.into_iter().map(Found::from).collect(), &q);
+        return Ok(found.into_iter().map(|f| shown(f, &hosts)).collect());
+    }
+    if !take_call() {
+        return Err(create_error!(GameCatalogueUnavailable));
     }
     if !take_call() {
         return Err(create_error!(GameCatalogueUnavailable));
@@ -512,7 +533,7 @@ pub async fn search(q: &str, limit: Option<usize>) -> Result<Vec<Game>> {
     if found.is_none() && games.steam {
         found = Some(steam_search(games, &q, limit).await?);
     }
-    let found = found.ok_or_else(|| create_error!(GameCatalogueUnavailable))?;
+    let found = rank(found.ok_or_else(|| create_error!(GameCatalogueUnavailable))?, &q);
     let stored: Vec<Stored> = found.iter().cloned().map(Stored::from).collect();
     keep(&key, &stored, games.cache_hours).await;
     Ok(found.into_iter().map(|f| shown(f, &hosts)).collect())
@@ -682,6 +703,29 @@ mod tests {
         let none = Hosts { autumn: String::new(), january: String::new() };
         assert_eq!(proxied(Some("https://images.igdb.com/a.jpg".into()), &none), None);
         assert_eq!(igdb_pictures(Some("../x")), (None, None));
+    }
+
+    #[test]
+    fn the_name_asked_for_comes_first() {
+        let game = |n: u64, name: &str| Found {
+            id: id_of(GameSource::Igdb, n),
+            name: name.into(),
+            source: GameSource::Igdb,
+            cover: None,
+            icon: None,
+        };
+        let found = vec![
+            game(1, "Grit & Valor: 1949"),
+            game(2, "Valorant Fan Kit"),
+            game(3, "VALORANT"),
+            game(4, "Super Valorant"),
+            game(5, "Valorant 2"),
+        ];
+        let names: Vec<String> = rank(found, " valorant ").into_iter().map(|f| f.name).collect();
+        assert_eq!(
+            names,
+            ["VALORANT", "Valorant Fan Kit", "Valorant 2", "Grit & Valor: 1949", "Super Valorant"]
+        );
     }
 
     #[test]
