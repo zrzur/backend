@@ -88,6 +88,8 @@ auto_derived!(
         SoundboardSound,
         TournamentIcon,
         TournamentEvidence,
+        /// A file sent as the answer to a server application's question
+        ServerApplication,
     }
 
     /// Information about what the file was used for
@@ -429,6 +431,26 @@ impl File {
             FileUsedFor {
                 id: parent.to_owned(),
                 object_type: FileUsedForType::TournamentEvidence,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use an uploaded file as the answer to a question of a server
+    /// application (`parent` is the application's id)
+    pub async fn use_application_file(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "attachments",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::ServerApplication,
             },
             uploader_id.to_owned(),
         )

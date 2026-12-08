@@ -12,7 +12,7 @@ use iso8601_timestamp::Timestamp;
 #[cfg(feature = "validator")]
 use validator::Validate;
 
-use super::{Member, Modal, ModalFieldValue, User};
+use super::{File, Member, Modal, ModalFieldValue, User};
 
 auto_derived!(
     /// Applications of a server, as its managers set them
@@ -116,8 +116,11 @@ auto_derived!(
         pub label: String,
         /// The answer as shown: text as written (no formatting of the
         /// person's own), choices by their labels, mentions of members,
-        /// roles and channels
+        /// roles and channels; empty for a question answered with files
         pub value: String,
+        /// The files sent as the answer to a file question (at most 10)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub files: Vec<File>,
     }
 
     /// A reviewer's vote on an application

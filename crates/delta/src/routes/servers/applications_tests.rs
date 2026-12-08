@@ -369,10 +369,10 @@ async fn forms_are_managed_by_managers_within_the_free_and_level_three_limits() 
         assert_eq!(body["level"], 3, "{body}");
         assert_eq!(body["feature"], feature, "{body}");
     }
-    // a file upload or a broken form is refused
+    // a file question without its label, or a broken form, is refused
     let upload = json!({ "custom_id": "x", "title": "x", "components": [{
-        "type": "Field", "label": "CV",
-        "component": { "type": "FileUpload", "custom_id": "cv" }
+        "type": "Field", "label": "",
+        "component": { "type": "FileUpload", "custom_id": "cv", "file_types": ["exe"] }
     }] });
     let (status, body) = t
         .call(Method::Post, &t.path("/forms"), &t.owner.session, Some(form_body(json!({ "form": upload }))))
@@ -873,4 +873,127 @@ async fn installed_apps_keep_their_own_paths() {
     let (status, body) = off.call(Method::Get, &apps, &off.owner.session, None).await;
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(body, json!([]));
+}
+
+/// An uploaded file of `owner`, not used by anything yet
+async fn upload(t: &T, owner: &str, name: &str, content_type: &str) -> String {
+    use revolt_database::{File, Metadata};
+    let id = ulid::Ulid::new().to_string();
+    t.harness
+        .db
+        .insert_attachment(&File {
+            id: id.clone(),
+            tag: "attachments".to_string(),
+            filename: name.to_string(),
+            hash: None,
+            uploaded_at: None,
+            uploader_id: Some(owner.to_string()),
+            used_for: None,
+            deleted: None,
+            reported: None,
+            purged: None,
+            metadata: if content_type.starts_with("image/") {
+                Metadata::Image {
+                    width: 8,
+                    height: 8,
+                    thumbhash: None,
+                    animated: None,
+                }
+            } else {
+                Metadata::File
+            },
+            content_type: content_type.to_string(),
+            size: 100,
+            message_id: None,
+            user_id: None,
+            server_id: None,
+            object_id: None,
+            forwarded_from: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+#[rocket::async_test]
+async fn a_file_question_takes_the_applicants_own_files_of_its_kinds() {
+    let t = T::new().await;
+    let form = t
+        .form(json!({ "form": { "custom_id": "x", "title": "x", "components": [
+            question("why", true),
+            { "type": "Field", "label": "Screenshots of your rank",
+              "component": { "type": "FileUpload", "custom_id": "shots",
+                             "min_values": 1, "max_values": 2, "file_types": ["image"] } },
+            { "type": "Field", "label": "CV",
+              "component": { "type": "FileUpload", "custom_id": "cv", "required": false,
+                             "file_types": [".pdf"] } }
+        ] } }))
+        .await;
+    let person = t.person().await;
+    let other = t.person().await;
+    let why = json!({ "custom_id": "why", "value": "I referee well" });
+
+    // a required file question needs a file
+    let (status, body) = t.apply(&person, &form, json!([why])).await;
+    assert_error(status, &body, Status::BadRequest, "ApplicationInvalid");
+    assert_eq!(body["reason"], "file_count", "{body}");
+
+    // not a picture
+    let text = upload(&t, &person.user.id, "notes.txt", "text/plain").await;
+    let (status, body) = t
+        .apply(&person, &form, json!([why, { "custom_id": "shots", "values": [text] }]))
+        .await;
+    assert_error(status, &body, Status::BadRequest, "ApplicationInvalid");
+    assert_eq!(body["reason"], "file_type", "{body}");
+    // and nothing was taken: the file can still be used
+    let kept = t.harness.db.fetch_attachment("attachments", &text).await.unwrap();
+    assert!(kept.used_for.is_none());
+
+    // someone else's file
+    let theirs = upload(&t, &other.user.id, "rank.png", "image/png").await;
+    let (status, body) = t
+        .apply(&person, &form, json!([why, { "custom_id": "shots", "values": [theirs] }]))
+        .await;
+    assert_error(status, &body, Status::BadRequest, "ApplicationInvalid");
+    assert_eq!(body["reason"], "file", "{body}");
+
+    // too many
+    let a = upload(&t, &person.user.id, "a.png", "image/png").await;
+    let b = upload(&t, &person.user.id, "b.jpg", "image/jpeg").await;
+    let c = upload(&t, &person.user.id, "c.png", "image/png").await;
+    let (status, body) = t
+        .apply(&person, &form, json!([why, { "custom_id": "shots", "values": [a, b, c] }]))
+        .await;
+    assert_error(status, &body, Status::BadRequest, "ApplicationInvalid");
+    assert_eq!(body["reason"], "file_count", "{body}");
+
+    // two pictures and a PDF: kept with the application, in the form's order
+    let cv = upload(&t, &person.user.id, "CV.PDF", "application/pdf").await;
+    let (status, body) = t
+        .apply(
+            &person,
+            &form,
+            json!([{ "custom_id": "cv", "values": [cv] }, why, { "custom_id": "shots", "values": [a, b] }]),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let answers = body["answers"].as_array().unwrap();
+    let questions: Vec<&str> = answers.iter().map(|a| a["question"].as_str().unwrap()).collect();
+    assert_eq!(questions, ["why", "shots", "cv"]);
+    assert_eq!(answers[1]["files"].as_array().unwrap().len(), 2);
+    assert_eq!(answers[1]["files"][0]["_id"], a.as_str());
+    assert_eq!(answers[2]["files"][0]["filename"], "CV.PDF");
+    assert!(answers[0].get("files").is_none(), "{body}");
+    let application = body["_id"].as_str().unwrap();
+    let used = t.harness.db.fetch_attachment("attachments", &a).await.unwrap();
+    let used_for = used.used_for.expect("taken");
+    assert_eq!(used_for.id, application);
+    assert!(matches!(used_for.object_type, revolt_database::FileUsedForType::ServerApplication));
+
+    // a file is used once
+    let again = t.person().await;
+    let (status, body) = t
+        .apply(&again, &form, json!([why, { "custom_id": "shots", "values": [a] }]))
+        .await;
+    assert_error(status, &body, Status::BadRequest, "ApplicationInvalid");
 }

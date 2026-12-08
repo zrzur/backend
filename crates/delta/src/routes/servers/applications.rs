@@ -36,8 +36,8 @@ use revolt_config::{config, PerkLimits};
 use revolt_database::{
     events::client::EventV1,
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    ApplicationQuery, AuditLogEntryAction, Database, Member, PartialMember, PartialMessage, Server,
-    User, AMQP,
+    ApplicationQuery, AuditLogEntryAction, Database, File, Member, PartialMember, PartialMessage,
+    Server, User, AMQP,
 };
 use revolt_models::v0::{
     self, ApplicationForm, ApplicationStatus, ButtonStyle, Component, ComponentBlock,
@@ -360,15 +360,6 @@ async fn check_form(seen: &Seen, form: &mut ApplicationForm, changed: Changed) -
     form.form
         .validate_form(MAX_QUESTIONS, MAX_QUESTIONS * 2)
         .map_err(|error| create_error!(FailedValidation { error }))?;
-    if form
-        .form
-        .fields()
-        .any(|field| matches!(field, Component::FileUpload { .. }))
-    {
-        return Err(create_error!(FailedValidation {
-            error: "an application form has no file uploads".to_string()
-        }));
-    }
 
     let limits = limits(&seen.server).await;
     if changed.questions {
@@ -952,21 +943,44 @@ pub async fn apply(
         if pending >= form.max_pending as usize {
             return Err(conflict("form_full"));
         }
-        let answers = tickets::form_answers(db, &seen.server, &form.form, &data.answers, true).await?;
+        let mut answers = tickets::form_answers(db, &seen.server, &form.form, &data.answers, true).await?;
+        let id = Ulid::new().to_string();
+        let files = file_answers(db, &user, &form.form, &data.answers, &id).await?;
+        let mut kept: Vec<v0::ApplicationAnswer> = answers
+            .iter()
+            .map(|answer| v0::ApplicationAnswer {
+                question: answer.question.clone(),
+                label: answer.label.clone(),
+                value: answer.shown.clone(),
+                files: vec![],
+            })
+            .collect();
+        for (question, label, sent) in files {
+            let names: Vec<String> = sent.iter().map(|file| tickets::plain(&file.filename)).collect();
+            answers.push(tickets::Answer {
+                question: question.clone(),
+                label: label.clone(),
+                shown: format!("📎 {}", names.join(", ")),
+            });
+            kept.push(v0::ApplicationAnswer {
+                question,
+                label,
+                value: String::new(),
+                files: sent.into_iter().map(Into::into).collect(),
+            });
+        }
+        // in the form's order, files among the other answers
+        let order: Vec<&str> = form.form.fields().filter_map(|field| field.custom_id()).collect();
+        let place = |question: &str| order.iter().position(|id| *id == question).unwrap_or(usize::MAX);
+        kept.sort_by_key(|answer| place(&answer.question));
+        answers.sort_by_key(|answer| place(&answer.question));
         let application = ServerApplication {
-            id: Ulid::new().to_string(),
+            id,
             form: form.id.clone(),
             server: seen.server.id.clone(),
             user: user.id.clone(),
             title: form.title.clone(),
-            answers: answers
-                .iter()
-                .map(|answer| v0::ApplicationAnswer {
-                    question: answer.question.clone(),
-                    label: answer.label.clone(),
-                    value: answer.shown.clone(),
-                })
-                .collect(),
+            answers: kept,
             status: ApplicationStatus::Pending,
             decided_by: None,
             reason: None,
@@ -992,6 +1006,81 @@ pub async fn apply(
     let application = made?;
     publish(db, &seen.server, &form, &application, true).await;
     Ok(Json(application))
+}
+
+/// The files sent for the form's file questions, checked against each
+/// question (how many, which kinds) and kept for this application: the
+/// question's id, its label and the files, in the form's order
+async fn file_answers(
+    db: &Database,
+    user: &User,
+    form: &v0::Modal,
+    given: &[v0::ModalFieldValue],
+    application: &str,
+) -> Result<Vec<(String, String, Vec<File>)>> {
+    let mut pending = Vec::new();
+    for block in &form.components {
+        let ComponentBlock::Field {
+            label,
+            component:
+                Component::FileUpload {
+                    custom_id,
+                    min_values,
+                    max_values,
+                    required,
+                    file_types,
+                },
+            ..
+        } = block
+        else {
+            continue;
+        };
+        let ids: Vec<String> = given
+            .iter()
+            .find(|field| &field.custom_id == custom_id)
+            .and_then(|field| field.values.clone())
+            .unwrap_or_default();
+        let min = min_values.unwrap_or(if *required { 1 } else { 0 }) as usize;
+        let max = max_values.unwrap_or(1) as usize;
+        if ids.len() < min || ids.len() > max || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(invalid("answers", "file_count"));
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        // every file is looked at before any is taken: a refused
+        // application leaves nothing tied to it
+        for id in &ids {
+            if id.is_empty() || id.len() > 128 {
+                return Err(invalid("answers", "file"));
+            }
+            let file = db
+                .fetch_attachment("attachments", id)
+                .await
+                .map_err(|_| invalid("answers", "file"))?;
+            if file.uploader_id.as_deref() != Some(user.id.as_str()) || file.used_for.is_some() {
+                return Err(invalid("answers", "file"));
+            }
+            if !crate::routes::interactions::file_type_allowed(file_types, &file.filename, &file.content_type) {
+                return Err(invalid("answers", "file_type"));
+            }
+        }
+        pending.push((custom_id.clone(), label.clone(), ids));
+    }
+
+    let mut out = Vec::new();
+    for (question, label, ids) in pending {
+        let mut files = Vec::new();
+        for id in &ids {
+            files.push(
+                File::use_application_file(db, id, application, &user.id)
+                    .await
+                    .map_err(|_| invalid("answers", "file"))?,
+            );
+        }
+        out.push((question, label, files));
+    }
+    Ok(out)
 }
 
 /// # Fetch Applications

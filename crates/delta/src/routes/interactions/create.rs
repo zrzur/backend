@@ -836,7 +836,7 @@ async fn check_modal_fields(
 }
 
 /// `image`, `video`, `audio` match the file's type, `.ext` its name
-fn file_type_allowed(file_types: &[String], filename: &str, content_type: &str) -> bool {
+pub(crate) fn file_type_allowed(file_types: &[String], filename: &str, content_type: &str) -> bool {
     if file_types.is_empty() {
         return true;
     }
