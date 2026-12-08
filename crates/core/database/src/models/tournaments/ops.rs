@@ -194,6 +194,15 @@ pub trait AbstractTournaments: Sync + Send {
         limit: i64,
     ) -> Result<Vec<TournamentMatch>>;
 
+    /// Running matches last changed at or before `before`: played, but no
+    /// result came (a referee decides)
+    async fn fetch_stale_running_tournament_matches(
+        &self,
+        before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<TournamentMatch>>;
+
     /// Matches not decided whose agreed time is at or before `before` and
     /// whose sides were not reminded yet
     async fn fetch_scheduled_tournament_matches(

@@ -525,6 +525,29 @@ impl AbstractTournaments for ReferenceDb {
         Ok(list)
     }
 
+    async fn fetch_stale_running_tournament_matches(
+        &self,
+        before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<TournamentMatch>> {
+        let mut list: Vec<TournamentMatch> = self
+            .tournament_matches
+            .lock()
+            .await
+            .values()
+            .filter(|m| {
+                m.status == TournamentMatchStatus::Running
+                    && m.updated_at <= before
+                    && after.is_none_or(|after| m.id.as_str() > after)
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list.truncate(limit as usize);
+        Ok(list)
+    }
+
     async fn fetch_scheduled_tournament_matches(
         &self,
         before: Timestamp,

@@ -588,6 +588,23 @@ impl AbstractTournaments for MongoDb {
             .await
     }
 
+    async fn fetch_stale_running_tournament_matches(
+        &self,
+        before: Timestamp,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<TournamentMatch>> {
+        let mut filter = doc! {
+            "status": bson_of(&TournamentMatchStatus::Running, MATCHES)?,
+            "updated_at": { "$lte": bson_of(&before, MATCHES)? },
+        };
+        if let Some(after) = after {
+            filter.insert("_id", doc! { "$gt": after });
+        }
+        self.find_tournament_docs(MATCHES, filter, Some(doc! { "_id": 1_i32 }), Some(limit))
+            .await
+    }
+
     async fn fetch_scheduled_tournament_matches(
         &self,
         before: Timestamp,

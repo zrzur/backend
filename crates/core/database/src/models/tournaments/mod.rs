@@ -49,6 +49,9 @@ pub use ops::*;
 pub const MAX_TEAM_INVITED: usize = 10;
 /// A match room stays this long after its match was decided
 pub const ROOM_HOURS: i64 = 1;
+/// A match both sides started that has had no result for this long goes to
+/// a referee, so it is not shown as played (LIVE) for ever (owner, 2026-12-08)
+pub const STALE_RUNNING_HOURS: i64 = 3;
 /// Entries read at once
 pub const PAGE: i64 = 100;
 /// Slow mode of the commentary room's chat (seconds)
@@ -2860,6 +2863,36 @@ pub async fn run_tournament_pass(db: &Database, now: Timestamp) -> Result<Tourna
         }
     }
 
+    // played, but no result came in time: a referee decides
+    let mut after: Option<String> = None;
+    loop {
+        let page = listed(
+            "stale running matches",
+            db.fetch_stale_running_tournament_matches(
+                now - Duration::hours(STALE_RUNNING_HOURS),
+                after.as_deref(),
+                PASS_PAGE,
+            )
+            .await,
+        );
+        let last_page = (page.len() as i64) < PASS_PAGE;
+        after = page.last().map(|m| m.id.clone());
+        for m in page {
+            let Some(tournament) = cached(db, &mut cache, &m.tournament).await else {
+                continue;
+            };
+            if tournament.status != TournamentStatus::Running
+                || !server_on(db, &mut on, &tournament.server).await
+            {
+                continue;
+            }
+            no_result(db, &tournament, &m, &mut report).await;
+        }
+        if last_page {
+            break;
+        }
+    }
+
     for m in listed(
         "rooms",
         db.fetch_tournament_matches_with_rooms(now - Duration::hours(ROOM_HOURS))
@@ -3063,6 +3096,33 @@ async fn cached(
 
 /// A ready match whose side did not come: the side that is ready wins, both
 /// absent go to the referees; halfway the late are reminded
+/// A running match with no result for `STALE_RUNNING_HOURS`: disputed, so a
+/// referee sees it and decides (logged as `NoShow` with `no_result`)
+async fn no_result(
+    db: &Database,
+    tournament: &Tournament,
+    m: &TournamentMatch,
+    report: &mut TournamentPassReport,
+) {
+    let mut current = m.clone();
+    let previous = current.updated_at;
+    current.status = TournamentMatchStatus::Disputed;
+    current.updated_at = next_stamp(previous);
+    if matches!(db.update_tournament_match(&current, previous).await, Ok(true)) {
+        publish_match(&tournament.server, &current).await;
+        log_tournament(
+            db,
+            &tournament.id,
+            "",
+            TournamentLogAction::NoShow,
+            Some(m.id.clone()),
+            Some("no_result".into()),
+        )
+        .await;
+        report.disputed += 1;
+    }
+}
+
 async fn no_show(
     db: &Database,
     tournament: &Tournament,

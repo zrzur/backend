@@ -899,6 +899,51 @@ async fn nobody_showing_up_goes_to_the_referees() {
 }
 
 #[rocket::async_test]
+async fn a_match_played_with_no_result_goes_to_the_referees() {
+    let t = T::new().await;
+    let (id, a, b, m) = duel(&t).await;
+    let mid = m["_id"].as_str().unwrap().to_string();
+    for side in [&a, &b] {
+        let (status, body) = t
+            .call(
+                Method::Post,
+                &t.path(&format!("/{id}/matches/{mid}/ready")),
+                &side.session,
+                None,
+            )
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+    assert_eq!(t.matches(&id).await[0]["status"], "Running");
+
+    // under the limit it is still being played
+    let soon = Timestamp::now_utc() + Duration::hours(2);
+    let report = revolt_database::run_tournament_pass(&t.harness.db, soon)
+        .await
+        .unwrap();
+    assert_eq!(report.disputed, 0, "{report:?}");
+    assert_eq!(t.matches(&id).await[0]["status"], "Running");
+
+    // no result after three hours: a referee decides, nobody loses
+    let later = Timestamp::now_utc() + Duration::hours(3) + Duration::minutes(1);
+    let report = revolt_database::run_tournament_pass(&t.harness.db, later)
+        .await
+        .unwrap();
+    assert_eq!(report.disputed, 1, "{report:?}");
+    let m = t.matches(&id).await.remove(0);
+    assert_eq!(m["status"], "Disputed");
+    assert!(m["result"].is_null(), "{m}");
+    let (_, log) = t
+        .owner_call(Method::Get, &t.path(&format!("/{id}/log")), None)
+        .await;
+    assert!(log
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["action"] == "NoShow" && e["reason"] == "no_result"));
+}
+
+#[rocket::async_test]
 async fn disqualifying_gives_the_match_to_the_other_side() {
     let t = T::new().await;
     let (id, a, _b, m) = duel(&t).await;
