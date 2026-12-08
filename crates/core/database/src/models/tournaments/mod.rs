@@ -217,6 +217,25 @@ pub fn is_commentator(tournament: &Tournament, user: &str) -> bool {
         .is_some_and(|c| c.commentators.iter().any(|id| id == user))
 }
 
+/// What is for the server's members stays there: no account ids, channels,
+/// roles or registration questions for people outside the server (public
+/// pages, Discover cards, profiles, and non-members reading the server's
+/// tournament routes)
+pub fn strip_tournament_private(tournament: &mut Tournament) {
+    tournament.referees.clear();
+    tournament.announce_channel = None;
+    tournament.participant_role = None;
+    tournament.champion_role = None;
+    tournament.room_category = None;
+    tournament.commentary_channel = None;
+    tournament.questions.clear();
+    tournament.creator = String::new();
+    tournament.mvp = None;
+    if let Some(c) = &mut tournament.commentary {
+        c.commentators.clear();
+    }
+}
+
 /// Write an entry of the tournament's log. `actor` empty: Zrzur on schedule.
 pub async fn log_tournament(
     db: &Database,

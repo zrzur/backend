@@ -416,13 +416,20 @@ impl File {
         .await
     }
 
-    /// Use an uploaded screenshot as evidence of a tournament match report
+    /// Use an uploaded screenshot as evidence of a tournament match report.
+    /// Pictures only: the attachments tag takes any type of file.
     pub async fn use_tournament_evidence(
         db: &Database,
         id: &str,
         parent: &str,
         uploader_id: &str,
     ) -> Result<File> {
+        let file = db.fetch_attachment("attachments", id).await?;
+        if !matches!(file.metadata, Metadata::Image { .. })
+            || !file.content_type.starts_with("image/")
+        {
+            return Err(revolt_result::create_error!(FileTypeNotAllowed));
+        }
         db.find_and_use_attachment(
             id,
             "attachments",

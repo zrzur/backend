@@ -452,8 +452,19 @@ pub async fn teams_per_user() -> usize {
 
 /// Refuse when the person is already in as many teams as allowed
 pub async fn check_team_slots(db: &Database, user: &str) -> Result<()> {
+    team_slots(db, user, 0).await
+}
+
+/// [check_team_slots], not counting `joined` memberships just written (the
+/// check again after the write: two joins at once)
+pub async fn team_slots(db: &Database, user: &str, joined: usize) -> Result<()> {
     let max = teams_per_user().await;
-    if db.fetch_user_team_memberships(user).await?.len() >= max {
+    let count = db
+        .fetch_user_team_memberships(user)
+        .await?
+        .len()
+        .saturating_sub(joined);
+    if count >= max {
         return Err(create_error!(TooManyTeams { max }));
     }
     Ok(())
@@ -462,8 +473,17 @@ pub async fn check_team_slots(db: &Database, user: &str) -> Result<()> {
 /// Refuse when the team cannot take one more member at its level. A team
 /// over the cap (it lost a level) keeps its people but adds nobody.
 pub async fn check_team_room(db: &Database, team: &Team) -> Result<()> {
+    team_room(db, team, 0).await
+}
+
+/// [check_team_room], not counting `joined` memberships just written
+async fn team_room(db: &Database, team: &Team, joined: usize) -> Result<()> {
     let max = team_plan(team).await.limits.size("team_members");
-    let count = db.fetch_team_memberships(&team.id).await?.len();
+    let count = db
+        .fetch_team_memberships(&team.id)
+        .await?
+        .len()
+        .saturating_sub(joined);
     if count >= max {
         let wanted = count + 1;
         return Err(refuse_by_level(
@@ -492,6 +512,17 @@ pub async fn join_team(db: &Database, team: &Team, user: &User, by: &str) -> Res
 
     let membership = TeamMembership::new(&team.id, &user.id, TeamRole::Member);
     db.save_team_membership(&membership).await?;
+    // two joins at once may both have passed the checks: counted again with
+    // this membership, the one over a limit is taken back
+    let recheck = match team_slots(db, &user.id, 1).await {
+        Ok(()) => team_room(db, team, 1).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = recheck {
+        db.delete_team_membership(&team.id, &user.id).await?;
+        db.refresh_team_member_count(&team.id).await?;
+        return Err(error);
+    }
     db.refresh_team_member_count(&team.id).await?;
     team_chat_add(db, team, user, by).await?;
     announce_member(

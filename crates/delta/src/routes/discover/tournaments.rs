@@ -42,21 +42,10 @@ impl revolt_rocket_okapi::response::OpenApiResponderInner for PublicPage {
     }
 }
 
-/// What is for the server's members stays there: no account ids, channels,
-/// roles or registration questions on a public page or card
+/// What is for the server's members stays there (shared with the server's
+/// own routes for people outside it)
 fn strip_private(tournament: &mut v0::Tournament) {
-    tournament.referees.clear();
-    tournament.announce_channel = None;
-    tournament.participant_role = None;
-    tournament.champion_role = None;
-    tournament.room_category = None;
-    tournament.commentary_channel = None;
-    tournament.questions.clear();
-    tournament.creator = String::new();
-    tournament.mvp = None;
-    if let Some(c) = &mut tournament.commentary {
-        c.commentators.clear();
-    }
+    revolt_database::strip_tournament_private(tournament);
 }
 
 /// # List Discover tournaments
