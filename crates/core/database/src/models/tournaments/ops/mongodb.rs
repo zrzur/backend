@@ -306,7 +306,10 @@ impl AbstractTournaments for MongoDb {
             "status": { "$in": list_of(&query.statuses, TOURNAMENTS)? },
         };
         if let Some(region) = &query.region {
-            filter.insert("region", bson_of(region, TOURNAMENTS)?);
+            filter.insert(
+                "region",
+                doc! { "$in": list_of(region.covers(), TOURNAMENTS)? },
+            );
         }
         if let Some(game) = &query.game {
             filter.insert(

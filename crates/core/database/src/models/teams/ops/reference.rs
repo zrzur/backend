@@ -143,7 +143,11 @@ impl AbstractTeams for ReferenceDb {
                 query
                     .region
                     .as_ref()
-                    .is_none_or(|region| team.region.as_ref() == Some(region))
+                    .is_none_or(|region| {
+                        team.region.as_ref().is_some_and(|mine| {
+                            revolt_models::v0::region_family(region).contains(mine)
+                        })
+                    })
             })
             .filter(|team| {
                 query

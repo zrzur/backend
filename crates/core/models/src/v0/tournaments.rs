@@ -62,10 +62,20 @@ auto_derived!(
         GroupsKnockout,
     }
 
-    /// Where a tournament is meant for (a label; nobody is kept out by it)
+    /// Where a tournament is meant for (a label; nobody is kept out by it).
+    /// World regions; the four finer Arab ones came first and stay readable
+    /// for what was saved with them, counted inside `Mena`.
     #[derive(Copy, Hash)]
     pub enum TournamentRegion {
         All,
+        Europe,
+        NorthAmerica,
+        SouthAmerica,
+        /// The Middle East and North Africa
+        Mena,
+        Africa,
+        Asia,
+        Oceania,
         Gulf,
         Levant,
         Egypt,
@@ -1492,6 +1502,13 @@ impl TournamentRegion {
     pub fn parse(text: &str) -> Option<TournamentRegion> {
         Some(match text {
             "All" => TournamentRegion::All,
+            "Europe" => TournamentRegion::Europe,
+            "NorthAmerica" => TournamentRegion::NorthAmerica,
+            "SouthAmerica" => TournamentRegion::SouthAmerica,
+            "Mena" => TournamentRegion::Mena,
+            "Africa" => TournamentRegion::Africa,
+            "Asia" => TournamentRegion::Asia,
+            "Oceania" => TournamentRegion::Oceania,
             "Gulf" => TournamentRegion::Gulf,
             "Levant" => TournamentRegion::Levant,
             "Egypt" => TournamentRegion::Egypt,
@@ -1503,11 +1520,69 @@ impl TournamentRegion {
     pub fn as_str(self) -> &'static str {
         match self {
             TournamentRegion::All => "All",
+            TournamentRegion::Europe => "Europe",
+            TournamentRegion::NorthAmerica => "NorthAmerica",
+            TournamentRegion::SouthAmerica => "SouthAmerica",
+            TournamentRegion::Mena => "Mena",
+            TournamentRegion::Africa => "Africa",
+            TournamentRegion::Asia => "Asia",
+            TournamentRegion::Oceania => "Oceania",
             TournamentRegion::Gulf => "Gulf",
             TournamentRegion::Levant => "Levant",
             TournamentRegion::Egypt => "Egypt",
             TournamentRegion::Maghreb => "Maghreb",
         }
+    }
+
+    /// What a filter by this region finds: the Middle East and North Africa
+    /// takes in the four finer regions saved before it existed
+    pub fn covers(self) -> &'static [TournamentRegion] {
+        use TournamentRegion::*;
+        match self {
+            All => &[All],
+            Europe => &[Europe],
+            NorthAmerica => &[NorthAmerica],
+            SouthAmerica => &[SouthAmerica],
+            Mena => &[Mena, Gulf, Levant, Egypt, Maghreb],
+            Africa => &[Africa],
+            Asia => &[Asia],
+            Oceania => &[Oceania],
+            Gulf => &[Gulf],
+            Levant => &[Levant],
+            Egypt => &[Egypt],
+            Maghreb => &[Maghreb],
+        }
+    }
+}
+
+/// The region names a filter by `text` finds (teams keep their region as
+/// text): a known region with what it covers, anything else as it is
+pub fn region_family(text: &str) -> Vec<String> {
+    match TournamentRegion::parse(text) {
+        Some(region) => region.covers().iter().map(|r| r.as_str().to_string()).collect(),
+        None => vec![text.to_string()],
+    }
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    #[test]
+    fn regions_read_back_and_mena_takes_in_the_older_ones() {
+        for name in [
+            "All", "Europe", "NorthAmerica", "SouthAmerica", "Mena", "Africa", "Asia",
+            "Oceania", "Gulf", "Levant", "Egypt", "Maghreb",
+        ] {
+            assert_eq!(TournamentRegion::parse(name).unwrap().as_str(), name);
+        }
+        assert_eq!(
+            region_family("Mena"),
+            vec!["Mena", "Gulf", "Levant", "Egypt", "Maghreb"]
+        );
+        assert_eq!(region_family("Levant"), vec!["Levant"]);
+        assert_eq!(region_family("Somewhere"), vec!["Somewhere"]);
+        assert!(TournamentRegion::parse("Mars").is_none());
     }
 }
 
