@@ -23,12 +23,23 @@ pub const TEAM_BADGES: &[&str] = &[
 ];
 
 /// The shapes of a team crest, by id (the apps draw each one)
-pub const TEAM_CREST_SHAPES: &[&str] = &["shield", "round", "hexagon", "diamond", "badge", "pennant"];
+pub const TEAM_CREST_SHAPES: &[&str] = &[
+    "shield", "round", "hexagon", "diamond", "badge", "pennant", "blade", "royal", "winged", "roundel",
+    "star", "chevron",
+];
+
+/// The drawn figures a crest can carry instead of a badge (mascot heads,
+/// warriors' helmets, creatures of legend), by id (the apps draw each one)
+pub const TEAM_CREST_FIGURES: &[&str] = &[
+    "wolf", "eagle", "lion", "dragon", "tiger", "shark", "bull", "panther", "fox", "bear", "viper",
+    "raven", "phoenix", "spartan", "knight", "viking", "samurai", "ninja", "reaper", "cyborg",
+    "astronaut", "oni", "demon", "golem", "cyclops",
+];
 
 /// The colours of a team crest, by id (the apps map each to their palette)
 pub const TEAM_CREST_COLOURS: &[&str] = &[
-    "raspberry", "ember", "gold", "lime", "emerald", "teal", "sky", "cobalt", "violet", "rose",
-    "slate", "night",
+    "raspberry", "crimson", "ember", "gold", "lime", "emerald", "teal", "sky", "cobalt", "violet",
+    "rose", "slate", "night", "aurum", "silver", "bronze", "obsidian",
 ];
 
 auto_derived!(
@@ -119,15 +130,19 @@ auto_derived!(
         pub limits: BTreeMap<String, PerkValue>,
     }
 
-    /// A ready-made crest: a shape, a symbol (any of [`TEAM_BADGES`]) and a
-    /// colour, all from fixed lists. Free at every level.
+    /// A ready-made crest: a shape, a symbol (any of [`TEAM_BADGES`] or
+    /// [`TEAM_CREST_FIGURES`]), a colour and an optional second colour, all
+    /// from fixed lists. Free at every level.
     pub struct TeamCrest {
         /// One of [`TEAM_CREST_SHAPES`]
         pub shape: String,
-        /// One of [`TEAM_BADGES`]
+        /// One of [`TEAM_BADGES`] or [`TEAM_CREST_FIGURES`]
         pub symbol: String,
         /// One of [`TEAM_CREST_COLOURS`]
         pub colour: String,
+        /// One of [`TEAM_CREST_COLOURS`]: eyes, bands and rings
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub accent: Option<String>,
     }
 
     /// A team's home server as a preview: only its name and icon
