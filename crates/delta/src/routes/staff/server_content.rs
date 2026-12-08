@@ -43,6 +43,8 @@ pub struct ServerMemberRow {
     pub roles: Vec<String>,
     /// Milliseconds
     pub joined_at: i64,
+    /// Until when the member is timed out (milliseconds), if they are
+    pub timeout: Option<i64>,
 }
 
 /// # A server's members
@@ -105,6 +107,7 @@ pub async fn members(
                     nickname: member.nickname.clone(),
                     roles: member.roles.clone(),
                     joined_at: ms(member.joined_at),
+                    timeout: member.timeout.map(ms),
                     user_id: member.id.user,
                 }
             })

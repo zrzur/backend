@@ -136,6 +136,11 @@ auto_derived!(
         /// Decide Discover listings only
         #[serde(rename = "platform.reviews.discover")]
         ReviewsDiscover,
+        /// Read what people wrote and uploaded (messages and files), always
+        /// with a recorded reason. In no rank: the Owner holds it, and it
+        /// never opens direct messages or groups (those are Owner-only)
+        #[serde(rename = "platform.messages.read")]
+        MessagesRead,
     }
 
     /// Staff roles of one user (`platform_staff`)

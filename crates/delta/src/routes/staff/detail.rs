@@ -14,9 +14,8 @@ use serde::Serialize;
 use ulid::Ulid;
 
 use super::StaffContext;
+use super::paging::{Page, page_limit, page_of, valid_id};
 
-/// Most rows a detail list returns
-const LIST_MAX: usize = 100;
 /// Members one census reads (20 pages of 100): the answer says whether it
 /// reached the end
 const CENSUS_MEMBERS_MAX: usize = 2000;
@@ -49,18 +48,28 @@ pub struct InviteRow {
 
 /// # A server's invites
 ///
-/// At most 100, newest first.
-#[get("/servers/<id>/invites")]
+/// By code; `after` is the last code seen, `limit` 1 to 100 (50).
+#[get("/servers/<id>/invites?<after>&<limit>")]
 pub async fn invites(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-) -> Result<Json<Vec<InviteRow>>> {
+    after: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Json<Page<InviteRow>>> {
     staff.require(db, StaffPermission::ServersRead).await?;
+    let id = valid_id("server", id)?;
+    // invite codes are short letters and digits (or a custom link's name)
+    let after = after.filter(|a| !a.is_empty());
+    if after.is_some_and(|a| a.len() > 64 || !a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
+        return Err(revolt_result::create_error!(FailedValidation {
+            error: "after is not an invite code".to_string()
+        }));
+    }
+    let limit = page_limit(limit);
     let server = db.fetch_server(id).await?;
-    let mut found = db.fetch_invites_for_server(&server.id).await?;
-    found.sort_by(|a, b| invite_code(b).cmp(invite_code(a)));
-    found.truncate(LIST_MAX);
+    let found = db.staff_invites_page(&server.id, after, limit + 1).await?;
+    let (found, next) = page_of(found, limit, |i| invite_code(i).to_string());
     let creators: Vec<String> = found
         .iter()
         .filter_map(|i| match i {
@@ -69,8 +78,9 @@ pub async fn invites(
         })
         .collect();
     let users = db.fetch_users(&creators).await.unwrap_or_default();
-    Ok(Json(
-        found
+    Ok(Json(Page {
+        next,
+        items: found
             .into_iter()
             .filter_map(|invite| match invite {
                 Invite::Server {
@@ -102,7 +112,7 @@ pub async fn invites(
                 _ => None,
             })
             .collect(),
-    ))
+    }))
 }
 
 fn invite_code(invite: &Invite) -> &str {
@@ -258,14 +268,25 @@ pub struct UserBotRow {
 
 #[derive(Serialize)]
 pub struct UserOverview {
-    /// Servers the account owns (at most 100)
+    /// Servers the account owns (the first 50; the rest through
+    /// `/users/<id>/servers?kind=owned`)
     pub owned: Vec<UserServerRow>,
-    /// Other servers the account is in (at most 100)
+    /// How many servers the account owns, in all
+    pub owned_total: u64,
+    /// Other servers the account is in (of its first 50 memberships; all of
+    /// them through `/users/<id>/servers?kind=joined`)
     pub member_of: Vec<UserServerRow>,
     /// How many servers the account is in, in all
     pub member_of_total: usize,
+    /// Bots the account owns (the first 50; the rest through
+    /// `/users/<id>/bots`)
     pub bots: Vec<UserBotRow>,
+    /// How many bots the account owns, in all
+    pub bots_total: u64,
 }
+
+/// Most rows of each list the overview shows
+const OVERVIEW_MAX: usize = 50;
 
 fn server_row(server: &revolt_database::Server, owner: bool) -> UserServerRow {
     UserServerRow {
@@ -287,40 +308,34 @@ pub async fn user_overview(
     id: &str,
 ) -> Result<Json<UserOverview>> {
     staff.require(db, StaffPermission::UsersRead).await?;
+    let id = valid_id("user", id)?;
     let user = db.fetch_user(id).await?;
-    let owned: Vec<_> = db
-        .fetch_owned_servers(&user.id)
-        .await?
-        .into_iter()
-        .take(LIST_MAX)
-        .collect();
-    let memberships = db.fetch_all_memberships(&user.id).await?;
-    let member_of_total = memberships.len();
-    let ids: Vec<String> = memberships
-        .iter()
-        .map(|m| m.id.server.clone())
-        .filter(|s| !owned.iter().any(|o| &o.id == s))
-        .take(LIST_MAX)
-        .collect();
-    let others = if ids.is_empty() {
+    let owned = db.staff_owned_servers_page(&user.id, None, OVERVIEW_MAX).await?;
+    let owned_total = db.staff_count_owned_servers(&user.id).await?;
+    let memberships = db.staff_memberships_page(&user.id, None, OVERVIEW_MAX).await?;
+    let member_of_total = db.fetch_server_count(&user.id).await?;
+    let ids: Vec<String> = memberships.iter().map(|m| m.id.server.clone()).collect();
+    let joined = if ids.is_empty() {
         vec![]
     } else {
         db.fetch_servers(&ids).await.unwrap_or_default()
     };
-    let bots = db.fetch_bots_by_user(&user.id).await.unwrap_or_default();
-    let bot_ids: Vec<String> = bots.iter().take(LIST_MAX).map(|b| b.id.clone()).collect();
+    let bots = db.staff_bots_page(&user.id, None, OVERVIEW_MAX).await?;
+    let bots_total = db.staff_count_bots(&user.id).await?;
+    let bot_ids: Vec<String> = bots.iter().map(|b| b.id.clone()).collect();
     let bot_users = db.fetch_users(&bot_ids).await.unwrap_or_default();
     Ok(Json(UserOverview {
-        owned: owned.iter().filter(|s| s.owner == user.id).map(|s| server_row(s, true)).collect(),
-        member_of: others
+        owned: owned.iter().map(|s| server_row(s, true)).collect(),
+        owned_total,
+        member_of: joined
             .iter()
             .filter(|s| s.owner != user.id)
             .map(|s| server_row(s, false))
             .collect(),
         member_of_total,
+        bots_total,
         bots: bots
             .iter()
-            .take(LIST_MAX)
             .filter_map(|bot| {
                 let u = bot_users.iter().find(|u| u.id == bot.id)?;
                 Some(UserBotRow {

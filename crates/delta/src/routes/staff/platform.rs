@@ -5,13 +5,15 @@
 //! use the `_id` index (ULID ids carry their creation time) or estimated
 //! collection sizes, never a scan of messages.
 
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use redis_kiss::{AsyncCommands, get_connection};
 use revolt_database::{
     AuditOutcome, Channel, Database, FieldsServer, FieldsUser, File, PartialServer, PartialUser, Server,
-    StaffCounted, StaffDbStats, StaffPermission, User, record_platform_audit, staff_now,
+    StaffCounted, StaffDbStats, StaffPermission, User, is_ulid, record_platform_audit, staff_now,
 };
 use revolt_models::v0::{SafetyTargetKind, UserFlags};
 use revolt_result::{Result, create_error};
@@ -32,6 +34,51 @@ pub fn mark_started() {
 /// When the API started, if known
 pub(super) fn started_at() -> Option<i64> {
     STARTED_AT.get().copied()
+}
+
+/// How long the dashboard's numbers are kept, per process: they are counts
+/// over whole collections, so many staff opening the dashboard at once
+/// share one reading a minute. Tests read fresh numbers.
+#[cfg(not(test))]
+const STATS_TTL: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const STATS_TTL: Duration = Duration::ZERO;
+
+/// A per-process cache of values that may be `ttl` old
+type TtlCache<K, V> = OnceLock<Mutex<HashMap<K, (Instant, V)>>>;
+
+/// The value kept under `key`, if it is younger than `ttl`
+fn cache_get<K: Eq + Hash, V: Clone>(cache: &TtlCache<K, V>, key: &K, ttl: Duration) -> Option<V> {
+    let map = cache.get_or_init(Default::default).lock().ok()?;
+    map.get(key)
+        .filter(|(at, _)| at.elapsed() < ttl)
+        .map(|(_, value)| value.clone())
+}
+
+/// Keep `value` under `key` (old entries go, so the cache stays small)
+fn cache_put<K: Eq + Hash, V>(cache: &TtlCache<K, V>, key: K, value: V, ttl: Duration) {
+    if let Ok(mut map) = cache.get_or_init(Default::default).lock() {
+        map.retain(|_, (at, _)| at.elapsed() < ttl);
+        map.insert(key, (Instant::now(), value));
+    }
+}
+
+static STATS_CACHE: TtlCache<(), PlatformStats> = OnceLock::new();
+static DAILY_CACHE: TtlCache<(&'static str, i64), Vec<DayCount>> = OnceLock::new();
+static MONTHLY_CACHE: TtlCache<i64, Vec<MonthCount>> = OnceLock::new();
+
+#[cfg(test)]
+mod cache_test {
+    use super::*;
+
+    #[test]
+    fn values_are_kept_for_their_time_only() {
+        static CACHE: TtlCache<u8, u32> = OnceLock::new();
+        cache_put(&CACHE, 1, 7, Duration::from_secs(60));
+        assert_eq!(cache_get(&CACHE, &1, Duration::from_secs(60)), Some(7));
+        assert_eq!(cache_get(&CACHE, &2, Duration::from_secs(60)), None);
+        assert_eq!(cache_get(&CACHE, &1, Duration::ZERO), None, "too old");
+    }
 }
 
 const HOUR: i64 = 60 * 60 * 1000;
@@ -85,7 +132,7 @@ pub(super) async fn online_users() -> Option<u64> {
 
 // ---- dashboard ----
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct CountWindow {
     pub total: u64,
     pub last_24h: u64,
@@ -93,13 +140,13 @@ pub struct CountWindow {
     pub last_30d: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct KindCount {
     pub kind: String,
     pub count: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct PlatformStats {
     pub generated_at: i64,
     /// All windows are rolling, in UTC
@@ -188,6 +235,23 @@ pub async fn stats(db: &State<Database>, staff: StaffContext) -> Result<Json<Pla
 /// holds a [`StaffContext`]: the console route and the desk's overview
 pub(crate) async fn stats_core(db: &Database, staff: &StaffContext) -> Result<PlatformStats> {
     staff.require(db, StaffPermission::DashboardRead).await?;
+    let mut stats = match cache_get(&STATS_CACHE, &(), STATS_TTL) {
+        Some(stats) => stats,
+        None => {
+            let stats = read_stats(db).await?;
+            cache_put(&STATS_CACHE, (), stats.clone(), STATS_TTL);
+            stats
+        }
+    };
+    if !staff.has(StaffPermission::ReportsRead) {
+        stats.open_reports = None;
+    }
+    Ok(stats)
+}
+
+/// The dashboard's numbers, read now (every count, the open cases too: the
+/// caller drops what the reader may not see)
+async fn read_stats(db: &Database) -> Result<PlatformStats> {
     let now = staff_now();
     let channels_by_type: Vec<KindCount> = db
         .staff_channel_types()
@@ -204,17 +268,13 @@ pub(crate) async fn stats_core(db: &Database, staff: &StaffContext) -> Result<Pl
         channels_by_type,
         messages_last_hour: count_since(db, StaffCounted::Messages, now - HOUR).await?,
         messages_last_24h: count_since(db, StaffCounted::Messages, now - DAY).await?,
-        open_reports: if staff.has(StaffPermission::ReportsRead) {
-            Some(db.staff_open_safety_cases().await?)
-        } else {
-            None
-        },
+        open_reports: Some(db.staff_open_safety_cases().await?),
         bots_total: db.staff_count(StaffCounted::Bots, None, None).await?,
         voice_rooms: voice_now().await,
     })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct DayCount {
     /// UTC day, `YYYY-MM-DD`
     pub day: String,
@@ -242,6 +302,10 @@ pub async fn daily(
         }
     };
     let days = days.unwrap_or(30).clamp(1, 90) as i64;
+    let key = (what.collection(), days);
+    if let Some(out) = cache_get(&DAILY_CACHE, &key, STATS_TTL) {
+        return Ok(Json(out));
+    }
     let today = staff_now() / DAY * DAY;
     let mut out = Vec::with_capacity(days as usize);
     for i in (0..days).rev() {
@@ -255,6 +319,7 @@ pub async fn daily(
             count,
         });
     }
+    cache_put(&DAILY_CACHE, key, out.clone(), STATS_TTL);
     Ok(Json(out))
 }
 
@@ -297,7 +362,7 @@ mod month_test {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct MonthCount {
     /// UTC month, `YYYY-MM`
     pub month: String,
@@ -321,6 +386,9 @@ pub async fn monthly(
 ) -> Result<Json<Vec<MonthCount>>> {
     staff.require(db, StaffPermission::AnalyticsRead).await?;
     let months = months.unwrap_or(12).clamp(1, 24) as i64;
+    if let Some(out) = cache_get(&MONTHLY_CACHE, &months, STATS_TTL) {
+        return Ok(Json(out));
+    }
     let (year, month) = year_month(staff_now().div_euclid(DAY));
     let mut out = Vec::with_capacity(months as usize);
     for back in (0..months).rev() {
@@ -350,6 +418,7 @@ pub async fn monthly(
             bots: counts[3],
         });
     }
+    cache_put(&MONTHLY_CACHE, months, out.clone(), STATS_TTL);
     Ok(Json(out))
 }
 
@@ -373,6 +442,8 @@ pub struct UserRow {
     /// Only with `platform.users.pii.read`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// The profile picture
+    pub avatar: Option<File>,
 }
 
 fn user_row(user: &User) -> UserRow {
@@ -390,6 +461,7 @@ fn user_row(user: &User) -> UserRow {
         privileged: user.privileged,
         official: user.official,
         email: None,
+        avatar: user.avatar.clone(),
     }
 }
 
@@ -423,6 +495,7 @@ pub(super) async fn users_core(
 ) -> Result<Vec<UserRow>> {
     staff.require(db, StaffPermission::UsersRead).await?;
     let limit = self::limit(limit);
+    let pii = staff.has(StaffPermission::UsersPiiRead);
     let found = match q.map(str::trim).filter(|q| !q.is_empty()) {
         Some(query) => {
             if query.chars().count() > 64 {
@@ -430,29 +503,69 @@ pub(super) async fn users_core(
                     error: "search is limited to 64 characters".to_string()
                 }));
             }
-            db.search_users_by_name(query.trim_start_matches('@'), limit.min(50))
-                .await?
+            search_users(db, query, limit, pii).await?
         }
         None => {
-            db.staff_list_users(before.filter(|b| b.len() == 26), limit)
+            db.staff_list_users(before.filter(|b| is_ulid(b)), limit)
                 .await?
         }
     };
-    let pii = staff.has(StaffPermission::UsersPiiRead);
-    let mut rows = Vec::with_capacity(found.len());
-    for user in &found {
-        let mut row = user_row(user);
-        if pii && user.bot.is_none() {
-            row.email = db.fetch_account(&user.id).await.ok().map(|a| a.email);
-        }
-        rows.push(row);
-    }
+    let mut rows: Vec<UserRow> = found.iter().map(user_row).collect();
     if pii && !rows.is_empty() {
+        // the addresses of the whole page in one query
+        let ids: Vec<String> = found
+            .iter()
+            .filter(|u| u.bot.is_none())
+            .map(|u| u.id.clone())
+            .collect();
+        let emails = db.staff_account_emails(&ids).await?;
+        for row in &mut rows {
+            row.email = emails
+                .iter()
+                .find(|(id, _)| id == &row.id)
+                .map(|(_, email)| email.clone());
+        }
         let mut record = staff.record("staff.user.list_pii", Some(StaffPermission::UsersPiiRead));
         record.summary = Some(format!("{} users with email", rows.len()));
         record_platform_audit(db, record, AuditOutcome::Success).await?;
     }
     Ok(rows)
+}
+
+/// A search of the user directory, every part on an index: an exact id, an
+/// exact sign-in address (only for staff who may read addresses), and the
+/// start of a username or a display name in any capitals. At most `limit`,
+/// the exact matches first.
+pub(super) async fn search_users(
+    db: &Database,
+    query: &str,
+    limit: usize,
+    pii: bool,
+) -> Result<Vec<User>> {
+    let query = query.trim_start_matches('@');
+    let mut found: Vec<User> = Vec::new();
+    if is_ulid(query) {
+        if let Ok(user) = db.fetch_user(&query.to_uppercase()).await {
+            found.push(user);
+        }
+    }
+    if pii && query.contains('@') && query.contains('.') {
+        let normalised = revolt_database::util::email::normalise_email(query.to_string());
+        if let Some(account) = db.fetch_account_by_normalised_email(&normalised).await? {
+            if let Ok(user) = db.fetch_user(&account.id).await {
+                found.push(user);
+            }
+        }
+    }
+    if !query.is_empty() {
+        for user in db.staff_users_by_prefix(query, limit).await? {
+            if !found.iter().any(|u| u.id == user.id) {
+                found.push(user);
+            }
+        }
+    }
+    found.truncate(limit);
+    Ok(found)
 }
 
 #[derive(Serialize)]
@@ -477,6 +590,49 @@ pub struct UserDetail {
     /// Holds an active staff grant: protected like a privileged account, so
     /// no sanction can be taken against them here (the panel hides those)
     pub staff: bool,
+    /// The profile banner
+    pub banner: Option<File>,
+    /// The profile text
+    pub profile_text: Option<String>,
+    pub pronouns: Option<String>,
+    /// Badge bits
+    pub badges: i32,
+    /// Account flag bits
+    pub flags: i32,
+    /// The status text, emoji and presence the person set
+    pub status: Option<serde_json::Value>,
+    /// The person's privacy choices
+    pub privacy: Option<serde_json::Value>,
+    /// How many relationships of each kind (no names)
+    pub relations: RelationCounts,
+    /// Zrzur Plus, as the account carries it
+    pub plus: Option<serde_json::Value>,
+    /// For a bot: who owns it
+    pub bot_owner: Option<String>,
+}
+
+/// How many relationships an account has, by kind
+#[derive(Serialize, Default)]
+pub struct RelationCounts {
+    pub friends: usize,
+    pub blocked: usize,
+    pub incoming: usize,
+    pub outgoing: usize,
+}
+
+fn relation_counts(user: &User) -> RelationCounts {
+    use revolt_database::RelationshipStatus as R;
+    let mut counts = RelationCounts::default();
+    for relation in user.relations.iter().flatten() {
+        match relation.status {
+            R::Friend => counts.friends += 1,
+            R::Blocked => counts.blocked += 1,
+            R::Incoming => counts.incoming += 1,
+            R::Outgoing => counts.outgoing += 1,
+            _ => {}
+        }
+    }
+    counts
 }
 
 /// # One user
@@ -511,7 +667,18 @@ async fn user_view(db: &Database, staff: &StaffContext, id: &str) -> Result<User
             record_platform_audit(db, record, AuditOutcome::Success).await?;
         }
     }
+    let profile = user.profile.clone().unwrap_or_default();
     Ok(UserDetail {
+        banner: profile.background.clone(),
+        profile_text: profile.content.clone(),
+        pronouns: user.pronouns.clone(),
+        badges: user.badges.unwrap_or_default(),
+        flags: user.flags.unwrap_or_default(),
+        status: user.status.as_ref().and_then(|s| serde_json::to_value(s).ok()),
+        privacy: user.privacy.as_ref().and_then(|p| serde_json::to_value(p).ok()),
+        relations: relation_counts(&user),
+        plus: user.plus.as_ref().and_then(|p| serde_json::to_value(p).ok()),
+        bot_owner: user.bot.as_ref().map(|b| b.owner.clone()),
         online: revolt_presence::is_online(&user.id).await,
         servers: db.fetch_server_count(&user.id).await.unwrap_or(0),
         sessions: db
@@ -647,39 +814,50 @@ pub(super) async fn user_owned_core(
 ) -> Result<UserOwned> {
     staff.require(db, StaffPermission::UsersRead).await?;
     let user = db.fetch_user(id).await?;
-    let mut servers = Vec::new();
-    for server in db.fetch_owned_servers(&user.id).await? {
-        servers.push(OwnedServer {
-            members: db.fetch_member_count(&server.id).await.unwrap_or(0),
+    // the first page of each, as the user page shows them; the rest through
+    // the paged lists
+    let owned = db
+        .staff_owned_servers_page(&user.id, None, OWNED_MAX)
+        .await?;
+    // member counts from the shared cache (one indexed count on a miss)
+    let members = futures::future::join_all(owned.iter().map(|s| s.get_approximate_member_count(db))).await;
+    let servers = owned
+        .into_iter()
+        .zip(members)
+        .map(|(server, members)| OwnedServer {
+            members,
             link: server.vanity_invite.as_ref().map(|v| v.code.clone()),
             discoverable: server.discoverable,
             id: server.id,
             name: server.name,
-        });
-    }
-    let owned_bots = db.fetch_bots_by_user(&user.id).await?;
+        })
+        .collect();
+    let owned_bots = db.staff_bots_page(&user.id, None, OWNED_MAX).await?;
     let bot_ids: Vec<String> = owned_bots.iter().map(|b| b.id.clone()).collect();
     let bot_users = db.fetch_users(&bot_ids).await.unwrap_or_default();
-    let mut bots = Vec::new();
-    for bot in owned_bots {
-        bots.push(OwnedBot {
+    let counts = db.staff_server_counts(&bot_ids).await?;
+    let bots = owned_bots
+        .into_iter()
+        .map(|bot| OwnedBot {
             username: bot_users
                 .iter()
                 .find(|u| u.id == bot.id)
                 .map(|u| u.username.clone()),
-            servers: db.fetch_server_count(&bot.id).await.unwrap_or(0),
-            verified: bot.flags.unwrap_or_default() & crate::routes::bots::verification::VERIFIED
-                != 0,
+            servers: counts.get(&bot.id).copied().unwrap_or(0) as usize,
+            verified: bot.flags.unwrap_or_default() & crate::routes::bots::verification::VERIFIED != 0,
             public: bot.public,
             id: bot.id,
-        });
-    }
+        })
+        .collect();
     Ok(UserOwned {
         user: user_row(&user),
         servers,
         bots,
     })
 }
+
+/// Most servers and bots of a person the owned list shows at once
+const OWNED_MAX: usize = 50;
 
 /// An Owner's rename of an account: only the fields given change
 #[derive(serde::Deserialize)]
@@ -944,6 +1122,8 @@ pub struct ServerRow {
     pub roles: usize,
     pub nsfw: bool,
     pub flags: i32,
+    pub icon: Option<File>,
+    pub banner: Option<File>,
 }
 
 fn server_row(server: &Server, owners: &[User]) -> ServerRow {
@@ -960,6 +1140,8 @@ fn server_row(server: &Server, owners: &[User]) -> ServerRow {
         roles: server.roles.len(),
         nsfw: server.nsfw,
         flags: server.flags.unwrap_or_default(),
+        icon: server.icon.clone(),
+        banner: server.banner.clone(),
     }
 }
 
@@ -990,9 +1172,29 @@ pub(super) async fn servers_core(
             error: "search is limited to 64 characters".to_string()
         }));
     }
-    let list = db
-        .staff_list_servers(q, before.filter(|b| b.len() == 26), self::limit(limit))
-        .await?;
+    let limit = self::limit(limit);
+    let list = match q.map(str::trim).filter(|q| !q.is_empty()) {
+        // an exact id, then the start of the name in any capitals (indexed)
+        Some(query) => {
+            let mut found = Vec::new();
+            if is_ulid(query) {
+                if let Ok(server) = db.fetch_server(&query.to_uppercase()).await {
+                    found.push(server);
+                }
+            }
+            for server in db.staff_servers_by_prefix(query, limit).await? {
+                if !found.iter().any(|s: &Server| s.id == server.id) {
+                    found.push(server);
+                }
+            }
+            found.truncate(limit);
+            found
+        }
+        None => {
+            db.staff_list_servers(None, before.filter(|b| is_ulid(b)), limit)
+                .await?
+        }
+    };
     let owner_ids: Vec<String> = list.iter().map(|s| s.owner.clone()).collect();
     let owners = db.fetch_users(&owner_ids).await.unwrap_or_default();
     Ok(list.iter().map(|s| server_row(s, &owners)).collect())
@@ -1006,16 +1208,21 @@ pub struct ServerDetail {
     pub members: usize,
     pub channels_by_type: Vec<KindCount>,
     pub reports_about: usize,
-    /// 1 official, 2 verified, otherwise no mark
-    pub flags: i32,
-    /// Marked 18+
-    pub nsfw: bool,
-    /// File id of the icon
-    pub icon: Option<String>,
-    /// File id of the banner
-    pub banner: Option<String>,
+    // `flags` (1 official, 2 verified) and `nsfw` come with the row: every
+    // key once
     /// Listed on Discover
     pub discoverable: bool,
+    /// The custom invite link
+    pub vanity_invite: Option<revolt_models::v0::ServerVanityInvite>,
+    /// Shares numbers with Zrzur
+    pub analytics: bool,
+    pub verification_level: Option<revolt_models::v0::ServerVerificationLevel>,
+    /// Supercharge (boost) state
+    pub supercharge: Option<revolt_models::v0::ServerSupercharge>,
+    /// Where system messages go
+    pub system_messages: Option<serde_json::Value>,
+    /// Permission bits everyone has
+    pub default_permissions: i64,
     /// The server's channels, in its order ([CHANNEL_LIST_MAX] at most)
     pub channel_list: Vec<ChannelSummary>,
     /// The server's categories (title and the channels in each), in order
@@ -1159,11 +1366,16 @@ async fn server_view(db: &Database, id: &str) -> Result<ServerDetail> {
             .map(|c| c.len())
             .unwrap_or(0),
         description: server.description.clone(),
-        flags: server.flags.unwrap_or(0),
-        nsfw: server.nsfw,
-        icon: server.icon.as_ref().map(|f| f.id.clone()),
-        banner: server.banner.as_ref().map(|f| f.id.clone()),
         discoverable: server.discoverable,
+        vanity_invite: server.vanity_invite.clone(),
+        analytics: server.analytics,
+        verification_level: server.verification_level.clone(),
+        supercharge: server.supercharge.clone(),
+        system_messages: server
+            .system_messages
+            .as_ref()
+            .and_then(|m| serde_json::to_value(m).ok()),
+        default_permissions: server.default_permissions,
         channel_list: ordered_channels(&server, &channels),
         categories: server
             .categories

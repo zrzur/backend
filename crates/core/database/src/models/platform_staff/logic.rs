@@ -156,7 +156,7 @@ impl StaffRole {
 }
 
 impl StaffPermission {
-    pub const ALL: [StaffPermission; 34] = [
+    pub const ALL: [StaffPermission; 35] = [
         StaffPermission::DashboardRead,
         StaffPermission::AnalyticsRead,
         StaffPermission::UsersRead,
@@ -191,6 +191,7 @@ impl StaffPermission {
         StaffPermission::ReviewsDesigns,
         StaffPermission::ReviewsBots,
         StaffPermission::ReviewsDiscover,
+        StaffPermission::MessagesRead,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -230,6 +231,7 @@ impl StaffPermission {
             ReviewsDesigns => "platform.reviews.designs",
             ReviewsBots => "platform.reviews.bots",
             ReviewsDiscover => "platform.reviews.discover",
+            MessagesRead => "platform.messages.read",
         }
     }
 
@@ -490,6 +492,13 @@ mod tests {
         for role in StaffRole::ALL {
             assert_eq!(
                 role.permissions().contains(&P::StaffManage),
+                role == R::Owner,
+                "{}",
+                role.name()
+            );
+            // reading what people wrote is in no rank: Owner only
+            assert_eq!(
+                role.permissions().contains(&P::MessagesRead),
                 role == R::Owner,
                 "{}",
                 role.name()

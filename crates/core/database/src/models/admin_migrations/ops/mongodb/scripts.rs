@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 113; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -126,6 +126,12 @@ const PENDING_TOURNAMENT_INDEXES: i32 = 111;
 /// tournaments 111); kept at 112, the next free revision, at the 2026-12-08
 /// test merge.
 const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
+/// The admin panel at scale: case-blind name indexes for the user and
+/// server search, cursors for tickets, orders and members, the target
+/// branch of the case search, the waiting counts, and the stored `waiting`
+/// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
+/// 113, the next free revision, when assembled for 26.4.0.
+const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2826,6 +2832,12 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_tournament_crond_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_ADMIN_SCALE_INDEXES {
+        info!("Running migration [revision {PENDING_ADMIN_SCALE_INDEXES} / 06-12-2026]: Indexes for the admin panel at scale, and the waiting flag of open support tickets");
+        create_admin_scale_indexes(&db.db()).await;
+        fill_support_ticket_waiting(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3033,6 +3045,84 @@ pub async fn create_bot_official_server_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the bot official server index");
+}
+
+/// The collation of the case-blind name indexes; a query must name the same
+/// one to use them
+fn case_blind_collation() -> Document {
+    doc! { "locale": "en", "strength": 2_i32 }
+}
+
+/// The admin panel's searches, cursors and counts, each served by an index:
+/// display names and server names by prefix (case-blind), tickets and
+/// orders newest first on a unique order, a person's memberships and a
+/// server's bans by id, the target branch of the case search, members
+/// counted without reading the documents, and each waiting count. Safe to
+/// run twice; an index that already exists under another name is logged
+/// and skipped.
+pub async fn create_admin_scale_indexes(db: &mongodb::Database) {
+    for (collection, index) in [
+        ("users", doc! { "key": { "display_name": 1_i32 }, "name": "display_name_ci", "collation": case_blind_collation(), "sparse": true }),
+        ("servers", doc! { "key": { "name": 1_i32 }, "name": "name_ci", "collation": case_blind_collation() }),
+        ("support_tickets", doc! { "key": { "updated_at": -1_i32, "_id": -1_i32 }, "name": "recent_id" }),
+        ("support_tickets", doc! { "key": { "status": 1_i32, "updated_at": -1_i32, "_id": -1_i32 }, "name": "status_recent_id" }),
+        ("support_tickets", doc! { "key": { "status": 1_i32, "waiting": 1_i32 }, "name": "status_waiting" }),
+        ("safety_cases", doc! { "key": { "target.id": 1_i32, "_id": -1_i32 }, "name": "target_id" }),
+        ("safety_cases", doc! { "key": { "reporter_id": 1_i32, "_id": -1_i32 }, "name": "reporter_id" }),
+        ("accounts", doc! { "key": { "deletion.status": 1_i32, "deletion.after": -1_i32 }, "name": "deletion_status", "sparse": true }),
+        ("billing_orders", doc! { "key": { "created_at": -1_i32, "_id": -1_i32 }, "name": "created_id" }),
+        ("billing_orders", doc! { "key": { "user_id": 1_i32, "created_at": -1_i32 }, "name": "user_created" }),
+        ("billing_orders", doc! { "key": { "status": 1_i32, "created_at": -1_i32 }, "name": "status_created" }),
+        ("server_members", doc! { "key": { "_id.server": 1_i32, "pending_deletion_at": 1_i32 }, "name": "server_pending" }),
+        ("server_members", doc! { "key": { "_id.user": 1_i32, "pending_deletion_at": 1_i32, "_id.server": 1_i32 }, "name": "user_pending_server" }),
+        ("server_bans", doc! { "key": { "_id.server": 1_i32, "_id.user": 1_i32 }, "name": "server_user" }),
+        ("audit_logs", doc! { "key": { "server": 1_i32, "_id": -1_i32 }, "name": "server_id" }),
+        ("safety_appeals", doc! { "key": { "status": 1_i32 }, "name": "status" }),
+        ("bot_verifications", doc! { "key": { "status": 1_i32, "_id": 1_i32 }, "name": "status_id" }),
+        ("discover_requests", doc! { "key": { "status": 1_i32 }, "name": "status" }),
+        ("community_items", doc! { "key": { "status": 1_i32, "_id": -1_i32 }, "name": "status_id" }),
+        ("badge_applications", doc! { "key": { "status": 1_i32, "_id": -1_i32 }, "name": "status_id" }),
+        ("team_applications", doc! { "key": { "status": 1_i32 }, "name": "status" }),
+    ] {
+        if let Err(error) = db
+            .run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+        {
+            warn!("Could not create an admin index on {collection}: {error}");
+        }
+    }
+}
+
+/// Every open support ticket gets the `waiting` flag (the last message
+/// people can see is from the person); every write keeps it from then on.
+/// Tickets that are not open are not waiting.
+pub async fn fill_support_ticket_waiting(db: &mongodb::Database) {
+    let tickets = db.collection::<Document>("support_tickets");
+    let last_visible = doc! { "$arrayElemAt": [
+        { "$filter": {
+            "input": { "$ifNull": ["$messages", []] },
+            "as": "m",
+            "cond": { "$ne": ["$$m.internal", true] },
+        } },
+        -1_i32,
+    ] };
+    if let Err(error) = tickets
+        .update_many(
+            doc! { "status": "Open" },
+            vec![doc! { "$set": { "waiting": {
+                "$eq": [{ "$getField": { "field": "staff", "input": last_visible } }, false]
+            } } }],
+        )
+        .await
+    {
+        warn!("Could not set the waiting flag of open tickets: {error}");
+    }
+    if let Err(error) = tickets
+        .update_many(doc! { "status": { "$ne": "Open" } }, doc! { "$set": { "waiting": false } })
+        .await
+    {
+        warn!("Could not clear the waiting flag of other tickets: {error}");
+    }
 }
 
 /// The filters of the Owners' data browser (`STAFF_DATA_COLLECTIONS`):
