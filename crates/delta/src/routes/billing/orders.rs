@@ -220,10 +220,11 @@ async fn check(
     Ok(priced)
 }
 
-/// A server you manage that moderators approved for Discover
+/// A server you manage that moderators approved for Discover and that is
+/// shown there (a locked or approval-only server isn't)
 async fn on_discover_server(db: &Database, user: &User, id: &str) -> Result<()> {
     let server = managed_server(db, user, id).await?;
-    if !server.discoverable {
+    if !server.is_listed() {
         return Err(create_error!(NotOnDiscover));
     }
     Ok(())

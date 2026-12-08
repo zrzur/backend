@@ -63,9 +63,11 @@ pub async fn server_supercharge_video(db: &Database, server_id: &str) -> Option<
 }
 
 /// Whether one supercharge counts right now. Bought ones count while the
-/// store is on and only in their own world (sandbox vs live); given ones
-/// while grants are on, until they end; the ones that come with Plus while
-/// their owner's Plus counts (`owner_plus`).
+/// store is on and only in their own world (sandbox vs live); while the
+/// store is closed (`Disabled`, e.g. during an incident) the live ones
+/// people paid for keep counting until their paid period ends, and sandbox
+/// ones never do. Given ones count while grants are on, until they end; the
+/// ones that come with Plus while their owner's Plus counts (`owner_plus`).
 pub fn supercharge_counts(
     billing: &revolt_config::FeaturesBilling,
     item: &Supercharge,
@@ -73,7 +75,12 @@ pub fn supercharge_counts(
     now: Timestamp,
 ) -> bool {
     match item.source {
-        SuperchargeSource::Purchase => billing.available() && billing.counts(item.test),
+        SuperchargeSource::Purchase if billing.available() => billing.counts(item.test),
+        // store closed: renewals and lapses aren't processed, so the paid
+        // period decides (no period recorded: fail closed)
+        SuperchargeSource::Purchase => {
+            !item.test && item.current_period_end.is_some_and(|end| end > now)
+        }
         SuperchargeSource::Grant => {
             billing.perks_on() && item.current_period_end.is_some_and(|end| end > now)
         }
@@ -599,4 +606,65 @@ pub async fn entitlements(db: &Database, user: &User, server_id: Option<&str>) -
             billing.server_emoji(level, config.features.limits.global.server_emoji) as u32
         }),
     })
+}
+
+#[cfg(test)]
+mod counting_tests {
+    use iso8601_timestamp::{Duration, Timestamp};
+    use revolt_config::{BillingMode, FeaturesBilling};
+    use revolt_models::v0::SuperchargeSource;
+
+    use super::supercharge_counts;
+    use crate::Supercharge;
+
+    fn wing(test: bool, ends_in_days: i64) -> Supercharge {
+        let now = Timestamp::now_utc();
+        Supercharge {
+            id: "o:0".into(),
+            user_id: "u".into(),
+            server_id: Some("s".into()),
+            team_id: None,
+            source: SuperchargeSource::Purchase,
+            created_at: now,
+            current_period_end: Some(now + Duration::days(ends_in_days)),
+            cancel_at_period_end: false,
+            test,
+            order_id: Some("o".into()),
+            provider_subscription_id: Some("sub".into()),
+        }
+    }
+
+    fn billing(mode: BillingMode) -> FeaturesBilling {
+        FeaturesBilling {
+            resolved_mode: mode,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn live_wings_keep_counting_while_the_store_is_closed() {
+        let now = Timestamp::now_utc();
+        let closed = billing(BillingMode::Disabled);
+        // paid live and still in its period: the level stays
+        assert!(supercharge_counts(&closed, &wing(false, 10), false, now));
+        // its paid period is over: nothing renews it while closed
+        assert!(!supercharge_counts(&closed, &wing(false, -1), false, now));
+        // no period recorded: fail closed
+        let mut unknown = wing(false, 10);
+        unknown.current_period_end = None;
+        assert!(!supercharge_counts(&closed, &unknown, false, now));
+        // sandbox Wings never count on a closed (live) store
+        assert!(!supercharge_counts(&closed, &wing(true, 10), false, now));
+    }
+
+    #[test]
+    fn open_store_counts_only_its_own_world() {
+        let now = Timestamp::now_utc();
+        let live = billing(BillingMode::LiveEnabled);
+        assert!(supercharge_counts(&live, &wing(false, 10), false, now));
+        assert!(!supercharge_counts(&live, &wing(true, 10), false, now));
+        let sandbox = billing(BillingMode::Sandbox);
+        assert!(supercharge_counts(&sandbox, &wing(true, 10), false, now));
+        assert!(!supercharge_counts(&sandbox, &wing(false, 10), false, now));
+    }
 }

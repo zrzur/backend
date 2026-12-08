@@ -241,13 +241,15 @@ impl AbstractBilling for ReferenceDb {
     async fn purchase_promotion(&self, purchase: PromotionPurchase<'_>) -> Result<bool> {
         let mut promotions = self.discover_promotions.lock().await;
         let existing = promotions.get(purchase.id).cloned();
+        // shared by both worlds: only the same server in the same world
+        // (sandbox vs live) adds onto a place
         let same = existing
             .as_ref()
-            .is_some_and(|item| item.server_id == purchase.server_id);
+            .is_some_and(|item| item.server_id == purchase.server_id && item.test == purchase.test);
         if purchase.only_if_free
             && existing
                 .as_ref()
-                .is_some_and(|item| !same && item.ends_at > purchase.now_ms && item.test == purchase.test)
+                .is_some_and(|item| !same && item.ends_at > purchase.now_ms)
         {
             return Ok(false);
         }
@@ -877,6 +879,17 @@ impl AbstractBilling for ReferenceDb {
             Some(item) if item.orders.iter().any(|o| o == order_id) => {
                 item.ends_at -= remove_ms;
                 item.orders.retain(|o| o != order_id);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn end_promotion(&self, id: &str, now_ms: i64) -> Result<bool> {
+        let mut promotions = self.discover_promotions.lock().await;
+        match promotions.get_mut(id) {
+            Some(item) if item.ends_at > now_ms => {
+                item.ends_at = now_ms;
                 Ok(true)
             }
             _ => Ok(false),

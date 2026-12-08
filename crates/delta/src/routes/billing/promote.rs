@@ -5,8 +5,10 @@
 //! Only people who can manage a server (or own a bot) may see its numbers
 //! or pay for it, and only listings moderators approved for Discover can be
 //! promoted, so paying never skips moderation. A listing that stops being
-//! listed (locked, taken off Discover, deleted) stops showing; nothing is
-//! refunded.
+//! listed (locked, taken off Discover, deleted) stops showing and frees its
+//! place: a paid order still waiting in line is refunded in full, a running
+//! place ends with its unused share refunded, unless the owner took their
+//! own listing off (`revolt_database::end_unlisted_promotions`).
 
 use iso8601_timestamp::Timestamp;
 use revolt_config::{config, BillingMode};

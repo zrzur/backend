@@ -510,7 +510,12 @@ pub async fn ingress(
             };
 
             // forbid any size which goes over the limit and also limit the aspect ratio to stop people from making too tall or too wide and bypassing the limit.
-            // TODO: figure out how to track audio stream quality
+            // TODO: audio bitrate and video framerate (`voice_bitrate`,
+            // `video_framerate` perks) are only enforced by the client:
+            // LiveKit's TrackInfo (livekit-protocol 0.7.7) carries no audio
+            // bitrate and no framerate (VideoLayer has only a client-declared
+            // target bitrate), and token grants carry no media limits. Doing
+            // it here needs measured stats from LiveKit (needs validation).
 
             // Only a new track is checked against the person's limits. A
             // stopped or muted one needs nothing but the update: a failed

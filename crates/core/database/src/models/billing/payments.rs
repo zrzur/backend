@@ -919,18 +919,61 @@ async fn place_or_queue(
     {
         return Ok(());
     }
+    // the listing left Discover (or the buyer may no longer pay for it)
+    // since the order was made: nothing was used, all of it goes back. A
+    // refund that fails fails the delivery, which is tried again.
+    if !crate::promotion_still_allowed(db, target_kind, target_id, &order.user_id).await? {
+        let current = db.fetch_order(&order.id).await?;
+        if current.revoked || current.status == OrderStatus::Refunded {
+            // refunded by an earlier attempt
+            return Ok(());
+        }
+        request_refund(
+            db,
+            &order.id,
+            None,
+            Some(true),
+            SYSTEM_ACTOR,
+            "the listing is no longer on Discover",
+        )
+        .await?;
+        return Ok(());
+    }
+    // places of listings that left Discover free up first (best effort)
+    if let Err(error) = crate::end_unlisted_promotions(db).await {
+        log::warn!("discover: ending places of unlisted listings failed: {error:?}");
+    }
     let days = promotion_days_of(&order.product, billing);
-    if claim_promotion(
-        db,
-        target_kind,
-        target_id,
-        kind,
-        &order.user_id,
-        days,
-        order.test,
-        &order.id,
-    )
-    .await?
+    // first come first served: while anyone waits for this tier a new order
+    // joins the back of the line instead of taking a place that just freed
+    // up. Adding time to the place this listing already holds skips nothing.
+    let holds_place = db
+        .fetch_active_promotions(now_ms())
+        .await?
+        .iter()
+        .any(|item| {
+            item.server_id == target_id
+                && item.kind == kind
+                && item.target_kind == target_kind
+                && item.test == order.test
+        });
+    let line_waiting = db
+        .fetch_waitlist()
+        .await?
+        .iter()
+        .any(|entry| entry.target_kind == target_kind && entry.kind == kind);
+    if (holds_place || !line_waiting)
+        && claim_promotion(
+            db,
+            target_kind,
+            target_id,
+            kind,
+            &order.user_id,
+            days,
+            order.test,
+            &order.id,
+        )
+        .await?
     {
         return Ok(());
     }
