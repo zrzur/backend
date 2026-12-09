@@ -104,13 +104,16 @@ pub async fn act(
 
     match data.action.as_str() {
         "rename" => {
+            // the owner may give a team a name kept for Zrzur
+            let owner = staff.is_owner().await;
             let name = check_name(
                 db,
                 data.name.as_deref().ok_or_else(|| create_error!(InvalidOperation))?,
+                owner,
             )
             .await?;
             let tag = match data.tag.as_deref() {
-                Some(tag) => Some(check_tag(db, tag).await?),
+                Some(tag) => Some(check_tag(db, tag, owner).await?),
                 None => None,
             };
             record.summary = Some(format!(

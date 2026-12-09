@@ -67,10 +67,12 @@ pub fn name_is_reserved(name: &str) -> bool {
     is_reserved(&slug)
 }
 
-/// A team name, cleaned and checked (not yet for being taken)
-pub async fn check_name(db: &Database, name: &str) -> Result<String> {
+/// A team name, cleaned and checked (not yet for being taken). `owner`: the
+/// platform's owner, who may take the names kept for Zrzur
+/// ([`revolt_database::is_platform_owner`]).
+pub async fn check_name(db: &Database, name: &str, owner: bool) -> Result<String> {
     let name = clean_name(name)?;
-    if name_is_reserved(&name) {
+    if !owner && name_is_reserved(&name) {
         return Err(invalid("name", "reserved"));
     }
     refuse_words(db, "name", &name).await?;
@@ -104,10 +106,11 @@ pub fn tag_is_reserved(tag: &str) -> bool {
     RESERVED_TAGS.contains(&tag) || passes_for_official(tag)
 }
 
-/// A team tag, cleaned and checked. Tags may repeat across teams.
-pub async fn check_tag(db: &Database, tag: &str) -> Result<String> {
+/// A team tag, cleaned and checked. Tags may repeat across teams. `owner`:
+/// as for [`check_name`].
+pub async fn check_tag(db: &Database, tag: &str, owner: bool) -> Result<String> {
     let tag = clean_tag(tag)?;
-    if tag_is_reserved(&tag) {
+    if !owner && tag_is_reserved(&tag) {
         return Err(invalid("tag", "reserved"));
     }
     refuse_words(db, "tag", &tag).await?;
