@@ -1000,13 +1000,17 @@ fn each_component<'a>(blocks: &'a [ComponentBlock], out: &mut Vec<&'a Component>
 
 impl Modal {
     pub fn validate_modal(&self) -> Result<(), String> {
+        self.validate_form(limits::MAX_MODAL_FIELDS, limits::MAX_MODAL_BLOCKS)
+    }
+
+    /// The checks of [`Modal::validate_modal`] with other field and block
+    /// limits: a server's application form holds more questions than a
+    /// bot's form
+    pub fn validate_form(&self, max_fields: usize, max_blocks: usize) -> Result<(), String> {
         check_text("modal custom_id", &self.custom_id, 1, limits::CUSTOM_ID_LENGTH)?;
         check_text("modal title", &self.title, 1, limits::MODAL_TITLE_LENGTH)?;
-        if self.components.is_empty() || self.components.len() > limits::MAX_MODAL_BLOCKS {
-            return Err(format!(
-                "a form needs 1-{} blocks",
-                limits::MAX_MODAL_BLOCKS
-            ));
+        if self.components.is_empty() || self.components.len() > max_blocks {
+            return Err(format!("a form needs 1-{max_blocks} blocks"));
         }
         let mut seen = HashSet::new();
         let mut fields = 0;
@@ -1054,11 +1058,8 @@ impl Modal {
                 _ => return Err("forms hold fields and text only".to_string()),
             }
         }
-        if fields == 0 || fields > limits::MAX_MODAL_FIELDS {
-            return Err(format!(
-                "a form needs 1-{} fields",
-                limits::MAX_MODAL_FIELDS
-            ));
+        if fields == 0 || fields > max_fields {
+            return Err(format!("a form needs 1-{max_fields} fields"));
         }
         Ok(())
     }

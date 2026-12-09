@@ -51,9 +51,11 @@ pub async fn edit(
         && data.stats.is_none()
         && data.lobby.is_none()
         && data.tickets.is_none()
+        && data.applications.is_none()
         && data.threads_disabled.is_none()
         && data.forums_disabled.is_none()
         && data.events_enabled.is_none()
+        && data.tournaments.is_none()
         && data.default_notifications.is_none()
         && data.remove.is_empty()
     {
@@ -73,9 +75,11 @@ pub async fn edit(
         || data.stats.is_some()
         || data.lobby.is_some()
         || data.tickets.is_some()
+        || data.applications.is_some()
         || data.threads_disabled.is_some()
         || data.forums_disabled.is_some()
         || data.events_enabled.is_some()
+        || data.tournaments.is_some()
         || data.default_notifications.is_some()
         || data.access.is_some()
         || data.verification_level.is_some()
@@ -131,9 +135,11 @@ pub async fn edit(
         stats,
         lobby,
         tickets,
+        applications,
         threads_disabled,
         forums_disabled,
         events_enabled,
+        tournaments,
         default_notifications,
         access: new_access,
         verification_level,
@@ -164,9 +170,11 @@ pub async fn edit(
         stats,
         lobby,
         tickets,
+        applications,
         threads_disabled,
         forums_disabled,
         events_enabled,
+        tournaments,
         default_notifications,
         ..Default::default()
     };
@@ -225,6 +233,12 @@ pub async fn edit(
     if let Some(tickets) = &mut partial.tickets {
         super::tickets::check_settings(tickets, &server)?;
         super::tickets::check_bot(db, tickets, &server).await?;
+        super::tickets::check_level(tickets, server.tickets.as_ref(), &server).await?;
+    }
+
+    // applications: reviewer roles and the log channel of this server
+    if let Some(applications) = &mut partial.applications {
+        super::applications::check_settings(db, &server, applications).await?;
     }
 
     // each counter once, in the order given
@@ -370,6 +384,12 @@ pub async fn edit(
         }
     }
 
+    // tournament settings: channel, roles and referees of this server
+    let tournaments_were_on = revolt_database::tournaments_on(&server);
+    if let Some(settings) = &partial.tournaments {
+        super::tournaments::check_server_settings(db, &server, settings).await?;
+    }
+
     let before = server.generate_diff(&partial, &remove);
 
     let updated = server.update(db, partial.clone(), remove).await;
@@ -377,6 +397,13 @@ pub async fn edit(
         super::tickets::unlock(held).await;
     }
     updated?;
+
+    // tournaments switched off: the ones not over are cancelled (logged)
+    if tournaments_were_on && !revolt_database::tournaments_on(&server) {
+        if let Err(error) = revolt_database::cancel_all_of_server(db, &server.id, &user.id).await {
+            log::error!("cancelling the tournaments of {}: {error:?}", server.id);
+        }
+    }
 
     // a new ticket bot joins every ticket; the old one leaves them
     if let Some(tickets) = &partial.tickets {

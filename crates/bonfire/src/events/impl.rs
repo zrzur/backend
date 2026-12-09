@@ -278,10 +278,65 @@ impl Cache {
             false
         }
     }
+
+    /// Of a server's channel ids, the ones this user may see (the others are
+    /// not told: an id alone shows that a hidden channel exists, and when)
+    pub async fn visible_channel_ids(&self, db: &Database, ids: Vec<String>) -> Vec<String> {
+        let mut visible: HashSet<String> = HashSet::new();
+        let mut unknown = vec![];
+        for id in &ids {
+            match self.channels.get(id) {
+                Some(channel) => {
+                    if self.can_view_channel(db, channel).await {
+                        visible.insert(id.clone());
+                    }
+                }
+                None => unknown.push(id.clone()),
+            }
+        }
+        if !unknown.is_empty() {
+            if let Ok(channels) = db.fetch_channels(&unknown).await {
+                for channel in self.filter_accessible_channels(db, channels).await {
+                    visible.insert(channel.id().to_string());
+                }
+            }
+        }
+        ids.into_iter().filter(|id| visible.contains(id)).collect()
+    }
+
+    /// Whether the topic of another user is still justified: a relationship,
+    /// a shared DM or group, or a voice room this user still sees
+    pub fn keeps_user_topic(&self, user_id: &str) -> bool {
+        self.can_subscribe_to_user(user_id)
+            || self
+                .voice_partners
+                .get(user_id)
+                .is_some_and(|rooms| rooms.iter().any(|room| self.channels.contains_key(room)))
+    }
+
+    /// People who are followed through these rooms (see `voice_partners`)
+    pub fn voice_partners_of(&self, rooms: &HashSet<String>) -> Vec<String> {
+        self.voice_partners
+            .iter()
+            .filter(|(_, theirs)| theirs.iter().any(|room| rooms.contains(room)))
+            .map(|(user, _)| user.clone())
+            .collect()
+    }
 }
 
 /// State Manager
 impl State {
+    /// Stop following the topics of people this session reached only through
+    /// something it has lost (a group it left, a server whose voice rooms it
+    /// saw): their presence and profile changes are not theirs to get any more
+    pub async fn drop_partner_topics(&mut self, candidates: impl IntoIterator<Item = String>) {
+        for user in candidates {
+            if user != self.cache.user_id && !self.cache.keeps_user_topic(&user) {
+                self.remove_subscription(&user).await;
+            }
+        }
+    }
+
     /// Generate a Ready packet for the current user
     pub async fn generate_ready_payload(
         &mut self,
@@ -348,6 +403,7 @@ impl State {
             }
         }
 
+        self.cache.voice_partners.clear();
         let voice_states = if self.wants_voice_states(fields) {
             let mut voice_state_server_members: HashMap<String, HashSet<String>> = HashMap::new();
 
@@ -382,6 +438,13 @@ impl State {
                         .unwrap_or_default(),
                 ));
                 if let Ok(Some(voice_state)) = voice_state {
+                    for participant in &voice_state.participants {
+                        self.cache
+                            .voice_partners
+                            .entry(participant.id.clone())
+                            .or_default()
+                            .insert(channel.id().to_string());
+                    }
                     if let Some(server) = channel.server() {
                         let set = voice_state_server_members
                             .entry(server.to_string())
@@ -548,14 +611,18 @@ impl State {
             self.insert_subscription(channel.id().to_string()).await;
         }
 
+        // the channels of a server are told as far as this user sees them
+        let accessible: HashSet<String> = channels.iter().map(|c| c.id().to_string()).collect();
         let mut ready = EventV1::Ready {
             users: if fields.users { Some(users) } else { None },
             servers: if fields.servers {
                 let cache = &self.cache;
+                let accessible = &accessible;
                 Some(
                     join_all(servers.into_iter().map(|server| async move {
                         let categories = cache.categories_for(db, &server.id).await;
                         let mut server = server.into(db).await;
+                        server.channels.retain(|id| accessible.contains(id));
                         if let Some(categories) = categories {
                             server.categories = categories;
                         }
@@ -666,6 +733,35 @@ impl State {
         }
     }
 
+    /// Stop following a server this user left or that was deleted, with
+    /// every channel of it: threads and forum posts are not in
+    /// `server.channels`, so they are found by their server
+    pub async fn forget_server(&mut self, id: &str) {
+        self.remove_subscription(id).await;
+        self.remove_subscription(&format!("{id}u")).await;
+
+        let mut channels: HashSet<String> = self
+            .cache
+            .servers
+            .remove(id)
+            .map(|server| server.channels.into_iter().collect())
+            .unwrap_or_default();
+        channels.extend(
+            self.cache
+                .channels
+                .iter()
+                .filter(|(_, channel)| channel.server() == Some(id))
+                .map(|(channel_id, _)| channel_id.clone()),
+        );
+        let partners = self.cache.voice_partners_of(&channels);
+        for channel in channels {
+            self.remove_subscription(&channel).await;
+            self.cache.channels.remove(&channel);
+        }
+        self.cache.members.remove(id);
+        self.drop_partner_topics(partners).await;
+    }
+
     /// Re-determine the currently accessible server channels
     pub async fn recalculate_server(&mut self, db: &Database, id: &str, event: &mut EventV1) {
         if let Some(server) = self.cache.servers.get(id) {
@@ -694,12 +790,15 @@ impl State {
                 self.insert_subscription(id).await;
             }
 
+            let hidden: HashSet<String> = removed_channels.iter().cloned().collect();
+            let partners = self.cache.voice_partners_of(&hidden);
             for id in removed_channels {
                 self.remove_subscription(&id).await;
                 self.cache.channels.remove(&id);
 
                 bulk_events.push(EventV1::ChannelDelete { id });
             }
+            self.drop_partner_topics(partners).await;
 
             // * NOTE: currently all channels should be cached
             // * provided that a server was loaded from payload
@@ -936,14 +1035,23 @@ impl State {
         // (this connection's servers are the viewer's side; only the
         // owner's membership is looked up, cached)
         if let EventV1::UserUpdate { id, data, clear, .. } = event {
-            // what someone is doing is hidden from people they blocked, as
-            // their being online is
-            if data.activities.is_some() && id != &self.cache.user_id {
-                if self.cache.blocked_by.contains(id) {
-                    data.activities = None;
-                    if *data == v0::PartialUser::default() && clear.is_empty() {
-                        return false;
-                    }
+            // what someone is doing, and whether they are online, is hidden
+            // between people who blocked each other, as in their profile
+            if id != &self.cache.user_id && self.cache.blocked_by.contains(id) {
+                let presence = data.activities.is_some()
+                    || data.online.is_some()
+                    || data.status.is_some()
+                    || clear.iter().any(|field| {
+                        matches!(field, v0::FieldsUser::StatusText | v0::FieldsUser::StatusPresence)
+                    });
+                data.activities = None;
+                data.online = None;
+                data.status = None;
+                clear.retain(|field| {
+                    !matches!(field, v0::FieldsUser::StatusText | v0::FieldsUser::StatusPresence)
+                });
+                if presence && *data == v0::PartialUser::default() && clear.is_empty() {
+                    return false;
                 }
             }
             if id != &self.cache.user_id {
@@ -978,6 +1086,31 @@ impl State {
         // It may also need to sub or unsub a single value.
         let mut queue_add = None;
         let mut queue_remove = None;
+
+        // Second line of defence behind the subscriptions: nothing from a
+        // channel of a server this user has left (a thread or forum post
+        // still cached would otherwise keep streaming)
+        let channel_of_event = match &*event {
+            EventV1::Message(message) => Some(message.channel.as_str()),
+            EventV1::MessageUpdate { channel, .. }
+            | EventV1::MessageAppend { channel, .. }
+            | EventV1::MessageDelete { channel, .. }
+            | EventV1::BulkMessageDelete { channel, .. } => Some(channel.as_str()),
+            EventV1::MessageReact { channel_id, .. }
+            | EventV1::MessageUnreact { channel_id, .. }
+            | EventV1::MessageRemoveReaction { channel_id, .. } => Some(channel_id.as_str()),
+            EventV1::ChannelStartTyping { id, .. } | EventV1::ChannelStopTyping { id, .. } => {
+                Some(id.as_str())
+            }
+            _ => None,
+        };
+        if let Some(Channel::TextChannel { server, .. }) =
+            channel_of_event.and_then(|id| self.cache.channels.get(id))
+        {
+            if !self.cache.servers.contains_key(server) {
+                return false;
+            }
+        }
 
         match event {
             EventV1::ChannelCreate(channel) => {
@@ -1077,20 +1210,67 @@ impl State {
                     // one left behind would be "known" to recalculate_server,
                     // which then never announces it when a role reopens it.
                     self.cache.channels.remove(&channel_id);
+
+                    // Its threads and forum posts use its permissions, so they
+                    // go out of sight with it (a role change re-checks them in
+                    // recalculate_server; an override on the channel did not)
+                    let threads: Vec<String> = self
+                        .cache
+                        .channels
+                        .iter()
+                        .filter(|(_, channel)| {
+                            matches!(channel, Channel::TextChannel { parent: Some(parent), .. } if parent == &channel_id)
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    if !threads.is_empty() {
+                        let mut v = Vec::with_capacity(threads.len() + 1);
+                        for thread in threads {
+                            self.remove_subscription(&thread).await;
+                            self.cache.channels.remove(&thread);
+                            v.push(EventV1::ChannelDelete { id: thread });
+                        }
+                        v.push(EventV1::ChannelDelete {
+                            id: channel_id.clone(),
+                        });
+                        *event = EventV1::Bulk { v };
+                    }
                 }
             }
             EventV1::ChannelDelete { id } => {
                 self.remove_subscription(id).await;
-                self.cache.channels.remove(id);
+                let gone = self.cache.channels.remove(id);
+                let mut partners = self
+                    .cache
+                    .voice_partners_of(&HashSet::from([id.clone()]));
+                if let Some(Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. }) = gone {
+                    partners.extend(recipients);
+                }
+                self.drop_partner_topics(partners).await;
             }
-            EventV1::ChannelGroupJoin { user, .. } => {
+            EventV1::ChannelGroupJoin { id, user, .. } => {
+                if let Some(Channel::Group { recipients, .. }) = self.cache.channels.get_mut(id) {
+                    if !recipients.contains(user) {
+                        recipients.push(user.clone());
+                    }
+                }
                 self.insert_subscription(user.clone()).await;
             }
             EventV1::ChannelGroupLeave { id, user, .. } => {
+                // the cached group follows its members: who may still be
+                // followed through it is read from there
                 if user == &self.cache.user_id {
                     self.remove_subscription(id).await;
-                } else if !self.cache.can_subscribe_to_user(user) {
-                    self.remove_subscription(user).await;
+                    let mut partners = self.cache.voice_partners_of(&HashSet::from([id.clone()]));
+                    if let Some(Channel::Group { recipients, .. }) = self.cache.channels.remove(id) {
+                        partners.extend(recipients);
+                    }
+                    self.drop_partner_topics(partners).await;
+                } else {
+                    if let Some(Channel::Group { recipients, .. }) = self.cache.channels.get_mut(id) {
+                        recipients.retain(|recipient| recipient != user);
+                    }
+                    self.drop_partner_topics([user.clone()]).await;
                 }
             }
 
@@ -1108,12 +1288,18 @@ impl State {
                 }
 
                 self.cache.servers.insert(id.clone(), server.clone().into());
-                let member = Member {
-                    id: MemberCompositeKey {
-                        server: server.id.clone(),
-                        user: self.cache.user_id.clone(),
+                // The member already has its join roles (and Plus roles), and
+                // no update is sent for them: a role-less member here would
+                // ignore their channel denies until reconnect
+                let member = match db.fetch_member(id, &self.cache.user_id).await {
+                    Ok(member) => member,
+                    Err(_) => Member {
+                        id: MemberCompositeKey {
+                            server: server.id.clone(),
+                            user: self.cache.user_id.clone(),
+                        },
+                        ..Default::default()
                     },
-                    ..Default::default()
                 };
                 self.cache.members.insert(id.clone(), member);
 
@@ -1129,6 +1315,9 @@ impl State {
                     server.categories = categories;
                 }
 
+                // the channels of the event are the ones this user sees
+                server.channels.retain(|id| channels.iter().any(|channel| channel.id() == id));
+
                 queue_server = Some(id.clone());
             }
             EventV1::ServerUpdate {
@@ -1140,6 +1329,12 @@ impl State {
                     }
 
                     server.apply_options(data.clone().into());
+                }
+
+                // the cache keeps the whole list; this user is told the
+                // channels they see
+                if let Some(channels) = data.channels.take() {
+                    data.channels = Some(self.cache.visible_channel_ids(db, channels).await);
                 }
 
                 // category permissions decide what synced channels show
@@ -1157,28 +1352,12 @@ impl State {
             }
             EventV1::ServerMemberLeave { id, user, .. } => {
                 if user == &self.cache.user_id {
-                    self.remove_subscription(id).await;
                     self.remove_active_server(id).await;
-
-                    if let Some(server) = self.cache.servers.remove(id) {
-                        for channel in &server.channels {
-                            self.remove_subscription(channel).await;
-                            self.cache.channels.remove(channel);
-                        }
-                    }
-                    self.cache.members.remove(id);
+                    self.forget_server(id).await;
                 }
             }
             EventV1::ServerDelete { id } => {
-                self.remove_subscription(id).await;
-
-                if let Some(server) = self.cache.servers.remove(id) {
-                    for channel in &server.channels {
-                        self.remove_subscription(channel).await;
-                        self.cache.channels.remove(channel);
-                    }
-                }
-                self.cache.members.remove(id);
+                self.forget_server(id).await;
             }
             EventV1::ServerMemberUpdate { id, data, clear } => {
                 if id.user == self.cache.user_id {
@@ -1235,6 +1414,25 @@ impl State {
                             queue_server = Some(id.clone());
                         }
                     }
+                }
+            }
+            EventV1::ServerRoleRanksUpdate { id, ranks } => {
+                // A higher role's override wins, so a new order can show or
+                // hide channels
+                if let Some(server) = self.cache.servers.get_mut(id) {
+                    for (rank, role_id) in ranks.iter().enumerate() {
+                        if let Some(role) = server.roles.get_mut(role_id) {
+                            role.rank = rank as i64;
+                        }
+                    }
+                }
+                if self
+                    .cache
+                    .members
+                    .get(id)
+                    .is_some_and(|member| !member.roles.is_empty())
+                {
+                    queue_server = Some(id.clone());
                 }
             }
             EventV1::ServerRoleDelete { id, role_id } => {
@@ -1296,7 +1494,15 @@ impl State {
 
                 // Since Message events are fanned out to many clients,
                 // we must reconstruct the relationship value at this end.
+                let author_blocked = self.cache.blocked_by.contains(&message.author);
                 if let Some(user) = &mut message.user {
+                    // built for everyone in the channel with the author's live
+                    // presence: not shown to someone with a block between them
+                    // and the author (as in the profile)
+                    if author_blocked {
+                        user.online = false;
+                        user.status = None;
+                    }
                     user.relationship = self
                         .cache
                         .users

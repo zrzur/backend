@@ -13,8 +13,12 @@ AlreadyInServer
 AlreadyOnboarded
 AlreadyPinned
 AlreadySentRequest
+ApplicationConflict
+ApplicationIneligible
+ApplicationInvalid
 ApplicationNotInstalled
 ApplicationOffline
+ApplicationsDisabled
 AutoModBlocked
 Banned
 Blacklisted
@@ -36,6 +40,7 @@ CannotTimeoutYourself
 CantCreateServers
 CaptchaFailed
 CommandAlreadyExists
+CommentaryRoomFull
 CommunityDailyLimit
 CommunityItemConflict
 CompromisedPassword
@@ -58,6 +63,8 @@ ForumsDisabled
 ForwardMatureContent
 FriendHasTooManyFriends
 FriendRequestsRestricted
+GameCatalogueUnavailable
+GameNotFound
 GroupInvitesRestricted
 GroupTooLarge
 HeaderTooLarge
@@ -85,6 +92,7 @@ IsBot
 IsElevated
 IsNotBot
 LabelMe
+LevelRequired
 LinkedAccountTaken
 LinkedRefreshTooSoon
 LinkedServiceFailed
@@ -117,6 +125,7 @@ OfficialServerTaken
 OperationFailed
 PayloadTooLarge
 PluginsDisabled
+PlusRequired
 PollEnded
 ProfileTextFiltered
 PromotionSlotsFull
@@ -135,6 +144,13 @@ ShortPassword
 SignedDeliveryRejected
 SoundAlreadyAdded
 SoundLibraryUnavailable
+TeamConflict
+TeamFull
+TeamInvalid
+TeamLogoTooLarge
+TeamNameTaken
+TeamRoleRequired
+TeamsDisabled
 ThreadsDisabled
 TooManyAttachments
 TooManyBotCreations
@@ -164,8 +180,14 @@ TooManyServers
 TooManySounds
 TooManySpeakers
 TooManySupercharges
+TooManyTeams
+TooManyTournaments
 TooManyVoiceClips
 TotpAlreadyEnabled
+TournamentConflict
+TournamentIneligible
+TournamentInvalid
+TournamentsDisabled
 UnknownApplication
 UnknownAttachment
 UnknownChannel

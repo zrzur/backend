@@ -1,3 +1,5 @@
+use bson::Document;
+use futures::StreamExt;
 use mongodb::options::FindOptions;
 use revolt_models::v0::{VoiceCapture, VoiceCaptureKind};
 use revolt_result::Result;
@@ -66,6 +68,36 @@ impl AbstractVoiceCaptures for MongoDb {
         )
         .await
         .map_err(|_| create_database_error!("find", COL))
+    }
+
+    async fn sum_voice_episode_seconds_since(
+        &self,
+        server_id: &str,
+        since_id: &str,
+    ) -> Result<u64> {
+        // summed by the database: a month may hold more records than any
+        // list we would want to read
+        let mut cursor = self
+            .col::<Document>(COL)
+            .aggregate(vec![
+                doc! { "$match": {
+                    "kind": kind_name(VoiceCaptureKind::Episode),
+                    "server": server_id,
+                    "_id": { "$gte": since_id },
+                } },
+                doc! { "$group": { "_id": null, "seconds": { "$sum": { "$toLong": "$duration" } } } },
+            ])
+            .await
+            .map_err(|_| create_database_error!("aggregate", COL))?;
+        match cursor.next().await {
+            Some(Ok(group)) => Ok(group
+                .get_i64("seconds")
+                .or_else(|_| group.get_i32("seconds").map(i64::from))
+                .unwrap_or_default()
+                .max(0) as u64),
+            Some(Err(_)) => Err(create_database_error!("aggregate", COL)),
+            None => Ok(0),
+        }
     }
 
     async fn fetch_voice_episodes_before(

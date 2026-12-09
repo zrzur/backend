@@ -1,3 +1,4 @@
+use bson::to_bson;
 use bson::to_document;
 use bson::Document;
 use revolt_config::report_internal_error;
@@ -5,6 +6,7 @@ use revolt_result::Result;
 
 use crate::File;
 use crate::FileUsedFor;
+use crate::FileUsedForType;
 use crate::MongoDb;
 
 use super::AbstractAttachments;
@@ -119,6 +121,18 @@ impl AbstractAttachments for MongoDb {
         )
     }
 
+    /// Whether any record of this hash was reported
+    async fn is_file_hash_reported(&self, hash: &str) -> Result<bool> {
+        self.col::<Document>(COL)
+            .find_one(doc! {
+                "hash": hash,
+                "reported": true
+            })
+            .await
+            .map(|found| found.is_some())
+            .map_err(|_| create_database_error!("find_one", COL))
+    }
+
     /// Count references to a given hash.
     async fn count_file_hash_references(&self, hash: &str) -> Result<usize> {
         query!(
@@ -212,6 +226,45 @@ impl AbstractAttachments for MongoDb {
                         "deleted": true
                     }
                 },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
+    }
+
+    async fn mark_files_used_by_as_deleted(
+        &self,
+        object_type: FileUsedForType,
+        ids: &[String],
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.col::<Document>(COL)
+            .update_many(
+                doc! {
+                    "used_for.type": report_internal_error!(to_bson(&object_type))?,
+                    "used_for.id": { "$in": ids }
+                },
+                doc! { "$set": { "deleted": true } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
+    }
+
+    async fn release_attachments(&self, ids: &[String], parent: &str) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // only files this parent took: another's claim is never undone
+        self.col::<Document>(COL)
+            .update_many(
+                doc! {
+                    "_id": { "$in": ids },
+                    "used_for.id": parent
+                },
+                doc! { "$unset": { "used_for": 1_i32 } },
             )
             .await
             .map(|_| ())

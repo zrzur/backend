@@ -89,6 +89,11 @@ pub async fn validate_request(
         .fetch_bot(client_id)
         .await
         .map_err(|_| create_error!(UnknownApplication))?;
+    // a suspended app, or one whose owner is suspended or banned, is not
+    // offered to anyone
+    if !revolt_database::bot_may_receive(db, &bot).await {
+        return Err(create_error!(UnknownApplication));
+    }
     let client = db
         .fetch_oauth_client(client_id)
         .await?

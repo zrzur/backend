@@ -4,7 +4,7 @@ use iso8601_timestamp::Timestamp;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use super::{File, ProfileConnection, ProfileGames, UserActivity};
+use super::{File, ProfileConnection, ProfileGames, ShownTeam, TeamTag, UserActivity};
 
 #[cfg(feature = "validator")]
 use validator::Validate;
@@ -97,6 +97,14 @@ auto_derived_partial!(
         /// Profile look chosen by the user (theme, name style, decoration)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub style: Option<UserStyle>,
+        /// The team whose tag the person chose to wear (proposal 0008);
+        /// kept while the team's level does not show it. Render `team_tag`.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub shown_team: Option<ShownTeam>,
+        /// The tag pill beside the name: only while the worn team's level
+        /// shows it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub team_tag: Option<TeamTag>,
 
         /// Current session user's relationship with this user
         pub relationship: RelationshipStatus,
@@ -125,6 +133,10 @@ auto_derived!(
         DisplayName,
         Pronouns,
         Style,
+        /// The team whose tag the person wears
+        ShownTeam,
+        /// The tag pill beside the name
+        TeamTag,
 
         /// Internal field, ignore this.
         Internal,
@@ -396,6 +408,11 @@ auto_derived!(
         /// the known fonts and decorations)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub style: Option<UserStyle>,
+
+        /// Id of a team you are in whose tag shows beside your name
+        /// (remove `ShownTeam` to show none)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub shown_team: Option<String>,
 
         /// Fields to remove from user object
         #[cfg_attr(feature = "serde", serde(default))]

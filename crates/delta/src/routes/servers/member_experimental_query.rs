@@ -11,6 +11,13 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use serde::{Deserialize, Serialize};
 
+/// Longest search text, in characters
+const MAX_QUERY: usize = 32;
+/// Members read per page
+const PAGE: i64 = 1000;
+/// Members searched at most, on a very large server
+const MAX_SCANNED: usize = 100_000;
+
 /// # Query Parameters
 #[derive(Deserialize, JsonSchema, FromForm)]
 pub struct OptionsQueryMembers {
@@ -58,45 +65,72 @@ pub async fn member_experimental_query(
         }));
     }
 
-    let members = db.fetch_all_members(&server.id).await?;
-    let user_ids: Vec<String> = members.iter().map(|member| member.id.user.clone()).collect();
+    // a name is 1 to 32 characters; anything else matches nobody useful
+    let wanted = options.query.trim();
+    if wanted.is_empty() || wanted.chars().count() > MAX_QUERY {
+        return Err(create_error!(FailedValidation {
+            error: format!("query: between 1 and {MAX_QUERY} characters")
+        }));
+    }
 
-    // paired by id: a member whose account is gone (or a list that comes
-    // back shorter) must not shift every pair after it onto someone else
-    let mut users: HashMap<String, User> = db
-        .fetch_users(&user_ids)
-        .await?
-        .into_iter()
-        .map(|user| (user.id.clone(), user))
-        .collect();
+    // Page through the members (never the whole list in memory at once) and
+    // keep only the best ten so far; a very large server is searched up to
+    // MAX_SCANNED members (review 2026-12-06, lower 5)
+    let shown = |member: &Member, user: &User| -> usize {
+        member.nickname.as_ref().unwrap_or(&user.username).len()
+    };
+    let mut zipped_vec: Vec<(Member, User)> = Vec::new();
+    let mut after: Option<String> = None;
+    let mut scanned = 0;
+    while scanned < MAX_SCANNED {
+        let members = db
+            .fetch_members_page(&server.id, after.as_deref(), PAGE)
+            .await?;
+        let Some(last) = members.last() else {
+            break;
+        };
+        after = Some(last.id.user.clone());
+        scanned += members.len();
+        let full_page = members.len() as i64 == PAGE;
 
-    // Filter all matches
-    let mut zipped_vec: Vec<(Member, User)> = members
-        .into_iter()
-        .filter_map(|member| {
-            let user = users.remove(&member.id.user)?;
-            Some((member, user))
-        })
-        .filter(|(member, user)| {
-            // the name shown in the server, the display name or the username, in
-            // any spelling (case, alef forms, ta marbuta, vowel marks, digits)
-            [
-                member.nickname.as_deref(),
-                user.display_name.as_deref(),
-                Some(user.username.as_str()),
-            ]
+        let user_ids: Vec<String> = members.iter().map(|member| member.id.user.clone()).collect();
+        // paired by id: a member whose account is gone (or a list that comes
+        // back shorter) must not shift every pair after it onto someone else
+        let mut users: HashMap<String, User> = db
+            .fetch_users(&user_ids)
+            .await?
             .into_iter()
-            .flatten()
-            .any(|name| revolt_database::util::arabic_fold::text_matches(name, &options.query))
-        })
-        .collect();
+            .map(|user| (user.id.clone(), user))
+            .collect();
 
-    // Sort remaining matches by length
-    zipped_vec.sort_by(|(member_a, user_a), (member_b, user_b)| {
-        let left = member_a.nickname.as_ref().unwrap_or(&user_a.username);
-        let right = member_b.nickname.as_ref().unwrap_or(&user_b.username);
-        left.len().cmp(&right.len())
-    });
+        zipped_vec.extend(
+            members
+                .into_iter()
+                .filter_map(|member| {
+                    let user = users.remove(&member.id.user)?;
+                    Some((member, user))
+                })
+                .filter(|(member, user)| {
+                    // the name shown in the server, the display name or the username, in
+                    // any spelling (case, alef forms, ta marbuta, vowel marks, digits)
+                    [
+                        member.nickname.as_deref(),
+                        user.display_name.as_deref(),
+                        Some(user.username.as_str()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| revolt_database::util::arabic_fold::text_matches(name, wanted))
+                }),
+        );
+        // Sort remaining matches by length
+        zipped_vec.sort_by_key(|(member, user)| shown(member, user));
+        zipped_vec.truncate(10);
+
+        if !full_page {
+            break;
+        }
+    }
 
     // Take the first ten and return them
     let (members, users): (Vec<Member>, Vec<User>) = zipped_vec.into_iter().take(10).unzip();

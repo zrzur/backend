@@ -509,6 +509,8 @@ impl IntoDocumentPath for FieldsUser {
             FieldsUser::DisplayName => "display_name",
             FieldsUser::Pronouns => "pronouns",
             FieldsUser::Style => "style",
+            FieldsUser::ShownTeam => "shown_team",
+            FieldsUser::TeamTag => "team_tag",
             FieldsUser::Suspension => "suspended_until",
             FieldsUser::None => "none",
         })

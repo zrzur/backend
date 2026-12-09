@@ -56,6 +56,9 @@ database_derived!(
         pub team_identities: Arc<Mutex<HashMap<String, crate::TeamIdentity>>>,
         pub team_members: Arc<Mutex<HashMap<String, crate::TeamMember>>>,
         pub team_activity_days: Arc<Mutex<HashMap<String, crate::TeamActivityDay>>>,
+        pub teams: Arc<Mutex<HashMap<String, crate::Team>>>,
+        pub team_memberships: Arc<Mutex<HashMap<crate::TeamMemberKey, crate::TeamMembership>>>,
+        pub team_requests: Arc<Mutex<HashMap<String, crate::TeamRequest>>>,
         pub linked_accounts: Arc<Mutex<HashMap<String, crate::LinkedAccount>>>,
         pub saved_messages: Arc<Mutex<HashMap<String, crate::SavedMessage>>>,
         pub message_reminders: Arc<Mutex<HashMap<String, crate::MessageReminder>>>,
@@ -82,7 +85,19 @@ database_derived!(
         pub users: Arc<Mutex<HashMap<String, User>>>,
         pub server_bans: Arc<Mutex<HashMap<MemberCompositeKey, ServerBan>>>,
         pub server_join_requests: Arc<Mutex<HashMap<MemberCompositeKey, ServerJoinRequest>>>,
+        pub application_forms:
+            Arc<Mutex<HashMap<String, revolt_models::v0::ApplicationForm>>>,
+        pub server_applications:
+            Arc<Mutex<HashMap<String, revolt_models::v0::ServerApplication>>>,
         pub server_events: Arc<Mutex<HashMap<String, ServerEvent>>>,
+        pub tournaments: Arc<Mutex<HashMap<String, revolt_models::v0::Tournament>>>,
+        pub tournament_participants:
+            Arc<Mutex<HashMap<String, revolt_models::v0::TournamentParticipant>>>,
+        pub tournament_matches: Arc<Mutex<HashMap<String, revolt_models::v0::TournamentMatch>>>,
+        pub tournament_log: Arc<Mutex<HashMap<String, revolt_models::v0::TournamentLogEntry>>>,
+        pub tournament_votes: Arc<Mutex<HashMap<String, revolt_models::v0::TournamentVote>>>,
+        /// Commentary seconds on air per `<server>:<YYYY-MM-DD>`
+        pub tournament_air_time: Arc<Mutex<HashMap<String, u64>>>,
         pub server_event_interests:
             Arc<Mutex<HashMap<ServerEventInterestKey, ServerEventInterest>>>,
         pub server_event_rosters: Arc<Mutex<HashMap<String, ServerEventRoster>>>,

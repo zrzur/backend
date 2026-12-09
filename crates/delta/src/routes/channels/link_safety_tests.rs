@@ -137,3 +137,34 @@ async fn the_downloaded_list_is_checked_and_edits_too() {
         .unwrap();
     assert!(!refused(&send(&harness, &owner, &general, json!({ "content": link })).await));
 }
+
+/// Every link an embed shows is checked, not only its title link
+#[rocket::async_test]
+async fn a_known_scam_link_is_refused_in_any_part_of_an_embed() {
+    let harness = TestHarness::new().await;
+    let (_, owner, owner_user) = harness.new_user().await;
+    let (_, channels) = harness.new_server(&owner_user).await;
+    let general = channels[0].id().to_string();
+
+    for embed in [
+        json!({ "title": "t", "author": { "name": "x", "url": "https://101nitro.com" } }),
+        json!({ "title": "t", "author": { "name": "x", "icon_url": "https://101nitro.com/a.png" } }),
+        json!({ "title": "t", "fields": [{ "name": "n", "value": "[go](https://101nitro.com)" }] }),
+        json!({ "title": "t", "footer": { "text": "https://101nitro.com" } }),
+        json!({ "title": "t", "image_url": "https://101nitro.com/a.png" }),
+    ] {
+        let reply = send(&harness, &owner, &general, json!({ "embeds": [embed.clone()] })).await;
+        assert!(refused(&reply), "{embed}");
+    }
+
+    // a clean embed with the same parts passes
+    let reply = send(
+        &harness,
+        &owner,
+        &general,
+        json!({ "embeds": [{ "title": "t", "author": { "name": "x", "url": "https://zrzur.com" },
+            "fields": [{ "name": "n", "value": "v" }], "footer": { "text": "f" } }] }),
+    )
+    .await;
+    assert!(!refused(&reply), "{}", reply.1);
+}

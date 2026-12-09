@@ -4,8 +4,8 @@ use revolt_database::{
     voice::{
         clear_voice_reentry, get_channel_node, get_voice_channel_members,
         is_voice_reentry_revoked, is_voice_seat_taken_over, leave_other_voice_channels,
-        raise_if_in_voice, set_call_notification_recipients, set_channel_node,
-        UserVoiceChannel, VoiceClient,
+        claim_channel_node, raise_if_in_voice, set_call_notification_recipients,
+        voice_room_limit, UserVoiceChannel, VoiceClient, VOICE_ROOM_MAX_USERS,
     },
     Database, User,
 };
@@ -106,19 +106,36 @@ pub async fn call(
     // their own seat. As on Discord, members with Move Members in this channel
     // may exceed the limit; the server owner and Administrators hold it
     // through GrantAllSafe.
-    if let Some(max_users) = voice_info.max_users {
-        let occupancy = get_voice_channel_members(&user_voice_channel)
+    // in a tournament's commentary room: the commentator's screen share
+    // limits, and whether a listener takes the screen share
+    let mut commentary = revolt_database::CommentaryJoin::default();
+    {
+        let others: Vec<String> = get_voice_channel_members(&user_voice_channel)
             .await?
-            .map(|members| {
-                members
-                    .iter()
-                    .filter(|id| id.as_str() != user.id)
-                    .count()
-            })
-            .unwrap_or(0);
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| id.as_str() != user.id)
+            .collect();
+        let occupancy = others.len();
 
+        // a tournament's commentary room holds a set number of listeners
+        if channel.server().is_some() {
+            commentary = revolt_database::check_commentary_listener(
+                db,
+                channel.id(),
+                &user,
+                &others,
+                None,
+            )
+            .await?;
+        }
+
+        // a room never holds more than VOICE_ROOM_MAX_USERS, for anyone
+        if occupancy >= VOICE_ROOM_MAX_USERS {
+            return Err(create_error!(CannotJoinCall));
+        }
         // a temporary room's owner always gets into their own room
-        if occupancy >= max_users
+        if occupancy >= voice_room_limit(voice_info.max_users)
             && !current_permissions.has(ChannelPermission::MoveMembers as u64)
             && voice_info.temporary.as_deref() != Some(user.id.as_str())
         {
@@ -126,14 +143,19 @@ pub async fn call(
         }
     }
 
-    let existing_node = get_channel_node(channel.id()).await?;
-    let has_existing_node = existing_node.is_some(); // we move existing_node in the next statement so this is the quickest way to know if we need to set it.
-
-    let node = existing_node
-        .or(node)
-        .ok_or_else(|| create_error!(UnknownNode))?;
-
     let config = config().await;
+
+    let node = match get_channel_node(channel.id()).await? {
+        Some(existing) => existing,
+        None => {
+            let wanted = node.ok_or_else(|| create_error!(UnknownNode))?;
+            if !config.hosts.livekit.contains_key(&wanted) {
+                return Err(create_error!(UnknownNode));
+            }
+            // the first join picks the node, once (see claim_channel_node)
+            claim_channel_node(channel.id(), &wanted).await?
+        }
+    };
 
     let node_host = config
         .hosts
@@ -158,11 +180,11 @@ pub async fn call(
 
     let room = voice_client.create_room(&node, &channel).await?;
 
-    if !has_existing_node {
-        set_channel_node(channel.id(), &node).await?;
-    }
-
     log::debug!("Created room {}", room.name);
+
+    // a commentator in: the broadcast starts now (only once the join went
+    // through, so a refused join never puts a room on air)
+    revolt_database::commentary_joined(db, &commentary).await;
 
     if let Some(recipients) = recipients {
         if room.num_participants == 0 && !recipients.is_empty() {
@@ -173,6 +195,9 @@ pub async fn call(
     Ok(Json(v0::CreateVoiceUserResponse {
         token,
         url: node_host.clone(),
+        screen_quality: commentary.screen_quality,
+        screen_max_bitrate: commentary.screen_max_bitrate,
+        video: commentary.video,
     }))
 }
 

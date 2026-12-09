@@ -196,3 +196,35 @@ async fn a_bot_cannot_take_the_name_of_someone_in_the_server() {
     let (status, body) = setup.bot_sends("Lina's helper").await;
     assert_eq!(status, Status::Ok, "{body}");
 }
+
+#[rocket::async_test]
+async fn a_bot_cannot_take_a_lookalike_of_a_name_in_the_server() {
+    let setup = setup().await;
+    setup.grant_masquerade().await;
+    let (_, _, person) = setup.harness.new_user().await;
+    Member::create(&setup.harness.db, &setup.server, &person, None)
+        .await
+        .unwrap();
+    setup
+        .harness
+        .db
+        .update_user(
+            &person.id,
+            &PartialUser {
+                display_name: Some("Lina Haddad".to_string()),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    // Cyrillic a, full-width letters
+    for taken in ["Lin\u{0430} Haddad", "\u{ff2c}ina Haddad"] {
+        let (status, body) = setup.bot_sends(taken).await;
+        assert_eq!(status, Status::BadRequest, "{taken}: {body}");
+        assert!(body.contains("MasqueradeNameTaken"), "{taken}: {body}");
+    }
+    let (status, body) = setup.bot_sends("Lina's helper").await;
+    assert_eq!(status, Status::Ok, "{body}");
+}

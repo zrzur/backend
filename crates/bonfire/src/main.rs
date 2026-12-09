@@ -11,6 +11,7 @@ pub mod config;
 pub mod events;
 
 mod database;
+mod limits;
 mod resume;
 mod typing;
 mod websocket;
@@ -36,11 +37,34 @@ async fn main() {
     let try_socket = TcpListener::bind(bind).await;
     let listener = try_socket.expect("Failed to bind");
 
+    // Sockets that have not yet sent a session token are capped for the
+    // process and for each address (see `limits`)
+    let advanced = revolt_config::config().await.features.advanced;
+    let max_unauthenticated = advanced.gateway_max_unauthenticated as usize;
+    let max_per_address = advanced.gateway_max_unauthenticated_per_address as usize;
+
     // Start accepting new connections and spawn a client for each connection.
-    while let Ok((stream, addr)) = listener.accept().await {
+    loop {
+        let (stream, addr) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                // running out of descriptors is not the end of the gateway:
+                // wait for some to come back
+                warn!("Could not accept a connection: {error:?}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Some(permit) =
+            limits::pre_auth_gate().admit(addr.ip(), max_unauthenticated, max_per_address)
+        else {
+            info!("Too many unauthenticated sockets, refused {addr:?}");
+            drop(stream);
+            continue;
+        };
         tokio::task::spawn(async move {
             info!("User connected from {addr:?}");
-            websocket::client(database::get_db(), stream, addr).await;
+            websocket::client(database::get_db(), stream, addr, Some(permit)).await;
             info!("User disconnected from {addr:?}");
         });
     }

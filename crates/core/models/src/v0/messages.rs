@@ -186,6 +186,105 @@ auto_derived!(
         /// A scheduled server event started (posted in the join message channel)
         #[serde(rename = "event_started")]
         EventStarted { id: String, title: String },
+        /// A tournament opened its registration (posted in its announcement channel)
+        #[serde(rename = "tournament_registration_open")]
+        TournamentRegistrationOpen { id: String, name: String },
+        /// A tournament started
+        #[serde(rename = "tournament_started")]
+        TournamentStarted { id: String, name: String },
+        /// A match of a tournament was decided
+        #[serde(rename = "tournament_match_result")]
+        TournamentMatchResult {
+            id: String,
+            name: String,
+            match_id: String,
+            winner_name: String,
+            loser_name: String,
+            score_winner: u32,
+            score_loser: u32,
+        },
+        /// A tournament has its champion
+        #[serde(rename = "tournament_champion")]
+        TournamentChampion {
+            id: String,
+            name: String,
+            champion: String,
+            champion_name: String,
+        },
+        /// A match is ready to be played (posted in the match room,
+        /// mentioning both sides; again as a reminder before a no-show)
+        #[serde(rename = "tournament_match_ready")]
+        TournamentMatchReady {
+            id: String,
+            name: String,
+            match_id: String,
+        },
+        /// The check-in opened (posted in the announcement channel,
+        /// mentioning the entries with a place that still have to check in)
+        #[serde(rename = "tournament_checkin_open")]
+        TournamentCheckinOpen {
+            id: String,
+            name: String,
+            /// When the check-in closes (the start)
+            closes_at: Timestamp,
+        },
+        /// The check-in closes soon (mentioning who has not checked in yet)
+        #[serde(rename = "tournament_checkin_reminder")]
+        TournamentCheckinReminder {
+            id: String,
+            name: String,
+            /// When the check-in closes (the start)
+            closes_at: Timestamp,
+        },
+        /// Entries that did not check in lost their place at the start
+        /// (mentioning them)
+        #[serde(rename = "tournament_checkin_missed")]
+        TournamentCheckinMissed { id: String, name: String },
+        /// The tournament was called off (mentioning everyone entered);
+        /// `reason` is set when it was called off on its own
+        /// (`not_enough_participants`, `tournaments_turned_off`)
+        #[serde(rename = "tournament_cancelled")]
+        TournamentCancelled {
+            id: String,
+            name: String,
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            reason: Option<String>,
+        },
+        /// The start or the check-in moved (mentioning everyone entered)
+        #[serde(rename = "tournament_rescheduled")]
+        TournamentRescheduled {
+            id: String,
+            name: String,
+            starts_at: Timestamp,
+            /// Check-in opens this many minutes before the start (0: none)
+            checkin_minutes: u32,
+        },
+        /// Entries moved up from the waitlist to a place (mentioning them)
+        #[serde(rename = "tournament_promoted")]
+        TournamentPromoted { id: String, name: String },
+        /// Entries went back to the waitlist, the places being fewer than
+        /// the entries (mentioning them)
+        #[serde(rename = "tournament_waitlisted")]
+        TournamentWaitlisted { id: String, name: String },
+        /// A match needs a referee (mentioning the referees); `reason` is
+        /// `reports_differ`, `no_result` or `both_absent`
+        #[serde(rename = "tournament_match_disputed")]
+        TournamentMatchDisputed {
+            id: String,
+            name: String,
+            match_id: String,
+            reason: String,
+        },
+        /// One side reported a result (mentioning the other side, who
+        /// confirms it with the same report)
+        #[serde(rename = "tournament_result_reported")]
+        TournamentResultReported {
+            id: String,
+            name: String,
+            match_id: String,
+            score_a: u32,
+            score_b: u32,
+        },
     }
 
     /// Name and / or avatar override information
@@ -810,6 +909,52 @@ impl From<SystemMessage> for String {
                 "Many people joined in a short time.".to_string()
             }
             SystemMessage::EventStarted { title, .. } => format!("Event started: {title}"),
+            SystemMessage::TournamentRegistrationOpen { name, .. } => {
+                format!("Registration is open: {name}")
+            }
+            SystemMessage::TournamentStarted { name, .. } => format!("Tournament started: {name}"),
+            SystemMessage::TournamentMatchResult {
+                winner_name,
+                loser_name,
+                score_winner,
+                score_loser,
+                ..
+            } => format!("{winner_name} beat {loser_name} {score_winner}–{score_loser}"),
+            SystemMessage::TournamentChampion {
+                name,
+                champion_name,
+                ..
+            } => format!("{champion_name} won {name}"),
+            SystemMessage::TournamentMatchReady { name, .. } => {
+                format!("Your match is ready: {name}")
+            }
+            SystemMessage::TournamentCheckinOpen { name, .. } => {
+                format!("Check-in is open: {name}")
+            }
+            SystemMessage::TournamentCheckinReminder { name, .. } => {
+                format!("Check-in closes soon: {name}")
+            }
+            SystemMessage::TournamentCheckinMissed { name, .. } => {
+                format!("You missed the check-in: {name}")
+            }
+            SystemMessage::TournamentCancelled { name, .. } => {
+                format!("Tournament cancelled: {name}")
+            }
+            SystemMessage::TournamentRescheduled { name, .. } => {
+                format!("New time for {name}")
+            }
+            SystemMessage::TournamentPromoted { name, .. } => {
+                format!("You moved up from the waitlist: {name}")
+            }
+            SystemMessage::TournamentWaitlisted { name, .. } => {
+                format!("You are on the waitlist again: {name}")
+            }
+            SystemMessage::TournamentMatchDisputed { name, .. } => {
+                format!("A match needs a referee: {name}")
+            }
+            SystemMessage::TournamentResultReported { name, .. } => {
+                format!("A result was reported, please confirm it: {name}")
+            }
         }
     }
 }
@@ -993,5 +1138,109 @@ mod hide_content_tests {
             message.system,
             Some(SystemMessage::Text { content }) if content.is_empty()
         ));
+    }
+}
+
+#[cfg(test)]
+mod tournament_notice_tests {
+    use super::SystemMessage;
+    use iso8601_timestamp::Timestamp;
+
+    /// The tournament notices keep their shape through JSON (the web
+    /// client renders them by `type`)
+    #[test]
+    fn tournament_notices_round_trip() {
+        let at: Timestamp = serde_json::from_value(serde_json::json!("2026-12-08T18:00:00Z"))
+            .unwrap();
+        let when = serde_json::to_value(at).unwrap();
+        let cases = [
+            (
+                SystemMessage::TournamentCheckinOpen {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                    closes_at: at,
+                },
+                serde_json::json!({ "type": "tournament_checkin_open", "id": "t", "name": "Cup", "closes_at": when.clone() }),
+            ),
+            (
+                SystemMessage::TournamentCheckinReminder {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                    closes_at: at,
+                },
+                serde_json::json!({ "type": "tournament_checkin_reminder", "id": "t", "name": "Cup", "closes_at": when.clone() }),
+            ),
+            (
+                SystemMessage::TournamentCheckinMissed {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                },
+                serde_json::json!({ "type": "tournament_checkin_missed", "id": "t", "name": "Cup" }),
+            ),
+            (
+                SystemMessage::TournamentCancelled {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                    reason: Some("not_enough_participants".into()),
+                },
+                serde_json::json!({ "type": "tournament_cancelled", "id": "t", "name": "Cup", "reason": "not_enough_participants" }),
+            ),
+            (
+                SystemMessage::TournamentCancelled {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                    reason: None,
+                },
+                serde_json::json!({ "type": "tournament_cancelled", "id": "t", "name": "Cup" }),
+            ),
+            (
+                SystemMessage::TournamentRescheduled {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                    starts_at: at,
+                    checkin_minutes: 15,
+                },
+                serde_json::json!({ "type": "tournament_rescheduled", "id": "t", "name": "Cup", "starts_at": when.clone(), "checkin_minutes": 15 }),
+            ),
+            (
+                SystemMessage::TournamentPromoted {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                },
+                serde_json::json!({ "type": "tournament_promoted", "id": "t", "name": "Cup" }),
+            ),
+            (
+                SystemMessage::TournamentWaitlisted {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                },
+                serde_json::json!({ "type": "tournament_waitlisted", "id": "t", "name": "Cup" }),
+            ),
+            (
+                SystemMessage::TournamentMatchDisputed {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                    match_id: "m".into(),
+                    reason: "reports_differ".into(),
+                },
+                serde_json::json!({ "type": "tournament_match_disputed", "id": "t", "name": "Cup", "match_id": "m", "reason": "reports_differ" }),
+            ),
+            (
+                SystemMessage::TournamentResultReported {
+                    id: "t".into(),
+                    name: "Cup".into(),
+                    match_id: "m".into(),
+                    score_a: 2,
+                    score_b: 1,
+                },
+                serde_json::json!({ "type": "tournament_result_reported", "id": "t", "name": "Cup", "match_id": "m", "score_a": 2, "score_b": 1 }),
+            ),
+        ];
+        for (message, json) in cases {
+            assert_eq!(serde_json::to_value(&message).unwrap(), json);
+            let back: SystemMessage = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&back).unwrap(), json);
+            assert!(!String::from(back).is_empty());
+        }
     }
 }

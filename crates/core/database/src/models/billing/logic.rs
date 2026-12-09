@@ -9,7 +9,7 @@ use ulid::Ulid;
 
 use crate::{
     billing_month, events::client::EventV1, Channel, Database, PartialMember, PartialServer, PartialUser,
-    Server, Supercharge, User, UserPlus,
+    Server, Supercharge, User, UserPlus, WingsTarget,
 };
 
 /// Supercharge level of a server that counts right now
@@ -63,9 +63,11 @@ pub async fn server_supercharge_video(db: &Database, server_id: &str) -> Option<
 }
 
 /// Whether one supercharge counts right now. Bought ones count while the
-/// store is on and only in their own world (sandbox vs live); given ones
-/// while grants are on, until they end; the ones that come with Plus while
-/// their owner's Plus counts (`owner_plus`).
+/// store is on and only in their own world (sandbox vs live); while the
+/// store is closed (`Disabled`, e.g. during an incident) the live ones
+/// people paid for keep counting until their paid period ends, and sandbox
+/// ones never do. Given ones count while grants are on, until they end; the
+/// ones that come with Plus while their owner's Plus counts (`owner_plus`).
 pub fn supercharge_counts(
     billing: &revolt_config::FeaturesBilling,
     item: &Supercharge,
@@ -73,7 +75,12 @@ pub fn supercharge_counts(
     now: Timestamp,
 ) -> bool {
     match item.source {
-        SuperchargeSource::Purchase => billing.available() && billing.counts(item.test),
+        SuperchargeSource::Purchase if billing.available() => billing.counts(item.test),
+        // store closed: renewals and lapses aren't processed, so the paid
+        // period decides (no period recorded: fail closed)
+        SuperchargeSource::Purchase => {
+            !item.test && item.current_period_end.is_some_and(|end| end > now)
+        }
         SuperchargeSource::Grant => {
             billing.perks_on() && item.current_period_end.is_some_and(|end| end > now)
         }
@@ -83,14 +90,23 @@ pub fn supercharge_counts(
 
 /// The supercharges on a server that count right now
 pub async fn counted_supercharges(db: &Database, server_id: &str) -> Result<Vec<Supercharge>> {
+    counted_at(db, &WingsTarget::Server(server_id.to_string())).await
+}
+
+/// The Wings on a server or a team that count right now
+pub async fn counted_at(db: &Database, target: &WingsTarget) -> Result<Vec<Supercharge>> {
     let billing = config().await.features.billing;
     if !billing.perks_on() {
         return Ok(vec![]);
     }
+    let items = match target {
+        WingsTarget::Server(id) => db.fetch_supercharges_by_server(id).await?,
+        WingsTarget::Team(id) => db.fetch_supercharges_by_team(id).await?,
+    };
     let now = Timestamp::now_utc();
     let mut plus_of: std::collections::HashMap<String, bool> = Default::default();
     let mut counted = vec![];
-    for item in db.fetch_supercharges_by_server(server_id).await? {
+    for item in items {
         let owner_plus = if item.source == SuperchargeSource::Plus {
             match plus_of.get(&item.user_id) {
                 Some(plus) => *plus,
@@ -142,6 +158,21 @@ pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<(
     Ok(())
 }
 
+/// Recount the place a supercharge is (or was) on, if any: its server or
+/// its team
+pub async fn sync_supercharge_place(db: &Database, item: &Supercharge) -> Result<()> {
+    sync_wings_target(db, WingsTarget::of(item).as_ref()).await
+}
+
+/// Recount a server or a team (nothing for `None`)
+pub async fn sync_wings_target(db: &Database, target: Option<&WingsTarget>) -> Result<()> {
+    match target {
+        Some(WingsTarget::Server(id)) => sync_server_supercharge(db, id).await,
+        Some(WingsTarget::Team(id)) => crate::sync_team_wings(db, id).await,
+        None => Ok(()),
+    }
+}
+
 /// Give or take the Plus role in the official server
 pub async fn sync_hq_role(db: &Database, user: &User) -> Result<()> {
     let billing = config().await.features.billing;
@@ -188,9 +219,7 @@ pub async fn end_billing_for_user(db: &Database, user_id: &str) -> Result<()> {
     }
     for item in db.fetch_supercharges_by_user(user_id).await? {
         db.delete_supercharge(&item.id).await?;
-        if let Some(server_id) = item.server_id {
-            sync_server_supercharge(db, &server_id).await?;
-        }
+        sync_supercharge_place(db, &item).await?;
     }
     db.update_user(
         user_id,
@@ -250,6 +279,7 @@ pub async fn sync_user_plus(db: &Database, user_id: &str) -> Result<()> {
             id: id.clone(),
             user_id: user_id.to_string(),
             server_id: None,
+            team_id: None,
             source: SuperchargeSource::Plus,
             created_at: Timestamp::now_utc(),
             current_period_end: None,
@@ -263,9 +293,7 @@ pub async fn sync_user_plus(db: &Database, user_id: &str) -> Result<()> {
     for item in db.fetch_supercharges_by_user(user_id).await? {
         if item.source == SuperchargeSource::Plus && !wanted_ids.contains(&item.id) {
             db.delete_supercharge(&item.id).await?;
-            if let Some(server_id) = item.server_id {
-                sync_server_supercharge(db, &server_id).await?;
-            }
+            sync_supercharge_place(db, &item).await?;
         }
     }
 
@@ -388,9 +416,7 @@ pub async fn process_lapsed_billing(db: &Database) -> Result<()> {
             .await?;
         } else {
             db.delete_supercharge(&item.id).await?;
-            if let Some(server_id) = &item.server_id {
-                sync_server_supercharge(db, server_id).await?;
-            }
+            sync_supercharge_place(db, &item).await?;
         }
     }
 
@@ -411,9 +437,7 @@ pub async fn process_lapsed_grants(db: &Database) -> Result<()> {
     for item in db.fetch_lapsed_supercharges(now).await? {
         if item.source == SuperchargeSource::Grant {
             db.delete_supercharge(&item.id).await?;
-            if let Some(server_id) = &item.server_id {
-                sync_server_supercharge(db, server_id).await?;
-            }
+            sync_supercharge_place(db, &item).await?;
         }
     }
     Ok(())
@@ -445,13 +469,18 @@ async fn record_renewal(
     db.insert_order(&order).await.map(|_| ())
 }
 
-/// Recount every server that has or shows supercharges. Requests that
-/// race each other can leave a count briefly off; this puts it right.
+/// Recount every server and team that has or shows supercharges, and
+/// rewrite the worn team tags whose level changed (also when the store
+/// opened or closed). Requests that race each other can leave a count
+/// briefly off; this puts it right.
 pub async fn reconcile_supercharge_levels(db: &Database) -> Result<()> {
     for server_id in db.fetch_supercharge_server_ids().await? {
         sync_server_supercharge(db, &server_id).await?;
     }
-    Ok(())
+    for team_id in db.fetch_supercharge_team_ids().await? {
+        crate::sync_team_wings(db, &team_id).await?;
+    }
+    crate::reconcile_team_tags(db).await
 }
 
 /// Check for lapsed subscriptions and recount server levels every minute,
@@ -577,4 +606,65 @@ pub async fn entitlements(db: &Database, user: &User, server_id: Option<&str>) -
             billing.server_emoji(level, config.features.limits.global.server_emoji) as u32
         }),
     })
+}
+
+#[cfg(test)]
+mod counting_tests {
+    use iso8601_timestamp::{Duration, Timestamp};
+    use revolt_config::{BillingMode, FeaturesBilling};
+    use revolt_models::v0::SuperchargeSource;
+
+    use super::supercharge_counts;
+    use crate::Supercharge;
+
+    fn wing(test: bool, ends_in_days: i64) -> Supercharge {
+        let now = Timestamp::now_utc();
+        Supercharge {
+            id: "o:0".into(),
+            user_id: "u".into(),
+            server_id: Some("s".into()),
+            team_id: None,
+            source: SuperchargeSource::Purchase,
+            created_at: now,
+            current_period_end: Some(now + Duration::days(ends_in_days)),
+            cancel_at_period_end: false,
+            test,
+            order_id: Some("o".into()),
+            provider_subscription_id: Some("sub".into()),
+        }
+    }
+
+    fn billing(mode: BillingMode) -> FeaturesBilling {
+        FeaturesBilling {
+            resolved_mode: mode,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn live_wings_keep_counting_while_the_store_is_closed() {
+        let now = Timestamp::now_utc();
+        let closed = billing(BillingMode::Disabled);
+        // paid live and still in its period: the level stays
+        assert!(supercharge_counts(&closed, &wing(false, 10), false, now));
+        // its paid period is over: nothing renews it while closed
+        assert!(!supercharge_counts(&closed, &wing(false, -1), false, now));
+        // no period recorded: fail closed
+        let mut unknown = wing(false, 10);
+        unknown.current_period_end = None;
+        assert!(!supercharge_counts(&closed, &unknown, false, now));
+        // sandbox Wings never count on a closed (live) store
+        assert!(!supercharge_counts(&closed, &wing(true, 10), false, now));
+    }
+
+    #[test]
+    fn open_store_counts_only_its_own_world() {
+        let now = Timestamp::now_utc();
+        let live = billing(BillingMode::LiveEnabled);
+        assert!(supercharge_counts(&live, &wing(false, 10), false, now));
+        assert!(!supercharge_counts(&live, &wing(true, 10), false, now));
+        let sandbox = billing(BillingMode::Sandbox);
+        assert!(supercharge_counts(&sandbox, &wing(true, 10), false, now));
+        assert!(!supercharge_counts(&sandbox, &wing(false, 10), false, now));
+    }
 }

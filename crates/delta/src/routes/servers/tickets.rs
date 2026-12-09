@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use revolt_config::config;
+use revolt_config::{config, PerkLimits};
 use revolt_database::{
     events::client::EventV1,
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    Channel, Database, Masquerade, Message, PartialChannel, PartialMessage, PartialServer, Server,
+    level_required, server_limits, Channel, Database, Masquerade, Message, PartialChannel, PartialMessage, PartialServer, Server,
     SystemMessage, TicketInformation, User, AMQP,
 };
 use revolt_models::v0::{self, ButtonStyle, Component, ComponentBlock};
@@ -74,7 +74,7 @@ pub async fn unlock(held: crate::util::redis_lock::Held) {
 
 /// What a member wrote, shown as written inside the server's messages: no
 /// links, mentions or formatting of their own
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -323,7 +323,7 @@ async fn server_face(server: &Server) -> Masquerade {
 }
 
 /// Post a message by the server: its name and picture, the design, no pings
-async fn post_as_server(
+pub(crate) async fn post_as_server(
     db: &Database,
     amqp: &AMQP,
     server: &Server,
@@ -602,6 +602,112 @@ pub fn check_settings(tickets: &mut v0::ServerTickets, server: &Server) -> Resul
     Ok(())
 }
 
+/// The ticket settings as the server's Wings level lets them work
+/// (proposal 0007): kinds past `ticket_types`, forms, own message designs,
+/// the server's own bot and the archive category stay stored but are not
+/// used until the level is back. Nothing is deleted.
+pub fn in_force(mut tickets: v0::ServerTickets, limits: &PerkLimits) -> v0::ServerTickets {
+    tickets.types.truncate(limits.size("ticket_types"));
+    if !limits.flag("ticket_forms") {
+        tickets.form = None;
+        for kind in &mut tickets.types {
+            kind.form = None;
+        }
+    }
+    if !limits.flag("ticket_custom_messages") {
+        for design in [
+            &mut tickets.welcome,
+            &mut tickets.reminder,
+            &mut tickets.closed,
+            &mut tickets.answers,
+            &mut tickets.reopened,
+            &mut tickets.claimed,
+            &mut tickets.deleted,
+        ] {
+            *design = None;
+        }
+        for kind in &mut tickets.types {
+            kind.welcome = None;
+        }
+    }
+    if !limits.flag("ticket_bot") {
+        tickets.bot = None;
+    }
+    if !limits.flag("ticket_archive") {
+        tickets.closed_category = None;
+    }
+    tickets
+}
+
+/// The server's ticket settings, as its level lets them work
+async fn settings_of(server: &Server) -> Option<v0::ServerTickets> {
+    let stored = server.tickets.clone()?;
+    let (_, limits) = server_limits(server).await;
+    Some(in_force(stored, &limits))
+}
+
+/// A manager's save asks only for what the server's level has. What is
+/// stored already may stay (a level lost keeps its data); only more of it,
+/// or something new, needs the level.
+pub async fn check_level(
+    tickets: &v0::ServerTickets,
+    stored: Option<&v0::ServerTickets>,
+    server: &Server,
+) -> Result<()> {
+    let (_, limits) = server_limits(server).await;
+    let empty = v0::ServerTickets::default();
+    let stored = stored.unwrap_or(&empty);
+
+    let types = tickets.types.len();
+    if types > limits.size("ticket_types") && types > stored.types.len() {
+        return Err(level_required("ticket_types", |l| l.size("ticket_types") >= types).await);
+    }
+    // a switch is asked for when it is used and was not before
+    let forms = |t: &v0::ServerTickets| t.form.is_some() || t.types.iter().any(|k| k.form.is_some());
+    let designs = |t: &v0::ServerTickets| {
+        [&t.welcome, &t.reminder, &t.closed, &t.answers, &t.reopened, &t.claimed, &t.deleted]
+            .iter()
+            .any(|d| d.is_some())
+            || t.types.iter().any(|k| k.welcome.is_some())
+    };
+    for (key, now, before) in [
+        ("ticket_forms", forms(tickets), forms(stored)),
+        ("ticket_custom_messages", designs(tickets), designs(stored)),
+        ("ticket_bot", tickets.bot.is_some() && tickets.bot != stored.bot, false),
+        (
+            "ticket_archive",
+            tickets.closed_category.is_some() && tickets.closed_category != stored.closed_category,
+            false,
+        ),
+    ] {
+        if now && !before && !limits.flag(key) {
+            return Err(level_required(key, |l| l.flag(key)).await);
+        }
+    }
+    // a form or a design changed counts as new
+    if !limits.flag("ticket_forms") && forms(tickets) && form_parts(tickets) != form_parts(stored) {
+        return Err(level_required("ticket_forms", |l| l.flag("ticket_forms")).await);
+    }
+    if !limits.flag("ticket_custom_messages") && designs(tickets) && design_parts(tickets) != design_parts(stored) {
+        return Err(level_required("ticket_custom_messages", |l| l.flag("ticket_custom_messages")).await);
+    }
+    Ok(())
+}
+
+fn form_parts(t: &v0::ServerTickets) -> Vec<Option<v0::Modal>> {
+    std::iter::once(t.form.clone())
+        .chain(t.types.iter().map(|k| k.form.clone()))
+        .collect()
+}
+
+fn design_parts(t: &v0::ServerTickets) -> Vec<Option<Vec<ComponentBlock>>> {
+    [&t.welcome, &t.reminder, &t.closed, &t.answers, &t.reopened, &t.claimed, &t.deleted]
+        .into_iter()
+        .cloned()
+        .chain(t.types.iter().map(|k| k.welcome.clone()))
+        .collect()
+}
+
 /// The count of opened tickets and the posted panels are the server's to
 /// keep: a manager's save never changes them
 pub fn keep_stored(tickets: &mut v0::ServerTickets, stored: Option<&v0::ServerTickets>) {
@@ -738,16 +844,18 @@ async fn log_design(db: &Database, amqp: &AMQP, server: &Server, design: Vec<Com
 }
 
 /// One filled-in field of a ticket's form: its label and the answer as shown
-struct Answer {
-    label: String,
-    shown: String,
+pub(crate) struct Answer {
+    /// Custom id of the field
+    pub(crate) question: String,
+    pub(crate) label: String,
+    pub(crate) shown: String,
 }
 
 /// What a member filled in on a ticket's form, checked against it: values
 /// from the field's choices, the server's roles and channels, lengths kept.
 /// With `strict`, required fields must be filled (a manager or the ticket
 /// bot opening a ticket for someone may leave them empty).
-async fn form_answers(
+pub(crate) async fn form_answers(
     db: &Database,
     server: &Server,
     form: &v0::Modal,
@@ -936,14 +1044,18 @@ async fn form_answers(
             }
             _ => continue,
         };
-        out.push(Answer { label, shown });
+        out.push(Answer {
+            question: id.to_string(),
+            label,
+            shown,
+        });
     }
     Ok(out)
 }
 
 /// The card with what the member filled in: the server's design with
 /// `{answers}` filled in, else a plain card. Long answers are cut short.
-fn answers_card(
+pub(crate) fn answers_card(
     design: Option<&[ComponentBlock]>,
     title: &str,
     answers: &[Answer],
@@ -1033,7 +1145,7 @@ async fn acted_values(
     ticket: &TicketInformation,
     staff: &User,
 ) -> Vec<(&'static str, String)> {
-    let settings = server.tickets.clone().unwrap_or_default();
+    let settings = settings_of(server).await.unwrap_or_default();
     let kind = settings
         .types
         .iter()
@@ -1091,7 +1203,7 @@ pub async fn open(
     if server.owner != user.id && db.fetch_member(&server.id, &user.id).await.is_err() {
         return Err(create_error!(NotFound));
     }
-    let Some(settings) = server.tickets.clone().filter(|tickets| tickets.enabled) else {
+    let Some(settings) = settings_of(&server).await.filter(|tickets| tickets.enabled) else {
         return refuse("tickets are off in this server");
     };
 
@@ -1181,7 +1293,7 @@ pub async fn open(
     let held = lock(&server_id).await?;
     let made: Result<std::result::Result<(Server, Channel, u32, Vec<Answer>), Channel>> = async {
             let mut server = db.fetch_server(&server_id).await?;
-            let Some(settings) = server.tickets.clone().filter(|tickets| tickets.enabled) else {
+            let Some(settings) = settings_of(&server).await.filter(|tickets| tickets.enabled) else {
                 return refuse("tickets are off in this server");
             };
 
@@ -1315,9 +1427,11 @@ pub async fn open(
                     PartialServer {
                         channels: Some(channels),
                         categories,
+                        // the stored settings, not the ones in force: a
+                        // level lost keeps what it does not use now
                         tickets: Some(v0::ServerTickets {
                             opened: number,
-                            ..settings
+                            ..server.tickets.clone().unwrap_or(settings)
                         }),
                         ..Default::default()
                     },
@@ -1507,7 +1621,7 @@ pub async fn close(
     data.validate()
         .map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
     let mut server = target.as_server(db).await?;
-    let settings = server.tickets.clone().unwrap_or_default();
+    let settings = settings_of(&server).await.unwrap_or_default();
     let (mut channel, mut ticket, opener) = ticket_of(db, &user, &server, channel).await?;
     if ticket.closed {
         return Ok(Json(channel.into()));
@@ -1573,7 +1687,7 @@ pub async fn reopen(
     channel: Reference<'_>,
 ) -> Result<Json<v0::Channel>> {
     let mut server = target.as_server(db).await?;
-    let settings = server.tickets.clone().unwrap_or_default();
+    let settings = settings_of(&server).await.unwrap_or_default();
     let (mut channel, mut ticket, _) = ticket_of(db, &user, &server, channel).await?;
     if !ticket.closed {
         return Ok(Json(channel.into()));
@@ -1719,7 +1833,7 @@ pub async fn remind(
     channel: Reference<'_>,
 ) -> Result<EmptyResponse> {
     let server = target.as_server(db).await?;
-    let settings = server.tickets.clone().unwrap_or_default();
+    let settings = settings_of(&server).await.unwrap_or_default();
     let (channel, ticket, opener) = ticket_of(db, &user, &server, channel).await?;
     if opener {
         return refuse("the team reminds the member: the opener has nothing to remind");
@@ -1808,10 +1922,9 @@ pub async fn claim(
     if !already {
         // the server says in the ticket who is on it, as designed
         let values = acted_values(db, &server, &ticket, &user).await;
-        let design = server
-            .tickets
-            .as_ref()
-            .and_then(|tickets| tickets.claimed.clone())
+        let design = settings_of(&server)
+            .await
+            .and_then(|tickets| tickets.claimed)
             .unwrap_or_else(|| text_design(format!("🙋 <@{}>", user.id)));
         if let Err(error) = post_as_server(db, amqp, &server, &channel, None, rendered(&design, &values)).await {
             log::warn!("taking message of ticket {}: {error:?}", channel.id());
@@ -1894,7 +2007,7 @@ pub async fn delete(
         log::warn!("vanity after deleting ticket {}: {error:?}", channel.id());
     }
     // the log says it is gone: as designed, else a plain line
-    match server.tickets.as_ref().and_then(|tickets| tickets.deleted.clone()) {
+    match settings_of(&server).await.and_then(|tickets| tickets.deleted) {
         Some(design) => log_design(db, amqp, &server, rendered(&design, &values)).await,
         None => {
             log_line(
@@ -1921,7 +2034,7 @@ async fn managed_server(db: &Database, user: &User, target: Reference<'_>) -> Re
 
 /// A plain text channel of this server, not a ticket, that the manager sees
 /// and writes in: the server posts there in their name
-async fn panel_channel(db: &Database, user: &User, server: &Server, id: &str) -> Result<Channel> {
+pub(crate) async fn panel_channel(db: &Database, user: &User, server: &Server, id: &str) -> Result<Channel> {
     let channel = db.fetch_channel(id).await?;
     match &channel {
         Channel::TextChannel {
@@ -2012,6 +2125,11 @@ pub async fn panel_create(
         .unwrap_or_default();
     if panels.len() >= MAX_PANELS {
         return refuse("a server has at most 10 ticket panels");
+    }
+    let (_, limits) = server_limits(&server).await;
+    let count = panels.len();
+    if count >= limits.size("ticket_panels") {
+        return Err(level_required("ticket_panels", |l| l.size("ticket_panels") > count).await);
     }
     let channel = panel_channel(db, &user, &server, &data.channel).await?;
     let design = panel_design(&data, &server)?;
@@ -3255,5 +3373,166 @@ mod test {
         let tickets = s.harness.db.fetch_server(&s.server.id).await.unwrap().tickets.unwrap();
         assert!(!tickets.enabled);
         assert_eq!(tickets.opened, 1);
+    }
+
+    /// A server on a Wings level, with the store open (simulated payments)
+    async fn on_level(level: u32) -> Setup {
+        revolt_config::overwrite_config(|config| {
+            config.features.billing.enabled = true;
+            config.features.billing.test_mode = true;
+            config.features.billing.provider.name = String::new();
+        })
+        .await;
+        let s = setup().await;
+        if level > 0 {
+            s.harness
+                .db
+                .update_server(
+                    &s.server.id,
+                    &revolt_database::PartialServer {
+                        supercharge: Some(v0::ServerSupercharge { count: 14, level }),
+                        ..Default::default()
+                    },
+                    vec![],
+                )
+                .await
+                .unwrap();
+        }
+        let server = s.harness.db.fetch_server(&s.server.id).await.unwrap();
+        Setup { server, ..s }
+    }
+
+    fn kinds(n: usize) -> serde_json::Value {
+        (0..n)
+            .map(|i| json!({ "id": format!("k{i}"), "name": format!("Kind {i}") }))
+            .collect()
+    }
+
+    fn short_form() -> serde_json::Value {
+        json!({
+            "custom_id": "f",
+            "title": "Tell us more",
+            "components": [{ "type": "Field", "label": "Order", "component": {
+                "type": "TextInput", "custom_id": "order", "style": "Short" } }],
+        })
+    }
+
+    fn level_error(body: &str, feature: &str) {
+        let error: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(error["type"], "LevelRequired", "{body}");
+        assert_eq!(error["level"], 3, "{body}");
+        assert_eq!(error["feature"], feature, "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn a_free_server_keeps_to_the_free_ticket_limits() {
+        let s = on_level(0).await;
+        let refused = [
+            (json!({ "enabled": true, "types": kinds(4) }), "ticket_types"),
+            (json!({ "enabled": true, "form": short_form() }), "ticket_forms"),
+            (json!({ "enabled": true, "welcome": [{ "type": "Text", "content": "Hi" }] }), "ticket_custom_messages"),
+            (json!({ "enabled": true, "closed_category": "NOPE" }), "ticket_archive"),
+        ];
+        for (tickets, feature) in refused {
+            let (status, body) = settings(&s, &s.owner, tickets).await;
+            if feature == "ticket_archive" {
+                // an unknown category is refused first; the level is the rule
+                assert_ne!(status, Status::Ok, "{body}");
+                continue;
+            }
+            assert_eq!(status, Status::Forbidden, "{feature}: {body}");
+            level_error(&body, feature);
+        }
+        let (status, body) = settings(&s, &s.owner, json!({ "enabled": true, "types": kinds(3) })).await;
+        assert_eq!(status, Status::Ok, "three kinds are free: {body}");
+
+        // one panel, not two
+        let channel = s.harness.new_channel(&s.server).await;
+        let (status, body) = post(&s, &s.owner, "/panels", panel_body(channel.id(), "zt:open:k0")).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, body) = post(&s, &s.owner, "/panels", panel_body(channel.id(), "zt:open:k0")).await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        level_error(&body, "ticket_panels");
+    }
+
+    #[rocket::async_test]
+    async fn level_three_has_every_ticket_part() {
+        let s = on_level(3).await;
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({
+                "enabled": true,
+                "types": kinds(10),
+                "form": short_form(),
+                "welcome": [{ "type": "Text", "content": "Hi" }],
+            }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let channel = s.harness.new_channel(&s.server).await;
+        for _ in 0..3 {
+            let (status, body) = post(&s, &s.owner, "/panels", panel_body(channel.id(), "zt:open:k0")).await;
+            assert_eq!(status, Status::Ok, "{body}");
+        }
+    }
+
+    #[rocket::async_test]
+    async fn a_lost_level_keeps_the_settings_and_stops_their_level_three_parts() {
+        let s = on_level(3).await;
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "staff_roles": [s.staff_role.id], "types": kinds(5), "form": short_form() }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        // the level goes
+        s.harness
+            .db
+            .update_server(
+                &s.server.id,
+                &revolt_database::PartialServer {
+                    supercharge: Some(v0::ServerSupercharge { count: 0, level: 0 }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let server = s.harness.db.fetch_server(&s.server.id).await.unwrap();
+        let stored = server.tickets.clone().unwrap();
+        assert_eq!(stored.types.len(), 5, "nothing deleted");
+        assert!(stored.form.is_some());
+
+        // only three kinds work, and no form is asked
+        let (status, body) = post(&s, &s.member_session, "", json!({ "kind": "k4" })).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+        let (status, body) = post(&s, &s.member_session, "", json!({ "kind": "k0" })).await;
+        assert_eq!(status, Status::Ok, "opens without the form: {body}");
+
+        // saving the same again is fine; more is not
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "staff_roles": [s.staff_role.id], "types": kinds(5), "form": short_form() }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, body) = settings(&s, &s.owner, json!({ "enabled": true, "types": kinds(6) })).await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        level_error(&body, "ticket_types");
+    }
+
+    #[rocket::async_test]
+    async fn with_the_store_closed_tickets_have_level_three() {
+        let s = setup().await;
+        let (status, body) = settings(
+            &s,
+            &s.owner,
+            json!({ "enabled": true, "types": kinds(10), "form": short_form() }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
     }
 }

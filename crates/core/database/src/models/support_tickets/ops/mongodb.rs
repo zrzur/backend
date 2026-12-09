@@ -1,11 +1,29 @@
-use bson::{Bson, Document};
-use futures::StreamExt;
+use bson::Document;
 use mongodb::options::FindOptions;
 use revolt_result::Result;
 
 use crate::{MongoDb, SupportReply, SupportTicket, SupportTicketPriority, SupportTicketStatus};
 
-use super::{AbstractSupportTicket, SupportTicketCounts, SupportTicketQuery};
+use super::{support_ticket_waiting, AbstractSupportTicket, SupportTicketCounts, SupportTicketQuery};
+
+/// A ticket as stored: the ticket, and whether it waits for the team (kept
+/// with every write, so the waiting count is one indexed `countDocuments`
+/// instead of a read of every open ticket's messages)
+#[derive(serde::Serialize)]
+struct StoredTicket<'a> {
+    #[serde(flatten)]
+    ticket: &'a SupportTicket,
+    waiting: bool,
+}
+
+impl<'a> StoredTicket<'a> {
+    fn of(ticket: &'a SupportTicket) -> Self {
+        StoredTicket {
+            waiting: support_ticket_waiting(ticket),
+            ticket,
+        }
+    }
+}
 
 static COL: &str = "support_tickets";
 static REPLIES: &str = "support_replies";
@@ -21,7 +39,11 @@ fn status_name(status: SupportTicketStatus) -> &'static str {
 #[async_trait]
 impl AbstractSupportTicket for MongoDb {
     async fn insert_support_ticket(&self, ticket: &SupportTicket) -> Result<()> {
-        query!(self, insert_one, COL, &ticket).map(|_| ())
+        self.col::<StoredTicket>(COL)
+            .insert_one(StoredTicket::of(ticket))
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("insert_one", COL))
     }
 
     async fn fetch_support_ticket(&self, id: &str) -> Result<SupportTicket> {
@@ -30,8 +52,11 @@ impl AbstractSupportTicket for MongoDb {
 
     async fn update_support_ticket(&self, ticket: &SupportTicket, updated_at: i64) -> Result<bool> {
         // two people answering at once: only the first counts
-        self.col::<SupportTicket>(COL)
-            .replace_one(doc! { "_id": &ticket.id, "updated_at": updated_at }, ticket)
+        self.col::<StoredTicket>(COL)
+            .replace_one(
+                doc! { "_id": &ticket.id, "updated_at": updated_at },
+                StoredTicket::of(ticket),
+            )
             .await
             .map(|r| r.matched_count == 1)
             .map_err(|_| create_database_error!("replace_one", COL))
@@ -64,8 +89,17 @@ impl AbstractSupportTicket for MongoDb {
         if let Some(category) = query.category {
             filter.insert("category", category);
         }
+        // newest first by (`updated_at`, `_id`): a unique order, so a page
+        // never repeats or skips tickets updated in the same millisecond
+        let mut page = None;
         if let Some(before) = query.before {
-            filter.insert("updated_at", doc! { "$lt": before });
+            page = Some(match query.before_id {
+                Some(id) => doc! { "$or": [
+                    { "updated_at": { "$lt": before } },
+                    { "updated_at": before, "_id": { "$lt": id } },
+                ] },
+                None => doc! { "updated_at": { "$lt": before } },
+            });
         }
         if let Some(priority) = query.priority {
             let name = priority.name();
@@ -77,20 +111,25 @@ impl AbstractSupportTicket for MongoDb {
             }
         }
         if let Some(search) = query.search {
+            // an id exactly, or the start of the subject (anchored, so the
+            // search reads only the subjects that can match)
             filter.insert(
                 "$or",
                 vec![
                     doc! { "_id": search },
                     doc! { "user_id": search },
-                    doc! { "subject": { "$regex": regex::escape(search), "$options": "i" } },
+                    doc! { "subject": { "$regex": format!("^{}", regex::escape(search)), "$options": "i" } },
                 ],
             );
+        }
+        if let Some(page) = page {
+            filter = doc! { "$and": [filter, page] };
         }
         self.find_with_options(
             COL,
             filter,
             FindOptions::builder()
-                .sort(doc! { "updated_at": -1 })
+                .sort(doc! { "updated_at": -1, "_id": -1 })
                 .limit(query.limit as i64)
                 .build(),
         )
@@ -119,31 +158,12 @@ impl AbstractSupportTicket for MongoDb {
         })
         .await?;
         // open tickets whose last message people can see is from the person
-        let mut cursor = col
-            .aggregate(vec![
-                doc! { "$match": { "status": status_name(SupportTicketStatus::Open) } },
-                doc! { "$project": { "last": { "$arrayElemAt": [
-                    { "$filter": {
-                        "input": "$messages",
-                        "as": "m",
-                        "cond": { "$ne": ["$$m.internal", true] },
-                    } },
-                    -1_i32,
-                ] } } },
-                doc! { "$match": { "last.staff": false } },
-                doc! { "$count": "n" },
-            ])
-            .await
-            .map_err(|_| create_database_error!("aggregate", COL))?;
-        let mut waiting = 0;
-        if let Some(row) = cursor.next().await {
-            let row = row.map_err(|_| create_database_error!("aggregate", COL))?;
-            waiting = match row.get("n") {
-                Some(Bson::Int32(n)) => *n as u64,
-                Some(Bson::Int64(n)) => *n as u64,
-                _ => 0,
-            };
-        }
+        // (the flag every write keeps)
+        let waiting = count(doc! {
+            "status": status_name(SupportTicketStatus::Open),
+            "waiting": true,
+        })
+        .await?;
         Ok(SupportTicketCounts {
             waiting,
             mine,

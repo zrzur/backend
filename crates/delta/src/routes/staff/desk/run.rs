@@ -856,6 +856,19 @@ pub async fn confirm(
             return Err(create_error!(InvalidOperation));
         }
     }
+    // a panel gate that asks a code for each change asks it here too: the
+    // step-up is used up, so one code allows exactly one change (as in the
+    // console guard)
+    let gate = db
+        .fetch_staff_panel_gate()
+        .await?
+        .unwrap_or_else(revolt_database::StaffPanelGate::closed);
+    if gate.each_change_needs_code && !db.consume_staff_step_up(&staff.session.id, staff.now).await? {
+        let mut record = staff.record("staff.step_up.missing", Some(permission));
+        record.summary = Some(format!("{}: every change needs a code", staff.path));
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotElevated));
+    }
     // once, and only before it expires: a second press (or a race) finds it used
     if !db.claim_desk_pending(&pending.id, staff_now()).await? {
         record_platform_audit(db, deny("already confirmed"), AuditOutcome::Denied).await?;

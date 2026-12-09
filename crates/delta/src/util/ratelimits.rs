@@ -55,6 +55,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("users", Some("@me"), Method::Get) if extra == Some("events") => {
                     ("server_events_read", None)
                 }
+                ("users", Some("@me"), Method::Get) if extra == Some("applications") => {
+                    ("applications_read", None)
+                }
                 ("users", target, Method::Patch) => ("user_edit", target),
                 ("users", _, _) => {
                     if let Some("default_avatar") = extra {
@@ -127,11 +130,35 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 // scheduled events: reading the list (and the interested
                 // list) is common, marking "Interested" a little less;
                 // neither should hold up server actions
+                // tournaments: reading (brackets refresh often) apart from
+                // the actions, which have their own room per server
+                ("servers", Some(_), Method::Get) if extra == Some("tournaments") => {
+                    ("tournaments_read", None)
+                }
+                ("servers", Some(id), _) if extra == Some("tournaments") => {
+                    ("tournaments", Some(id))
+                }
                 ("servers", Some(_), Method::Get) if extra == Some("events") => {
                     ("server_events_read", None)
                 }
                 ("servers", Some(id), _) if extra == Some("events") => {
                     ("server_events", Some(id))
+                }
+                // member applications (`/servers/<id>/member_applications/...`;
+                // `applications` there are the installed bot apps): applying
+                // is strict (one person, any server), reviewing has its own
+                // room per server, reading is common
+                ("servers", Some(_), Method::Post)
+                    if extra == Some("member_applications")
+                        && request.routed_segment(5) == Some("apply") =>
+                {
+                    ("applications_apply", None)
+                }
+                ("servers", Some(_), Method::Get) if extra == Some("member_applications") => {
+                    ("applications_read", None)
+                }
+                ("servers", Some(id), _) if extra == Some("member_applications") => {
+                    ("applications", Some(id))
                 }
                 // insights: switching between ranges never holds up server actions
                 ("servers", Some(_), Method::Get) if extra == Some("insights") => {
@@ -151,6 +178,8 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("badges", Some("applications"), _) => ("badge_programs", None),
                 ("swagger", _, _) => ("swagger", None),
                 ("discover", _, _) => ("discover", None),
+                // the game catalogue calls out to IGDB or Steam on a miss
+                ("games", _, _) => ("games", None),
                 // Creators submitting or revising designs
                 ("community", Some("decorations" | "nameplates" | "frames"), Method::Post) => ("community_submit", None),
                 ("community", Some("items"), Method::Patch) => ("community_submit", None),
@@ -182,6 +211,14 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 // plugins: own buckets so store traffic never slows chat start-up
                 ("plugins", _, Method::Post) => ("plugins_write", None),
                 ("plugins", _, _) => ("plugins", None),
+                // teams: making one, inviting and applying are counted apart
+                ("teams", None, Method::Post) => ("team_create", None),
+                ("teams", Some(_), Method::Post)
+                    if matches!(extra, Some("invites") | Some("apply")) =>
+                {
+                    ("team_requests", None)
+                }
+                ("teams", _, _) | ("team-requests", _, _) => ("teams", None),
                 _ => ("any_dlta", None),
             }
         } else {
@@ -217,7 +254,12 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "message_search" => 5,
             "server_events_read" => 20,
             "server_events" => 10,
+            "tournaments_read" => 30,
+            "tournaments" => 15,
             "server_insights" => 10,
+            "applications_apply" => 3,
+            "applications_read" => 20,
+            "applications" => 10,
             "auth" => self.auth_limit,
             "auth_delete" => 255,
             "default_avatar" => 255,
@@ -226,6 +268,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "swagger" => 100,
             // Public browsing, also from the standalone Discover website
             "discover" => 40,
+            "games" => 20,
             // Gallery browsing, uploads and reports
             "community" => 30,
             "community_submit" => 5,
@@ -241,6 +284,10 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "staff" => 60,
             "plugins" => 40,
             "plugins_write" => 10,
+            // teams (proposal 0008)
+            "team_create" => 5,
+            "team_requests" => 10,
+            "teams" => 30,
             _ => 20,
         }
     }
@@ -318,6 +365,45 @@ mod test {
         assert_eq!(test_limit.as_deref(), Some("5"));
         assert_eq!(send_limit.as_deref(), Some("100"));
         assert_ne!(token_bucket, send_bucket);
+    }
+
+    /// Member applications have their buckets: applying (3), reading (20)
+    /// and reviewing (10); the installed bot apps of a server stay with the
+    /// server actions (5)
+    #[rocket::async_test]
+    async fn member_applications_have_their_own_buckets() {
+        let harness = TestHarness::new().await;
+        let limit_of = |method: rocket::http::Method, path: &'static str| {
+            let harness = &harness;
+            async move {
+                let res = harness
+                    .client
+                    .req(method, path)
+                    .header(Header::new("content-type", "application/json"))
+                    .body("{}")
+                    .dispatch()
+                    .await;
+                (
+                    res.headers().get_one("x-ratelimit-limit").map(str::to_string),
+                    res.headers().get_one("x-ratelimit-bucket").map(str::to_string),
+                )
+            }
+        };
+        use rocket::http::Method::{Get, Post};
+        let (apply, apply_bucket) =
+            limit_of(Post, "/servers/x/member_applications/forms/y/apply").await;
+        let (read, read_bucket) = limit_of(Get, "/servers/x/member_applications/forms").await;
+        let (one, _) = limit_of(Get, "/servers/x/member_applications/y").await;
+        let (vote, vote_bucket) = limit_of(Post, "/servers/x/member_applications/y/vote").await;
+        let (apps, apps_bucket) = limit_of(Get, "/servers/x/applications").await;
+        assert_eq!(apply.as_deref(), Some("3"));
+        assert_eq!(read.as_deref(), Some("20"));
+        assert_eq!(one.as_deref(), Some("20"));
+        assert_eq!(vote.as_deref(), Some("10"));
+        assert_eq!(apps.as_deref(), Some("5"));
+        assert_ne!(apply_bucket, read_bucket);
+        assert_ne!(read_bucket, vote_bucket);
+        assert_ne!(vote_bucket, apps_bucket);
     }
 
     /// The default stays strict whatever a test stack sets

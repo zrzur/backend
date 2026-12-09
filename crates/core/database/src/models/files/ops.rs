@@ -2,7 +2,7 @@ use revolt_result::Result;
 
 use crate::File;
 
-use super::FileUsedFor;
+use super::{FileUsedFor, FileUsedForType};
 
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -39,6 +39,10 @@ pub trait AbstractAttachments: Sync + Send {
     /// Count references to a given hash.
     async fn count_file_hash_references(&self, hash: &str) -> Result<usize>;
 
+    /// Whether any record of this hash was reported. The bytes of a reported
+    /// file are kept as evidence and must not be handed out again.
+    async fn is_file_hash_reported(&self, hash: &str) -> Result<bool>;
+
     /// Find an attachment by its details and mark it as used by a given parent.
     async fn find_and_use_attachment(
         &self,
@@ -56,6 +60,17 @@ pub trait AbstractAttachments: Sync + Send {
 
     /// Mark multiple attachments as having been deleted.
     async fn mark_attachments_as_deleted(&self, ids: &[String]) -> Result<()>;
+
+    /// Mark every file used by one of these objects of this type as deleted
+    async fn mark_files_used_by_as_deleted(
+        &self,
+        object_type: FileUsedForType,
+        ids: &[String],
+    ) -> Result<()>;
+
+    /// Give back the files of `ids` that `parent` took, so they can be used
+    /// again: what they were taken for was never saved
+    async fn release_attachments(&self, ids: &[String], parent: &str) -> Result<()>;
 
     /// Delete the attachment entry.
     async fn delete_attachment(&self, id: &str) -> Result<()>;

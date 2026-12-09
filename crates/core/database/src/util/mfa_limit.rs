@@ -33,6 +33,41 @@ pub async fn mfa_is_paused(account: &str) -> bool {
     count.unwrap_or(0) >= MFA_FAILURE_LIMIT
 }
 
+/// Take one of the account's answers before it is checked, in one step in
+/// Redis: false when the account has used all of them (it is paused). Of
+/// requests at once only the first few get through, so the limit holds
+/// however many arrive together. Give the answer back with
+/// [`release_mfa_attempt`] when it was no real try, and clear the count with
+/// [`clear_mfa_failures`] after a right one.
+pub async fn reserve_mfa_attempt(account: &str) -> bool {
+    let Ok(mut redis) = get_connection().await else {
+        return true;
+    };
+    let key = failures_key(account);
+    let count: Result<i64, _> = redis.incr(&key, 1).await;
+    match count {
+        Ok(count) => {
+            if count == 1 {
+                let _: Result<(), _> = redis.expire(&key, MFA_FAILURE_WINDOW).await;
+            }
+            count <= MFA_FAILURE_LIMIT
+        }
+        Err(_) => true,
+    }
+}
+
+/// Give back an answer taken with [`reserve_mfa_attempt`] that was no try
+/// (the method is not enabled for the account)
+pub async fn release_mfa_attempt(account: &str) {
+    if let Ok(mut redis) = get_connection().await {
+        let key = failures_key(account);
+        let count: Result<i64, _> = redis.decr(&key, 1).await;
+        if matches!(count, Ok(count) if count <= 0) {
+            let _: Result<(), _> = redis.del(&key).await;
+        }
+    }
+}
+
 /// Count one wrong answer. The window starts with the first one, so more
 /// wrong answers never make the pause longer.
 pub async fn count_mfa_failure(account: &str) {

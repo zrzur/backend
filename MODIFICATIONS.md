@@ -8,7 +8,16 @@ Size of the change against that commit, before publication cleaning: 671 files c
 
 - Product identity changed to Zrzur; internal names (delta, bonfire, autumn, january, `revolt-*` crates, `Revolt.toml`) kept for compatibility.
 - New: GIF service changes, Discover, Designs, paid features (Feather, Wings), trust and safety reports and retention, interactions and bot platform, OAuth, account data export, privacy settings, age rules, session limits, staff API routes.
+- New: tournaments (`/servers/{id}/tournaments`, crond lifecycle, Discover, profiles) and feature limits by Wings level (`[features.billing.free]`, `GET /servers/{id}/perks`), 2026-12-07; review hardening the same day (result corrections, entry revisions, paged crond pass, crond indexes); game catalogue (`/games`, IGDB or Steam store, server-side, proxied pictures).
 - Security: webhook and proxy request hardening, fail-closed configuration, no default upstream hosts.
+- 2026-12-07: Teams of players (proposal 0008): teams, memberships and requests, team chat on group channels, `shown_team` on users, Discover, staff actions and team reports.
+- 2026-12-07: server applications (forms, reviews, votes and notes, roles on accept) with their own collections, routes, gateway events and audit log entries; ticket form checks shared with them.
+- 2026-12-07: Tournaments take Zrzur teams: team registration with a roster, `team` on entries, team records and trophies on finish.
+- 2026-12-08: Tournament notices that push: check-in open and its reminder, a missed check-in, a place won or lost on the waitlist, a new time, a tournament called off, a report or a dispute, a match call in the announcement channel when there is no room (`called_at`: the no-show wait counts from the call), and a push to a person invited to a tournament team.
+- 2026-12-07: Team Wings and tags (proposal 0008): supercharges can be placed on a team (`team_id`), team levels and limits by level (`[[features.teams.levels]]`), the tag badge and the `team_tag` pill on users.
+- 2026-12-08: server applications hardened: their own rate-limit buckets apply, a daily cap on applying, closed forms told to reviewers only, answer files served to the applicant and reviewers only and deleted with the form, atomic votes, notes and pending limit.
+- 2026-12-08: Team home server and crest (proposal 0008): `server`/`home` and `crest` on teams, `GET /servers/<id>/teams`.
+- 2026-12-08: paid features review: Discover places re-check the listing at delivery and in line (refund in full when it left Discover), places of unlisted listings end (unused share refunded unless the owner withdrew their own) and stop counting, sandbox and live share the places, new orders never skip the line; live Wings keep counting while the store is closed; a member leaving moves their Wings with compare-and-swap.
 
 Individual files generally carry no upstream header, so this file is the record of changes.
 Git history was not carried over; this repository starts with a single initial commit.

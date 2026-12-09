@@ -248,6 +248,36 @@ async fn a_poll_needs_send_embeds() {
 }
 
 #[rocket::async_test]
+async fn a_poll_needs_create_polls() {
+    polls_on().await;
+    let s = setup().await;
+    // in the defaults: a member starts one
+    let (status, _, error) = s
+        .send(&s.member_session, s.general.id(), poll_body(false))
+        .await;
+    assert_eq!(status, Status::Ok, "{error:?}");
+
+    // taken away in the channel: no poll, but plain messages still go
+    s.deny_everyone(&s.general, ChannelPermission::CreatePolls).await;
+    let (status, _, error) = s
+        .send(&s.member_session, s.general.id(), poll_body(false))
+        .await;
+    assert_eq!(status, Status::Forbidden, "{error:?}");
+    assert!(
+        matches!(error, Some(ErrorType::MissingPermission { ref permission }) if permission == "CreatePolls"),
+        "{error:?}"
+    );
+    let (status, _, error) = s
+        .send(
+            &s.member_session,
+            s.general.id(),
+            serde_json::json!({ "content": "no poll, just words" }),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{error:?}");
+}
+
+#[rocket::async_test]
 async fn single_choice_moves_the_vote() {
     polls_on().await;
     let s = setup().await;

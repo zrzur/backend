@@ -19,6 +19,7 @@ mod creators;
 mod data;
 mod deletion;
 mod desk;
+mod detail;
 mod discover;
 mod emails;
 mod guard;
@@ -26,8 +27,11 @@ mod health;
 mod metrics;
 mod official;
 mod owner_grant;
+mod paging;
 mod panel;
+mod people;
 mod platform;
+mod player_teams;
 mod policies;
 mod ranks;
 mod review;
@@ -35,6 +39,7 @@ mod room;
 mod safety;
 mod security;
 mod server_content;
+mod server_pages;
 mod servers;
 mod support;
 mod team;
@@ -89,6 +94,32 @@ pub fn routes() -> Vec<Route> {
         platform::edit_user,
         platform::servers,
         platform::server,
+        detail::invites,
+        detail::census,
+        detail::server_reports,
+        detail::user_overview,
+        people::servers,
+        people::bots,
+        people::messages,
+        people::files,
+        people::billing,
+        people::delete_messages,
+        people::set_username,
+        server_pages::bans,
+        server_pages::emojis,
+        server_pages::webhooks,
+        server_pages::channel_messages,
+        server_pages::audit,
+        server_pages::remove_member,
+        server_pages::ban,
+        server_pages::unban,
+        server_pages::member_roles,
+        server_pages::delete_invite,
+        server_pages::delete_emoji,
+        server_pages::delete_webhook,
+        server_pages::delete_message,
+        server_pages::delete_file,
+        server_pages::waiting,
         platform::edit_server,
         platform::health,
         platform::monthly,
@@ -236,7 +267,10 @@ pub fn routes() -> Vec<Route> {
         disable_member,
         revoke_member_sessions,
         audit,
-        verify_audit
+        verify_audit,
+        player_teams::list,
+        player_teams::fetch,
+        player_teams::act,
     ];
     // Zrzur Desk, called only by the configured bot (`/staff/desk/...`)
     all.extend(desk::routes());

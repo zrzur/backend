@@ -29,10 +29,12 @@ mod account_change_requests;
 mod official_mark_requests;
 mod badge_programs;
 mod platform_notices;
+mod staff_admin;
 mod support_tickets;
 mod email_log;
 mod team_applications;
 mod team_volunteers;
+mod teams;
 mod plugins;
 mod policy_changes;
 mod ratelimit_events;
@@ -41,8 +43,10 @@ mod safety_snapshots;
 mod saved_reminders;
 mod server_bans;
 mod server_events;
+mod tournaments;
 mod server_insights;
 mod server_join_requests;
+mod server_applications;
 mod server_members;
 mod servers;
 mod sessions;
@@ -83,10 +87,12 @@ pub use account_change_requests::*;
 pub use official_mark_requests::*;
 pub use badge_programs::*;
 pub use platform_notices::*;
+pub use staff_admin::*;
 pub use support_tickets::*;
 pub use email_log::*;
 pub use team_applications::*;
 pub use team_volunteers::*;
+pub use teams::*;
 pub use plugins::*;
 pub use policy_changes::*;
 pub use ratelimit_events::*;
@@ -95,8 +101,10 @@ pub use safety_snapshots::*;
 pub use saved_reminders::*;
 pub use server_bans::*;
 pub use server_events::*;
+pub use tournaments::*;
 pub use server_insights::*;
 pub use server_join_requests::*;
+pub use server_applications::*;
 pub use server_members::*;
 pub use servers::*;
 pub use sessions::*;
@@ -137,8 +145,10 @@ pub trait AbstractDatabase:
     + safety_snapshots::AbstractSnapshot
     + server_bans::AbstractServerBans
     + server_events::AbstractServerEvents
+    + tournaments::AbstractTournaments
     + server_insights::AbstractServerInsights
     + server_join_requests::AbstractServerJoinRequests
+    + server_applications::AbstractServerApplications
     + server_members::AbstractServerMembers
     + servers::AbstractServers
     + user_settings::AbstractUserSettings
@@ -155,6 +165,7 @@ pub trait AbstractDatabase:
     + billing::AbstractBilling
     + trust_safety::AbstractTrustSafety
     + platform_staff::AbstractPlatformStaff
+    + staff_admin::AbstractStaffAdmin
     + bot_verifications::AbstractBotVerification
     + account_change_requests::AbstractAccountChangeRequest
     + official_mark_requests::AbstractOfficialMarkRequest
@@ -164,6 +175,7 @@ pub trait AbstractDatabase:
     + email_log::AbstractEmailLog
     + team_applications::AbstractTeamApplications
     + team_volunteers::AbstractTeamVolunteers
+    + teams::AbstractTeams
     + linked_accounts::AbstractLinkedAccounts
     + saved_reminders::AbstractSavedReminders
     + desk_pending::AbstractDeskPending

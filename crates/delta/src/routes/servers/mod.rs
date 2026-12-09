@@ -11,6 +11,9 @@ mod channel_create;
 mod discover;
 mod emoji_list;
 pub(crate) mod events;
+pub(crate) mod applications;
+mod perks;
+pub(crate) mod tournaments;
 mod insights;
 mod invites_fetch;
 mod join_requests;
@@ -18,7 +21,7 @@ mod on_join;
 mod lobby_answer;
 mod tickets;
 pub(crate) mod vanity;
-mod vanity_reserved;
+pub(crate) mod vanity_reserved;
 mod member_edit;
 mod member_experimental_query;
 mod member_fetch;
@@ -30,6 +33,8 @@ mod category_permissions;
 mod permissions_set;
 mod permissions_set_default;
 mod roles_create;
+#[cfg(test)]
+mod role_rank_tests;
 mod roles_delete;
 mod roles_edit;
 mod roles_edit_positions;
@@ -85,6 +90,10 @@ mod message_search_tests;
 
 #[cfg(test)]
 mod events_tests;
+#[cfg(test)]
+mod applications_tests;
+#[cfg(test)]
+mod tournaments_tests;
 
 #[cfg(test)]
 mod events_answers_tests;
@@ -137,6 +146,19 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         tickets::panel_edit,
         tickets::panel_delete,
         tickets::room_create,
+        applications::forms,
+        applications::form_create,
+        applications::form_edit,
+        applications::form_delete,
+        applications::panel,
+        applications::apply,
+        applications::list,
+        applications::fetch,
+        applications::vote,
+        applications::note,
+        applications::accept,
+        applications::refuse,
+        applications::withdraw,
         lobby_answer::answer,
         lobby_answer::remove,
         vanity::claim,
@@ -146,6 +168,42 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         ban_create::ban,
         ban_remove::unban,
         ban_list::list,
+        tournaments::list,
+        tournaments::create,
+        tournaments::fetch,
+        tournaments::edit,
+        tournaments::state,
+        tournaments::referees,
+        tournaments::register,
+        tournaments::withdraw,
+        tournaments::invite,
+        tournaments::accept,
+        tournaments::leave,
+        tournaments::checkin,
+        tournaments::participants,
+        tournaments::approve,
+        tournaments::reject,
+        tournaments::disqualify,
+        tournaments::seeds,
+        tournaments::matches,
+        tournaments::ready,
+        tournaments::veto,
+        tournaments::schedule,
+        tournaments::run_again,
+        tournaments::tournament_calendar,
+        tournaments::mvp,
+        tournaments::vote_mvp,
+        tournaments::add_substitute,
+        tournaments::remove_substitute,
+        tournaments::withdraw_invite,
+        tournaments::swap,
+        tournaments::report,
+        tournaments::resolve,
+        tournaments::stream,
+        tournaments::commentary_match,
+        tournaments::commentary_open,
+        tournaments::log,
+        perks::perks,
         events::list,
         events::create,
         events::fetch,
@@ -189,6 +247,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         category_permissions::set_category_role_permission,
         category_permissions::set_category_default_permission,
         emoji_list::list_emoji,
+        super::teams::profile::server_teams,
         soundboard::list_sounds,
         soundboard::create_sound,
         soundboard::add_library_sound,

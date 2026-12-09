@@ -2,7 +2,7 @@
 //! PUT /mfa/ticket
 use revolt_result::{ErrorType, Result, create_error};
 use revolt_database::{
-    util::mfa_limit::{clear_mfa_failures, count_mfa_failure, mfa_is_paused},
+    util::mfa_limit::{clear_mfa_failures, release_mfa_attempt, reserve_mfa_attempt},
     Account, Database, MFATicket, UnvalidatedTicket,
 };
 use revolt_models::v0;
@@ -33,7 +33,9 @@ pub async fn create_ticket(
     };
 
     // Too many wrong answers: pause, whichever session or ticket is asking
-    if mfa_is_paused(&account.id).await {
+    // (the answer is taken before it is checked: answers at once cannot
+    // get past the limit together)
+    if !reserve_mfa_attempt(&account.id).await {
         return Err(create_error!(LockedOut));
     }
 
@@ -44,8 +46,8 @@ pub async fn create_ticket(
     {
         Ok(()) => clear_mfa_failures(&account.id).await,
         Err(error) => {
-            if !matches!(error.error_type, ErrorType::DisallowedMFAMethod) {
-                count_mfa_failure(&account.id).await;
+            if matches!(error.error_type, ErrorType::DisallowedMFAMethod) {
+                release_mfa_attempt(&account.id).await;
             }
             return Err(error);
         }

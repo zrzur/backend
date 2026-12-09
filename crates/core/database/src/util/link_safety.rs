@@ -201,16 +201,39 @@ pub async fn check_links(texts: Vec<String>) -> Result<()> {
     }
 }
 
-/// The texts of a message a sender wrote: its content and its embeds'
-/// link, title and description, owned, to go through [`check_links`]
+/// The texts of a message a sender wrote: its content and everything an
+/// embed shows or links to (its links, title, description, author, fields,
+/// footer and picture addresses), owned, to go through [`check_links`]
 pub fn message_texts(
     content: Option<&str>,
     embeds: &[revolt_models::v0::SendableEmbed],
 ) -> Vec<String> {
     let mut texts: Vec<String> = content.into_iter().map(str::to_string).collect();
     for embed in embeds {
-        for text in [&embed.url, &embed.title, &embed.description].into_iter().flatten() {
+        for text in [
+            &embed.url,
+            &embed.title,
+            &embed.description,
+            &embed.icon_url,
+            &embed.image_url,
+            &embed.thumbnail_url,
+        ]
+        .into_iter()
+        .flatten()
+        {
             texts.push(text.clone());
+        }
+        if let Some(author) = &embed.author {
+            texts.push(author.name.clone());
+            texts.extend(author.url.iter().chain(author.icon_url.iter()).cloned());
+        }
+        for field in embed.fields.iter().flatten() {
+            texts.push(field.name.clone());
+            texts.push(field.value.clone());
+        }
+        if let Some(footer) = &embed.footer {
+            texts.push(footer.text.clone());
+            texts.extend(footer.icon_url.iter().cloned());
         }
     }
     texts

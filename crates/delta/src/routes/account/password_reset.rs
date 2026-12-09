@@ -36,7 +36,7 @@ pub async fn password_reset(
     account.lockout = None;
 
     // Commit to database
-    account.save(db).await?;
+    account.save_own_changes(db).await?;
 
     // A reset means the old password may be known to someone else: every
     // session ends, whatever `remove_sessions` says

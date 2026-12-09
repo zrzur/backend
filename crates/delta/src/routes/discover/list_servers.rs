@@ -119,14 +119,20 @@ pub async fn promoted(
     // paid places take turns leading the row, by the hour
     let turn = revolt_database::top_row_turn(placed.len(), now);
     placed.rotate_left(turn);
-    let taken = placed.len();
+    // only listed servers take a place (one taken off Discover, locked or
+    // withdrawn frees it; the billing worker ends and refunds it)
+    let mut taken = 0;
 
     let mut servers = Vec::new();
     for item in placed {
         let Ok(server) = db.fetch_server(&item.server_id).await else {
             continue;
         };
-        if !server.is_listed() || (server.nsfw && !mature) {
+        if !server.is_listed() {
+            continue;
+        }
+        taken += 1;
+        if server.nsfw && !mature {
             continue;
         }
         let request = db

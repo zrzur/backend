@@ -1240,6 +1240,46 @@ async fn failed_delivery_is_retried_without_double_grant() {
     assert_eq!(deliveries(&harness, &order_id).await, 1);
 }
 
+/// An order taken back (refunded or withdrawn) while its delivery had not
+/// started gives nothing when the delivery comes after
+#[rocket::async_test]
+async fn an_order_taken_back_is_not_delivered_afterwards() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (_, _, friend) = harness.new_user().await;
+    let (_, checkout) = buy(
+        &harness,
+        &session,
+        json!({ "type": "PlusGift", "user": friend.id, "months": 1 }),
+    )
+    .await;
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    mock.pay(&session_id_of(&checkout));
+
+    // paid, and the money was returned (the order is revoked) before the
+    // delivery took its turn: the order still reads Paid
+    harness
+        .db
+        .move_order(&order_id, OrderStatus::Paid, &Default::default())
+        .await
+        .unwrap();
+    harness
+        .db
+        .update_order(
+            &order_id,
+            &revolt_database::OrderChanges {
+                revoked: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    revolt_database::fulfil_order(&harness.db, &order_id).await.unwrap();
+
+    assert!(!has_plus(&harness, &friend).await, "nothing is given for money returned");
+    assert_eq!(deliveries(&harness, &order_id).await, 0);
+}
+
 #[rocket::async_test]
 async fn staff_tools_need_privilege() {
     let (harness, _mock) = sandbox(|_| {}).await;
@@ -2088,4 +2128,307 @@ async fn stripe_and_paypal_side_by_side() {
     let (switched, _) = post_json(&harness, &session, "/billing/orders",
         json!({ "product": gift, "provider": "paypal", "idempotency_key": key })).await;
     assert_eq!(switched, Status::BadRequest);
+}
+
+// --- paid Discover places and listings (billing review, 2026-12-08) ---
+
+/// Simulated payments (local development) with one top-row place sold for
+/// 7 days at one price
+async fn simulated_places(slots: usize) -> TestHarness {
+    revolt_config::overwrite_config(move |config| {
+        config.features.billing.enabled = true;
+        config.features.billing.test_mode = true;
+        config.features.billing.provider.name = String::new();
+        config.features.billing.discover.top_row = vec![];
+        config.features.billing.discover.promoted_slots = slots;
+        config.features.billing.discover.max_wait_days = 30;
+    })
+    .await;
+    TestHarness::new().await
+}
+
+async fn listed_server(harness: &TestHarness, owner: &User) -> revolt_database::Server {
+    let (mut server, _) = harness.new_server(owner).await;
+    set_discoverable(harness, &mut server, true).await;
+    server
+}
+
+async fn set_discoverable(harness: &TestHarness, server: &mut revolt_database::Server, on: bool) {
+    server
+        .update(
+            &harness.db,
+            PartialServer {
+                discoverable: Some(on),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+}
+
+/// Order a top-row place for a server and pay it (simulated)
+async fn buy_top_row_paid(
+    harness: &TestHarness,
+    session: &revolt_database::Session,
+    server_id: &str,
+) -> String {
+    let (status, checkout) = buy(
+        harness,
+        session,
+        json!({ "type": "DiscoverPromoted", "server": server_id }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let (status, paid) = post_json(
+        harness,
+        session,
+        &format!("/billing/orders/{order_id}/pay"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{paid}");
+    order_id
+}
+
+async fn waiting_orders(harness: &TestHarness) -> Vec<String> {
+    harness
+        .db
+        .fetch_waitlist()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.order_id)
+        .collect()
+}
+
+/// A listing taken off Discover between ordering and delivery gets all of
+/// its money back instead of a place that would show nothing
+#[rocket::async_test]
+async fn discover_place_for_an_unlisted_server_is_refunded_at_delivery() {
+    let harness = simulated_places(1).await;
+    let (_, session, user) = harness.new_user().await;
+    let mut server = listed_server(&harness, &user).await;
+    let (status, checkout) = buy(
+        &harness,
+        &session,
+        json!({ "type": "DiscoverPromoted", "server": server.id }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+
+    set_discoverable(&harness, &mut server, false).await;
+    let (status, _) = post_json(
+        &harness,
+        &session,
+        &format!("/billing/orders/{order_id}/pay"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+
+    let order = harness.db.fetch_order(&order_id).await.unwrap();
+    assert_eq!(order.status, OrderStatus::Refunded);
+    assert_eq!(order.amount_refunded, order.amount);
+    assert!(harness.db.fetch_promotion_by_order(&order_id).await.unwrap().is_none());
+    assert!(waiting_orders(&harness).await.is_empty());
+}
+
+/// A paid order waiting in line whose listing leaves Discover is refunded
+/// in full and leaves the line
+#[rocket::async_test]
+async fn waiting_place_of_an_unlisted_server_is_refunded() {
+    let harness = simulated_places(1).await;
+    let (_, first_session, first) = harness.new_user().await;
+    let (_, second_session, second) = harness.new_user().await;
+    let first_server = listed_server(&harness, &first).await;
+    let mut second_server = listed_server(&harness, &second).await;
+
+    let placed = buy_top_row_paid(&harness, &first_session, &first_server.id).await;
+    let waiting = buy_top_row_paid(&harness, &second_session, &second_server.id).await;
+    assert!(harness.db.fetch_promotion_by_order(&placed).await.unwrap().is_some());
+    assert_eq!(waiting_orders(&harness).await, vec![waiting.clone()]);
+
+    set_discoverable(&harness, &mut second_server, false).await;
+    revolt_database::process_waitlist(&harness.db).await.unwrap();
+
+    let order = harness.db.fetch_order(&waiting).await.unwrap();
+    assert_eq!(order.status, OrderStatus::Refunded);
+    assert_eq!(order.amount_refunded, order.amount);
+    assert!(waiting_orders(&harness).await.is_empty());
+    // the running place is untouched
+    assert!(harness.db.fetch_promotion_by_order(&placed).await.unwrap().is_some());
+}
+
+/// A place whose listing left Discover stops taking a place at once and is
+/// ended by the worker: moderators removing it refunds the unused share,
+/// the owner (who paid) withdrawing it refunds nothing
+#[rocket::async_test]
+async fn places_of_unlisted_servers_end_and_free_up() {
+    let harness = simulated_places(2).await;
+    let (_, removed_session, removed_owner) = harness.new_user().await;
+    let (_, withdrawn_session, withdrawn_owner) = harness.new_user().await;
+    let mut removed = listed_server(&harness, &removed_owner).await;
+    let mut withdrawn = listed_server(&harness, &withdrawn_owner).await;
+    let removed_order = buy_top_row_paid(&harness, &removed_session, &removed.id).await;
+    let withdrawn_order = buy_top_row_paid(&harness, &withdrawn_session, &withdrawn.id).await;
+    let taken = revolt_database::taken_places(&harness.db, "server").await.unwrap();
+    assert_eq!(taken.get(revolt_database::PROMOTED_KIND).copied(), Some(2));
+
+    // moderators take one off Discover, the owner withdraws the other
+    let mut request = harness
+        .db
+        .insert_discover_request(revolt_database::DiscoverRequestType::Server, &removed.id)
+        .await
+        .unwrap();
+    request.status = revolt_database::DiscoverRequestStatus::Removed(Some("spam".into()));
+    harness.db.save_discover_request(&request).await.unwrap();
+    set_discoverable(&harness, &mut removed, false).await;
+    set_discoverable(&harness, &mut withdrawn, false).await;
+
+    // neither takes a place any more, even before the worker runs
+    let taken = revolt_database::taken_places(&harness.db, "server").await.unwrap();
+    assert_eq!(taken.get(revolt_database::PROMOTED_KIND).copied().unwrap_or_default(), 0);
+
+    revolt_database::process_waitlist(&harness.db).await.unwrap();
+    let now = epoch_ms(Timestamp::now_utc());
+    assert!(harness.db.fetch_active_promotions(now).await.unwrap().is_empty());
+
+    let refunded = harness.db.fetch_order(&removed_order).await.unwrap();
+    assert!(refunded.amount_refunded > 0, "{refunded:?}");
+    assert!(refunded.amount_refunded + 1 >= refunded.amount, "{refunded:?}");
+    let order = harness.db.fetch_order(&withdrawn_order).await.unwrap();
+    assert_eq!(order.amount_refunded, 0);
+    assert_eq!(order.status, OrderStatus::Paid);
+
+    // running the worker again changes nothing
+    revolt_database::process_waitlist(&harness.db).await.unwrap();
+    let again = harness.db.fetch_order(&removed_order).await.unwrap();
+    assert_eq!(again.amount_refunded, refunded.amount_refunded);
+}
+
+/// Nobody skips the line: while someone waits for a tier, a new paid order
+/// joins the back of the line even when a place has just freed up
+#[rocket::async_test]
+async fn a_new_order_never_skips_the_line() {
+    let harness = simulated_places(1).await;
+    let (_, a_session, a) = harness.new_user().await;
+    let (_, b_session, b) = harness.new_user().await;
+    let (_, c_session, c) = harness.new_user().await;
+    let a_server = listed_server(&harness, &a).await;
+    let b_server = listed_server(&harness, &b).await;
+    let c_server = listed_server(&harness, &c).await;
+
+    let a_order = buy_top_row_paid(&harness, &a_session, &a_server.id).await;
+    let b_order = buy_top_row_paid(&harness, &b_session, &b_server.id).await;
+    assert_eq!(waiting_orders(&harness).await, vec![b_order.clone()]);
+
+    // A's place ends; before the worker runs C pays
+    let place = harness.db.fetch_promotion_by_order(&a_order).await.unwrap().unwrap();
+    assert!(harness
+        .db
+        .end_promotion(&place.id, epoch_ms(Timestamp::now_utc()))
+        .await
+        .unwrap());
+    let c_order = buy_top_row_paid(&harness, &c_session, &c_server.id).await;
+    assert!(harness.db.fetch_promotion_by_order(&c_order).await.unwrap().is_none());
+    assert_eq!(waiting_orders(&harness).await, vec![b_order.clone(), c_order.clone()]);
+
+    // the worker gives the place to whoever waited first
+    revolt_database::process_waitlist(&harness.db).await.unwrap();
+    assert!(harness.db.fetch_promotion_by_order(&b_order).await.unwrap().is_some());
+    assert_eq!(waiting_orders(&harness).await, vec![c_order]);
+}
+
+/// Places are shared by sandbox and live purchases: a test purchase never
+/// takes, overwrites or extends a place held by a live one
+#[rocket::async_test]
+async fn test_purchases_never_take_a_live_place() {
+    let harness = simulated_places(1).await;
+    let db = &harness.db;
+    let kind = revolt_database::PROMOTED_KIND;
+    assert!(revolt_database::claim_promotion(db, "server", "s1", kind, "u1", 7, false, "live-1")
+        .await
+        .unwrap());
+    // another server's test purchase finds the only place taken
+    assert!(!revolt_database::claim_promotion(db, "server", "s2", kind, "u2", 7, true, "test-1")
+        .await
+        .unwrap());
+    // the same server's test purchase doesn't add onto (and so mark) it
+    assert!(!revolt_database::claim_promotion(db, "server", "s1", kind, "u1", 7, true, "test-2")
+        .await
+        .unwrap());
+    let now = epoch_ms(Timestamp::now_utc());
+    let places = db.fetch_active_promotions(now).await.unwrap();
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0].server_id, "s1");
+    assert!(!places[0].test);
+    assert_eq!(places[0].orders, vec!["live-1".to_string()]);
+    // a live purchase of the same server still adds its time on
+    assert!(revolt_database::claim_promotion(db, "server", "s1", kind, "u1", 7, false, "live-2")
+        .await
+        .unwrap());
+    let places = db.fetch_active_promotions(now).await.unwrap();
+    assert_eq!(places[0].orders.len(), 2);
+}
+
+/// A member who leaves takes their Wings along, moved only if they are
+/// still on that server (compare-and-swap)
+#[rocket::async_test]
+async fn wings_leave_with_their_owner() {
+    let harness = simulated_places(1).await;
+    let (_, _, owner) = harness.new_user().await;
+    let (_, _, member_user) = harness.new_user().await;
+    let (server, _) = harness.new_server(&owner).await;
+    Member::create(&harness.db, &server, &member_user, None).await.unwrap();
+    let now = Timestamp::now_utc();
+    for n in 0..2 {
+        harness
+            .db
+            .ensure_supercharge(&revolt_database::Supercharge {
+                id: format!("grant-{n}"),
+                user_id: member_user.id.clone(),
+                server_id: (n == 0).then(|| server.id.clone()),
+                team_id: None,
+                source: v0::SuperchargeSource::Grant,
+                created_at: now,
+                current_period_end: Some(now + iso8601_timestamp::Duration::days(30)),
+                cancel_at_period_end: false,
+                test: true,
+                order_id: None,
+                provider_subscription_id: None,
+            })
+            .await
+            .unwrap();
+    }
+    revolt_database::sync_server_supercharge(&harness.db, &server.id).await.unwrap();
+    assert_eq!(
+        harness.db.fetch_server(&server.id).await.unwrap().supercharge.unwrap().count,
+        1
+    );
+
+    let member = harness.db.fetch_member(&server.id, &member_user.id).await.unwrap();
+    member
+        .remove(&harness.db, &server, revolt_database::RemovalIntention::Leave, true)
+        .await
+        .unwrap();
+
+    let wings = harness.db.fetch_supercharges_by_user(&member_user.id).await.unwrap();
+    assert_eq!(wings.len(), 2);
+    assert!(wings.iter().all(|wing| wing.server_id.is_none() && wing.team_id.is_none()));
+    // the rest of each Wing is kept as it was
+    assert!(wings.iter().all(|wing| wing.current_period_end.is_some()));
+    assert_eq!(
+        harness
+            .db
+            .fetch_server(&server.id)
+            .await
+            .unwrap()
+            .supercharge
+            .unwrap_or_default()
+            .count,
+        0
+    );
 }

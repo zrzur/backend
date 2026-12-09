@@ -321,7 +321,7 @@ impl Account {
         };
 
         self.age = Some(next);
-        self.save(db).await?;
+        self.save_own_changes(db).await?;
 
         // Open connections drop mature channels straight away when the
         // group goes down (and pick them up when it is first declared)

@@ -204,6 +204,105 @@ auto_derived!(
         /// A scheduled server event started (posted in the join message channel)
         #[serde(rename = "event_started")]
         EventStarted { id: String, title: String },
+        /// A tournament opened its registration (posted in its announcement channel)
+        #[serde(rename = "tournament_registration_open")]
+        TournamentRegistrationOpen { id: String, name: String },
+        /// A tournament started
+        #[serde(rename = "tournament_started")]
+        TournamentStarted { id: String, name: String },
+        /// A match of a tournament was decided
+        #[serde(rename = "tournament_match_result")]
+        TournamentMatchResult {
+            id: String,
+            name: String,
+            match_id: String,
+            winner_name: String,
+            loser_name: String,
+            score_winner: u32,
+            score_loser: u32,
+        },
+        /// A tournament has its champion
+        #[serde(rename = "tournament_champion")]
+        TournamentChampion {
+            id: String,
+            name: String,
+            champion: String,
+            champion_name: String,
+        },
+        /// A match is ready to be played (posted in the match room,
+        /// mentioning both sides; again as a reminder before a no-show)
+        #[serde(rename = "tournament_match_ready")]
+        TournamentMatchReady {
+            id: String,
+            name: String,
+            match_id: String,
+        },
+        /// The check-in opened (posted in the announcement channel,
+        /// mentioning the entries with a place that still have to check in)
+        #[serde(rename = "tournament_checkin_open")]
+        TournamentCheckinOpen {
+            id: String,
+            name: String,
+            /// When the check-in closes (the start)
+            closes_at: Timestamp,
+        },
+        /// The check-in closes soon (mentioning who has not checked in yet)
+        #[serde(rename = "tournament_checkin_reminder")]
+        TournamentCheckinReminder {
+            id: String,
+            name: String,
+            /// When the check-in closes (the start)
+            closes_at: Timestamp,
+        },
+        /// Entries that did not check in lost their place at the start
+        /// (mentioning them)
+        #[serde(rename = "tournament_checkin_missed")]
+        TournamentCheckinMissed { id: String, name: String },
+        /// The tournament was called off (mentioning everyone entered);
+        /// `reason` is set when it was called off on its own
+        /// (`not_enough_participants`, `tournaments_turned_off`)
+        #[serde(rename = "tournament_cancelled")]
+        TournamentCancelled {
+            id: String,
+            name: String,
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            reason: Option<String>,
+        },
+        /// The start or the check-in moved (mentioning everyone entered)
+        #[serde(rename = "tournament_rescheduled")]
+        TournamentRescheduled {
+            id: String,
+            name: String,
+            starts_at: Timestamp,
+            /// Check-in opens this many minutes before the start (0: none)
+            checkin_minutes: u32,
+        },
+        /// Entries moved up from the waitlist to a place (mentioning them)
+        #[serde(rename = "tournament_promoted")]
+        TournamentPromoted { id: String, name: String },
+        /// Entries went back to the waitlist, the places being fewer than
+        /// the entries (mentioning them)
+        #[serde(rename = "tournament_waitlisted")]
+        TournamentWaitlisted { id: String, name: String },
+        /// A match needs a referee (mentioning the referees); `reason` is
+        /// `reports_differ`, `no_result` or `both_absent`
+        #[serde(rename = "tournament_match_disputed")]
+        TournamentMatchDisputed {
+            id: String,
+            name: String,
+            match_id: String,
+            reason: String,
+        },
+        /// One side reported a result (mentioning the other side, who
+        /// confirms it with the same report)
+        #[serde(rename = "tournament_result_reported")]
+        TournamentResultReported {
+            id: String,
+            name: String,
+            match_id: String,
+            score_a: u32,
+            score_b: u32,
+        },
     }
 
     /// Name and / or avatar override information
@@ -472,7 +571,7 @@ impl Message {
 
         // Polls: from people and bots under their own account only (a
         // webhook or a forwarded copy could never be ended by its author),
-        // with Send Embeds, and only emoji the author may use
+        // with Send Embeds and Create Polls, and only emoji the author may use
         let poll = if let Some(data_poll) = data.poll.clone() {
             if !config.features.polls_enabled {
                 return Err(create_error!(FeatureDisabled {
@@ -493,6 +592,8 @@ impl Message {
             let mut query = DatabasePermissionQuery::new(db, &owned_user).channel(&channel);
             let permissions = calculate_channel_permissions(&mut query).await;
             permissions.throw_if_lacking_channel_permission(ChannelPermission::SendEmbeds)?;
+            // who may start one is the server's choice (Create Polls)
+            permissions.throw_if_lacking_channel_permission(ChannelPermission::CreatePolls)?;
 
             let emojis: Vec<String> = data_poll
                 .answers
@@ -747,13 +848,34 @@ impl Message {
 
             replies.reserve(entries.len());
 
+            // A reply points at a message of this channel, or at the message a
+            // thread was started from. Any other is treated as not found: it
+            // would show its author and words, and ping them, to people who
+            // can't see its channel (review 2026-12-06, lower 3).
+            let starter = match &channel {
+                Channel::TextChannel {
+                    thread: Some(thread),
+                    ..
+                } => thread.starter_message.clone(),
+                _ => None,
+            };
+
             for ReplyIntent {
                 id,
                 mention,
                 fail_if_not_exists,
             } in entries
             {
-                match db.fetch_message(&id).await {
+                let found = db.fetch_message(&id).await.and_then(|message| {
+                    if message.channel == channel.id()
+                        || starter.as_deref() == Some(message.id.as_str())
+                    {
+                        Ok(message)
+                    } else {
+                        Err(create_error!(NotFound))
+                    }
+                });
+                match found {
                     // Referenced message exists
                     Ok(message) => {
                         // official messages are answered in a ticket only
@@ -1244,6 +1366,20 @@ impl Message {
                             v0::SystemMessage::RaidAlert { .. } => {}
                             v0::SystemMessage::PollEnded { .. } => {}
                             v0::SystemMessage::EventStarted { .. } => {}
+                            v0::SystemMessage::TournamentRegistrationOpen { .. }
+                            | v0::SystemMessage::TournamentStarted { .. }
+                            | v0::SystemMessage::TournamentMatchResult { .. }
+                            | v0::SystemMessage::TournamentChampion { .. }
+                            | v0::SystemMessage::TournamentMatchReady { .. }
+                            | v0::SystemMessage::TournamentCheckinOpen { .. }
+                            | v0::SystemMessage::TournamentCheckinReminder { .. }
+                            | v0::SystemMessage::TournamentCheckinMissed { .. }
+                            | v0::SystemMessage::TournamentCancelled { .. }
+                            | v0::SystemMessage::TournamentRescheduled { .. }
+                            | v0::SystemMessage::TournamentPromoted { .. }
+                            | v0::SystemMessage::TournamentWaitlisted { .. }
+                            | v0::SystemMessage::TournamentMatchDisputed { .. }
+                            | v0::SystemMessage::TournamentResultReported { .. } => {}
                             v0::SystemMessage::AutoModAlert { user, .. } => users.push(user.clone()),
                         }
                     }

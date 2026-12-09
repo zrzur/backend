@@ -7,7 +7,7 @@ use revolt_models::v0;
 use revolt_permissions::{
     calculate_server_permissions, ChannelPermission, DataPermissionsValue, Override,
 };
-use revolt_result::Result;
+use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 
 use crate::util::audit_log_reason::AuditLogReason;
@@ -32,6 +32,12 @@ pub async fn set_default_server_permissions(
     let permissions = calculate_server_permissions(&mut query).await;
 
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ManagePermissions)?;
+
+    // Administrator is never a default: it would make every member, and
+    // everyone who joins later, an administrator (review 2026-12-06, L1)
+    if data.permissions & ChannelPermission::Administrator as u64 != 0 {
+        return Err(create_error!(InvalidOperation));
+    }
 
     // Ensure we have permissions to grant these permissions forwards
     permissions

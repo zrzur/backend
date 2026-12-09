@@ -727,6 +727,96 @@ impl From<crate::SystemMessage> for SystemMessage {
                 total,
             },
             crate::SystemMessage::EventStarted { id, title } => Self::EventStarted { id, title },
+            crate::SystemMessage::TournamentRegistrationOpen { id, name } => {
+                Self::TournamentRegistrationOpen { id, name }
+            }
+            crate::SystemMessage::TournamentStarted { id, name } => {
+                Self::TournamentStarted { id, name }
+            }
+            crate::SystemMessage::TournamentMatchResult {
+                id,
+                name,
+                match_id,
+                winner_name,
+                loser_name,
+                score_winner,
+                score_loser,
+            } => Self::TournamentMatchResult {
+                id,
+                name,
+                match_id,
+                winner_name,
+                loser_name,
+                score_winner,
+                score_loser,
+            },
+            crate::SystemMessage::TournamentChampion {
+                id,
+                name,
+                champion,
+                champion_name,
+            } => Self::TournamentChampion {
+                id,
+                name,
+                champion,
+                champion_name,
+            },
+            crate::SystemMessage::TournamentMatchReady { id, name, match_id } => {
+                Self::TournamentMatchReady { id, name, match_id }
+            }
+            crate::SystemMessage::TournamentCheckinOpen { id, name, closes_at } => {
+                Self::TournamentCheckinOpen { id, name, closes_at }
+            }
+            crate::SystemMessage::TournamentCheckinReminder { id, name, closes_at } => {
+                Self::TournamentCheckinReminder { id, name, closes_at }
+            }
+            crate::SystemMessage::TournamentCheckinMissed { id, name } => {
+                Self::TournamentCheckinMissed { id, name }
+            }
+            crate::SystemMessage::TournamentCancelled { id, name, reason } => {
+                Self::TournamentCancelled { id, name, reason }
+            }
+            crate::SystemMessage::TournamentRescheduled {
+                id,
+                name,
+                starts_at,
+                checkin_minutes,
+            } => Self::TournamentRescheduled {
+                id,
+                name,
+                starts_at,
+                checkin_minutes,
+            },
+            crate::SystemMessage::TournamentPromoted { id, name } => {
+                Self::TournamentPromoted { id, name }
+            }
+            crate::SystemMessage::TournamentWaitlisted { id, name } => {
+                Self::TournamentWaitlisted { id, name }
+            }
+            crate::SystemMessage::TournamentMatchDisputed {
+                id,
+                name,
+                match_id,
+                reason,
+            } => Self::TournamentMatchDisputed {
+                id,
+                name,
+                match_id,
+                reason,
+            },
+            crate::SystemMessage::TournamentResultReported {
+                id,
+                name,
+                match_id,
+                score_a,
+                score_b,
+            } => Self::TournamentResultReported {
+                id,
+                name,
+                match_id,
+                score_a,
+                score_b,
+            },
             crate::SystemMessage::AutoModAlert {
                 user,
                 rule,
@@ -988,9 +1078,11 @@ impl crate::Server {
             stats: self.stats,
             lobby: self.lobby,
             tickets: self.tickets,
+            applications: self.applications,
             threads_disabled: self.threads_disabled,
             forums_disabled: self.forums_disabled,
             events_enabled: self.events_enabled,
+            tournaments: self.tournaments,
             approximate_member_count,
         }
     }
@@ -1033,10 +1125,12 @@ impl From<Server> for crate::Server {
             stats: value.stats,
             lobby: value.lobby,
             tickets: value.tickets,
+            applications: value.applications,
             on_join: None,
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            tournaments: value.tournaments,
         }
     }
 }
@@ -1075,9 +1169,11 @@ impl From<crate::PartialServer> for PartialServer {
             stats: value.stats,
             lobby: value.lobby,
             tickets: value.tickets,
+            applications: value.applications,
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            tournaments: value.tournaments,
             approximate_member_count: None,
         }
     }
@@ -1118,10 +1214,12 @@ impl From<PartialServer> for crate::PartialServer {
             stats: value.stats,
             lobby: value.lobby,
             tickets: value.tickets,
+            applications: value.applications,
             on_join: None,
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            tournaments: value.tournaments,
         }
     }
 }
@@ -1420,6 +1518,8 @@ impl crate::User {
             official_names: self.official_names,
             bot: shown_bot,
             style: self.style,
+            shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship,
             id: self.id,
@@ -1522,6 +1622,8 @@ impl crate::User {
             official_names: self.official_names,
             bot: shown_bot,
             style: self.style,
+            shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship,
             id: self.id,
@@ -1572,6 +1674,8 @@ impl crate::User {
             official_names: self.official_names,
             bot: shown_bot,
             style: self.style,
+            shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship: RelationshipStatus::None, // events client will populate this from cache
             id: self.id,
@@ -1632,6 +1736,8 @@ impl crate::User {
             official_names: self.official_names,
             bot: self.bot.map(|bot| bot.into()),
             style: self.style,
+            shown_team: self.shown_team,
+            team_tag: self.team_tag,
             activities: vec![],
             relationship: RelationshipStatus::User,
             id: self.id,
@@ -1670,6 +1776,8 @@ impl From<User> for crate::User {
             official_names: value.official_names,
             bot: value.bot.map(Into::into),
             style: value.style,
+            shown_team: value.shown_team,
+            team_tag: value.team_tag,
             plus: None,
             privacy: None,
             locale: None,
@@ -1707,6 +1815,8 @@ impl From<crate::PartialUser> for PartialUser {
                 verified: bot.verified,
             }),
             style: value.style,
+            shown_team: value.shown_team,
+            team_tag: value.team_tag,
             relationship: None,
             online: None,
             activities: None,
@@ -1726,6 +1836,8 @@ impl From<FieldsUser> for crate::FieldsUser {
             FieldsUser::DisplayName => crate::FieldsUser::DisplayName,
             FieldsUser::Pronouns => crate::FieldsUser::Pronouns,
             FieldsUser::Style => crate::FieldsUser::Style,
+            FieldsUser::ShownTeam => crate::FieldsUser::ShownTeam,
+            FieldsUser::TeamTag => crate::FieldsUser::TeamTag,
 
             FieldsUser::Internal => crate::FieldsUser::None,
         }
@@ -1743,6 +1855,8 @@ impl From<crate::FieldsUser> for FieldsUser {
             crate::FieldsUser::DisplayName => FieldsUser::DisplayName,
             crate::FieldsUser::Pronouns => FieldsUser::Pronouns,
             crate::FieldsUser::Style => FieldsUser::Style,
+            crate::FieldsUser::ShownTeam => FieldsUser::ShownTeam,
+            crate::FieldsUser::TeamTag => FieldsUser::TeamTag,
 
             crate::FieldsUser::Suspension => FieldsUser::Internal,
             crate::FieldsUser::None => FieldsUser::Internal,
@@ -2031,6 +2145,7 @@ impl From<crate::VoiceInformation> for VoiceInformation {
             locked: value.locked,
             hidden: value.hidden,
             room_name: value.room_name,
+            chat: value.chat,
         }
     }
 }
@@ -2045,6 +2160,7 @@ impl From<VoiceInformation> for crate::VoiceInformation {
             locked: value.locked,
             hidden: value.hidden,
             room_name: value.room_name,
+            chat: value.chat,
         }
     }
 }
@@ -2274,6 +2390,30 @@ impl From<crate::AuditLogEntryAction> for AuditLogEntryAction {
                 title,
                 user,
                 over_capacity,
+            },
+            crate::AuditLogEntryAction::ApplicationAccept {
+                application,
+                form,
+                title,
+                user,
+                roles,
+            } => AuditLogEntryAction::ApplicationAccept {
+                application,
+                form,
+                title,
+                user,
+                roles,
+            },
+            crate::AuditLogEntryAction::ApplicationRefuse {
+                application,
+                form,
+                title,
+                user,
+            } => AuditLogEntryAction::ApplicationRefuse {
+                application,
+                form,
+                title,
+                user,
             },
             crate::AuditLogEntryAction::MessagePin {
                 message,

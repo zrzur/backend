@@ -152,6 +152,8 @@ pub async fn make_room(
                 locked: false,
                 hidden: false,
                 room_name: None,
+                // the chat beside the call follows the room maker's
+                chat: maker_voice.chat.clone(),
             }),
             slowmode: None,
             announcement: false,

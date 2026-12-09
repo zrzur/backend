@@ -1,6 +1,10 @@
 #[cfg(feature = "test")]
 use std::sync::OnceLock;
-use std::{collections::HashMap, path::Path, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::LazyLock,
+};
 
 use cached::proc_macro::cached;
 use config::{Config, Environment, File, FileFormat};
@@ -292,6 +296,50 @@ pub struct Api {
     /// Trust & Safety rules that act on their own
     #[serde(default)]
     pub safety: ApiSafety,
+    /// The game catalogue (tournaments pick their game from it)
+    #[serde(default)]
+    pub games: ApiGames,
+}
+
+/// The game catalogue: searched on the server only (clients never call the
+/// sources), cached, pictures shown through the proxy. IGDB when its
+/// Twitch app is set, else the Steam store's public search.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct ApiGames {
+    /// Client id of the Twitch developer app IGDB uses. Empty: no IGDB.
+    pub igdb_client_id: String,
+    /// Its client secret (server config only, never in git)
+    pub igdb_client_secret: String,
+    /// The Steam store's public search, without a key (also when IGDB fails)
+    pub steam: bool,
+    /// How long answers are kept in the cache, in hours (at least 1)
+    pub cache_hours: u64,
+    /// Addresses of the sources. Only a test stack points these at a mock.
+    pub igdb_api_base: String,
+    pub igdb_auth_base: String,
+    pub steam_store_base: String,
+}
+
+impl Default for ApiGames {
+    fn default() -> Self {
+        Self {
+            igdb_client_id: String::new(),
+            igdb_client_secret: String::new(),
+            steam: true,
+            cache_hours: 24,
+            igdb_api_base: "https://api.igdb.com/v4".into(),
+            igdb_auth_base: "https://id.twitch.tv".into(),
+            steam_store_base: "https://store.steampowered.com".into(),
+        }
+    }
+}
+
+impl ApiGames {
+    /// IGDB can be asked on this server
+    pub fn igdb(&self) -> bool {
+        !self.igdb_client_id.trim().is_empty() && !self.igdb_client_secret.trim().is_empty()
+    }
 }
 
 /// Trust & Safety rules that act on their own
@@ -741,6 +789,85 @@ pub struct GlobalLimits {
 /// Defaults follow Discord's published caps where it has one (friends,
 /// invites, categories); the creation paces are Zrzur's own, since Discord
 /// publishes none
+fn applications_default() -> bool {
+    true
+}
+
+/// Tournaments on this instance (`[features.tournaments]`; a plain
+/// `tournaments = true | false` still works and keeps the default caps)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeaturesTournaments {
+    /// Tournaments are on; each server still turns them on for itself
+    pub enabled: bool,
+    /// Commentary rooms on air at once across the instance (0: no cap)
+    pub max_live_broadcasts: usize,
+    /// Listeners in all commentary rooms at once (0: no cap)
+    pub max_listeners_total: usize,
+    /// Listeners who also get the commentators' screen share, across the
+    /// instance (0: no cap); past it listeners get audio only
+    pub max_screen_viewers_total: usize,
+}
+
+impl Default for FeaturesTournaments {
+    fn default() -> Self {
+        FeaturesTournaments {
+            enabled: true,
+            max_live_broadcasts: 5,
+            max_listeners_total: 500,
+            max_screen_viewers_total: 150,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FeaturesTournaments {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fn on() -> bool {
+            true
+        }
+        fn broadcasts() -> usize {
+            FeaturesTournaments::default().max_live_broadcasts
+        }
+        fn listeners() -> usize {
+            FeaturesTournaments::default().max_listeners_total
+        }
+        fn viewers() -> usize {
+            FeaturesTournaments::default().max_screen_viewers_total
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Switch(bool),
+            Table {
+                #[serde(default = "on")]
+                enabled: bool,
+                #[serde(default = "broadcasts")]
+                max_live_broadcasts: usize,
+                #[serde(default = "listeners")]
+                max_listeners_total: usize,
+                #[serde(default = "viewers")]
+                max_screen_viewers_total: usize,
+            },
+        }
+        Ok(match Raw::deserialize(deserializer)? {
+            Raw::Switch(enabled) => FeaturesTournaments {
+                enabled,
+                ..Default::default()
+            },
+            Raw::Table {
+                enabled,
+                max_live_broadcasts,
+                max_listeners_total,
+                max_screen_viewers_total,
+            } => FeaturesTournaments {
+                enabled,
+                max_live_broadcasts,
+                max_listeners_total,
+                max_screen_viewers_total,
+            },
+        })
+    }
+}
+
 fn default_bot_creations_per_week() -> usize {
     5
 }
@@ -835,6 +962,85 @@ pub struct SuperchargeLevel {
     /// The server may claim a custom invite link (zrzur.cc/<name>)
     #[serde(default)]
     pub vanity_invite: bool,
+    /// Feature limits of this level (proposal 0007): every key not used by
+    /// the fields above. What a level does not set comes from the level
+    /// below (level 1 from `[features.billing.free]`).
+    #[serde(flatten, default)]
+    pub limits: PerkLimits,
+}
+
+/// One feature limit: a switch, a number or a list of names
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum PerkValue {
+    Flag(bool),
+    Count(u64),
+    List(Vec<String>),
+}
+
+/// Feature limits by key (proposal 0007), e.g. `widgets = 1`,
+/// `fancy_widgets = false`, `widget_kinds = ["A", "B"]`. The free
+/// values live in `[features.billing.free]`; each `[[features.billing.levels]]`
+/// entry may raise any of them. A key nobody set reads as off / 0 / empty.
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct PerkLimits(pub BTreeMap<String, PerkValue>);
+
+impl PerkLimits {
+    pub fn get(&self, key: &str) -> Option<&PerkValue> {
+        self.0.get(key)
+    }
+
+    /// A switch (a number above 0 and a list with something in it count as on)
+    pub fn flag(&self, key: &str) -> bool {
+        match self.get(key) {
+            Some(PerkValue::Flag(on)) => *on,
+            Some(PerkValue::Count(n)) => *n > 0,
+            Some(PerkValue::List(items)) => !items.is_empty(),
+            None => false,
+        }
+    }
+
+    /// A number (a list counts its items, a switch is 0 or 1)
+    pub fn count(&self, key: &str) -> u64 {
+        match self.get(key) {
+            Some(PerkValue::Count(n)) => *n,
+            Some(PerkValue::Flag(on)) => *on as u64,
+            Some(PerkValue::List(items)) => items.len() as u64,
+            None => 0,
+        }
+    }
+
+    /// A number, as a size
+    pub fn size(&self, key: &str) -> usize {
+        usize::try_from(self.count(key)).unwrap_or(usize::MAX)
+    }
+
+    /// A list of names
+    pub fn list(&self, key: &str) -> &[String] {
+        match self.get(key) {
+            Some(PerkValue::List(items)) => items,
+            _ => &[],
+        }
+    }
+
+    /// Whether a list holds this name
+    pub fn allows(&self, key: &str, name: &str) -> bool {
+        self.list(key).iter().any(|item| item == name)
+    }
+
+    /// Set a value (tests, and levels raising the one below)
+    pub fn set(&mut self, key: &str, value: PerkValue) -> &mut Self {
+        self.0.insert(key.to_string(), value);
+        self
+    }
+
+    /// The values of `over` replace these
+    pub fn apply(&mut self, over: &PerkLimits) {
+        for (key, value) in &over.0 {
+            self.0.insert(key.clone(), value.clone());
+        }
+    }
 }
 
 /// Lowest level (1-based) whose perks include a custom invite link
@@ -1197,6 +1403,11 @@ pub struct FeaturesBilling {
     /// Discover promotion
     #[serde(default)]
     pub discover: DiscoverPromotionConfig,
+
+    /// Feature limits of a server without a level (levels 1 and 2 keep
+    /// them unless they set their own)
+    #[serde(default)]
+    pub free: PerkLimits,
 }
 
 fn default_max_supercharges() -> usize {
@@ -1562,6 +1773,33 @@ impl FeaturesBilling {
         vanity_level_of(&self.levels)
     }
 
+    /// Feature limits at a level: the free values, raised by every level up
+    /// to it
+    pub fn limits_at(&self, level: usize) -> PerkLimits {
+        let mut limits = self.free.clone();
+        for entry in self.levels.iter().take(level) {
+            limits.apply(&entry.limits);
+        }
+        limits
+    }
+
+    /// The limits a server at `level` has right now. With the store closed
+    /// (self-hosted, or billing off) every server gets level 3: limits are
+    /// there to sell Wings, not to hold back self-hosters.
+    pub fn server_limits(&self, level: usize) -> (usize, PerkLimits) {
+        if !self.available() {
+            let top = self.levels.len().max(3);
+            (3, self.limits_at(top))
+        } else {
+            (level, self.limits_at(level))
+        }
+    }
+
+    /// The lowest level whose limits pass `allowed` (None: no level does)
+    pub fn level_allowing(&self, allowed: impl Fn(&PerkLimits) -> bool) -> Option<usize> {
+        (0..=self.levels.len()).find(|&level| allowed(&self.limits_at(level)))
+    }
+
     /// Perks of a level, if it is above 0
     pub fn perks(&self, level: usize) -> Option<&SuperchargeLevel> {
         level.checked_sub(1).and_then(|i| self.levels.get(i))
@@ -1622,6 +1860,22 @@ pub struct FeaturesAdvanced {
     pub process_message_delay_limit: u16,
     #[serde(default)]
     pub seen_events_cache_size: u32,
+    /// Most gateway sockets one bonfire process holds before they sent a
+    /// session token (each lasts at most 25 seconds). 0 means no limit.
+    #[serde(default)]
+    pub gateway_max_unauthenticated: u32,
+    /// Most of those from one address. Behind a reverse proxy every client
+    /// has the proxy's address: raise it, or set 0 for no limit.
+    #[serde(default)]
+    pub gateway_max_unauthenticated_per_address: u32,
+    /// Most gateway sockets one login (session token) holds open at once
+    /// in one bonfire process: tabs and devices of one person. 0 means no
+    /// limit.
+    #[serde(default)]
+    pub gateway_max_sockets_per_login: u32,
+    /// The same for a bot (by its id), which may run many shards.
+    #[serde(default)]
+    pub gateway_max_sockets_per_bot: u32,
 }
 
 impl Default for FeaturesAdvanced {
@@ -1629,12 +1883,117 @@ impl Default for FeaturesAdvanced {
         Self {
             process_message_delay_limit: 5,
             seen_events_cache_size: 20,
+            gateway_max_unauthenticated: 4000,
+            gateway_max_unauthenticated_per_address: 1000,
+            gateway_max_sockets_per_login: 16,
+            gateway_max_sockets_per_bot: 100,
         }
     }
 }
 
 fn default_join_confirm_hours() -> u64 {
     72
+}
+
+/// Teams (proposal 0008). A team belongs to people, not to a server, so its
+/// paid side is the captain's Plus: the free values in `free`, raised by
+/// `plus` while the captain has Plus. Keys: `team_members`,
+/// `team_cocaptains`, `team_banner`, `team_animated_logo`, `team_logo_size`,
+/// `team_questions`, `team_featured`, `teams_per_user`. Losing Plus never
+/// deletes anything: the team keeps its members but adds none beyond the
+/// free cap, and the paid looks pause.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesTeams {
+    /// Teams on this instance. Off: every team route answers `TeamsDisabled`
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// While the store is closed (billing off, self-hosted) every team gets
+    /// level 3, as every server does (proposal 0007)
+    #[serde(default = "default_true")]
+    pub level_3_when_store_closed: bool,
+    /// Limits of a team without a Wings level
+    #[serde(default)]
+    pub free: PerkLimits,
+    /// Team levels, lowest first: each raises any key of `free` (what it
+    /// does not set comes from the level below). Without its own
+    /// `supercharges` threshold an entry uses the server threshold of the
+    /// same level (`[[features.billing.levels]]`).
+    #[serde(default)]
+    pub levels: Vec<TeamLevel>,
+}
+
+/// One team level (proposal 0008): its Wings threshold, if it differs from
+/// the server one, and the limits it raises
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct TeamLevel {
+    /// Wings a team needs for this level (default: the server threshold)
+    #[serde(default)]
+    pub supercharges: Option<usize>,
+    #[serde(flatten, default)]
+    pub limits: PerkLimits,
+}
+
+impl Default for FeaturesTeams {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            level_3_when_store_closed: true,
+            free: PerkLimits::default(),
+            levels: vec![],
+        }
+    }
+}
+
+impl FeaturesTeams {
+    /// How many team levels there are (the server ones without own entries)
+    pub fn level_count(&self, billing: &FeaturesBilling) -> usize {
+        if self.levels.is_empty() {
+            billing.levels.len()
+        } else {
+            self.levels.len()
+        }
+    }
+
+    /// Wings a team needs for `level` (from 1): its own threshold, else the
+    /// server one (None: the level cannot be reached)
+    pub fn threshold(&self, billing: &FeaturesBilling, level: usize) -> Option<usize> {
+        let i = level.checked_sub(1)?;
+        self.levels
+            .get(i)
+            .and_then(|level| level.supercharges)
+            .or_else(|| billing.levels.get(i).map(|level| level.supercharges))
+    }
+
+    /// Level a team reaches with this many Wings (0 = none)
+    pub fn level_for(&self, billing: &FeaturesBilling, wings: usize) -> usize {
+        (1..=self.level_count(billing))
+            .take_while(|&level| self.threshold(billing, level).is_some_and(|t| wings >= t))
+            .count()
+    }
+
+    /// Limits at a level: the free values, raised by every level up to it
+    pub fn limits_at(&self, level: usize) -> PerkLimits {
+        let mut limits = self.free.clone();
+        for entry in self.levels.iter().take(level) {
+            limits.apply(&entry.limits);
+        }
+        limits
+    }
+
+    /// The level and limits a team at `level` (from its Wings) has right
+    /// now. With the store closed every team gets level 3, like servers.
+    pub fn team_limits(&self, billing: &FeaturesBilling, level: usize) -> (usize, PerkLimits) {
+        if !billing.available() && self.level_3_when_store_closed {
+            (3, self.limits_at(self.levels.len().max(3)))
+        } else {
+            (level, self.limits_at(level))
+        }
+    }
+
+    /// The lowest level whose limits pass `allowed` (None: no level does)
+    pub fn level_allowing(&self, allowed: impl Fn(&PerkLimits) -> bool) -> Option<usize> {
+        (0..=self.levels.len()).find(|&level| allowed(&self.limits_at(level)))
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -1661,6 +2020,14 @@ pub struct Features {
     /// Scheduled server events (`/servers/{target}/events`). Unset means off.
     #[serde(default)]
     pub server_events_enabled: bool,
+    /// Server applications (`/servers/{target}/applications`). On by
+    /// default; each server still turns them on for itself.
+    #[serde(default = "applications_default")]
+    pub applications: bool,
+    /// Tournaments (`/servers/{target}/tournaments`, Discover, profiles).
+    /// On by default; each server still turns them on for itself.
+    #[serde(default)]
+    pub tournaments: FeaturesTournaments,
     /// The short path from an invite link: the invite page says what is
     /// inside the server, and `POST /auth/account/join` makes an account
     /// that enters the invited server before its e-mail is confirmed.
@@ -1681,6 +2048,11 @@ pub struct Features {
     /// a share link then works for members only.
     #[serde(default)]
     pub server_event_public_links: bool,
+
+    /// Teams (proposal 0008): `/teams`, Discover's Teams tab, the tag next
+    /// to names. Their paid side is the captain's Plus.
+    #[serde(default)]
+    pub teams: FeaturesTeams,
 
     #[serde(default)]
     pub advanced: FeaturesAdvanced,
@@ -2304,6 +2676,17 @@ const ALLOW_EXAMPLE_SECRETS: &str = "ZRZUR_ALLOW_EXAMPLE_SECRETS";
 /// and the test config. `api.livekit.nodes` has no shipped default to compare.
 const EXAMPLE_LIVEKIT_SECRETS: [&str; 2] = ["ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0", "secret"];
 
+/// The mail login of `Revolt.docker.toml.example` (the local mail catcher)
+const EXAMPLE_SMTP_LOGIN: &str = "smtp";
+
+/// Cloudflare's published Turnstile test secrets: they accept every answer
+/// (always passes, always fails, and the token-already-spent one)
+const TURNSTILE_TEST_SECRETS: [&str; 3] = [
+    "1x0000000000000000000000000000000AA",
+    "2x0000000000000000000000000000000AA",
+    "3x0000000000000000000000000000000AA",
+];
+
 /// A database URL with no password in it
 fn has_no_password(url: &str) -> bool {
     !url.contains('@')
@@ -2335,6 +2718,17 @@ impl Settings {
             if shipped_default(name).as_deref() == Some(value.as_str()) {
                 bad.push(name);
             }
+        }
+        // the mail login of the example file is public
+        if self.api.smtp.password == EXAMPLE_SMTP_LOGIN {
+            bad.push("api.smtp.password");
+        }
+        if self.api.smtp.username == EXAMPLE_SMTP_LOGIN {
+            bad.push("api.smtp.username");
+        }
+        // a captcha with a test secret checks nothing
+        if TURNSTILE_TEST_SECRETS.contains(&self.api.security.captcha.turnstile_secret.as_str()) {
+            bad.push("api.security.captcha.turnstile_secret");
         }
         if has_no_password(&self.database.mongodb) {
             bad.push("database.mongodb");
@@ -2577,7 +2971,145 @@ mod vanity_level_tests {
             video_resolution: [0, 0],
             video_framerate: 30,
             vanity_invite,
+            limits: Default::default(),
         }
+    }
+
+    #[test]
+    fn limits_come_from_free_and_each_level_raises_them() {
+        use super::PerkValue::{Count, Flag};
+        let mut billing = super::FeaturesBilling::default();
+        billing.free.set("panels", Count(1)).set("bot", Flag(false));
+        let mut three = level(true);
+        three.limits.set("active", Count(10)).set("bot", Flag(true));
+        let mut two = level(false);
+        two.limits.set("panels", Count(4));
+        billing.levels = vec![level(false), two, three];
+
+        let free = billing.limits_at(0);
+        assert_eq!(free.count("panels"), 1);
+        assert!(!free.flag("bot"));
+        assert_eq!(free.count("unknown"), 0, "a key nobody set is 0");
+        assert_eq!(billing.limits_at(1), free, "level 1 inherits the free values");
+        assert_eq!(billing.limits_at(2).count("panels"), 4);
+        let top = billing.limits_at(3);
+        assert_eq!(top.count("panels"), 4, "level 3 keeps what level 2 raised");
+        assert_eq!(top.count("active"), 10);
+        assert!(top.flag("bot"));
+        assert_eq!(billing.level_allowing(|l| l.flag("bot")), Some(3));
+        assert_eq!(billing.level_allowing(|l| l.count("panels") >= 2), Some(2));
+        assert_eq!(billing.level_allowing(|l| l.count("panels") >= 100), None);
+
+        // the store closed: everyone gets level 3
+        assert!(!billing.available());
+        assert_eq!(billing.server_limits(0), (3, top));
+    }
+
+    #[test]
+    fn team_limits_come_from_free_and_each_level_raises_them() {
+        use config::{Config, File, FileFormat};
+        let settings: super::Settings = Config::builder()
+            .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .expect("default config");
+        let teams = settings.features.teams;
+        let billing = settings.features.billing;
+        assert!(teams.enabled);
+        let at = |level| teams.limits_at(level);
+        assert_eq!(at(0).count("team_members"), 10);
+        assert_eq!(at(1).count("team_members"), 10);
+        assert_eq!(at(2).count("team_members"), 50);
+        assert_eq!((at(0).count("team_cocaptains"), at(2).count("team_cocaptains")), (1, 5));
+        assert_eq!((at(0).count("team_questions"), at(1).count("team_questions")), (1, 3));
+        assert!(!at(0).flag("team_tag") && at(1).flag("team_tag"));
+        assert!(!at(1).flag("team_tag_colour") && at(2).flag("team_tag_colour"));
+        assert!(!at(1).flag("team_banner") && at(2).flag("team_banner"));
+        assert!(!at(1).flag("team_animated_logo") && at(2).flag("team_animated_logo"));
+        assert!(!at(2).flag("team_featured") && at(3).flag("team_featured"));
+        assert_eq!(at(3).count("teams_per_user"), 3);
+        assert_eq!(teams.level_allowing(|l| l.flag("team_tag")), Some(1));
+        assert_eq!(teams.level_allowing(|l| l.flag("team_banner")), Some(2));
+        assert_eq!(teams.level_allowing(|l| l.count("team_members") > 50), None);
+
+        // the server thresholds unless a team level sets its own
+        assert_eq!(
+            (0..16).map(|w| teams.level_for(&billing, w)).collect::<Vec<_>>(),
+            vec![0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3]
+        );
+        let mut own = teams.clone();
+        own.levels[0].supercharges = Some(1);
+        assert_eq!(own.level_for(&billing, 1), 1);
+
+        // the store closed: every team is level 3
+        assert!(!billing.available());
+        assert_eq!(teams.team_limits(&billing, 0), (3, at(3)));
+        let mut strict = teams.clone();
+        strict.level_3_when_store_closed = false;
+        assert_eq!(strict.team_limits(&billing, 1), (1, at(1)));
+    }
+
+    #[test]
+    fn the_shipped_config_reads_its_limits() {
+        use config::{Config, File, FileFormat};
+        let settings: super::Settings = Config::builder()
+            .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .expect("default config");
+        let billing = settings.features.billing;
+        // every key of a level is a known field or a limit
+        for level in 0..=3 {
+            let _ = billing.limits_at(level);
+        }
+        assert!(billing.limits_at(3).0.len() >= billing.limits_at(0).0.len());
+        // what costs the servers (0007 "Server cost")
+        let (free, top) = (billing.limits_at(0), billing.limits_at(3));
+        assert_eq!(free.count("tournament_listeners"), 25);
+        assert_eq!(top.count("tournament_listeners"), 500);
+        assert_eq!(free.count("tournament_screen_quality"), 720);
+        assert_eq!(top.count("tournament_screen_quality"), 1080);
+        assert_eq!(free.count("tournament_commentary_hours"), 3);
+        assert_eq!(top.count("tournament_commentary_hours"), 0);
+        assert_eq!(free.count("tournament_history_days"), 90);
+        assert_eq!(top.count("tournament_history_days"), 0);
+    }
+
+    #[test]
+    fn tournaments_read_as_a_switch_or_a_table() {
+        use config::{Config, File, FileFormat};
+        let read = |text: &str| -> super::FeaturesTournaments {
+            #[derive(serde::Deserialize)]
+            struct Wrap {
+                tournaments: super::FeaturesTournaments,
+            }
+            Config::builder()
+                .add_source(File::from_str(text, FileFormat::Toml))
+                .build()
+                .unwrap()
+                .try_deserialize::<Wrap>()
+                .unwrap()
+                .tournaments
+        };
+        let off = read("tournaments = false");
+        assert!(!off.enabled);
+        assert_eq!(off.max_live_broadcasts, 5);
+        assert_eq!(off.max_screen_viewers_total, 150);
+        let table = read("[tournaments]
+max_live_broadcasts = 5
+max_listeners_total = 0");
+        assert!(table.enabled);
+        assert_eq!(table.max_live_broadcasts, 5);
+        assert_eq!(table.max_listeners_total, 0);
+        let shipped: super::Settings = Config::builder()
+            .add_source(File::from_str(include_str!("../Revolt.toml"), FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap();
+        assert_eq!(shipped.features.tournaments, super::FeaturesTournaments::default());
     }
 
     #[test]
@@ -3821,6 +4353,29 @@ mod release_integrity_tests {
             },
         );
         assert_eq!(s.example_secrets_for(true, true), vec!["api.livekit.nodes.<node>.secret"]);
+    }
+
+    #[test]
+    fn the_example_mail_login_and_a_test_captcha_secret_are_refused() {
+        let mut s = own_secrets();
+        s.api.smtp.username = "smtp".into();
+        s.api.smtp.password = "smtp".into();
+        assert_eq!(
+            s.example_secrets_for(true, true),
+            vec!["api.smtp.password", "api.smtp.username"]
+        );
+        let mut s = own_secrets();
+        s.api.security.captcha.turnstile_secret = "1x0000000000000000000000000000000AA".into();
+        assert_eq!(
+            s.example_secrets_for(true, true),
+            vec!["api.security.captcha.turnstile_secret"]
+        );
+        // the dev stack and tests keep their test values
+        let mut dev = shipped();
+        dev.api.smtp.username = "smtp".into();
+        assert!(dev.example_secrets_for(false, false).is_empty());
+        // own values pass
+        assert!(own_secrets().example_secrets_for(true, true).is_empty());
     }
 
     /// A deploy where every secret was filled in

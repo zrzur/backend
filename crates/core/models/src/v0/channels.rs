@@ -368,6 +368,12 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(max = 32)))]
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub room_name: Option<String>,
+        /// The text channel of the same server whose messages show beside
+        /// the call (in Zrzur Voice); none: the room's own messages. Set
+        /// through `PATCH /channels/{target}` (`voice.chat`); a room made by
+        /// a room maker gets the maker's
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub chat: Option<String>,
     }
 
     /// Change of a voice channel's voice information
@@ -391,6 +397,12 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(max = 32)))]
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub room_name: Option<String>,
+        /// Link a text channel of the same server as the chat beside the
+        /// call (not a voice room, not a thread, one you can see); an empty
+        /// text goes back to the room's own messages. Not for a temporary
+        /// room: it follows its room maker
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub chat: Option<String>,
     }
 
     /// What changed on a stage (sent as `StageUpdate`)
@@ -659,6 +671,30 @@ auto_derived!(
         pub token: String,
         /// Url of the livekit server to connect to
         pub url: String,
+        /// A commentator joining a tournament's commentary room: the
+        /// highest screen share quality, 720 (720p/30) or 1080 (1080p/60).
+        /// The client caps its screen share to it.
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub screen_quality: Option<u32>,
+        /// A commentator: the highest bitrate of the screen share in bits
+        /// per second (1_500_000 at 720, 3_000_000 at 1080)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub screen_max_bitrate: Option<u32>,
+        /// Joining a commentary room: whether to subscribe to the screen
+        /// share. False when the instance has as many screen viewers as it
+        /// may (`max_screen_viewers_total`): audio only, with a note.
+        /// Organisers, referees and commentators always get true.
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub video: Option<bool>,
     }
 
     /// Voice state for a channel

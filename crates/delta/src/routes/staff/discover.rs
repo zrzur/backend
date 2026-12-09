@@ -81,16 +81,22 @@ pub async fn listed(
     staff.require(db, StaffPermission::ServersRead).await?;
     let query = q.map(str::trim).filter(|q| !q.is_empty());
     let mut entries = Vec::new();
-    for server in db.fetch_discoverable_servers(query, 500, 0).await? {
-        let request = db
-            .fetch_discover_request_by_item_id(DiscoverRequestType::Server, &server.id)
-            .await
-            .ok();
+    // every lookup is one query for the whole list (member counts come from
+    // the shared cache, read side by side)
+    let servers = db.fetch_discoverable_servers(query, 500, 0).await?;
+    let server_ids: Vec<String> = servers.iter().map(|s| s.id.clone()).collect();
+    let requests = db
+        .fetch_discover_requests_by_item_ids(DiscoverRequestType::Server, &server_ids)
+        .await?;
+    let counts =
+        futures::future::join_all(servers.iter().map(|s| s.get_approximate_member_count(db))).await;
+    for (server, count) in servers.into_iter().zip(counts) {
+        let request = requests.iter().find(|r| r.request_id == server.id);
         entries.push(ListedEntry {
             has_request: request.is_some(),
             featured: request.is_some_and(|r| r.featured),
             kind: "Server",
-            count: server.get_approximate_member_count(db).await as i64,
+            count: count as i64,
             id: server.id,
             name: server.name,
             description: server.description,
@@ -99,8 +105,15 @@ pub async fn listed(
         });
     }
     let needle = query.map(str::to_lowercase);
-    for bot in db.fetch_discoverable_bots(500).await? {
-        let Ok(user) = db.fetch_user(&bot.id).await else {
+    let bots = db.fetch_discoverable_bots(500).await?;
+    let bot_ids: Vec<String> = bots.iter().map(|b| b.id.clone()).collect();
+    let users = db.fetch_users(&bot_ids).await?;
+    let requests = db
+        .fetch_discover_requests_by_item_ids(DiscoverRequestType::Bot, &bot_ids)
+        .await?;
+    let counts = db.staff_server_counts(&bot_ids).await?;
+    for bot in bots {
+        let Some(user) = users.iter().find(|u| u.id == bot.id).cloned() else {
             continue;
         };
         if let Some(needle) = &needle {
@@ -108,15 +121,12 @@ pub async fn listed(
                 continue;
             }
         }
-        let request = db
-            .fetch_discover_request_by_item_id(DiscoverRequestType::Bot, &bot.id)
-            .await
-            .ok();
+        let request = requests.iter().find(|r| r.request_id == bot.id);
         entries.push(ListedEntry {
             has_request: request.is_some(),
             featured: request.is_some_and(|r| r.featured),
             kind: "Bot",
-            count: db.fetch_server_count(&bot.id).await.unwrap_or(0) as i64,
+            count: counts.get(&bot.id).copied().unwrap_or(0) as i64,
             id: bot.id,
             name: user.username,
             description: user

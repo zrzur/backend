@@ -16,6 +16,16 @@ use rocket::serde::json::Json;
 use rocket::State;
 use validator::Validate;
 
+/// What AutoMod reads of a message: its text and what its embeds show
+fn automod_text(content: Option<&str>, embeds: &[v0::SendableEmbed]) -> String {
+    let mut text = content.unwrap_or_default().to_string();
+    for embed in embeds {
+        text.push('\n');
+        text.push_str(&embed.visible_text());
+    }
+    text
+}
+
 /// # Send Message
 ///
 /// Sends a message to the given channel.
@@ -130,7 +140,7 @@ pub async fn send_inner(
                 channel.id(),
                 &user,
                 member.as_ref(),
-                data.content.as_deref().unwrap_or_default(),
+                &automod_text(data.content.as_deref(), data.embeds.as_deref().unwrap_or_default()),
                 revolt_database::util::automod::Check::Send,
             )
             .await?;
@@ -646,8 +656,8 @@ mod test {
         let harness = TestHarness::new().await;
         let (_, _, user) = harness.new_user().await;
         let (server, channels) = harness.new_server(&user).await;
-        let channel = harness.new_channel(&server).await;
-        let (_, member, message) = harness.new_message(&user, &server, channels).await;
+        // a reply stays in the channel of the message it answers
+        let (channel, member, message) = harness.new_message(&user, &server, channels).await;
 
         // Send a message with a reply
         // Should succeed

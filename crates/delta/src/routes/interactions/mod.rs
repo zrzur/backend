@@ -7,6 +7,7 @@ mod followups;
 mod options;
 mod respond;
 pub(crate) use callback::answer;
+pub(crate) use create::file_type_allowed;
 pub(crate) use respond::state_update;
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use revolt_models::v0::{OrderStatus, SubscriptionStatus};
 use crate::{
     from_epoch_ms, BillingAuditEntry, BillingCustomer, BillingOrder, BillingWebhookEvent,
     DiscoverPromotion, DiscoverWaitlistEntry, Fulfilment, PlusSubscription, ReconciliationIssue,
-    ReferenceDb, Supercharge, WebhookEventStatus,
+    ReferenceDb, Supercharge, WebhookEventStatus, WingsTarget,
 };
 
 use super::{
@@ -97,6 +97,17 @@ impl AbstractBilling for ReferenceDb {
             .collect())
     }
 
+    async fn fetch_supercharges_by_team(&self, team_id: &str) -> Result<Vec<Supercharge>> {
+        Ok(self
+            .supercharges
+            .lock()
+            .await
+            .values()
+            .filter(|item| item.team_id.as_deref() == Some(team_id))
+            .cloned()
+            .collect())
+    }
+
     async fn fetch_supercharges_by_server(&self, server_id: &str) -> Result<Vec<Supercharge>> {
         Ok(self
             .supercharges
@@ -143,13 +154,19 @@ impl AbstractBilling for ReferenceDb {
         &self,
         id: &str,
         user_id: &str,
-        from: Option<&str>,
-        to: Option<&str>,
+        from: Option<&WingsTarget>,
+        to: Option<&WingsTarget>,
     ) -> Result<bool> {
         let mut supercharges = self.supercharges.lock().await;
         match supercharges.get_mut(id) {
-            Some(item) if item.user_id == user_id && item.server_id.as_deref() == from => {
-                item.server_id = to.map(ToString::to_string);
+            Some(item) if item.user_id == user_id && WingsTarget::of(item).as_ref() == from => {
+                item.server_id = None;
+                item.team_id = None;
+                match to {
+                    Some(WingsTarget::Server(server_id)) => item.server_id = Some(server_id.clone()),
+                    Some(WingsTarget::Team(team_id)) => item.team_id = Some(team_id.clone()),
+                    None => {}
+                }
                 Ok(true)
             }
             _ => Ok(false),
@@ -168,6 +185,39 @@ impl AbstractBilling for ReferenceDb {
             }
         }
         Ok(())
+    }
+
+    async fn unplace_supercharges_from_team(
+        &self,
+        team_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<()> {
+        for item in self.supercharges.lock().await.values_mut() {
+            if item.team_id.as_deref() == Some(team_id)
+                && user_id.is_none_or(|user_id| item.user_id == user_id)
+            {
+                item.team_id = None;
+            }
+        }
+        Ok(())
+    }
+
+    async fn fetch_supercharge_team_ids(&self) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = self
+            .supercharges
+            .lock()
+            .await
+            .values()
+            .filter_map(|item| item.team_id.clone())
+            .collect();
+        for team in self.teams.lock().await.values() {
+            if team.wings.as_ref().is_some_and(|state| state.count > 0) {
+                ids.push(team.id.clone());
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
     }
 
     async fn fetch_supercharge_server_ids(&self) -> Result<Vec<String>> {
@@ -191,13 +241,15 @@ impl AbstractBilling for ReferenceDb {
     async fn purchase_promotion(&self, purchase: PromotionPurchase<'_>) -> Result<bool> {
         let mut promotions = self.discover_promotions.lock().await;
         let existing = promotions.get(purchase.id).cloned();
+        // shared by both worlds: only the same server in the same world
+        // (sandbox vs live) adds onto a place
         let same = existing
             .as_ref()
-            .is_some_and(|item| item.server_id == purchase.server_id);
+            .is_some_and(|item| item.server_id == purchase.server_id && item.test == purchase.test);
         if purchase.only_if_free
             && existing
                 .as_ref()
-                .is_some_and(|item| !same && item.ends_at > purchase.now_ms && item.test == purchase.test)
+                .is_some_and(|item| !same && item.ends_at > purchase.now_ms)
         {
             return Ok(false);
         }
@@ -827,6 +879,17 @@ impl AbstractBilling for ReferenceDb {
             Some(item) if item.orders.iter().any(|o| o == order_id) => {
                 item.ends_at -= remove_ms;
                 item.orders.retain(|o| o != order_id);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn end_promotion(&self, id: &str, now_ms: i64) -> Result<bool> {
+        let mut promotions = self.discover_promotions.lock().await;
+        match promotions.get_mut(id) {
+            Some(item) if item.ends_at > now_ms => {
+                item.ends_at = now_ms;
                 Ok(true)
             }
             _ => Ok(false),

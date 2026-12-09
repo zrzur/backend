@@ -1,6 +1,9 @@
 use revolt_database::{
     util::reference::Reference,
-    voice::{is_in_voice_channel, remove_user_from_voice_channel, UserVoiceChannel, VoiceClient},
+    voice::{
+        is_in_voice_channel, remove_user_from_voice_channel, revoke_voice_reentry,
+        UserVoiceChannel, VoiceClient,
+    },
     Channel, Database, User, AMQP,
 };
 use revolt_permissions::ChannelPermission;
@@ -27,6 +30,8 @@ pub async fn remove_member(
     }
 
     let channel = group_id.as_channel(db).await?;
+    // a team chat follows its team's roster
+    revolt_database::refuse_team_chat(db, &channel).await?;
 
     if let Channel::Group {
         owner, recipients, ..
@@ -53,6 +58,10 @@ pub async fn remove_member(
     } else {
         return Err(create_error!(InvalidOperation));
     };
+
+    // a join token issued before stays valid for hours: it must not let
+    // the removed member into the call again
+    revoke_voice_reentry(channel.id(), member_id.id).await?;
 
     let user_voice_channel = UserVoiceChannel::from_channel(&channel);
 

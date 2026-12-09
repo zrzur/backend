@@ -28,6 +28,8 @@ pub(crate) mod targets;
 
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod test_suspensions;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![

@@ -254,6 +254,16 @@ pub async fn official_server_invite(db: &Database, bot: &Bot) -> Option<String> 
         .map(|vanity| vanity.code)
 }
 
+/// Delete the invite `code` if it is this server's own. A record that names
+/// a code some other server holds must never delete that server's invite.
+pub async fn delete_own_vanity_invite(db: &Database, server_id: &str, code: &str) {
+    if let Ok(crate::Invite::Server { server, .. }) = db.fetch_invite(code).await {
+        if server == server_id {
+            db.delete_invite(code).await.ok();
+        }
+    }
+}
+
 /// A bot no longer has `server_id` as its official server: the server's
 /// custom link goes if it is the one named after the bot (a link the server
 /// holds some other way stays). A server that is gone has nothing to free.
@@ -269,7 +279,7 @@ pub async fn release_official_server_link(db: &Database, server_id: &str) -> Res
     if vanity.via != Some(VanityPath::VerifiedBot) {
         return Ok(());
     }
-    db.delete_invite(&vanity.code).await.ok();
+    db.delete_server_invite(&vanity.code, &server.id).await.ok();
     server
         .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
         .await
@@ -374,7 +384,7 @@ pub async fn sync_vanity_invites(db: &Database, now: Timestamp, fresh: bool) -> 
         }
 
         if vanity_state(vanity.below_level_since, vanity.via, now).await == VanityState::Release {
-            db.delete_invite(&vanity.code).await.ok();
+            db.delete_server_invite(&vanity.code, &server.id).await.ok();
             server
                 .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
                 .await?;

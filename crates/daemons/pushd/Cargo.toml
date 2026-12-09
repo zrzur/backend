@@ -12,6 +12,7 @@ revolt-database = { workspace = true }
 revolt-models = { workspace = true, features = ["validator"] }
 revolt-presence = { workspace = true, features = ["redis-is-patched"] }
 revolt-parser = { workspace = true }
+revolt-permissions = { workspace = true }
 
 anyhow = { workspace = true }
 

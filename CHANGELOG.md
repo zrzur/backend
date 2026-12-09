@@ -4,6 +4,99 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [26.4.0] - 2026-12-09
+
+### Security
+
+- Live updates no longer show people a block hides: the online state of someone who blocked you, the channels of a server you cannot see, or the profile changes of people from a group you left or a server whose voice rooms you left.
+- Polls and call endings are no longer replayed after a reconnect to someone who lost access to the channel.
+- Bots of a suspended or banned owner are cut off on the live connection even when the one-off sign-out was missed; typing signals, unauthenticated connections and the connections of one login are now limited.
+- Someone removed from a group (or who left it) can no longer start or join its call with an old voice pass; video size limits can no longer be bypassed with huge sizes.
+- Push notification text only names channels everyone in the server sees, and people of the same chat.
+- Rate limits: counters always expire with their window, and an address blocked for refused requests no longer locks out signed-in people sharing it.
+- Clearing a channel's default permissions through a channel edit needs Manage Permissions, like setting them.
+- AutoMod now reads the text of embeds in members' messages and edits.
+- A name that only looks like a member's name (other alphabets, full-width letters) can no longer be used as a masquerade name.
+- Your mentions inbox no longer shows messages from channels whose history you may not read.
+- A role picked in the server lobby no longer lifts a member above moderators, and a new role always ranks below existing ones.
+- Someone who left or was removed can no longer delete the custom emoji they uploaded.
+- Reports in urgent categories have a daily limit too, and a user report copies only the profile the reporter may see.
+- A month's recorded voice time counts every episode of a server.
+- A server's official-bot link follows the server's current owner, and removing a custom link never deletes another server's invite.
+- Steam now-playing names pass the same word list and blocks as other profile text.
+- Staff can no longer refund their own orders.
+- Signing out everywhere, changing or resetting the password, and a closed or suspended account also end the access of apps that use "Sign in with Zrzur". A closed account answers no app.
+- Administrator can no longer be put into a server's default permissions, which would have made every member an administrator.
+- A reply can only point at a message of the same channel (or the message a thread started from); one in another channel no longer shows its text or pings its author.
+- Changing the roles given to everyone who joins needs Assign Roles as well as Manage Roles.
+- A lobby choice can no longer hand out a role that has extra rights through a category.
+- The member name search no longer loads a whole server's members at once; a search is 1 to 32 characters.
+- A webhook moved to another channel can no longer edit or delete the messages it sent in the old one.
+- The link preview and media proxy fetches http and https on their usual ports only.
+- The GIF search no longer sends its Tenor key to the error tracker when a request fails.
+- A "stopped typing" event is only sent for a channel where the person may type.
+- Turning on two-factor authentication signs out your other sessions, and an e-mail address changed through a support request signs out every session.
+- Signing up no longer tells whether an e-mail address already has an account.
+- New accounts accept the terms of 6 December 2026 and reports follow the guidelines of that date.
+- An invite preview no longer shows the name or description of a channel hidden from everyone, nor channels hidden through their category.
+- Leaving or being removed from a server, or losing sight of a channel, now also stops the live messages of its threads and forum posts; a new role order and the roles given on join count at once.
+- Someone who loses sight of a voice room (a role taken away, an override, a timeout) is taken out of the call at once, and a voice pass given earlier no longer lets them back in.
+- Call rings and soundboard sounds reach only the people they are for, not their friends.
+- Signing Zrzur Voice in from another session (a handoff) makes a new session only while the session that allowed it still exists, so signing out, a password reset or "sign out everywhere" also cancels handoffs allowed before. An account made from an invite link cannot allow a handoff until its e-mail is confirmed.
+- A file removed after a report is no longer given back to a new upload of the same bytes, and uploads of the same file at the same moment can no longer leave it unreadable.
+- A file that is uploaded just as its last copy is cleaned up is stored again instead of being left without content.
+- The virus scan now follows the configured list of file types for every kind of file, not only for files of an unknown kind.
+- Link previews and the media proxy: one address can only use a share of the download places, a slow remote host can no longer hold a place for long, downloaded files count against the memory limit until they are checked, GIF and video checks use the same limited workers as images, a failed fetch is no longer remembered for a minute, and the link previews of the API are no longer limited together as one address.
+- The GIF search refuses over-long searches, and the trending GIFs are cached as intended.
+- Staff who may recover accounts can no longer recover the account of a staff member who holds permissions they lack.
+- Wrong answers to the two-step prompt now count at once, however many requests arrive together, so the limit of three tries per ticket and five per account holds.
+- Changing a password, e-mail address, age or two-step settings can no longer undo a ban or a closed account that was set while the change was running.
+- A suspended app (or one whose owner is suspended or banned) no longer answers with its OAuth tokens, gets no new ones and is not offered for approval; the redirect addresses of an app can only be changed by its owner, not by the bot's own token.
+- The address of a client is taken from the connection, and from a forwarding header only when it comes from the server's own proxy or Cloudflare (when set up), so a client can no longer pick the address that limits and handoffs are counted against.
+- The files and GIF services now ask for a declared age like the rest of the API.
+- A suspension that runs out no longer lifts a ban, and an earlier suspension no longer cuts a longer one short.
+- Money returned for an order while it is being delivered no longer leaves the Plus time or perks behind.
+- The data export lists at most the newest 50,000 uploaded files.
+- An app's interaction token stops working when its bot or the bot's owner is suspended or banned, and typing into a command option no longer lets a bot write in a chat nobody started.
+- A custom invite link of one server can no longer be removed or replaced by another server's claim of the same name.
+- Text embeds are checked for scam links in every part (author, fields, footer and picture addresses), not only the title link.
+- A release run refuses the public example mail login and Cloudflare's captcha test secrets.
+- Staff can no longer rename the account of the founder or another owner from the staff desk.
+- When the staff desk asks for a code for each change, confirming a change now uses up a code as well.
+- Reading security bug reports needs a two-step sign-in for staff, like the rest of the staff tools.
+- Beta staff need a two-step sign-in to search users for the beta program, like on the other beta tools.
+
+### Added
+
+- Create polls, a channel permission (bit 50): starting a poll needs it on top of Send Messages and Send Embeds. It is in the default permissions, and migration 108 adds it to every existing server's default permissions and to group permissions, so nothing changes until a server takes it away. Imported Discord servers map SEND_POLLS to it. Deploy this before a client that hides Create poll without it.
+- Applications: a server opens forms people apply with (staff, a team, a partner programme). Reviewers read the answers, vote and leave private notes, and accept (the form's roles are given, within role ranking) or refuse with a reason; the applicant is told in their private messages and can withdraw. Forms have requirements (account and member age, roles), a cooldown after a refusal, a pending limit and a panel message with an Apply button. Free servers have 1 form with 5 questions and 1 role on accept; Level 3 has 20 forms, 25 questions, 10 roles, votes and notes. Off by default per server; `[features] applications` switches the whole feature. Routes live under `/servers/{id}/member_applications` (`/servers/{id}/applications` stays the installed bot apps) and `GET /users/@me/applications`.
+- Tournaments (proposal 0006): a server switches them on in its settings and runs game tournaments in single or double elimination, round robin, or groups then knockout, solo or in teams. They have registration with a waitlist, eligibility rules, check-in, reports from both sides, referees for disputes, no-shows, private match rooms, a commentary voice room, participant and champion roles, announcements, a public list and summary on Discover, a public bracket page, calendar files, and trophies on profiles. Everything an organiser or referee does is logged. There is no money anywhere.
+- Tournaments also support registration questions with "I accept the rules", map veto, agreed match times in league play, "Run again" and weekly editions (Level 3), an MVP vote, and team substitutes.
+- Tournament limits by server cost (0007): free servers hold 25 commentary listeners (was 50; Level 3 500), share the commentator's screen at 720p (1080p on Level 3, also let through by voice-ingress), and have 3 hours on air a day across their commentary rooms (no limit on Level 3), with a countdown, a notice ten minutes before, and reopening the next day. The instance caps rooms on air (5), listeners in all of them (500) and screen viewers (150; past it listeners get `video: false`, audio only) in `[features.tournaments]`; commentators get a screen bitrate cap, so the voice node is never asked for more than it holds; `tournaments = true | false` still works. A free server's finished tournaments keep their matches, log and votes for 90 days, then only the summary, final standings and trophies. The public bracket page may be cached for a minute. Deleting a server deletes its tournaments, and every team member accepts the rules for themselves.
+- Tournaments are sturdier: a referee can correct a result until the next match starts, nobody can decide their own match, cancelling closes the open matches, a late check-in no longer drops everyone, league rounds without an agreed time wait for their days, substitutes are invited and accept the rules, a captain can withdraw a team invitation (and the invited person decline it), a closed commentary room says why, a disqualified leader is never champion, a tournament keeps what it was created with when the server's level drops, match rooms fit in the channel list (at most 32 matches with rooms at once), the commentary room goes on air only once a commentator has joined, a weekly edition keeps only the roles its organiser may still give, and a deleted account leaves no registration answers behind. crond pages its work, keeps going past one failure and has new indexes.
+- Game catalogue: `GET /games/search` and `GET /games/{id}` find a game by name (IGDB when the instance has its Twitch app in `[api.games]`, else the Steam store), searched and cached on the server, with pictures through the proxy, so clients never call those services. Tournaments take `game_ref` and keep the game's name and art as they were; the free-text game name stays as the fallback. New error codes `GameNotFound` and `GameCatalogueUnavailable`.
+- Tournaments: switching the commentary off keeps it with the reason (`closed_reason: Organiser`), the commentary room's name has no English words, an early start records the actual start time (calendar files follow), Discover counts tournaments in check-in that still take entries as open for registration, and substitute invitations are only shown to the captain, staff and the person invited.
+- Feature limits by Wings level (proposal 0007): `[features.billing.free]` and each level entry set them by key, `GET /servers/{id}/perks` shows a server's limits, and over a limit the API answers `LevelRequired`. While the store is closed every server has Level 3.
+- Ticket limits by level: panels, kinds, forms, custom messages, the server's own ticket bot and the archive category. Losing a level keeps every setting; the parts above the level stop working until it is back.
+- Staff API, admin panel: a person's servers (owned or joined), bots, messages, uploads and purchases; a server's bans, emojis, webhooks, channel messages and moderation log; removing, banning and unbanning members, setting a member's roles, deleting invites, emojis, webhooks, one message or one file, deleting a person's messages (Owners only, 1000 per call) and changing a username; `GET /staff/waiting` counts for the panel's menu. Every change needs a reason and is recorded; most need a fresh step-up.
+- New staff permission `platform.messages.read`, held only by Owners for now: reading what people wrote needs it and a reason, and is always recorded. Direct messages, groups and saved notes stay Owner-only.
+- Staff API, read-only: `GET /staff/servers/<id>/invites`, `/census` (bots and role member counts) and `/reports` for a server, and `GET /staff/users/<id>/overview` (servers and bots of an account); a server's page also lists its categories and which channels are private. Each needs the staff permission its data already needs (`platform.servers.read`, `platform.reports.read`, `platform.users.read`) and returns no tokens or emails.
+- A voice room can show a text channel of its server as the chat beside the call (`voice.chat`, set by people who manage the room). Rooms made by a room maker get the maker's chat, and deleting the linked channel takes the link away.
+- Teams (proposal 0008): lasting groups of players with a name (unique, case-blind), a tag (may repeat), a logo, a captain and co-captains, invites and applications (refusals wait 7 days, requests run out after 14), a private team chat kept in sync with the roster, a record and trophies, and "Recruiting now" on Discover (`/teams`, `/team-requests`, `/discover/teams`, `/users/<id>/teams`). People choose one team whose tag they wear (`shown_team` on the user). Everyone is in at most 3 teams. New errors `TeamsDisabled`, `TeamInvalid`, `TeamNameTaken`, `TeamConflict`, `TeamRoleRequired`, `TooManyTeams`, `TeamFull`; gateway events `TeamUpdate`, `TeamDelete`, `TeamMemberUpdate`, `TeamRequestUpdate`; migration 109 adds the indexes. Tournaments check a roster with `check_team_roster` and write results with `record_team_result` (trophies keep the tournament's and server's names). The root config says whether teams are on (`features.teams`). A team logo is at most 1 MiB without a level and 2.5 MB (the icon upload limit) from level 2 (`team_logo_size`); a larger one is refused with `TeamLogoTooLarge {max, level, level_max}`. A new invite and an accepted or refused application send a push in the person's language.
+- Team Wings and the team tag (proposal 0008, Maher 2026-12-07): members give Wings to a team the way they give them to a server (`POST /billing/supercharges` with `team`; a supercharge has `team_id`; `GET /billing/teams/<id>` lists who gives them), and the team's level uses the server thresholds (2 / 7 / 14) unless `[[features.teams.levels]]` sets its own. The level raises the team limits (`[features.teams.free]` and one `[[features.teams.levels]]` entry per level): the tag pill and badge at level 1 (`team_tag`, 3 application questions), banner, tag colour, animated logo, 2.5 MB logo, 50 members and 5 co-captains at level 2, the "Recruiting now" highlight at level 3. `GET /teams/<id>/perks` and the team's `perks` give `{level, wings, limits}`; blocked actions answer `LevelRequired {level, feature}`; a level change sends `TeamUpdate`. With the store closed every team is level 3 (`level_3_when_store_closed`). Losing a level removes and deletes nothing. A team tag carries a badge from a fixed list of 24 (`tag_badge`, `v0::TEAM_BADGES`); users carry the pill to render as `team_tag {team, tag, badge, colour}`, written on the user only while the team's level shows it and rewritten on wear, tag, badge, colour or level change, leave and disband (the billing worker catches level changes from the store opening or closing). Leaving a team takes your Wings off it; disbanding hands them all back unplaced.
+- Team home server and crest (proposal 0008, Maher 2026-12-08): a team belongs to a server. `POST /teams` requires `server`, a server you are a member of (`NotFound` otherwise); the captain moves it with `server` in `PATCH /teams/<id>` (never cleared). Teams carry `server` and `home {_id, name, icon?}` (the server's name and icon, fetched in one go for lists; absent when the server is gone or for teams made before). `GET /servers/<id>/teams` lists the teams whose home is that server, most members first (at most 100), for members of the server (bots too). Teams can have a ready-made `crest {shape, symbol, colour}` from fixed lists (`v0::TEAM_CREST_SHAPES`, `v0::TEAM_CREST_COLOURS`, the symbol from `v0::TEAM_BADGES`), free at every level, set on create and edit and cleared with `remove: ["Crest"]`; an unknown value answers `TeamInvalid` (`crest.shape`, `crest.symbol`, `crest.colour` / `unknown`). The uploaded logo stays. Migration 109 also indexes `teams.server`.
+- Staff API for teams: `GET /staff/teams`, `GET /staff/teams/<id>` (`platform.servers.read`) and `POST /staff/teams/<id>/actions` to rename, clear the logo or disband (`platform.servers.restrict`, with a reason, audited). Teams can be reported.
+- Tournaments take Zrzur teams (proposal 0008): the captain or a co-captain registers the team with `{team, roster, subs}` (`team_size` players and up to 2 substitutes from its members, each meeting the tournament's rules; one entry per team), the entry carries `team`, `team_tag` and `team_logo`, the others accept like any team invitation, and the finish adds the tournament, matches won and lost and the champion's trophy to each team's record. Typed-name teams still work.
+### Changed
+
+- Staff API lists stay fast at any size. User and server search is exact id, exact email (with the PII permission) or a case-blind name prefix. Ticket, invite, message, file and ban lists page by a unique key instead of skipping. The menu counts and statistics are indexed or cached for a minute. A database migration adds the indexes. A server's invites answer `{ items, next }`; a server's icon and banner come as files; member rows carry their timeout.
+- A voice room holds 99 people at most. A room's own limit can be lower, never higher, and the voice server enforces the same cap.
+- Servers at level 3 can share screens at up to 120 FPS (`video_framerate = 120` in the level 3 billing plan).
+
+### Fixed
+
+- Two people joining an empty voice room at the same moment always land on the same voice server.
+
 ## [26.3.6] - 2026-12-04
 
 Tickets with forms and a ticket bot, Ignore, official servers for verified bots, the staff admin panel, redesigned emails in every reader's language, sign-in hardening, and a self-hosted install that starts from the public images.
@@ -1120,7 +1213,8 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v26.3.6...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v26.4.0...HEAD
+[26.4.0]: https://github.com/zrzur/backend/releases/tag/v26.4.0
 [26.3.6]: https://github.com/zrzur/backend/releases/tag/v26.3.6
 [26.3.5]: https://github.com/zrzur/backend/releases/tag/v26.3.5
 [26.3.4]: https://github.com/zrzur/backend/releases/tag/v26.3.4

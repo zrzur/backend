@@ -92,6 +92,15 @@ impl AbstractOAuth for ReferenceDb {
         Ok(())
     }
 
+    async fn revoke_all_oauth_tokens(&self, user_id: &str) -> Result<()> {
+        for token in self.oauth.lock().await.tokens.values_mut() {
+            if token.user_id == user_id {
+                token.revoked = true;
+            }
+        }
+        Ok(())
+    }
+
     async fn save_oauth_grant(&self, grant: &OAuthGrant) -> Result<()> {
         self.oauth
             .lock()

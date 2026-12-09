@@ -1,6 +1,6 @@
 //! Generate a new secret for TOTP.
 //! POST /mfa/totp
-use revolt_database::{Database, Account};
+use revolt_database::{Account, Database, Session};
 use revolt_models::v0;
 use revolt_database::util::mail;
 use revolt_result::Result;
@@ -16,13 +16,18 @@ use rocket_empty::EmptyResponse;
 pub async fn totp_enable(
     db: &State<Database>,
     mut account: Account,
+    session: Session,
     data: Json<v0::MFAResponse>,
 ) -> Result<EmptyResponse> {
     // Enable TOTP 2FA
     account.mfa.enable_totp(data.into_inner())?;
 
     // Save model to database
-    account.save(db).await?;
+    account.save_own_changes(db).await?;
+
+    // a new second step locks out whoever else was signed in: every other
+    // session ends (review 2026-12-06, lower 9)
+    account.delete_all_sessions(db, Some(session.id)).await?;
 
     mail::account::security_notice(db, &account, "mfa-on").await;
     Ok(EmptyResponse)
@@ -39,6 +44,7 @@ mod tests {
     async fn success() {
         let harness = TestHarness::new().await;
         let (account, session, _) = harness.new_user().await;
+        let other = account.create_session(&harness.db, "Other device".into()).await.unwrap();
 
         let ticket = MFATicket::new(account.id.to_string(), true);
         ticket.save(&harness.db).await.unwrap();
@@ -65,6 +71,9 @@ mod tests {
             .await;
 
         assert_eq!(res.status(), Status::NoContent);
+        // every other session ended, this one stays
+        assert!(harness.db.fetch_session(&other.id).await.is_err());
+        assert!(harness.db.fetch_session(&session.id).await.is_ok());
 
         let res = harness.client
             .post("/auth/session/login")

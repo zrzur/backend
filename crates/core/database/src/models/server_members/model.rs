@@ -331,11 +331,15 @@ impl Member {
     }
 
     /// Get this user's current ranking
+    ///
+    /// A role anybody may pick for themselves in the lobby (it holds nothing
+    /// beyond the ordinary member permissions) puts nobody above anyone: it
+    /// is a label, not a place in the hierarchy.
     pub fn get_ranking(&self, server: &Server) -> i64 {
         let mut value = i64::MAX;
-        for role in &self.roles {
-            if let Some(role) = server.roles.get(role) {
-                if role.rank < value {
+        for id in &self.roles {
+            if let Some(role) = server.roles.get(id) {
+                if role.rank < value && !server.is_self_assignable_role(id) {
                     value = role.rank;
                 }
             }
@@ -406,12 +410,17 @@ impl Member {
             log::warn!("Could not remove the channel overrides of a member who left: {error:?}");
         }
 
-        // supercharges leave with their owner
+        // supercharges leave with their owner: only the ones still on this
+        // server move (compare-and-swap), so a Wing renewed or moved
+        // meanwhile is never overwritten with the copy read here
         let mut moved = false;
-        for mut item in db.fetch_supercharges_by_user(&self.id.user).await? {
-            if item.server_id.as_deref() == Some(server.id.as_str()) {
-                item.server_id = None;
-                db.save_supercharge(&item).await?;
+        let here = crate::WingsTarget::Server(server.id.clone());
+        for item in db.fetch_supercharges_by_user(&self.id.user).await? {
+            if item.server_id.as_deref() == Some(server.id.as_str())
+                && db
+                    .move_supercharge(&item.id, &self.id.user, Some(&here), None)
+                    .await?
+            {
                 moved = true;
             }
         }

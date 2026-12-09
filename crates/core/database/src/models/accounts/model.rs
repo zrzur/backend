@@ -36,7 +36,7 @@ pub const NEW_ACCOUNT_HOURS: i64 = 24;
 /// Version of the Terms of Service a new account accepts: the `version` of
 /// the terms page on zrzur.com (`website/src/policies`, the date of the text).
 /// Change it together with the terms (T-6).
-pub const TERMS_VERSION: &str = "2026-11-15";
+pub const TERMS_VERSION: &str = "2026-12-06";
 
 /// One-time secrets that are e-mailed or shown to the person (the tokens in
 /// verification, password reset and deletion links, and recovery codes) are
@@ -484,6 +484,15 @@ impl Account {
         db.save_account(self).await
     }
 
+    /// Save what the person changed themselves (password, address, age,
+    /// two-step sign-in) on an account read at the start of their request.
+    /// Unlike [`Account::save`] it does not write back `disabled` or the
+    /// deletion schedule, which a ban or the system may have changed while
+    /// the request ran, and it does not bring back an erased account.
+    pub async fn save_own_changes(&self, db: &Database) -> Result<()> {
+        db.save_account_own_changes(self).await
+    }
+
     /// Create a new account
     pub async fn new(
         db: &Database,
@@ -529,11 +538,20 @@ impl Account {
             .fetch_account_by_normalised_email(&email_normalised)
             .await?
         {
+            // Answer like a new sign-up, so the form does not tell whether
+            // the address has an account: the password is hashed all the
+            // same (the time it takes) and a mail that cannot go out is not
+            // an error here (review 2026-12-06, lower 10)
+            let _ = hash_password(plaintext_password);
+
             // Resend account verification or send password reset
-            if let EmailVerification::Pending { .. } = &account.verification {
-                account.start_email_verification(db).await?;
+            let sent = if let EmailVerification::Pending { .. } = &account.verification {
+                account.start_email_verification(db).await
             } else {
-                account.start_password_reset(db, true).await?;
+                account.start_password_reset(db, true).await
+            };
+            if let Err(error) = sent {
+                log::warn!("sign-up for an existing account: mail not sent: {error:?}");
             }
 
             Ok(account)
@@ -563,7 +581,7 @@ impl Account {
 
             // Send email verification
             if verify_email {
-                account.start_email_verification(db).await?;
+                account.start_email_verification_inner(db, true).await?;
             } else {
                 account.save(db).await?;
             }
@@ -709,6 +727,12 @@ impl Account {
 
     /// Send account verification email
     pub async fn start_email_verification(&mut self, db: &Database) -> Result<()> {
+        self.start_email_verification_inner(db, false).await
+    }
+
+    /// `create`: the account is not stored yet, so it is stored whole
+    /// (otherwise only the fields this changes are saved)
+    async fn start_email_verification_inner(&mut self, db: &Database, create: bool) -> Result<()> {
         let config = config().await;
 
         if !config.api.smtp.host.is_empty() {
@@ -732,7 +756,11 @@ impl Account {
             self.verification = EmailVerification::Verified;
         }
 
-        self.save(db).await
+        if create {
+            self.save(db).await
+        } else {
+            self.save_own_changes(db).await
+        }
     }
 
     /// Send account verification to new email
@@ -768,7 +796,7 @@ impl Account {
             self.email = new_email;
         }
 
-        self.save(db).await
+        self.save_own_changes(db).await
     }
 
     /// Send password reset email
@@ -801,7 +829,7 @@ impl Account {
             return Err(create_error!(OperationFailed));
         }
 
-        self.save(db).await
+        self.save_own_changes(db).await
     }
 
     /// Begin account deletion process by sending confirmation email
@@ -885,8 +913,20 @@ impl Account {
                 if allowed_methods.contains(&MFAMethod::Totp) {
                     if let Totp::Enabled { .. } = &self.mfa.totp_token {
                         if let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.attempts >= 3) {
-                            db.delete_ticket(&ticket.id).await?;
+                            db.delete_ticket(&ticket.id).await.ok();
                             return Err(create_error!(InvalidToken));
+                        }
+
+                        // A try is taken in the database before the code is
+                        // looked at, so requests at once (which all read the
+                        // ticket with no tries used) share its three tries
+                        let mut tries = 0;
+                        if let Some(ticket) = ticket.as_ref() {
+                            tries = db.take_ticket_attempt(&ticket.id).await?;
+                            if tries > 3 {
+                                db.delete_ticket(&ticket.id).await.ok();
+                                return Err(create_error!(InvalidToken));
+                            }
                         }
 
                         // The code of the moment the ticket was made, or one
@@ -904,12 +944,9 @@ impl Account {
                             Ok(())
                         } else {
                             if let Some(ticket) = ticket {
-                                ticket.attempts += 1;
-
-                                if ticket.attempts >= 3 {
-                                    db.delete_ticket(&ticket.id).await?;
-                                } else {
-                                    db.save_ticket(ticket).await?;
+                                ticket.attempts = tries;
+                                if tries >= 3 {
+                                    db.delete_ticket(&ticket.id).await.ok();
                                 }
                             }
                             Err(create_error!(InvalidToken))
@@ -959,7 +996,12 @@ impl Account {
         }
     }
 
-    /// Delete all sessions for an account
+    /// Delete all sessions for an account, and revoke the tokens apps got
+    /// through "Sign in with Zrzur" (OAuth): every caller is a security
+    /// event (a new or reset password, "sign out everywhere", a closed,
+    /// suspended or deleted account), after which an app must ask again
+    /// (review 2026-12-06, M4). The apps stay authorised; their next token
+    /// needs the person again.
     pub async fn delete_all_sessions(
         &self,
         db: &Database,
@@ -967,6 +1009,7 @@ impl Account {
     ) -> Result<()> {
         db.delete_all_sessions(&self.id, exclude_session_id.clone())
             .await?;
+        db.revoke_all_oauth_tokens(&self.id).await?;
 
         // Create and push event
         EventV1::DeleteAllSessions {

@@ -643,6 +643,33 @@ async fn bot_creation_does_not_need_creator() {
     assert_eq!(badges_of(&harness, &user).await, 0);
 }
 
+/// Beta staff search users to invite testers: that takes an authenticator app
+/// like every other beta route
+#[rocket::async_test]
+async fn searching_users_as_beta_staff_needs_two_step_sign_in() {
+    let harness = TestHarness::new().await;
+    let (_, session, user) = harness.new_user().await;
+    harness
+        .db
+        .save_platform_role(&PlatformRole {
+            id: user.id.clone(),
+            permissions: vec![PlatformPermission::BetaManage],
+            creator: None,
+            show_public_name: false,
+            updated_at: 0,
+            updated_by: "test".to_string(),
+        })
+        .await
+        .unwrap();
+    let res = get(&harness, &session, "/badges/admin/users?query=a").await;
+    assert_eq!(res.status(), Status::Forbidden);
+    let text = res.into_string().await.unwrap();
+    assert!(text.contains("MfaRequired"), "{text}");
+    harness.enable_totp(&user.id).await;
+    let res = get(&harness, &session, "/badges/admin/users?query=a").await;
+    assert_eq!(res.status(), Status::Ok);
+}
+
 #[rocket::async_test]
 async fn beta_access_comes_from_membership() {
     let harness = TestHarness::new().await;
@@ -1011,6 +1038,50 @@ async fn bug_hunter_needs_a_verified_report() {
     let refused = grant(&harness, &actor, &reporter, "elite_bug_hunter").await.unwrap_err();
     assert!(refused == "FailedValidation", "{refused:?}");
     assert_eq!(badges_of(&harness, &reporter).await & UserBadges::EliteBugHunter as u32, 0);
+}
+
+/// Reading the private reports takes an authenticator app, as acting on
+/// them does
+#[rocket::async_test]
+async fn security_reports_are_read_with_two_step_sign_in_only() {
+    let harness = TestHarness::new().await;
+    let (_, session, _) = harness.new_user().await;
+    let res = post(
+        &harness,
+        &session,
+        "/bugs",
+        json!({ "kind": "security", "title": "Token visible in logs", "description": "Session token printed in a debug log", "platform": "web" }),
+    )
+    .await;
+    let report = res.into_json::<v0::BugReport>().await.unwrap();
+    let path: &'static str = format!("/bugs/{}", report.id).leak();
+
+    // a reviewer whose account has no authenticator app
+    let (_, reviewer_session, reviewer) = harness.new_user().await;
+    harness
+        .db
+        .save_platform_role(&PlatformRole {
+            id: reviewer.id.clone(),
+            permissions: vec![PlatformPermission::BugsSecurity],
+            creator: None,
+            show_public_name: false,
+            updated_at: 0,
+            updated_by: "test".to_string(),
+        })
+        .await
+        .unwrap();
+    let reviewer_session = (reviewer_session, reviewer);
+    let (session, reviewer) = reviewer_session;
+    for target in [path, "/bugs/admin/queue?security=true"] {
+        let res = get(&harness, &session, target).await;
+        assert_eq!(res.status(), Status::Forbidden, "{target}");
+        let text = res.into_string().await.unwrap();
+        assert!(text.contains("MfaRequired"), "{target}: {text}");
+        assert!(!text.contains(&report.id) && !text.contains("Token visible"), "{target}");
+    }
+    harness.enable_totp(&reviewer.id).await;
+    assert_eq!(get(&harness, &session, path).await.status(), Status::Ok);
+    assert_eq!(get(&harness, &session, "/bugs/admin/queue?security=true").await.status(), Status::Ok);
 }
 
 #[rocket::async_test]

@@ -247,7 +247,7 @@ fn parse_status(name: &str) -> Result<SupportTicketStatus> {
 /// id or a user id (exact), or part of the subject (any capitals, 100
 /// characters at most); `priority` is `Low`, `Normal`, `High` or `Urgent`.
 #[allow(clippy::too_many_arguments)]
-#[get("/support/tickets?<status>&<assigned>&<category>&<user>&<before>&<q>&<priority>")]
+#[get("/support/tickets?<status>&<assigned>&<category>&<user>&<before>&<before_id>&<q>&<priority>")]
 pub async fn tickets(
     db: &State<Database>,
     staff: StaffContext,
@@ -256,6 +256,7 @@ pub async fn tickets(
     category: Option<&str>,
     user: Option<&str>,
     before: Option<i64>,
+    before_id: Option<&str>,
     q: Option<&str>,
     priority: Option<&str>,
 ) -> Result<Json<Vec<StaffTicket>>> {
@@ -265,6 +266,7 @@ pub async fn tickets(
         category,
         user,
         before,
+        before_id,
         q,
         priority,
     };
@@ -279,6 +281,9 @@ pub(super) struct TicketFilter<'a> {
     pub category: Option<&'a str>,
     pub user: Option<&'a str>,
     pub before: Option<i64>,
+    /// With `before`: the id of the last ticket seen (the `(updated_at,
+    /// id)` cursor)
+    pub before_id: Option<&'a str>,
     pub q: Option<&'a str>,
     pub priority: Option<&'a str>,
 }
@@ -296,6 +301,7 @@ pub(super) async fn tickets_core(
         category,
         user,
         before,
+        before_id,
         q,
         priority,
     } = filter;
@@ -303,6 +309,7 @@ pub(super) async fn tickets_core(
     if category.is_some_and(|c| !SUPPORT_CATEGORIES.contains(&c))
         || user.is_some_and(|u| u.len() > 64)
         || assigned.is_some_and(|a| a.len() > 64)
+        || before_id.is_some_and(|id| !revolt_database::is_ulid(id))
     {
         return Err(create_error!(InvalidOperation));
     }
@@ -327,6 +334,7 @@ pub(super) async fn tickets_core(
             user_id: user,
             category,
             before,
+            before_id: before.and(before_id),
             priority,
             search,
             limit: 50,

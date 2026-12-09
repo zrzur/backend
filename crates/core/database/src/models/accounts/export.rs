@@ -27,6 +27,8 @@ pub const DATA_EXPORT_COOLDOWN_HOURS: i64 = 24;
 pub const DATA_EXPORT_VALID_DAYS: i64 = 7;
 /// Most messages written into one export (the newest first)
 pub const DATA_EXPORT_MAX_MESSAGES: i64 = 50_000;
+/// Most uploaded files listed in one export (the newest first)
+pub const DATA_EXPORT_MAX_FILES: i64 = 50_000;
 /// Size of one stored piece of a ZIP (MongoDB documents stop at 16 MB)
 pub const DATA_EXPORT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 /// Largest ZIP built (it is built in memory); a bigger one counts as failed
@@ -407,9 +409,32 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
         })
         .collect();
 
-    let files: Vec<Value> = db
-        .export_documents(&user.id, ExportSource::Files)
-        .await?
+    // applications the person sent to servers, as they see them (proposal
+    // 0011): their answers and the decisions, without the reviewers' votes
+    // and notes
+    let mut server_applications: Vec<Value> = vec![];
+    let mut before: Option<String> = None;
+    loop {
+        let page = db
+            .fetch_applications_of_user(&user.id, before.as_deref(), 100)
+            .await?;
+        let Some(last) = page.last().map(|a| a.id.clone()) else {
+            break;
+        };
+        let full = page.len() == 100;
+        server_applications.extend(
+            page.into_iter()
+                .filter_map(|a| serde_json::to_value(a.for_applicant()).ok()),
+        );
+        if !full {
+            break;
+        }
+        before = Some(last);
+    }
+
+    let files_listed = db.export_documents(&user.id, ExportSource::Files).await?;
+    let files_truncated = files_listed.len() as i64 >= DATA_EXPORT_MAX_FILES;
+    let files: Vec<Value> = files_listed
         .into_iter()
         .map(|mut file| {
             if let Some(o) = file.as_object_mut() {
@@ -564,7 +589,7 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
         })
         .collect();
 
-    let cap_note = if truncated {
+    let mut cap_note = if truncated {
         format!(
             "messages.json holds the newest {DATA_EXPORT_MAX_MESSAGES} messages you sent. For the rest, write to {ACCOUNT_CONTACT_EMAIL}; we answer within one month.
 "
@@ -572,11 +597,17 @@ pub async fn build_export_zip(db: &Database, account: &Account, user: &User) -> 
     } else {
         String::new()
     };
+    if files_truncated {
+        cap_note.push_str(&format!(
+            "files.json lists the newest {DATA_EXPORT_MAX_FILES} files you uploaded. For the rest, write to {ACCOUNT_CONTACT_EMAIL}; we answer within one month.
+"
+        ));
+    }
     let readme = format!(
         "Zrzur data export
 Created: {}
 
-This ZIP holds your own data as JSON files: account.json (no password or secrets), profile.json, messages.json (messages you sent, up to {DATA_EXPORT_MAX_MESSAGES}; polls show how many chose each answer), poll_votes.json (the answers you chose in polls), files.json (files you uploaded, with links that work while the file exists), servers.json, events.json (your answers to events: going, maybe or not going, with the event's title and time and your place on a waiting list; the events you created, the ones you are invited to and the ones you help organise), purchases.json, reports.json (reports you filed), support.json (your support tickets), applications.json (your applications to join the Zrzur team), team_identity.json, team_memberships.json and team_activity.json (the name, age and country you gave as a volunteer, your places in the team with the staff notes about you, and how often you helped each day: counts only), bots.json (bots you own, without tokens), creations.json (designs you made, with your rights confirmations), linked_accounts.json (accounts on other services you linked, such as Steam, and the copy we keep), badge_applications.json (your applications for Partner, Verified Server, Verified Bot Developer and Content Creator, with the decisions and reasons), saved.json (messages you saved and reminders you set: ids and times, not the messages), voice_captures.json (voice clips and recorded episodes you saved or whose voice is in them, with who else is in them as ids) and settings.json. Other people appear as ids only.
+This ZIP holds your own data as JSON files: account.json (no password or secrets), profile.json, messages.json (messages you sent, up to {DATA_EXPORT_MAX_MESSAGES}; polls show how many chose each answer), poll_votes.json (the answers you chose in polls), files.json (files you uploaded, with links that work while the file exists), servers.json, events.json (your answers to events: going, maybe or not going, with the event's title and time and your place on a waiting list; the events you created, the ones you are invited to and the ones you help organise), purchases.json, reports.json (reports you filed), support.json (your support tickets), applications.json (your applications to join the Zrzur team), team_identity.json, team_memberships.json and team_activity.json (the name, age and country you gave as a volunteer, your places in the team with the staff notes about you, and how often you helped each day: counts only), bots.json (bots you own, without tokens), creations.json (designs you made, with your rights confirmations), linked_accounts.json (accounts on other services you linked, such as Steam, and the copy we keep), badge_applications.json (your applications for Partner, Verified Server, Verified Bot Developer and Content Creator, with the decisions and reasons), saved.json (messages you saved and reminders you set: ids and times, not the messages), voice_captures.json (voice clips and recorded episodes you saved or whose voice is in them, with who else is in them as ids) and settings.json; server_applications.json holds the applications you sent to servers, with their decisions and reasons. Other people appear as ids only.
 {cap_note}
 Why we use this data, who receives it, how long we keep it, your rights and how to complain to the Austrian data protection authority: https://zrzur.com/legal/privacy . Questions: {ACCOUNT_CONTACT_EMAIL}.
 ",
@@ -601,6 +632,7 @@ Why we use this data, who receives it, how long we keep it, your rights and how 
             })),
         ),
         ("files.json".into(), compact(Value::Array(files))),
+        ("server_applications.json".into(), compact(Value::Array(server_applications))),
         (
             "servers.json".into(),
             compact(json!({ "memberships": memberships, "servers": servers })),
@@ -808,5 +840,47 @@ mod tests {
         assert_eq!(&end[0..4], &[0x50, 0x4b, 0x05, 0x06]);
         assert_eq!(u16::from_le_bytes([end[10], end[11]]), 2);
         assert!(zip.windows(6).any(|w| w == b"a.json"));
+    }
+
+    /// A person's files are listed newest first and never without a limit
+    #[tokio::test]
+    async fn the_list_of_files_has_a_limit() {
+        let db = crate::Database::Reference(Default::default());
+        let user = format!("U{}", ulid::Ulid::new());
+        let count = DATA_EXPORT_MAX_FILES as usize + 5;
+        {
+            let crate::Database::Reference(reference) = &db else { unreachable!() };
+            let mut files = reference.files.lock().await;
+            for number in 0..count {
+                let id = format!("{number:042}");
+                files.insert(
+                    id.clone(),
+                    crate::File {
+                        id,
+                        tag: "attachments".into(),
+                        filename: "a.png".into(),
+                        hash: None,
+                        uploaded_at: None,
+                        uploader_id: Some(user.clone()),
+                        used_for: None,
+                        deleted: None,
+                        reported: None,
+                        purged: None,
+                        metadata: Default::default(),
+                        content_type: "image/png".into(),
+                        size: 3,
+                        message_id: None,
+                        user_id: None,
+                        server_id: None,
+                        object_id: None,
+                        forwarded_from: None,
+                    },
+                );
+            }
+        }
+        let listed = db.export_documents(&user, ExportSource::Files).await.unwrap();
+        assert_eq!(listed.len() as i64, DATA_EXPORT_MAX_FILES);
+        // the newest are kept
+        assert_eq!(listed[0]["_id"], json!(format!("{:042}", count - 1)));
     }
 }

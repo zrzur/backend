@@ -42,6 +42,9 @@ impl<K: RequestKind> RatelimitStorage<K> {
 pub struct Entry {
     used: u32,
     reset: u128,
+    /// The stored window had ended when this entry was read, so `save`
+    /// must write the new window, not only move the expiry
+    rolled: bool,
 }
 
 /// Get the current time from Unix Epoch as a Duration
@@ -56,7 +59,18 @@ impl Entry {
     pub async fn from(conn: &mut Connection, now: Duration, key: u64, window: Duration) -> Entry {
         let expire = now.add(window).as_millis();
 
-        let (used, _, reset) = Pipeline::new()
+        // The counter is created with its own expiry in the same step as its
+        // first increment (INCR keeps an existing expiry), so it can never
+        // outlive its window, even if `save` is never reached.
+        let (_, used, _, reset) = Pipeline::new()
+            .atomic()
+            .set_options(
+                format!("rl:{key}:used"),
+                0,
+                SetOptions::default()
+                    .conditional_set(ExistenceCheck::NX)
+                    .with_expiration(SetExpiry::EX(window.as_secs().max(1) as usize)),
+            )
             .incr(format!("rl:{key}:used"), 1)
             .set_options(
                 format!("rl:{key}:reset"),
@@ -66,12 +80,16 @@ impl Entry {
                     .with_expiration(SetExpiry::EX(window.as_secs().max(1) as usize)),
             )
             .get(format!("rl:{key}:reset"))
-            .query_async::<_, (u32, (), u128)>(conn)
+            .query_async::<_, ((), u32, (), u128)>(conn)
             .await
             .ok()
-            .unwrap_or((1, (), expire));
+            .unwrap_or(((), 1, (), expire));
 
-        Entry { used, reset }
+        Entry {
+            used,
+            reset,
+            rolled: false,
+        }
     }
 
     /// Check if the entry is expired, and reset it if so
@@ -81,12 +99,23 @@ impl Entry {
         if current_time > self.reset {
             self.used = 1;
             self.reset = now.add(window).as_millis();
+            self.rolled = true;
         };
     }
 
     /// Save information
     pub async fn save(self, conn: &mut Connection, key: u64) {
-        let _ = Pipeline::new()
+        let mut pipeline = Pipeline::new();
+        pipeline.atomic();
+        if self.rolled {
+            // the stored window is over (the key outlived it, for example
+            // through a clock difference between nodes): write the new one,
+            // or the stale reset would hand out a full limit again and again
+            pipeline
+                .set(format!("rl:{key}:used"), self.used)
+                .set(format!("rl:{key}:reset"), self.reset as usize);
+        }
+        let _ = pipeline
             .pexpire_at(format!("rl:{key}:used"), self.reset as usize)
             .pexpire_at(format!("rl:{key}:reset"), self.reset as usize)
             .query_async::<_, ()>(conn)
@@ -204,8 +233,18 @@ impl Ratelimiter {
             }
         };
 
-        let now = now();
-        let mut entry = Entry::from(&mut conn, now, key, window).await;
+        Self::count_at(&mut conn, now(), key, limit, window).await
+    }
+
+    /// [`Ratelimiter::count`] at a given time (tests move the clock)
+    pub async fn count_at(
+        conn: &mut Connection,
+        now: Duration,
+        key: u64,
+        limit: u32,
+        window: Duration,
+    ) -> Result<Ratelimiter, Ratelimiter> {
+        let mut entry = Entry::from(conn, now, key, window).await;
 
         let remaining = entry.get_remaining(now, limit);
         let reset = entry.left_until_reset(now);
@@ -221,7 +260,7 @@ impl Ratelimiter {
         }
 
         entry.is_expired(now, window);
-        entry.save(&mut conn, key).await;
+        entry.save(conn, key).await;
         ratelimiter.remaining = ratelimiter.remaining.saturating_sub(1);
 
         Ok(ratelimiter)
@@ -351,6 +390,14 @@ pub fn counts_against_address(status: u16, known_bot: bool) -> bool {
 /// token, which has its own limits by id
 pub fn address_block_applies(known_bot: bool) -> bool {
     !known_bot
+}
+
+/// Whether a blocked address stops this request, knowing whether it came
+/// with a valid session. The block answers token guessing, so it does not
+/// stop a signed-in person who shares the address (a school, a mobile
+/// network, one /64): their own session has its own limits.
+pub fn address_block_stops(known_bot: bool, signed_in: bool) -> bool {
+    address_block_applies(known_bot) && !signed_in
 }
 
 fn address_key(kind: &str, ip: &str) -> String {
@@ -647,5 +694,84 @@ mod tests {
         assert!(count_refused_with_limit(&ip, 5).await);
         let left = read_block(&ip).await.expect("blocked");
         assert!(left > 590 && left <= 600, "{left}");
+    }
+
+    /// One request the way `count` makes it, at a chosen time
+    async fn step(conn: &mut Connection, now: Duration, key: u64, limit: u32, window: Duration) -> bool {
+        let mut entry = Entry::from(conn, now, key, window).await;
+        if entry.get_remaining(now, limit) == 0 {
+            return false;
+        }
+        entry.is_expired(now, window);
+        entry.save(conn, key).await;
+        true
+    }
+
+    async fn ttl(conn: &mut Connection, name: String) -> i64 {
+        redis_kiss::redis::cmd("TTL").arg(name).query_async(conn).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_usage_counter_always_has_an_expiry() {
+        let mut conn = get_connection().await.unwrap().into_inner();
+        let window = Duration::from_secs(10);
+        let key = bucket_key(&fresh("expiry"), ("test", None));
+        // every `save` is lost: requests that fail between the count and the save
+        for _ in 0..3 {
+            let mut entry = Entry::from(&mut conn, now(), key, window).await;
+            entry.is_expired(now(), window);
+        }
+        let used = ttl(&mut conn, format!("rl:{key}:used")).await;
+        assert!(used > 0 && used <= 10, "usage counter expiry: {used}");
+        // the window key is gone: the counter must still go with it
+        let _: () = redis_kiss::redis::cmd("DEL")
+            .arg(format!("rl:{key}:reset"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert!(ttl(&mut conn, format!("rl:{key}:used")).await > 0);
+    }
+
+    #[tokio::test]
+    async fn a_window_that_ended_before_its_key_expired_starts_a_new_one() {
+        let mut conn = get_connection().await.unwrap().into_inner();
+        let (limit, window) = (3, Duration::from_secs(10));
+        let key = bucket_key(&fresh("stale"), ("test", None));
+        // a node whose clock is ahead of the store keeps keys alive past their window
+        let node_now = now() + Duration::from_secs(20);
+        let mut allowed = 0;
+        for _ in 0..6 {
+            allowed += step(&mut conn, node_now, key, limit, window).await as u32;
+        }
+        assert_eq!(allowed, limit);
+        // the window is over, the key is not: a new window starts ...
+        let later = node_now + Duration::from_secs(10) + Duration::from_millis(1);
+        assert!(step(&mut conn, later, key, limit, window).await);
+        // ... and it has a limit too, instead of a full one for every request
+        let mut allowed = 1;
+        for _ in 0..6 {
+            allowed += step(&mut conn, later, key, limit, window).await as u32;
+        }
+        assert_eq!(allowed, limit, "requests allowed in the second window");
+    }
+
+    #[tokio::test]
+    async fn counting_at_a_time_matches_counting_now() {
+        let mut conn = get_connection().await.unwrap().into_inner();
+        let key = bucket_key(&fresh("count-at"), ("test", None));
+        let window = Duration::from_secs(10);
+        for _ in 0..3 {
+            assert!(Ratelimiter::count_at(&mut conn, now(), key, 3, window).await.is_ok());
+        }
+        assert!(Ratelimiter::count_at(&mut conn, now(), key, 3, window).await.is_err());
+    }
+
+    #[test]
+    fn a_blocked_address_stops_guessers_not_signed_in_people_or_bots() {
+        assert!(address_block_stops(false, false));
+        // someone with a valid session shares the address with a guesser
+        assert!(!address_block_stops(false, true));
+        assert!(!address_block_stops(true, false));
+        assert!(!address_block_stops(true, true));
     }
 }

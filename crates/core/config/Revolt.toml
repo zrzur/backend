@@ -213,6 +213,22 @@ creator_figures_fresh_days = 30
 # the code in the channel description or pinned post is accepted this long
 creator_code_days = 90
 
+[api.games]
+# The game catalogue tournaments pick their game from. Searched on the
+# server only, cached, pictures through the proxy (january).
+# IGDB: client id and secret of a Twitch developer app (dev.twitch.tv).
+# Empty switches IGDB off; never put real values in this file or in git.
+igdb_client_id = ""
+igdb_client_secret = ""
+# The Steam store's public search (no key); also used when IGDB fails.
+steam = true
+# Hours an answer stays in the cache.
+cache_hours = 24
+# The sources' own addresses. Only a test stack points these at a mock.
+igdb_api_base = "https://api.igdb.com/v4"
+igdb_auth_base = "https://id.twitch.tv"
+steam_store_base = "https://store.steampowered.com"
+
 [api.safety]
 # Three strikes: after two warnings or other penalties on any of a person's
 # linked accounts (staff link them), a third bans every one of those
@@ -422,6 +438,10 @@ polls_enabled = false
 # and the app hides the Events entry. The stable app shows an unknown system
 # message for "event started" until it ships the events screens.
 server_events_enabled = false
+# Applications (proposal 0011): servers open forms people apply with. Each
+# server turns them on in its settings; off here, every application route
+# answers ApplicationsDisabled and the apps hide everything about them.
+applications = true
 # The short path from an invite link. On: GET /invites/{code} also lists up to
 # four channels everyone in the server can see, and POST /auth/account/join
 # makes an account from a name, an e-mail address and a month and year of
@@ -637,6 +657,28 @@ emojis = 500_000
 sounds = 512_000
 decorations = 2_500_000
 effects = 2_000_000
+
+[features.tournaments]
+# Tournaments. Each server turns them on in its settings; off here, every
+# tournament route answers TournamentsDisabled, crond leaves tournaments alone
+# and the apps hide everything about them. (`tournaments = false` under
+# [features] still works.)
+enabled = true
+# Caps for the whole instance, whatever the levels allow, so the voice node is
+# never asked for more than it holds (0: no cap). Organisers, referees and
+# commentators always get in, with video. Sized for one voice node (4 vCPU,
+# 16 GB, a 1 Gbit/s uplink and 20 TB of traffic a month, about 60 Mbit/s on
+# average): the screen share is the cost (1.5 Mbit/s per viewer at 720p,
+# 3 Mbit/s at 1080p). A commentary room always lives on a single LiveKit node,
+# so its listeners are limited by that one node, whatever the level allows.
+# Commentary rooms on air at once; one more answers `instance_busy`
+max_live_broadcasts = 5
+# Listeners in all commentary rooms together; one more answers
+# CommentaryRoomFull with `instance: true`
+max_listeners_total = 500
+# Listeners who also get the screen share; past it a listener's join answers
+# `video: false` and the client subscribes to audio only
+max_screen_viewers_total = 150
 
 [features.rich_presence]
 # Rich presence: others see what a person is doing right now ("Playing ...",
@@ -1052,9 +1094,139 @@ server_emoji = 250
 attachments = 95_000_000
 voice_bitrate = 384_000
 video_resolution = [1920, 1080]
-video_framerate = 60
+# level 3: screen shares at 1080p and up to 120 FPS
+video_framerate = 120
 # custom invite link zrzur.cc/<name>
 vanity_invite = true
+# level 3 applications (proposal 0011)
+application_forms = 20
+application_questions = 25
+application_roles = 10
+application_votes = true
+# level 3 tournaments and tickets (anything not set here: as level 2)
+tournaments_active = 10
+tournament_participants = 1024
+tournament_team_size = 10
+tournament_referees = 20
+tournament_waitlist = 256
+tournament_formats = ["SingleElimination", "RoundRobin", "DoubleElimination", "GroupsKnockout"]
+tournament_match_rooms = true
+tournament_featured = true
+tournament_commentary = true
+tournament_commentators = 2
+tournament_commentary_screen = true
+tournament_listeners = 500
+tournament_screen_quality = 1080
+tournament_commentary_hours = 0
+tournament_history_days = 0
+tournament_repeat = true
+ticket_panels = 25
+ticket_types = 25
+ticket_forms = true
+ticket_custom_messages = true
+ticket_bot = true
+ticket_archive = true
+
+[features.billing.free]
+# Feature limits of a server without a Wings level (proposal 0007), by key:
+# a switch (true/false), a number or a list of names. Levels 1 and 2 keep
+# these unless their [[features.billing.levels]] entry sets the same key;
+# each level entry may raise any key. While the store is closed (self-hosted,
+# or billing off) every server gets the level 3 values. Losing a level never
+# deletes anything: what is above the level stops working until it is back.
+# A key nobody set reads as off / 0 / empty. Clients read the values of their
+# server from GET /servers/{id}/perks.
+# Applications (proposal 0011): forms, questions per form, roles given on
+# accept, and reviewer votes and private notes
+application_forms = 1
+application_questions = 5
+application_roles = 1
+application_votes = false
+# tournaments
+tournaments_active = 1
+tournament_participants = 16
+tournament_team_size = 5
+tournament_referees = 1
+tournament_waitlist = 4
+tournament_formats = ["SingleElimination", "RoundRobin"]
+tournament_match_rooms = false
+tournament_featured = false
+# commentary room: on for everyone until decided
+tournament_commentary = true
+tournament_commentators = 1
+# commentators share their screen (to show the game) on every level
+tournament_commentary_screen = true
+# listeners in the commentary room at once
+tournament_listeners = 25
+# commentators' screen share: 720 (720p/30) or 1080 (1080p/60); the
+# commentator's client applies it, voice-ingress refuses anything larger
+tournament_screen_quality = 720
+# hours of commentary on air per server per UTC day; the room closes when
+# they run out (0: no limit)
+tournament_commentary_hours = 3
+# days a finished tournament keeps its matches, log and votes; then only the
+# summary, final standings and trophies stay (0: kept)
+tournament_history_days = 90
+# a new edition every week by itself
+tournament_repeat = false
+# tickets
+ticket_panels = 1
+ticket_types = 3
+ticket_forms = false
+ticket_custom_messages = false
+ticket_bot = false
+ticket_archive = false
+
+[features.teams]
+# Teams (proposal 0008): lasting groups of players across Zrzur with a name,
+# a tag beside their members' names, a captain, a team chat and a record.
+# Off: every /teams route answers TeamsDisabled and the apps hide teams.
+enabled = true
+# While the store is closed (billing off, self-hosted) every team gets
+# level 3, as every server does (proposal 0007).
+level_3_when_store_closed = true
+
+[features.teams.free]
+# Limits of a team without a Wings level. Members give Wings to a team the
+# way they give them to a server; the team's level raises these values.
+# Losing a level never deletes anything: the team keeps its members but adds
+# nobody beyond the caps, and the paid looks (tag pill, badge, banner, tag
+# colour, animated logo, highlight on Discover) pause until it is back.
+# Clients read the values of a team from its `perks` field.
+team_members = 10
+team_cocaptains = 1
+# the tag pill with its badge beside members' names (the tag itself is free)
+team_tag = false
+team_tag_colour = false
+team_banner = false
+team_animated_logo = false
+# largest team logo in bytes (1 MiB); 0 = only the upload limit for icons
+team_logo_size = 1_048_576
+team_questions = 1
+# highlighted under "Recruiting now" on Discover
+team_featured = false
+# teams one person can be in (counted on the person who joins)
+teams_per_user = 3
+
+# Team levels, lowest first. Each entry raises any key above; what it does
+# not set comes from the level below. The Wings a level needs are the server
+# thresholds of [[features.billing.levels]] (2 / 7 / 14) unless an entry sets
+# its own `supercharges = N`.
+[[features.teams.levels]]
+team_tag = true
+team_questions = 3
+
+[[features.teams.levels]]
+team_members = 50
+team_cocaptains = 5
+team_tag_colour = true
+team_banner = true
+team_animated_logo = true
+# as large as any icon upload (`file_upload_size_limit.icons`)
+team_logo_size = 2_500_000
+
+[[features.teams.levels]]
+team_featured = true
 
 [features.billing.discover]
 # Paid placement on Discover (only while billing is available)
@@ -1111,6 +1283,17 @@ process_message_delay_limit = 5
 # How many event ids to cache per bonfire connections.
 # Higher numbers result in more deduplication but more ram usage.
 seen_events_cache_size = 2048
+# Gateway connection limits (per bonfire process; 0 means no limit).
+# Sockets that have not yet sent a session token (each is closed after 25 s):
+gateway_max_unauthenticated = 4000
+# ... of which from one address. Behind a reverse proxy every client has the
+# proxy's address, so keep this well above one proxy's share of connections.
+gateway_max_unauthenticated_per_address = 1000
+# Sockets one login (a session token) may hold open at once: tabs and devices
+# of one person, plus old sockets not yet noticed as dead after a reconnect.
+gateway_max_sockets_per_login = 16
+# The same for one bot, which may run many shards.
+gateway_max_sockets_per_bot = 100
 
 [features.legal_links]
 # URLs for legal documents

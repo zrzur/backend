@@ -184,6 +184,7 @@ pub fn activity_of(
     if account.hidden_titles.contains(&game.appid) {
         return None;
     }
+    let name = clean_title(&game.name)?;
     // the same game keeps the time it started
     let started_at = before
         .filter(|before| before.name == game.name)
@@ -198,7 +199,7 @@ pub fn activity_of(
     Some(UserActivity {
         source: ActivitySource::Steam,
         kind: ActivityType::Playing,
-        name: game.name.clone(),
+        name,
         details: None,
         state: None,
         started_at,
@@ -210,6 +211,14 @@ pub fn activity_of(
         small_text: None,
         buttons: vec![],
     })
+}
+
+/// The game's name as shown to others: Steam's own string, kept to what an
+/// activity may hold (no hidden or line-breaking characters)
+fn clean_title(name: &str) -> Option<String> {
+    let name: String = name.chars().filter(|c| !activity::hidden_char(*c)).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// One round: read, keep and announce. Gives back the calls made.
@@ -244,6 +253,27 @@ pub async fn run_once(db: &Database, now: Timestamp) -> Result<usize> {
                 &hosts.january,
                 now,
             );
+            // the same word list and blocks as every other text on a profile
+            let next = match next {
+                Some(mut shown) => {
+                    if activity::check_words(db, &shown).await.is_err() {
+                        None
+                    } else {
+                        if activity::check_blocks(db, &shown).await.is_err() {
+                            // a blocked picture goes, the game stays
+                            shown.large_image = None;
+                            if activity::check_blocks(db, &shown).await.is_err() {
+                                None
+                            } else {
+                                Some(shown)
+                            }
+                        } else {
+                            Some(shown)
+                        }
+                    }
+                }
+                None => None,
+            };
             if activity::store(&user.id, ActivitySource::Steam, next, None).await {
                 activity::publish(db, user).await;
             }
@@ -254,6 +284,14 @@ pub async fn run_once(db: &Database, now: Timestamp) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_game_name_holds_no_hidden_characters() {
+        assert_eq!(clean_title("Game\u{202E}exe").as_deref(), Some("Gameexe"));
+        assert_eq!(clean_title("Two\u{2028}Lines").as_deref(), Some("TwoLines"));
+        assert_eq!(clean_title("  Portal 2 ").as_deref(), Some("Portal 2"));
+        assert_eq!(clean_title("\u{200B}\u{202E}"), None);
+    }
+
     use super::*;
 
     #[test]

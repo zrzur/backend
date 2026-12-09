@@ -108,6 +108,9 @@ auto_derived_partial!(
         /// Tickets: members open a private channel with the staff
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub tickets: Option<v0::ServerTickets>,
+        /// Applications: forms people apply with (missing = off)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub applications: Option<v0::ServerApplications>,
         /// Roles given to everyone who joins, and the welcome message
         /// (`/servers/{id}/on_join`). Stored whole; switched off, it is an
         /// empty object, never removed.
@@ -126,6 +129,9 @@ auto_derived_partial!(
         /// (missing = off; events made before stay stored)
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub events_enabled: bool,
+        /// Tournament settings (missing = tournaments off)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub tournaments: Option<v0::ServerTournaments>,
         /// Notifications for members who never chose a level for this
         /// server (missing = mentions only)
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -245,6 +251,30 @@ impl Server {
             .is_some_and(|until| until > Timestamp::now_utc())
     }
 
+    /// A role a member may pick for themselves in the lobby and that holds
+    /// nothing beyond the ordinary member permissions, here or in a category
+    pub fn is_self_assignable_role(&self, id: &str) -> bool {
+        let Some(role) = self.roles.get(id) else {
+            return false;
+        };
+        let offered = self.lobby.as_ref().is_some_and(|lobby| {
+            lobby
+                .onboarding
+                .iter()
+                .flat_map(|question| &question.options)
+                .any(|option| option.role == id)
+        });
+        let ordinary = |p: &OverrideField| (p.a as u64 & !*DEFAULT_PERMISSION_SERVER) == 0;
+        offered
+            && !role.is_managed()
+            && ordinary(&role.permissions)
+            && self
+                .categories
+                .iter()
+                .flatten()
+                .all(|category| category.role_permissions.get(id).is_none_or(ordinary))
+    }
+
     /// Shown on Discover: listed, and anyone can join (a server listed before
     /// it was locked or set to approval stays off the list)
     pub fn is_listed(&self) -> bool {
@@ -299,10 +329,12 @@ impl Server {
             stats: None,
             lobby: None,
             tickets: None,
+            applications: None,
             on_join: None,
             threads_disabled: false,
             forums_disabled: false,
             events_enabled: false,
+            tournaments: None,
             supercharge: None,
             vanity_invite: None,
         };
@@ -713,7 +745,7 @@ impl Server {
         if let Some(vanity) = &self.vanity_invite {
             if let Ok(crate::Invite::Server { server, .. }) = db.fetch_invite(&vanity.code).await {
                 if server == self.id {
-                    db.delete_invite(&vanity.code).await.ok();
+                    db.delete_server_invite(&vanity.code, &self.id).await.ok();
                 }
             }
         }
@@ -724,8 +756,13 @@ impl Server {
         db.delete_promotions_for_target(&self.id).await?;
         // its insights go with it, not at the end of their retention
         db.delete_server_insights_of(&self.id).await?;
+        // forms and the answers people sent with them go with the server
+        db.delete_applications_of_server(&self.id).await?;
         // its events are called off and kept for their retention time
         crate::ServerEvent::close_all_of_server(db, &self.id).await?;
+        // its tournaments go with it: entries, matches, log and votes (their
+        // match and commentary rooms are its channels and go below)
+        crate::delete_tournaments_of_server(db, &self.id).await?;
         db.delete_server(&self.id).await?;
         // its Partner and Verified Server programs end (no owner badge
         // follows: Verified Server Owner was cancelled, holders keep it)
@@ -779,7 +816,14 @@ impl Server {
             )
         );
 
+        if partial.tournaments.is_some() {
+            before.tournaments = self.tournaments.clone();
+        }
+
         // optional without a remove field, so outside the macro
+        if partial.applications.is_some() {
+            before.applications = self.applications.clone();
+        }
         if partial.access.is_some() {
             before.access = self.access;
         }
@@ -1037,8 +1081,14 @@ impl Role {
         let role = Role {
             id: Ulid::new().to_string(),
             name,
-            // Rank of the new role should be below the lowest role
-            rank: server.roles.len() as i64,
+            // Rank of the new role should be below the lowest role; ranks
+            // keep gaps after a deletion, so count from the highest number
+            rank: server
+                .roles
+                .values()
+                .map(|role| role.rank.saturating_add(1))
+                .max()
+                .unwrap_or(0),
             colour: None,
             hoist: false,
             permissions: Default::default(),

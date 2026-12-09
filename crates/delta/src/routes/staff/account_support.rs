@@ -7,7 +7,8 @@
 //! - every change carries a reason and an identity note (how the person
 //!   proved who they are), both kept in the audit record, which is written
 //!   first
-//! - an Owner's or the founder's account only by that person
+//! - an Owner's or the founder's account only by that person; a staff
+//!   account with permissions the caller lacks only by an Owner
 //! - each change ends every session of the account and tells the person by
 //!   e-mail
 
@@ -50,7 +51,7 @@ fn invalid(error: &str) -> revolt_result::Error {
 
 /// An Owner, or `platform.users.recover`; for a change also a fresh
 /// step-up. A refusal is recorded.
-async fn require_recover(db: &Database, staff: &StaffContext, step_up: bool) -> Result<()> {
+pub(super) async fn require_recover(db: &Database, staff: &StaffContext, step_up: bool) -> Result<()> {
     if !staff.is_owner().await && !staff.has(StaffPermission::UsersRecover) {
         let mut record = staff.record("staff.access.denied", Some(StaffPermission::UsersRecover));
         record.summary = Some(staff.path.clone());
@@ -68,22 +69,32 @@ async fn require_recover(db: &Database, staff: &StaffContext, step_up: bool) -> 
     Ok(())
 }
 
-/// An Owner's or the founder's account, unless the caller is that person:
-/// refused and recorded under `action`
-async fn protect_owner(db: &Database, staff: &StaffContext, id: &str, action: &str) -> Result<()> {
+/// An Owner's or the founder's account, and the account of any staff member
+/// whose permissions go beyond the caller's own, unless the caller is that
+/// person (an Owner may recover any other staff account): refused and
+/// recorded under `action`
+pub(super) async fn protect_owner(db: &Database, staff: &StaffContext, id: &str, action: &str) -> Result<()> {
     if id == staff.user.id {
         return Ok(());
     }
     let founder = config().await.api.users.founder() == Some(id);
-    let owner = db
-        .fetch_staff_grant(id)
-        .await?
-        .is_some_and(|grant| grant.is_owner(staff.now));
-    if founder || owner {
+    let grant = db.fetch_staff_grant(id).await?;
+    let owner = grant.as_ref().is_some_and(|grant| grant.is_owner(staff.now));
+    // a recovery changes who controls the account, so nobody may recover an
+    // account that can do more than they can themselves
+    let beyond = !staff.is_owner().await
+        && grant
+            .as_ref()
+            .is_some_and(|grant| !grant.effective(staff.now).is_subset(&staff.permissions));
+    if founder || owner || beyond {
         let mut record = staff.record(action, Some(StaffPermission::UsersRecover));
         record.target_kind = Some("user".to_string());
         record.target_id = Some(id.to_string());
-        record.summary = Some("an owner's account".to_string());
+        record.summary = Some(if beyond && !founder && !owner {
+            "a staff account with more access than the caller".to_string()
+        } else {
+            "an owner's account".to_string()
+        });
         record_platform_audit(db, record, AuditOutcome::Denied).await?;
         return Err(create_error!(NotPrivileged));
     }

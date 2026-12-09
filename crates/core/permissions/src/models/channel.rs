@@ -134,8 +134,19 @@ pub enum ChannelPermission {
     /// in the default permissions; Manage Server implies it)
     ManageEvents = 1 << 49,
 
+    // * Polls
+    /// Start a poll in a channel (on top of Send Messages and Send Embeds;
+    /// in the defaults, so a server's owner takes it away from whom they choose)
+    CreatePolls = 1 << 50,
+
+    // * Tournaments
+    /// Create tournaments and run every tournament of the server: edit,
+    /// open, seed, approve, start, cancel (never in the default
+    /// permissions; Manage Server implies it)
+    ManageTournaments = 1 << 51,
+
     // * Misc. permissions
-    // % Bits 50 to 52: free area
+    // % Bit 52: free area
     // % Bits 53 to 64: do not use
 
     // * Grant all permissions
@@ -182,6 +193,7 @@ pub static SERVER_ONLY_PERMISSIONS: Lazy<u64> = Lazy::new(|| {
         + ChannelPermission::Administrator
         + ChannelPermission::ManageSoundboard
         + ChannelPermission::ManageEvents
+        + ChannelPermission::ManageTournaments
 });
 
 pub static ALLOW_IN_TIMEOUT: Lazy<u64> =
@@ -200,6 +212,7 @@ pub static DEFAULT_PERMISSION: Lazy<u64> = Lazy::new(|| {
             + ChannelPermission::Speak
             + ChannelPermission::Listen
             + ChannelPermission::Video
+            + ChannelPermission::CreatePolls
     )
 });
 

@@ -24,6 +24,7 @@ mod api;
 mod byte_range;
 mod cache;
 mod effects;
+mod hash_store;
 mod library;
 pub mod clamav;
 pub mod exif;

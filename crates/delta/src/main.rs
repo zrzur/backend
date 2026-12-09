@@ -151,7 +151,9 @@ pub async fn web() -> Rocket<Build> {
                 .ok()
                 .and_then(|port| port.parse().ok())
                 .unwrap_or(14702),
-            ip_header: Some("X-Forwarded-For".into()),
+            // the client address is chosen by `revolt_database::util::ip`,
+            // which believes a forwarding header only from our own proxy
+            ip_header: None,
             ..Default::default()
         })
 }

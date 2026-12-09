@@ -43,6 +43,16 @@ pub async fn authorised_interaction(db: &Database, id: &str, token: &str) -> Res
     if interaction.is_expired() {
         return Err(create_error!(InteractionExpired));
     }
+    // the token is the bot's own authority for this interaction: it stops
+    // with the bot's standing (a disabled bot, or an owner who was suspended
+    // or banned), as the bot's token does
+    let may_act = match db.fetch_bot(&interaction.application_id).await {
+        Ok(bot) => revolt_database::bot_may_receive(db, &bot).await,
+        Err(_) => false,
+    };
+    if !may_act {
+        return Err(create_error!(InvalidSession));
+    }
     Ok(interaction)
 }
 
@@ -164,6 +174,11 @@ async fn answer_permissions(
     if permissions.has_channel_permission(ChannelPermission::SendMessage)
         || !permissions.has_channel_permission(ChannelPermission::ViewChannel)
     {
+        return permissions;
+    }
+    // typing into an option runs on every key press and asks for no answer
+    // in the channel: it opens no way to write
+    if interaction.kind == v0::InteractionType::Autocomplete {
         return permissions;
     }
     let Channel::DirectMessage { recipients, .. } = channel else {

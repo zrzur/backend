@@ -34,8 +34,14 @@ pub const MAX_BODY_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_FETCHES: usize = 16;
 /// Images being decoded at once
 pub const MAX_DECODES: usize = 4;
+/// Downloads one address may have running at once: a quarter of
+/// [`MAX_FETCHES`], so a few slow hosts can't use up the places of everyone
+pub const MAX_FETCHES_PER_CLIENT: usize = 4;
 /// How long a request waits for its turn before giving up
 pub const QUEUE_WAIT: Duration = Duration::from_secs(5);
+/// Longest a request may spend reaching a remote host: looking up the name,
+/// connecting, waiting for the answer and following redirects, all together
+pub const FETCH_BUDGET: Duration = Duration::from_secs(15);
 /// Requests one address may make per [`ADDRESS_WINDOW`]. A chat view with a
 /// lot of images is about 50, and people behind one router share an address.
 pub const ADDRESS_LIMIT: u32 = 200;
@@ -50,6 +56,53 @@ pub static DECODES: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_DECODES)));
 static ADDRESSES: LazyLock<AddressLimiter> =
     LazyLock::new(|| AddressLimiter::new(ADDRESS_LIMIT, ADDRESS_WINDOW));
+static CLIENT_SLOTS: LazyLock<ClientSlots> =
+    LazyLock::new(|| ClientSlots::new(MAX_FETCHES_PER_CLIENT));
+
+tokio::task_local! {
+    /// The address the request being answered comes from (set by
+    /// [`per_address`]; absent for calls from our own API workers)
+    static CLIENT: IpAddr;
+}
+
+/// Places in the download pool, counted per address
+pub struct ClientSlots {
+    per_client: usize,
+    gates: Cache<IpAddr, Arc<Semaphore>>,
+}
+
+impl ClientSlots {
+    pub fn new(per_client: usize) -> Self {
+        Self {
+            per_client,
+            // a gate is forgotten when nobody asked for it for a while; the
+            // places in use keep theirs alive meanwhile
+            gates: Cache::builder()
+                .max_capacity(100_000)
+                .time_to_idle(Duration::from_secs(300))
+                .build(),
+        }
+    }
+
+    /// A place for this address, or `ProxyError` after waiting `wait`
+    pub async fn take(&self, address: IpAddr, wait: Duration) -> Result<OwnedSemaphorePermit> {
+        let per_client = self.per_client;
+        let gate = self
+            .gates
+            .get_with(limit_key(address), async move { Arc::new(Semaphore::new(per_client)) })
+            .await;
+        wait_for(&gate, wait).await
+    }
+}
+
+/// A place for the caller of the request being answered; `None` when no
+/// address is known (our own API workers, which are not counted)
+pub async fn client_slot() -> Result<Option<OwnedSemaphorePermit>> {
+    match CLIENT.try_with(|address| *address) {
+        Ok(address) => CLIENT_SLOTS.take(address, QUEUE_WAIT).await.map(Some),
+        Err(_) => Ok(None),
+    }
+}
 
 /// Wait for a place at `gate`. A full queue answers `ProxyError` instead of
 /// piling up more work.
@@ -181,7 +234,7 @@ pub async fn per_address(
     let address = client_address(peer.ip(), request.headers(), trust_cloudflare);
 
     if ADDRESSES.allow(address).await {
-        next.run(request).await
+        CLIENT.scope(address, next.run(request)).await
     } else {
         (
             StatusCode::TOO_MANY_REQUESTS,
@@ -203,6 +256,26 @@ pub fn embed_key_is_valid(configured: &str, headers: &HeaderMap) -> bool {
         || headers
             .get(EMBED_KEY_HEADER)
             .is_some_and(|given| same_key(configured.as_bytes(), given.as_bytes()))
+}
+
+/// A call that carries the configured key is one of our own API workers: all
+/// of them reach us from the same few addresses, so an address limit would be
+/// shared by every user's links. Without a configured key nobody is trusted.
+pub fn embed_caller_is_trusted(configured: &str, headers: &HeaderMap) -> bool {
+    !configured.is_empty() && embed_key_is_valid(configured, headers)
+}
+
+/// The address limit for `/embed`, except for our own API workers
+pub async fn embed_per_address(
+    connect: ConnectInfo<SocketAddr>,
+    request: HttpRequest,
+    next: Next,
+) -> Response {
+    if embed_caller_is_trusted(&config().await.january.embed_key, request.headers()) {
+        next.run(request).await
+    } else {
+        per_address(connect, request, next).await
+    }
 }
 
 /// Refuse an embed request without the key
@@ -494,5 +567,65 @@ mod tests {
         assert!(!proxy_ticket_is_valid(KEY, None, BEFORE));
         assert!(!proxy_ticket_is_valid("other-key", Some(TICKET), BEFORE));
         assert!(!proxy_ticket_is_valid("", Some(TICKET), BEFORE));
+    }
+
+    #[tokio::test]
+    async fn one_address_cannot_use_up_the_download_places() {
+        let slots = ClientSlots::new(MAX_FETCHES_PER_CLIENT);
+        let busy: IpAddr = "203.0.113.7".parse().unwrap();
+        let other: IpAddr = "198.51.100.9".parse().unwrap();
+
+        let mut held = Vec::new();
+        for _ in 0..MAX_FETCHES_PER_CLIENT {
+            held.push(slots.take(busy, Duration::from_millis(20)).await.expect("its share"));
+        }
+        // past its share the address waits on itself and then gives up
+        assert!(slots.take(busy, Duration::from_millis(20)).await.is_err());
+        // another address is not held up
+        assert!(slots.take(other, Duration::from_millis(20)).await.is_ok());
+        // a place given back is a place again
+        held.pop();
+        assert!(slots.take(busy, Duration::from_millis(20)).await.is_ok());
+        // rotating inside an IPv6 /64 is still one address
+        let v6 = |last: &str| format!("2001:db8:1:2::{last}").parse::<IpAddr>().unwrap();
+        let mut v6_held = Vec::new();
+        for n in 0..MAX_FETCHES_PER_CLIENT {
+            v6_held.push(slots.take(v6(&format!("{:x}", n + 1)), Duration::from_millis(20)).await.unwrap());
+        }
+        assert!(slots.take(v6("ffff"), Duration::from_millis(20)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_share_is_only_counted_for_a_known_address() {
+        // our own API workers have no address in scope: nothing is counted
+        assert!(client_slot().await.unwrap().is_none());
+        // a request from an address holds one place while it runs
+        let address: IpAddr = "203.0.113.55".parse().unwrap();
+        let held = CLIENT.scope(address, client_slot()).await.unwrap();
+        assert!(held.is_some());
+    }
+
+    #[test]
+    fn only_a_call_with_the_key_skips_the_address_limit() {
+        let keyed = headers(&[(EMBED_KEY_HEADER, "secret")]);
+        assert!(embed_caller_is_trusted("secret", &keyed));
+        assert!(!embed_caller_is_trusted("secret", &HeaderMap::new()));
+        assert!(!embed_caller_is_trusted("secret", &headers(&[(EMBED_KEY_HEADER, "other")])));
+        // no key configured: nobody is trusted, whatever they send
+        assert!(!embed_caller_is_trusted("", &HeaderMap::new()));
+        assert!(!embed_caller_is_trusted("", &keyed));
+    }
+
+    #[tokio::test]
+    async fn api_workers_share_one_address_and_so_one_budget() {
+        // what the exemption above is for: without it every user's link
+        // preview is counted against the one address of the API workers
+        let limiter = AddressLimiter::new(ADDRESS_LIMIT, ADDRESS_WINDOW);
+        let api: IpAddr = "172.20.0.5".parse().unwrap();
+        assert_eq!(client_address(api, &HeaderMap::new(), false), api);
+        for _ in 0..ADDRESS_LIMIT {
+            assert!(limiter.allow(api).await);
+        }
+        assert!(!limiter.allow(api).await);
     }
 }

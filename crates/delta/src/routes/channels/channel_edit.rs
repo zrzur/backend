@@ -5,7 +5,9 @@ use revolt_database::{
     User, AMQP,
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_permissions::{
+    calculate_channel_permissions, ChannelPermission, Override, PermissionQuery,
+};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use validator::Validate;
@@ -34,9 +36,29 @@ pub async fn edit(
 
     let mut channel = target.as_channel(db).await?;
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
-    calculate_channel_permissions(&mut query)
-        .await
-        .throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageChannel)?;
+
+    // Clearing the default override is the same act as setting it to nothing:
+    // it needs ManagePermissions and may not lift a deny the editor lacks.
+    if data.remove.contains(&v0::FieldsChannel::DefaultPermissions)
+        && matches!(channel, Channel::TextChannel { .. })
+    {
+        query.set_server_from_channel().await;
+        let server = query.server_ref().as_deref().cloned();
+        if let Some((Some(current), _)) = channel.effective_overrides(server.as_ref()) {
+            permissions.throw_if_lacking_channel_permission(ChannelPermission::ManagePermissions)?;
+            permissions
+                .throw_permission_override(
+                    Some(current.into()),
+                    &Override {
+                        allow: 0,
+                        deny: 0,
+                    },
+                )
+                .await?;
+        }
+    }
 
     // A member's temporary room: its owner renames it and sets its user
     // limit, nothing more. The rest stays with the server's moderators.
@@ -44,7 +66,10 @@ pub async fn edit(
         && !super::voice_rooms::is_room_moderator(db, &user, &channel).await
     {
         let only_limit = data.voice.as_ref().is_none_or(|voice| {
-            voice.stage.is_none() && voice.maker.is_none() && voice.room_name.is_none()
+            voice.stage.is_none()
+                && voice.maker.is_none()
+                && voice.room_name.is_none()
+                && voice.chat.is_none()
         });
         if data.description.is_some()
             || data.icon.is_some()
@@ -81,7 +106,10 @@ pub async fn edit(
 
     let mut partial: PartialChannel = Default::default();
 
-    // Transfer group ownership
+    // Transfer group ownership (a team chat belongs to the team's captain)
+    if data.owner.is_some() {
+        revolt_database::refuse_team_chat(db, &channel).await?;
+    }
     if let Some(new_owner) = data.owner {
         if let Channel::Group {
             owner, recipients, ..
@@ -236,6 +264,7 @@ pub async fn edit(
         }
         Channel::TextChannel {
             id,
+            server,
             name,
             description,
             icon,
@@ -326,7 +355,12 @@ pub async fn edit(
                 let mut new_voice = stored_voice.clone().unwrap_or_default();
                 match edit.max_users {
                     Some(0) => new_voice.max_users = None,
-                    Some(max_users) => new_voice.max_users = Some(max_users),
+                    // never above what a room can hold
+                    Some(max_users) => {
+                        new_voice.max_users = Some(max_users.min(
+                            revolt_database::voice::VOICE_ROOM_MAX_USERS,
+                        ))
+                    }
                     None => {}
                 }
                 if let Some(stage) = edit.stage {
@@ -338,6 +372,18 @@ pub async fn edit(
                 if let Some(room_name) = edit.room_name {
                     let room_name = room_name.trim().to_string();
                     new_voice.room_name = (!room_name.is_empty()).then_some(room_name);
+                }
+                if let Some(chat) = edit.chat {
+                    // a temporary room follows its room maker's chat
+                    if new_voice.temporary.is_some() {
+                        return Err(create_error!(InvalidOperation));
+                    }
+                    let chat = chat.trim().to_string();
+                    new_voice.chat = if chat.is_empty() {
+                        None
+                    } else {
+                        Some(check_voice_chat(db, &user, id, server, &chat).await?)
+                    };
                 }
                 // only a room maker names rooms
                 if !new_voice.maker {
@@ -453,6 +499,43 @@ pub async fn edit(
     };
 
     Ok(Json(channel.into()))
+}
+
+/// The chat a voice room links to: a text channel of the same server that is
+/// neither a voice room nor a thread, not the room itself, and one the editor
+/// can see. A channel of another server is as unknown as a missing one.
+async fn check_voice_chat(
+    db: &Database,
+    user: &User,
+    room: &str,
+    server: &str,
+    chat: &str,
+) -> Result<String> {
+    let target = db
+        .fetch_channel(chat)
+        .await
+        .map_err(|_| create_error!(NotFound))?;
+    let Channel::TextChannel {
+        id,
+        server: target_server,
+        voice,
+        parent,
+        ..
+    } = &target
+    else {
+        return Err(create_error!(NotFound));
+    };
+    if target_server != server {
+        return Err(create_error!(NotFound));
+    }
+    if id == room || voice.is_some() || parent.is_some() {
+        return Err(create_error!(InvalidOperation));
+    }
+    let mut query = DatabasePermissionQuery::new(db, user).channel(&target);
+    calculate_channel_permissions(&mut query)
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    Ok(id.clone())
 }
 
 /// A forum tag's emoji: a custom emoji id (a ULID) or one Unicode emoji,

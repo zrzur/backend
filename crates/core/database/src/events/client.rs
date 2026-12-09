@@ -459,6 +459,52 @@ pub enum EventV1 {
         server: String,
     },
 
+    /// An application is new or changed. Sent to its reviewers (with votes
+    /// and notes) and to the applicant (without them).
+    ApplicationUpdate {
+        server: String,
+        application: revolt_models::v0::ServerApplication,
+    },
+
+    /// An application form is new or changed (sent to the server)
+    ApplicationFormUpdate(revolt_models::v0::ApplicationForm),
+
+    /// An application form is gone, with its applications
+    ApplicationFormDelete {
+        id: String,
+        server: String,
+    },
+
+    /// A tournament is new or changed (sent to the server's members; drafts
+    /// are not sent)
+    TournamentUpdate(revolt_models::v0::Tournament),
+
+    /// A tournament is gone
+    TournamentDelete {
+        id: String,
+        server: String,
+    },
+
+    /// The commentary room of a tournament closes at `closes_at` (its
+    /// time on air ends; sent ten minutes before)
+    TournamentCommentaryClosing {
+        id: String,
+        server: String,
+        closes_at: iso8601_timestamp::Timestamp,
+    },
+
+    /// An entry of a tournament is new or changed
+    TournamentParticipantUpdate {
+        server: String,
+        participant: revolt_models::v0::TournamentParticipant,
+    },
+
+    /// A match of a tournament is new or changed
+    TournamentMatchUpdate {
+        server: String,
+        r#match: revolt_models::v0::TournamentMatch,
+    },
+
     /// The answer counts of a scheduled server event changed. It does not
     /// say who answered.
     ServerEventCounts {
@@ -634,6 +680,22 @@ pub enum EventV1 {
     CommunityItemDelete { id: String },
     /// More people applied a public design
     CommunityItemPopularity { id: String, popularity: i64 },
+
+    /// A team you are in changed, or you just joined it (proposal 0008)
+    TeamUpdate(revolt_models::v0::Team),
+    /// A team you were in ended
+    TeamDelete { id: String },
+    /// Someone's place in a team you are in changed. Absent `member`: they
+    /// left or were removed (sent to them too).
+    TeamMemberUpdate {
+        team: String,
+        user: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        member: Option<revolt_models::v0::TeamMember>,
+    },
+    /// An invite or application changed: sent to the person it names and to
+    /// the team's captain and co-captains
+    TeamRequestUpdate(revolt_models::v0::TeamRequest),
 }
 
 /// People named in one queue message of `EventV1::private_broadcast`

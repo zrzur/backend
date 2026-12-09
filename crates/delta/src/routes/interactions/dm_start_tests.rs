@@ -593,3 +593,71 @@ async fn a_command_in_the_dm_can_be_answered_before_start() {
         .await;
     assert_eq!(response.status(), Status::Forbidden);
 }
+
+/// Typing into an option of a bot's command in a DM nobody started is no
+/// invitation to write: the bot answers the autocomplete, nothing more
+#[rocket::async_test]
+async fn an_autocomplete_in_the_dm_does_not_let_the_bot_write() {
+    let s = setup(true).await;
+    let channel = s.channel().await;
+    let command = revolt_database::create_application_command(
+        &s.harness.db,
+        &s.bot.id,
+        None,
+        serde_json::from_value(json!({
+            "name": "city", "description": "Pick a city",
+            "options": [{ "type": "String", "name": "name", "description": "City", "autocomplete": true, "required": true }]
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut bot_events = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+
+    let response = s
+        .harness
+        .client
+        .post("/interactions/autocomplete")
+        .header(s.person())
+        .header(ContentType::JSON)
+        .body(
+            json!({
+                "type": "Autocomplete",
+                "application_id": s.bot.id,
+                "channel_id": channel,
+                "command_id": command.id,
+                "options": [{ "type": "String", "name": "name", "value": "da" }],
+                "focused": "name",
+                "nonce": ulid::Ulid::new().to_string(),
+            })
+            .to_string(),
+        )
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    drop(response);
+    let interaction = next_interaction(&mut bot_events).await;
+    let token = interaction.token.unwrap();
+
+    let response = s
+        .harness
+        .client
+        .post(format!("/interactions/{}/{token}/callback", interaction.id))
+        .header(ContentType::JSON)
+        .body(json!({ "type": "AutocompleteResult", "choices": [{ "name": "a", "value": "a" }] }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::NoContent);
+    drop(response);
+
+    let response = s
+        .harness
+        .client
+        .post(format!("/interactions/{}/{token}/followups", interaction.id))
+        .header(ContentType::JSON)
+        .body(json!({ "content": "unsolicited" }).to_string())
+        .dispatch()
+        .await;
+    assert_ne!(response.status(), Status::Ok);
+    assert_eq!(s.send(&channel, s.as_bot(), "also unsolicited").await, Status::Forbidden);
+}

@@ -83,7 +83,13 @@ auto_derived!(
         RoleIcon,
         CommunityItem,
         ServerEventCover,
+        TeamLogo,
+        TeamBanner,
         SoundboardSound,
+        TournamentIcon,
+        TournamentEvidence,
+        /// A file sent as the answer to a server application's question
+        ServerApplication,
     }
 
     /// Information about what the file was used for
@@ -330,6 +336,49 @@ impl File {
         .await
     }
 
+    /// Use an uploaded icon as the logo of a team
+    pub async fn use_team_logo(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "icons",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::TeamLogo,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use an uploaded banner as the banner of a team
+    pub async fn use_team_banner(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "banners",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::TeamBanner,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Whether the file moves (an animated logo needs the captain's Plus)
+    pub fn is_animated(&self) -> bool {
+        matches!(self.content_type.as_str(), "image/gif" | "image/apng")
+    }
+
     /// Use a file for the cover of a scheduled server event (same rules as
     /// a server banner)
     pub async fn use_server_event_cover(
@@ -344,6 +393,71 @@ impl File {
             FileUsedFor {
                 id: parent.to_owned(),
                 object_type: FileUsedForType::ServerEventCover,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for the game icon of a tournament
+    pub async fn use_tournament_icon(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "icons",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::TournamentIcon,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use an uploaded screenshot as evidence of a tournament match report.
+    /// Pictures only: the attachments tag takes any type of file.
+    pub async fn use_tournament_evidence(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        let file = db.fetch_attachment("attachments", id).await?;
+        if !matches!(file.metadata, Metadata::Image { .. })
+            || !file.content_type.starts_with("image/")
+        {
+            return Err(revolt_result::create_error!(FileTypeNotAllowed));
+        }
+        db.find_and_use_attachment(
+            id,
+            "attachments",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::TournamentEvidence,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use an uploaded file as the answer to a question of a server
+    /// application (`parent` is the application's id)
+    pub async fn use_application_file(
+        db: &Database,
+        id: &str,
+        parent: &str,
+        uploader_id: &str,
+    ) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "attachments",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::ServerApplication,
             },
             uploader_id.to_owned(),
         )

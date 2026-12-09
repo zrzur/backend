@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use validator::Validate;
 
 /// Version of the reporting policy new reports are filed under
-pub const SAFETY_POLICY_VERSION: &str = "2026-11-12";
+pub const SAFETY_POLICY_VERSION: &str = "2026-12-06";
 
 /// `reporter_id` of reports filed without an account
 pub const PUBLIC_REPORTER_ID: &str = "public";
@@ -53,6 +53,9 @@ auto_derived!(
         DiscoverServer,
         /// A bot's Discover listing
         DiscoverBot,
+        /// A team of players (proposal 0008): its name, tag, logo, banner
+        /// and description
+        Team,
     }
 
     /// Which part of a user's profile a report is about
@@ -861,7 +864,7 @@ pub fn safety_categories(kind: SafetyTargetKind) -> &'static [SafetyCategory] {
             IntellectualProperty,
             Other,
         ],
-        K::Server | K::Channel | K::DiscoverServer => &[
+        K::Server | K::Channel | K::DiscoverServer | K::Team => &[
             Harassment,
             HateOrThreats,
             Spam,

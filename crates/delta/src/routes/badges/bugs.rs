@@ -28,7 +28,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
 /// Reports one user can send per day
 pub const BUG_REPORTS_PER_DAY: usize = 10;
 
-const PLATFORMS: [&str; 5] = ["web", "desktop-windows", "desktop-macos", "desktop-linux", "other"];
+const PLATFORMS: [&str; 7] = ["web", "desktop-windows", "desktop-macos", "desktop-linux", "android", "ios", "other"];
 
 fn status_name(status: &BugStatus) -> String {
     format!("{status:?}")
@@ -292,6 +292,17 @@ pub async fn fetch(db: &State<Database>, user: User, id: &str) -> Result<Json<v0
     let report = db.fetch_bug_report(id).await?;
     let perms = platform_permissions(db, &user).await?;
     if reviews(&perms, &report) {
+        // a reviewer reads with an authenticator app on, as they act (their
+        // own report they may always read below)
+        if report.author_id != user.id {
+            crate::util::admin_mfa::require_admin_mfa(
+                db,
+                &user,
+                &perms,
+                &[PlatformPermission::BugsReview, PlatformPermission::BugsSecurity],
+            )
+            .await?;
+        }
         return Ok(Json(review_view(db, report).await?));
     }
     if report.author_id != user.id {
@@ -324,6 +335,7 @@ pub async fn queue(
         PlatformPermission::BugsReview
     };
     super::require(&perms, needed)?;
+    crate::util::admin_mfa::require_admin_mfa(db, &user, &perms, &[needed]).await?;
     queue_of(db, security, options.status.as_deref()).await.map(Json)
 }
 

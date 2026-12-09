@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 108; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -103,6 +103,35 @@ const PENDING_EMAIL_LOG_INDEXES: i32 = 106;
 /// ordered by `_id`: an index `{ field, _id }` for each filter whose
 /// matches can be many. Indexes only, no data moves.
 const PENDING_DATA_BROWSER_INDEXES: i32 = 107;
+/// Create Polls is new: every existing server and group keeps polls, as new
+/// ones get the right by default (the coordinator gives the number at merge)
+const PENDING_CREATE_POLLS: i32 = 108;
+/// Teams (proposal 0008): the unique case-blind name, Discover's
+/// "Recruiting now", captains, team chats, memberships by person and by
+/// team, and requests by team and by person. Indexes only, no data moves.
+/// (The coordinator gives the number at merge.)
+const PENDING_TEAM_INDEXES: i32 = 109;
+/// Server applications (proposal 0011): indexes of the two new collections.
+/// Indexes only, no data moves. Numbered at the 2026-12-08 test merge:
+/// teams 109, applications 110, tournaments 111.
+const PENDING_APPLICATION_INDEXES: i32 = 110;
+/// Tournaments: indexes of the four new collections. Indexes only, no data
+/// moves. Numbered at the 2026-12-08 test merge: teams 109, applications
+/// 110, tournaments 111.
+const PENDING_TOURNAMENT_INDEXES: i32 = 111;
+
+/// Tournaments: indexes for crond's lists (reminders, MVP votes, weekly
+/// editions, rooms on air, rooms to remove). Indexes only. Numbered after
+/// the last revision of the test database (112: teams 109, applications 110,
+/// tournaments 111); kept at 112, the next free revision, at the 2026-12-08
+/// test merge.
+const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
+/// The admin panel at scale: case-blind name indexes for the user and
+/// server search, cursors for tickets, orders and members, the target
+/// branch of the case search, the waiting counts, and the stored `waiting`
+/// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
+/// 113, the next free revision, when assembled for 26.4.0.
+const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2778,6 +2807,37 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_data_browser_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_CREATE_POLLS {
+        info!("Running migration [revision {PENDING_CREATE_POLLS} / 06-12-2026]: Create Polls in the defaults of every existing server and group");
+        grant_create_polls(&db.db()).await;
+    }
+
+    if revision <= PENDING_TEAM_INDEXES {
+        info!("Running migration [revision {PENDING_TEAM_INDEXES} / 07-12-2026]: Indexes for teams, their memberships and requests, and for Wings given to teams");
+        create_team_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_APPLICATION_INDEXES {
+        info!("Running migration [revision {PENDING_APPLICATION_INDEXES} / 07-12-2026]: Indexes for server applications");
+        create_application_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_TOURNAMENT_INDEXES {
+        info!("Running migration [revision {PENDING_TOURNAMENT_INDEXES} / 07-12-2026]: Indexes for tournaments");
+        create_tournament_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_TOURNAMENT_CROND_INDEXES {
+        info!("Running migration [revision {PENDING_TOURNAMENT_CROND_INDEXES} / 07-12-2026]: Indexes for tournament crond lists");
+        create_tournament_crond_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_ADMIN_SCALE_INDEXES {
+        info!("Running migration [revision {PENDING_ADMIN_SCALE_INDEXES} / 06-12-2026]: Indexes for the admin panel at scale, and the waiting flag of open support tickets");
+        create_admin_scale_indexes(&db.db()).await;
+        fill_support_ticket_waiting(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -2987,6 +3047,84 @@ pub async fn create_bot_official_server_indexes(db: &mongodb::Database) {
     .expect("Failed to create the bot official server index");
 }
 
+/// The collation of the case-blind name indexes; a query must name the same
+/// one to use them
+fn case_blind_collation() -> Document {
+    doc! { "locale": "en", "strength": 2_i32 }
+}
+
+/// The admin panel's searches, cursors and counts, each served by an index:
+/// display names and server names by prefix (case-blind), tickets and
+/// orders newest first on a unique order, a person's memberships and a
+/// server's bans by id, the target branch of the case search, members
+/// counted without reading the documents, and each waiting count. Safe to
+/// run twice; an index that already exists under another name is logged
+/// and skipped.
+pub async fn create_admin_scale_indexes(db: &mongodb::Database) {
+    for (collection, index) in [
+        ("users", doc! { "key": { "display_name": 1_i32 }, "name": "display_name_ci", "collation": case_blind_collation(), "sparse": true }),
+        ("servers", doc! { "key": { "name": 1_i32 }, "name": "name_ci", "collation": case_blind_collation() }),
+        ("support_tickets", doc! { "key": { "updated_at": -1_i32, "_id": -1_i32 }, "name": "recent_id" }),
+        ("support_tickets", doc! { "key": { "status": 1_i32, "updated_at": -1_i32, "_id": -1_i32 }, "name": "status_recent_id" }),
+        ("support_tickets", doc! { "key": { "status": 1_i32, "waiting": 1_i32 }, "name": "status_waiting" }),
+        ("safety_cases", doc! { "key": { "target.id": 1_i32, "_id": -1_i32 }, "name": "target_id" }),
+        ("safety_cases", doc! { "key": { "reporter_id": 1_i32, "_id": -1_i32 }, "name": "reporter_id" }),
+        ("accounts", doc! { "key": { "deletion.status": 1_i32, "deletion.after": -1_i32 }, "name": "deletion_status", "sparse": true }),
+        ("billing_orders", doc! { "key": { "created_at": -1_i32, "_id": -1_i32 }, "name": "created_id" }),
+        ("billing_orders", doc! { "key": { "user_id": 1_i32, "created_at": -1_i32 }, "name": "user_created" }),
+        ("billing_orders", doc! { "key": { "status": 1_i32, "created_at": -1_i32 }, "name": "status_created" }),
+        ("server_members", doc! { "key": { "_id.server": 1_i32, "pending_deletion_at": 1_i32 }, "name": "server_pending" }),
+        ("server_members", doc! { "key": { "_id.user": 1_i32, "pending_deletion_at": 1_i32, "_id.server": 1_i32 }, "name": "user_pending_server" }),
+        ("server_bans", doc! { "key": { "_id.server": 1_i32, "_id.user": 1_i32 }, "name": "server_user" }),
+        ("audit_logs", doc! { "key": { "server": 1_i32, "_id": -1_i32 }, "name": "server_id" }),
+        ("safety_appeals", doc! { "key": { "status": 1_i32 }, "name": "status" }),
+        ("bot_verifications", doc! { "key": { "status": 1_i32, "_id": 1_i32 }, "name": "status_id" }),
+        ("discover_requests", doc! { "key": { "status": 1_i32 }, "name": "status" }),
+        ("community_items", doc! { "key": { "status": 1_i32, "_id": -1_i32 }, "name": "status_id" }),
+        ("badge_applications", doc! { "key": { "status": 1_i32, "_id": -1_i32 }, "name": "status_id" }),
+        ("team_applications", doc! { "key": { "status": 1_i32 }, "name": "status" }),
+    ] {
+        if let Err(error) = db
+            .run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+        {
+            warn!("Could not create an admin index on {collection}: {error}");
+        }
+    }
+}
+
+/// Every open support ticket gets the `waiting` flag (the last message
+/// people can see is from the person); every write keeps it from then on.
+/// Tickets that are not open are not waiting.
+pub async fn fill_support_ticket_waiting(db: &mongodb::Database) {
+    let tickets = db.collection::<Document>("support_tickets");
+    let last_visible = doc! { "$arrayElemAt": [
+        { "$filter": {
+            "input": { "$ifNull": ["$messages", []] },
+            "as": "m",
+            "cond": { "$ne": ["$$m.internal", true] },
+        } },
+        -1_i32,
+    ] };
+    if let Err(error) = tickets
+        .update_many(
+            doc! { "status": "Open" },
+            vec![doc! { "$set": { "waiting": {
+                "$eq": [{ "$getField": { "field": "staff", "input": last_visible } }, false]
+            } } }],
+        )
+        .await
+    {
+        warn!("Could not set the waiting flag of open tickets: {error}");
+    }
+    if let Err(error) = tickets
+        .update_many(doc! { "status": { "$ne": "Open" } }, doc! { "$set": { "waiting": false } })
+        .await
+    {
+        warn!("Could not clear the waiting flag of other tickets: {error}");
+    }
+}
+
 /// The filters of the Owners' data browser (`STAFF_DATA_COLLECTIONS`):
 /// equality on the field, then `_id` ascending past the last id seen, so
 /// a page reads only its own entries however many documents match. Filters
@@ -3020,6 +3158,49 @@ pub async fn create_data_browser_indexes(db: &mongodb::Database) {
 
 /// The e-mail log (`email_log`): newest first, by kind, by outcome. Safe
 /// to run twice (creating an index that exists is a no-op).
+pub async fn create_team_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "teams",
+        "indexes": [
+            { "key": { "name_ci": 1_i32 }, "name": "name_ci", "unique": true },
+            { "key": { "recruiting.open": 1_i32, "recruiting.games": 1_i32, "_id": -1_i32 }, "name": "recruiting_open_games" },
+            { "key": { "captain": 1_i32 }, "name": "captain" },
+            { "key": { "chat": 1_i32 }, "name": "chat", "sparse": true },
+            { "key": { "server": 1_i32, "member_count": -1_i32 }, "name": "server_members", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the team indexes");
+    db.run_command(doc! {
+        "createIndexes": "team_memberships",
+        "indexes": [
+            { "key": { "_id.user": 1_i32 }, "name": "user" },
+            { "key": { "_id.team": 1_i32, "role": 1_i32 }, "name": "team_role" }
+        ]
+    })
+    .await
+    .expect("Failed to create the team membership indexes");
+    db.run_command(doc! {
+        "createIndexes": "team_requests",
+        "indexes": [
+            { "key": { "team": 1_i32, "status": 1_i32 }, "name": "team_status" },
+            { "key": { "user": 1_i32, "status": 1_i32 }, "name": "user_status" },
+            { "key": { "team": 1_i32, "user": 1_i32, "kind": 1_i32 }, "name": "team_user_kind" }
+        ]
+    })
+    .await
+    .expect("Failed to create the team request indexes");
+    // Wings given to a team (`supercharges.team_id`)
+    db.run_command(doc! {
+        "createIndexes": "supercharges",
+        "indexes": [
+            { "key": { "team_id": 1_i32 }, "name": "team", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the team Wings index");
+}
+
 pub async fn create_email_log_indexes(db: &mongodb::Database) {
     db.run_command(doc! {
         "createIndexes": "email_log",
@@ -3150,6 +3331,137 @@ pub async fn create_server_event_answer_indexes(db: &crate::mongodb::Database) {
                 "unique": true,
                 "partialFilterExpression": { "invitations.code": { "$exists": true } }
             },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
+/// Server applications: forms by server; applications by form and by
+/// server in status order (review queues), and by person and form (the
+/// cooldown, one pending application, "my applications")
+pub async fn create_application_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "application_forms",
+            doc! { "key": { "server": 1_i32, "_id": 1_i32 }, "name": "server" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "form": 1_i32, "status": 1_i32, "created_at": 1_i32 }, "name": "form_status_created" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "server": 1_i32, "status": 1_i32, "created_at": 1_i32 }, "name": "server_status_created" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "user": 1_i32, "form": 1_i32, "created_at": 1_i32 }, "name": "user_form_created" },
+        ),
+        (
+            "server_applications",
+            doc! { "key": { "user": 1_i32, "_id": -1_i32 }, "name": "user" },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
+/// Tournaments: by server and status, Discover's public list, crond's work
+/// list, entries by tournament and by person (one entry per person per
+/// tournament), matches in bracket order and by readiness, the log
+pub async fn create_tournament_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "tournaments",
+            doc! { "key": { "server": 1_i32, "status": 1_i32, "starts_at": 1_i32 }, "name": "server_status_start" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "public": 1_i32, "status": 1_i32, "starts_at": 1_i32 }, "name": "public_status_start" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "status": 1_i32, "starts_at": 1_i32 }, "name": "status_start" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "status": 1_i32, "registration_opens_at": 1_i32 }, "name": "status_opens" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "commentary_channel": 1_i32 }, "name": "commentary_channel", "sparse": true },
+        ),
+        (
+            "tournament_participants",
+            doc! { "key": { "tournament": 1_i32, "status": 1_i32 }, "name": "tournament_status" },
+        ),
+        (
+            "tournament_votes",
+            doc! { "key": { "tournament": 1_i32 }, "name": "tournament" },
+        ),
+        (
+            "tournament_participants",
+            doc! { "key": { "members": 1_i32, "_id": -1_i32 }, "name": "members" },
+        ),
+        // one entry per person per tournament
+        (
+            "tournament_participants",
+            doc! { "key": { "tournament": 1_i32, "members": 1_i32 }, "name": "tournament_member", "unique": true },
+        ),
+        (
+            "tournament_participants",
+            doc! { "key": { "tournament": 1_i32, "invited": 1_i32 }, "name": "tournament_invited", "sparse": true },
+        ),
+        (
+            "tournament_matches",
+            doc! { "key": { "tournament": 1_i32, "bracket": 1_i32, "round": 1_i32, "position": 1_i32 }, "name": "tournament_bracket" },
+        ),
+        (
+            "tournament_matches",
+            doc! { "key": { "status": 1_i32, "ready_at": 1_i32 }, "name": "status_ready" },
+        ),
+        (
+            "tournament_matches",
+            doc! { "key": { "status": 1_i32, "updated_at": 1_i32 }, "name": "status_updated" },
+        ),
+        (
+            "tournament_log",
+            doc! { "key": { "tournament": 1_i32, "_id": -1_i32 }, "name": "tournament" },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
+/// Tournaments: what crond looks for on every pass
+pub async fn create_tournament_crond_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "tournament_matches",
+            doc! { "key": { "scheduled_at": 1_i32, "schedule_reminded": 1_i32 }, "name": "scheduled_reminded", "sparse": true },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "mvp_closed": 1_i32, "ended_at": 1_i32 }, "name": "mvp_closed_ended" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "repeat_weekly": 1_i32, "next_edition": 1_i32 }, "name": "repeat_next_edition" },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "commentary.on_air_since": 1_i32 }, "name": "commentary_on_air", "sparse": true },
+        ),
+        (
+            "tournaments",
+            doc! { "key": { "commentary_channel": 1_i32, "ended_at": 1_i32 }, "name": "commentary_channel_ended", "sparse": true },
         ),
     ] {
         db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
@@ -5201,6 +5513,54 @@ pub async fn create_soundboard(db: &crate::mongodb::Database) {
         )
         .await
         .expect("Failed to give servers the soundboard");
+}
+
+const CREATE_POLLS_DONE: &str = "create_polls_default_done";
+
+/// Create Polls in the default permissions of every existing server, and of
+/// every group with its own permissions, as new ones get it: polls keep
+/// working where they did. Safe to run twice: the cutoff is saved once, so a
+/// second run never touches what was made later (or an owner's choice since).
+pub async fn grant_create_polls(db: &crate::mongodb::Database) {
+    let claims = db.collection::<Document>("migration_claims");
+    let _ = claims
+        .insert_one(doc! { "_id": CREATE_POLLS_DONE, "before": Ulid::new().to_string() })
+        .await;
+    let before = claims
+        .find_one(doc! { "_id": CREATE_POLLS_DONE })
+        .await
+        .expect("Failed to read the polls claim")
+        .and_then(|claim| claim.get_str("before").ok().map(str::to_string))
+        .expect("The polls claim was not saved");
+    let polls = ChannelPermission::CreatePolls as i64;
+
+    db.collection::<Document>("servers")
+        .update_many(
+            doc! { "_id": { "$lt": &before }, CREATE_POLLS_DONE: { "$ne": true } },
+            doc! {
+                "$bit": { "default_permissions": { "or": polls } },
+                "$set": { CREATE_POLLS_DONE: true },
+            },
+        )
+        .await
+        .expect("Failed to give servers Create Polls");
+
+    // a group without its own permissions uses the defaults, which have it
+    db.collection::<Document>("channels")
+        .update_many(
+            doc! {
+                "_id": { "$lt": &before },
+                "channel_type": "Group",
+                "permissions": { "$exists": true, "$ne": null },
+                CREATE_POLLS_DONE: { "$ne": true },
+            },
+            doc! {
+                "$bit": { "permissions": { "or": polls } },
+                "$set": { CREATE_POLLS_DONE: true },
+            },
+        )
+        .await
+        .expect("Failed to give groups Create Polls");
 }
 
 #[cfg(test)]

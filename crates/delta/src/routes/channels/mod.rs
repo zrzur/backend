@@ -4,6 +4,10 @@ use rocket::Route;
 mod channel_ack;
 mod channel_delete;
 mod channel_edit;
+#[cfg(test)]
+mod automod_embed_tests;
+#[cfg(test)]
+mod channel_default_permissions_tests;
 mod channel_fetch;
 mod group_add_member;
 mod group_create;
@@ -37,6 +41,8 @@ mod stream_preview;
 mod stream_preview_tests;
 #[cfg(test)]
 mod stage_tests;
+#[cfg(test)]
+mod voice_chat_tests;
 mod threads;
 mod typing;
 mod voice_capture;
@@ -54,6 +60,8 @@ mod bot_api_tests;
 
 #[cfg(test)]
 mod masquerade_tests;
+#[cfg(test)]
+mod reply_scope_tests;
 #[cfg(test)]
 mod official_tests;
 #[cfg(test)]

@@ -31,6 +31,28 @@ pub use rooms::*;
 pub use stage::*;
 pub use voice_client::VoiceClient;
 
+/// The most people one voice room holds, whatever its own limit says and
+/// whoever joins (owner, 2026-12-06). A room's limit can be lower.
+pub const VOICE_ROOM_MAX_USERS: usize = 99;
+
+/// The limit a room really has: its own, never above the hard maximum
+pub fn voice_room_limit(max_users: Option<usize>) -> usize {
+    max_users.map_or(VOICE_ROOM_MAX_USERS, |m| m.min(VOICE_ROOM_MAX_USERS))
+}
+
+#[cfg(test)]
+mod room_limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_room_holds_99_at_most() {
+        assert_eq!(voice_room_limit(None), 99);
+        assert_eq!(voice_room_limit(Some(5)), 5);
+        assert_eq!(voice_room_limit(Some(99)), 99);
+        assert_eq!(voice_room_limit(Some(500)), 99);
+    }
+}
+
 async fn get_connection() -> Result<Conn> {
     _get_connection()
         .await
@@ -65,6 +87,18 @@ pub async fn set_channel_node(channel_id: &str, node: &str) -> Result<()> {
         .set(format!("node:{channel_id}"), node)
         .await
         .to_internal_error()
+}
+
+/// The voice node of a channel, claimed by the first join: two first joins
+/// at the same moment with different nodes would otherwise split one room
+/// across two voice servers (each hearing only half). Returns the node the
+/// channel is on, the given one or the one that was there first.
+pub async fn claim_channel_node(channel_id: &str, node: &str) -> Result<String> {
+    let mut conn = get_connection().await?;
+    let key = format!("node:{channel_id}");
+    let _: bool = conn.set_nx(&key, node).await.to_internal_error()?;
+    let stored: Option<String> = conn.get(&key).await.to_internal_error()?;
+    Ok(stored.unwrap_or_else(|| node.to_string()))
 }
 
 pub async fn get_channel_node(channel_id: &str) -> Result<Option<String>> {
@@ -609,6 +643,124 @@ pub async fn get_voice_channel_members(channel: &UserVoiceChannel) -> Result<Opt
         .map(|opt| opt.and_then(|v| if v.is_empty() { None } else { Some(v) }))
 }
 
+/// Listeners of a commentary room who were given the screen share
+fn commentary_viewers_key(channel: &str) -> String {
+    format!("commentary_video:{channel}")
+}
+
+/// Note whether a listener of a commentary room gets the screen share
+pub async fn set_commentary_viewer(channel: &str, user_id: &str, video: bool) -> Result<()> {
+    let mut connection = get_connection().await?;
+    if video {
+        connection
+            .sadd::<_, _, ()>(commentary_viewers_key(channel), user_id)
+            .await
+            .to_internal_error()
+    } else {
+        connection
+            .srem::<_, _, ()>(commentary_viewers_key(channel), user_id)
+            .await
+            .to_internal_error()
+    }
+}
+
+/// Seats held for listeners joining a commentary room (scored by when, ms)
+fn commentary_seats_key(channel: &str) -> String {
+    format!("commentary_seats:{channel}")
+}
+
+/// People let into a commentary room as listeners
+fn commentary_listeners_key(channel: &str) -> String {
+    format!("commentary_listen:{channel}")
+}
+
+/// A seat is held this long for a listener on the way in
+const SEAT_HOLD_MS: i64 = 30_000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Hold a seat for a listener joining a commentary room now (noted as a
+/// listener too); returns everyone holding a seat now, this person included
+pub async fn hold_commentary_seat(channel: &str, user_id: &str) -> Result<Vec<String>> {
+    let now = now_ms();
+    let key = commentary_seats_key(channel);
+    let mut connection = get_connection().await?;
+    connection
+        .zrembyscore::<_, _, _, ()>(&key, 0, now - SEAT_HOLD_MS)
+        .await
+        .to_internal_error()?;
+    connection
+        .zadd::<_, _, _, ()>(&key, user_id, now)
+        .await
+        .to_internal_error()?;
+    connection
+        .expire::<_, ()>(&key, 120)
+        .await
+        .to_internal_error()?;
+    connection
+        .sadd::<_, _, ()>(commentary_listeners_key(channel), user_id)
+        .await
+        .to_internal_error()?;
+    connection
+        .zrange::<_, Vec<String>>(&key, 0, -1)
+        .await
+        .to_internal_error()
+}
+
+/// Give a seat back (the join was refused)
+pub async fn release_commentary_seat(channel: &str, user_id: &str) -> Result<()> {
+    let mut connection = get_connection().await?;
+    connection
+        .zrem::<_, _, ()>(commentary_seats_key(channel), user_id)
+        .await
+        .to_internal_error()?;
+    connection
+        .srem::<_, _, ()>(commentary_listeners_key(channel), user_id)
+        .await
+        .to_internal_error()
+}
+
+/// Listeners of a commentary room who are in it or on the way in (a seat
+/// held in the last seconds)
+pub async fn get_commentary_listeners(channel: &UserVoiceChannel) -> Result<Vec<String>> {
+    let mut connection = get_connection().await?;
+    let noted: Vec<String> = connection
+        .smembers::<_, Option<Vec<String>>>(commentary_listeners_key(&channel.id))
+        .await
+        .to_internal_error()?
+        .unwrap_or_default();
+    let held: Vec<String> = connection
+        .zrangebyscore::<_, _, _, Vec<String>>(
+            commentary_seats_key(&channel.id),
+            now_ms() - SEAT_HOLD_MS,
+            "+inf",
+        )
+        .await
+        .to_internal_error()?;
+    let present = get_voice_channel_members(channel).await?.unwrap_or_default();
+    Ok(noted
+        .into_iter()
+        .filter(|id| present.contains(id) || held.contains(id))
+        .collect())
+}
+
+/// Listeners of a commentary room given the screen share who are still in it
+pub async fn get_commentary_viewers(channel: &UserVoiceChannel) -> Result<Vec<String>> {
+    let given: Vec<String> = get_connection()
+        .await?
+        .smembers::<_, Option<Vec<String>>>(commentary_viewers_key(&channel.id))
+        .await
+        .to_internal_error()?
+        .unwrap_or_default();
+    let present = get_voice_channel_members(channel).await?.unwrap_or_default();
+    Ok(given.into_iter().filter(|id| present.contains(id)).collect())
+}
+
 pub async fn get_voice_state(
     channel: &UserVoiceChannel,
     user_id: &str,
@@ -784,6 +936,15 @@ pub async fn sync_user_voice_permissions(
         }
 
         let permissions = calculate_channel_permissions(&mut query).await;
+
+        // Lost sight of the room (a role taken away, an override, a timeout
+        // that hides it): out of the call, not only muted. The join checks
+        // this; a call already running must too.
+        if !permissions.has_channel_permission(ChannelPermission::ViewChannel) {
+            let _ = voice_client.remove_user(node, &user.id, channel_id).await;
+            return Ok(());
+        }
+
         let limits = user.limits().await;
 
         let mut update_event = PartialUserVoiceState {

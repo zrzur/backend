@@ -309,6 +309,101 @@ pub enum ErrorType {
         field: String,
         reason: String,
     },
+    /// Tournaments are off in this server (or on this instance)
+    TournamentsDisabled,
+    /// A field of a tournament request was refused. `reason` is one of
+    /// `empty`, `out_of_range`, `not_a_member`, `unknown_role`,
+    /// `unknown_channel`, `too_many`, `order`, `not_a_side`, `score`,
+    /// `not_https`, `unknown`
+    TournamentInvalid {
+        field: String,
+        reason: String,
+    },
+    /// The request does not fit where the tournament, entry or match
+    /// stands. `reason`, for example: `status`, `already_registered`,
+    /// `not_registered`, `team_full`, `team_incomplete`, `not_invited`,
+    /// `not_enough_participants`, `matches_open`, `not_captain`,
+    /// `team_registered` (that Zrzur team already has an entry)
+    TournamentConflict {
+        reason: String,
+    },
+    /// You may not register: `members_only`, `account_age`, `banned`,
+    /// `bot`, `closed`. `user`: the rostered player who may not play, when
+    /// a Zrzur team registers
+    TournamentIneligible {
+        reason: String,
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        user: Option<String>,
+    },
+    /// The commentary room of a tournament has as many listeners as it may
+    /// hold (commentators, organisers and referees always get in)
+    CommentaryRoomFull {
+        max: usize,
+        /// The instance's cap for all commentary rooms together
+        /// (`features.tournaments.max_listeners_total`), not the room's own
+        #[cfg_attr(feature = "serde", serde(default))]
+        instance: bool,
+    },
+    /// No game with this id in the catalogue
+    GameNotFound,
+    /// The game catalogue is off on this server, or its sources did not
+    /// answer
+    GameCatalogueUnavailable,
+    /// A server has at most this many tournaments that are not over
+    TooManyTournaments {
+        max: usize,
+    },
+    /// The server needs this Wings level for `feature` (a key of the
+    /// server's perks, `GET /servers/<id>/perks`)
+    LevelRequired {
+        level: usize,
+        feature: String,
+    },
+    /// The person needs Zrzur Plus for `feature`. (Teams answered this
+    /// before their paid side moved to Wings; they use `LevelRequired` now.
+    /// Kept: error codes are never removed.)
+    PlusRequired {
+        feature: String,
+    },
+    /// Teams are switched off on this instance
+    TeamsDisabled,
+    /// A field of a team request was refused. `reason` is one of `length`,
+    /// `characters`, `filtered`, `reserved`, `too_many`, `unknown`
+    TeamInvalid {
+        field: String,
+        reason: String,
+    },
+    /// Another team already has this name (names are unique, whatever the
+    /// capitals)
+    TeamNameTaken,
+    /// The request does not fit where the team or the person stands.
+    /// `reason`, for example: `already_member`, `not_member`, `pending`,
+    /// `refused_recently`, `expired`, `not_pending`, `captain_must_hand_over`,
+    /// `team_chat`, `not_recruiting`, `confirm_name`
+    TeamConflict {
+        reason: String,
+    },
+    /// Only this team role (or a higher one) may do this: `Captain` or
+    /// `CoCaptain`
+    TeamRoleRequired {
+        role: String,
+    },
+    /// A person is in at most this many teams
+    TooManyTeams {
+        max: usize,
+    },
+    /// The team has as many members (or co-captains) as any level allows
+    TeamFull {
+        max: usize,
+    },
+    /// The team logo is larger than the team's level allows (`max` bytes).
+    /// `level`: the lowest team level whose limit takes this file, and
+    /// `level_max` that limit (both none when no level would)
+    TeamLogoTooLarge {
+        max: usize,
+        level: Option<usize>,
+        level_max: Option<usize>,
+    },
     TooManyChannels {
         max: usize,
     },
@@ -629,6 +724,32 @@ pub enum ErrorType {
     // ? Feature flag disabled in the config
     FeatureDisabled {
         feature: String,
+    },
+
+    // ? Server applications (proposal 0011)
+    /// Applications are off in this server (or on this instance)
+    ApplicationsDisabled,
+    /// A field of an application form or answer was refused. `reason`:
+    /// `empty`, `too_long`, `out_of_range`, `unknown_role`,
+    /// `unknown_channel`, `managed_role`, `too_many`, `form`, `answers`
+    /// (`error` then says what in plain words)
+    ApplicationInvalid {
+        field: String,
+        reason: String,
+    },
+    /// The request does not fit where the application or form stands:
+    /// `not_pending`, `already_pending`, `form_full`, `form_closed`,
+    /// `own_application`
+    ApplicationConflict {
+        reason: String,
+    },
+    /// You may not apply with this form: `account_age`, `member_age`,
+    /// `roles`, `cooldown` (then `until` says when you may apply again),
+    /// `bot`, `timed_out`
+    ApplicationIneligible {
+        reason: String,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        until: Option<String>,
     },
 
     // ? Authentication

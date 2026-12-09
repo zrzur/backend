@@ -52,8 +52,13 @@ pub fn is_powerful(allow: i64) -> bool {
     POWERFUL.iter().any(|permission| allow & (*permission as i64) != 0)
 }
 
-/// What the caller may do here: (manage roles, manage the server, own rank)
-async fn rights(db: &Database, user: &User, server: &Server) -> Result<(bool, bool, i64)> {
+/// What the caller may do here: (manage roles, manage the server, own
+/// rank, assign roles)
+async fn rights(
+    db: &Database,
+    user: &User,
+    server: &Server,
+) -> Result<(bool, bool, i64, bool)> {
     let mut query = DatabasePermissionQuery::new(db, user).server(server);
     // people outside the server learn nothing about it
     if user.id != server.owner && !query.are_we_a_member().await {
@@ -65,7 +70,8 @@ async fn rights(db: &Database, user: &User, server: &Server) -> Result<(bool, bo
     if !roles && !manage {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageServer)?;
     }
-    Ok((roles, manage, query.get_member_rank().unwrap_or(i64::MAX)))
+    let assign = permissions.has_channel_permission(ChannelPermission::AssignRoles);
+    Ok((roles, manage, query.get_member_rank().unwrap_or(i64::MAX), assign))
 }
 
 /// # Fetch On-Join Settings
@@ -88,7 +94,7 @@ pub async fn fetch(
 ///
 /// Replace the roles given to everyone who joins and the welcome message.
 ///
-/// Roles: needs Manage Roles; at most five; only roles of this server that
+/// Roles: needs Manage Roles and Assign Roles; at most five; only roles of this server that
 /// no bot owns; a role at or above the caller's own rank can be neither
 /// added nor taken off (the owner is not limited); a role that can manage
 /// the server or act on members is refused unless `confirm_powerful_roles`
@@ -109,7 +115,7 @@ pub async fn set(
 ) -> Result<Json<v0::ServerOnJoin>> {
     let data = data.into_inner();
     let server = target.as_server(db).await?;
-    let (may_roles, may_manage, rank) = rights(db, &user, &server).await?;
+    let (may_roles, may_manage, rank, may_assign) = rights(db, &user, &server).await?;
     let stored = server.on_join.clone().unwrap_or_default();
 
     // roles: no doubles, in the order given
@@ -131,6 +137,13 @@ pub async fn set(
         if !may_roles {
             return Err(create_error!(MissingPermission {
                 permission: ChannelPermission::ManageRole.to_string()
+            }));
+        }
+        // these roles are given to people, as Assign Roles does by hand
+        // (review 2026-12-06, lower 2)
+        if !may_assign {
+            return Err(create_error!(MissingPermission {
+                permission: ChannelPermission::AssignRoles.to_string()
             }));
         }
         if roles.len() > MAX_ROLES {
@@ -440,15 +453,24 @@ mod test {
     async fn nobody_hands_out_a_role_at_or_above_their_own() {
         let s = setup().await;
         let admin = s.role("Admin", 0, 0).await;
-        let moderator = s.role("Moderator", 1, ChannelPermission::ManageRole as i64).await;
+        let manage_only = s.role("Role editor", 2, ChannelPermission::ManageRole as i64).await;
+        let moderator = s
+            .role(
+                "Moderator",
+                1,
+                ChannelPermission::ManageRole as i64 | ChannelPermission::AssignRoles as i64,
+            )
+            .await;
         let newcomer = s.role("Newcomer", 5, 0).await;
         let (session, user) = s.join().await;
-        s.harness.db.update_member(
-            &MemberCompositeKey { server: s.server.id.clone(), user: user.id.clone() },
-            &PartialMember { roles: Some(vec![moderator.clone()]), ..Default::default() },
-            vec![],
-        ).await.unwrap();
+        let give = |role: &String| PartialMember { roles: Some(vec![role.clone()]), ..Default::default() };
+        let key = MemberCompositeKey { server: s.server.id.clone(), user: user.id.clone() };
 
+        // editing roles is not giving them: Assign Roles is needed too
+        s.harness.db.update_member(&key, &give(&manage_only), vec![]).await.unwrap();
+        assert_eq!(s.put(&session.token, json!({ "roles": [newcomer] })).await.status(), Status::Forbidden);
+
+        s.harness.db.update_member(&key, &give(&moderator), vec![]).await.unwrap();
         // below their own: fine
         assert_eq!(s.put(&session.token, json!({ "roles": [newcomer] })).await.status(), Status::Ok);
         // above, or their own: refused

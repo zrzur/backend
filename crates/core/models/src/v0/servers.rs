@@ -1,4 +1,4 @@
-﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerSupercharge, RE_COLOUR};
+﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerApplications, ServerSupercharge, ServerTournaments, RE_COLOUR};
 use iso8601_timestamp::Timestamp;
 
 use revolt_permissions::{Override, OverrideField};
@@ -155,6 +155,12 @@ auto_derived_partial!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub tickets: Option<ServerTickets>,
+        /// Applications: forms people apply with (proposal 0011)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub applications: Option<ServerApplications>,
 
         /// Threads are switched off on this server: nothing new, the
         /// threads it has stay readable. Missing = on
@@ -176,6 +182,12 @@ auto_derived_partial!(
             serde(skip_serializing_if = "crate::if_false", default)
         )]
         pub events_enabled: bool,
+        /// Tournament settings (absent: tournaments are off)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub tournaments: Option<ServerTournaments>,
 
         /// Notifications for members who never chose a level for this
         /// server. Missing = `Mentions`.
@@ -1235,6 +1247,8 @@ auto_derived!(
         pub lobby: Option<ServerLobby>,
         /// Ticket settings; replaces them all (`opened` keeps its value)
         pub tickets: Option<ServerTickets>,
+        /// Application settings; replaces them all. Needs Manage Server
+        pub applications: Option<ServerApplications>,
         /// Switch threads off (or back on) on this server
         pub threads_disabled: Option<bool>,
         /// Switch forums off (or back on) on this server
@@ -1242,6 +1256,9 @@ auto_derived!(
         /// Switch scheduled events on (or back off) in this server; needs
         /// Manage Server
         pub events_enabled: Option<bool>,
+        /// Tournament settings; replaces them all. Needs Manage Server.
+        /// Turning them off cancels the tournaments that are not over.
+        pub tournaments: Option<ServerTournaments>,
         /// Notifications for members who never chose a level for this server
         pub default_notifications: Option<ServerNotificationLevel>,
 

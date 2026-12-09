@@ -15,8 +15,11 @@ use revolt_models::v0::{
 /// How long evidence is kept after a report, unless a hold is placed
 pub const SAFETY_EVIDENCE_RETENTION_MS: i64 = 180 * 24 * 60 * 60 * 1000;
 
-/// Reports one user may file per day (urgent categories are never blocked)
+/// Reports one user may file per day
 pub const SAFETY_DAILY_REPORT_LIMIT: usize = 30;
+
+/// The same for reports in a category that is urgent by itself: higher, never none
+pub const SAFETY_URGENT_DAILY_REPORT_LIMIT: usize = 120;
 
 /// `BotFlags::Suspended`
 pub const BOT_FLAG_SUSPENDED: i32 = revolt_models::v0::BotFlags::Suspended as i32;
@@ -108,7 +111,9 @@ pub async fn expire_safety_suspensions(db: &crate::Database) -> revolt_result::R
     for mut action in expired {
         if let Some(subject) = &action.subject_user_id
             && let Ok(mut user) = db.fetch_user(subject).await
-            && user.suspended_until.is_some()
+            && user
+                .suspended_until
+                .is_some_and(|until| until <= iso8601_timestamp::Timestamp::now_utc())
         {
             user.unsuspend(db).await?;
         }

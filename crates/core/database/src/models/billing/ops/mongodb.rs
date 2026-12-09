@@ -11,7 +11,7 @@ use revolt_models::v0::{OrderStatus, SubscriptionStatus};
 use crate::{
     epoch_ms, BillingAuditEntry, BillingCustomer, BillingOrder, BillingWebhookEvent,
     DiscoverPromotion, DiscoverWaitlistEntry, Fulfilment, MongoDb, PlusSubscription,
-    ReconciliationIssue, Supercharge, WebhookEventStatus,
+    ReconciliationIssue, Supercharge, WebhookEventStatus, WingsTarget,
 };
 
 use super::{
@@ -118,6 +118,10 @@ impl AbstractBilling for MongoDb {
         query!(self, find, SUPERCHARGES, doc! { "server_id": server_id })
     }
 
+    async fn fetch_supercharges_by_team(&self, team_id: &str) -> Result<Vec<Supercharge>> {
+        query!(self, find, SUPERCHARGES, doc! { "team_id": team_id })
+    }
+
     async fn fetch_lapsed_supercharges(&self, now: Timestamp) -> Result<Vec<Supercharge>> {
         query!(
             self,
@@ -167,17 +171,30 @@ impl AbstractBilling for MongoDb {
         &self,
         id: &str,
         user_id: &str,
-        from: Option<&str>,
-        to: Option<&str>,
+        from: Option<&WingsTarget>,
+        to: Option<&WingsTarget>,
     ) -> Result<bool> {
         let mut filter = doc! { "_id": id, "user_id": user_id };
         match from {
-            Some(server_id) => filter.insert("server_id", server_id),
-            None => filter.insert("server_id", doc! { "$exists": false }),
+            Some(WingsTarget::Server(server_id)) => {
+                filter.insert("server_id", server_id);
+            }
+            Some(WingsTarget::Team(team_id)) => {
+                filter.insert("team_id", team_id);
+            }
+            None => {
+                filter.insert("server_id", doc! { "$exists": false });
+                filter.insert("team_id", doc! { "$exists": false });
+            }
         };
         let update = match to {
-            Some(server_id) => doc! { "$set": { "server_id": server_id } },
-            None => doc! { "$unset": { "server_id": 1 } },
+            Some(WingsTarget::Server(server_id)) => {
+                doc! { "$set": { "server_id": server_id }, "$unset": { "team_id": 1 } }
+            }
+            Some(WingsTarget::Team(team_id)) => {
+                doc! { "$set": { "team_id": team_id }, "$unset": { "server_id": 1 } }
+            }
+            None => doc! { "$unset": { "server_id": 1, "team_id": 1 } },
         };
         self.col::<Supercharge>(SUPERCHARGES)
             .update_one(filter, update)
@@ -199,6 +216,47 @@ impl AbstractBilling for MongoDb {
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("update_many", SUPERCHARGES))
+    }
+
+    async fn unplace_supercharges_from_team(
+        &self,
+        team_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<()> {
+        let mut filter = doc! { "team_id": team_id };
+        if let Some(user_id) = user_id {
+            filter.insert("user_id", user_id);
+        }
+        self.col::<Supercharge>(SUPERCHARGES)
+            .update_many(filter, doc! { "$unset": { "team_id": 1 } })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", SUPERCHARGES))
+    }
+
+    async fn fetch_supercharge_team_ids(&self) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = self
+            .col::<bson::Document>(SUPERCHARGES)
+            .distinct("team_id", doc! { "team_id": { "$exists": true } })
+            .await
+            .map_err(|_| create_database_error!("distinct", SUPERCHARGES))?
+            .into_iter()
+            .filter_map(|value| value.as_str().map(ToString::to_string))
+            .collect();
+        let mut cursor = self
+            .col::<bson::Document>("teams")
+            .find(doc! { "wings.count": { "$gt": 0 } })
+            .projection(doc! { "_id": 1 })
+            .await
+            .map_err(|_| create_database_error!("find", "teams"))?;
+        while let Some(Ok(document)) = cursor.next().await {
+            if let Ok(id) = document.get_str("_id") {
+                ids.push(id.to_string());
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
     }
 
     async fn fetch_supercharge_server_ids(&self) -> Result<Vec<String>> {
@@ -229,22 +287,34 @@ impl AbstractBilling for MongoDb {
     }
 
     async fn purchase_promotion(&self, purchase: PromotionPurchase<'_>) -> Result<bool> {
+        // Places are shared by sandbox and live purchases: a place held in
+        // either world is taken, and only the same server in the same world
+        // adds time onto it (a test purchase never takes over or extends a
+        // live place, nor the other way round)
+        let same_world = if purchase.test {
+            bson::Bson::Boolean(true)
+        } else {
+            bson::Bson::Document(doc! { "$ne": true })
+        };
         let mut filter = doc! { "_id": purchase.id };
         if purchase.only_if_free {
             filter.insert(
                 "$or",
                 vec![
                     doc! { "ends_at": { "$lte": purchase.now_ms } },
-                    doc! { "server_id": purchase.server_id },
-                    // a place held in the other world (sandbox vs live) is free here
-                    doc! { "test": { "$ne": purchase.test } },
+                    doc! { "server_id": purchase.server_id, "test": same_world },
                 ],
             );
         }
 
-        // Same server: keep its start and counters and add the time on;
-        // otherwise start fresh
-        let same = doc! { "$eq": ["$server_id", purchase.server_id] };
+        // Same server in the same world: keep its start and counters and add
+        // the time on; otherwise start fresh
+        let same = doc! {
+            "$and": [
+                { "$eq": ["$server_id", purchase.server_id] },
+                { "$eq": [{ "$ifNull": ["$test", false] }, purchase.test] },
+            ]
+        };
         let pipeline = vec![doc! {
             "$set": {
                 "kind": purchase.kind,
@@ -607,7 +677,8 @@ impl AbstractBilling for MongoDb {
             ORDERS,
             filter,
             FindOptions::builder()
-                .sort(doc! { "created_at": -1 })
+                // a unique order, on the `created_id` index
+                .sort(doc! { "created_at": -1, "_id": -1 })
                 .limit(limit)
                 .build(),
         )
@@ -955,6 +1026,17 @@ impl AbstractBilling for MongoDb {
                     "$inc": { "ends_at": -remove_ms },
                     "$pull": { "orders": order_id },
                 },
+            )
+            .await
+            .map(|result| result.modified_count == 1)
+            .map_err(|_| create_database_error!("update_one", PROMOTIONS))
+    }
+
+    async fn end_promotion(&self, id: &str, now_ms: i64) -> Result<bool> {
+        self.col::<DiscoverPromotion>(PROMOTIONS)
+            .update_one(
+                doc! { "_id": id, "ends_at": { "$gt": now_ms } },
+                doc! { "$set": { "ends_at": now_ms } },
             )
             .await
             .map(|result| result.modified_count == 1)

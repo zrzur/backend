@@ -15,6 +15,47 @@ const HOLD: Duration = Duration::from_secs(10);
 /// One connection rarely types in more than a few channels
 const MOST_CHANNELS: usize = 32;
 
+/// Typing frames one socket may send in a window. A client sends one every
+/// few seconds while someone types (the REST route allows 5 in 10 seconds
+/// for a channel), so these are far above any person.
+const PACE_WINDOW: Duration = Duration::from_secs(10);
+const PACE_PER_CHANNEL: u32 = 15;
+const PACE_IN_ALL: u32 = 40;
+
+/// Counts the typing frames of one socket: each is a publish that reaches
+/// everyone who follows the channel, so a socket must not send them without
+/// end. Frames over the pace are dropped, as the REST route answers 429.
+#[derive(Default)]
+pub struct TypingPace {
+    window_start: Option<Instant>,
+    in_all: u32,
+    per_channel: HashMap<String, u32>,
+}
+
+impl TypingPace {
+    /// Whether one more frame for `channel` is within the pace
+    pub fn admit(&mut self, channel: &str, now: Instant) -> bool {
+        match self.window_start {
+            Some(start) if now.duration_since(start) < PACE_WINDOW => {}
+            _ => {
+                self.window_start = Some(now);
+                self.in_all = 0;
+                self.per_channel.clear();
+            }
+        }
+        if self.in_all >= PACE_IN_ALL {
+            return false;
+        }
+        let count = self.per_channel.entry(channel.to_string()).or_insert(0);
+        if *count >= PACE_PER_CHANNEL {
+            return false;
+        }
+        *count += 1;
+        self.in_all += 1;
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct TypingRights {
     answers: HashMap<String, (Instant, bool)>,
@@ -59,6 +100,30 @@ impl TypingRights {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_cannot_send_typing_frames_without_end() {
+        let now = Instant::now();
+        let mut pace = TypingPace::default();
+        let admitted = (0..1000).filter(|_| pace.admit("channel", now)).count();
+        assert_eq!(admitted, PACE_PER_CHANNEL as usize);
+        // a person who types steadily is never held back
+        let mut pace = TypingPace::default();
+        for n in 0..60u64 {
+            assert!(pace.admit("channel", now + Duration::from_secs(n * 3)), "frame {n}");
+        }
+    }
+
+    #[test]
+    fn the_pace_counts_all_channels_and_starts_over() {
+        let now = Instant::now();
+        let mut pace = TypingPace::default();
+        let admitted = (0..1000)
+            .filter(|n| pace.admit(&format!("channel{n}"), now))
+            .count();
+        assert_eq!(admitted, PACE_IN_ALL as usize);
+        assert!(pace.admit("channel", now + PACE_WINDOW));
+    }
 
     #[test]
     fn an_answer_holds_for_a_moment_only() {

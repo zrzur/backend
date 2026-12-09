@@ -68,11 +68,11 @@ pub async fn store_vanity(
     let previous = server.vanity_invite.clone();
     let same_name = previous.as_ref().is_some_and(|p| p.code == code);
 
-    // the unique invite code is what keeps two servers off one name
-    if same_name {
-        db.delete_invite(&code).await.ok();
-    }
-    db.insert_invite(&Invite::Server {
+    // the unique invite code is what keeps two servers off one name. The
+    // server's own link of the same name is replaced in one step (the name
+    // is never free for another server to take in between), and only if it
+    // is still this server's: another server's invite is never touched.
+    let invite = Invite::Server {
         code: code.clone(),
         server: server.id.clone(),
         creator: creator.to_string(),
@@ -81,11 +81,22 @@ pub async fn store_vanity(
         uses: 0,
         expires: None,
         vanity: true,
-    })
-    .await
-    .map_err(|_| create_error!(VanityTaken))?;
+    };
+    let replaced = same_name && db.replace_server_invite(&invite).await?;
+    if !replaced {
+        if db.insert_invite(&invite).await.is_err() {
+            // the name is held by another server: the record must not keep
+            // naming a code this server no longer holds
+            if same_name {
+                server
+                    .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
+                    .await?;
+            }
+            return Err(create_error!(VanityTaken));
+        }
+    }
     if let Some(previous) = previous.as_ref().filter(|_| !same_name) {
-        db.delete_invite(&previous.code).await.ok();
+        db.delete_server_invite(&previous.code, &server.id).await.ok();
     }
 
     let vanity = v0::ServerVanityInvite {
@@ -124,7 +135,7 @@ pub async fn remove(
     let mut server = server_id.as_server(db).await?;
     require_manage_server(db, &user, &server).await?;
     if let Some(vanity) = server.vanity_invite.clone() {
-        db.delete_invite(&vanity.code).await.ok();
+        db.delete_server_invite(&vanity.code, &server.id).await.ok();
         server
             .update(db, PartialServer::default(), vec![FieldsServer::VanityInvite])
             .await?;
@@ -226,6 +237,65 @@ mod tests {
 
     async fn fetch_invite(h: &TestHarness, code: &str) -> Status {
         h.client.get(format!("/invites/{code}")).dispatch().await.status()
+    }
+
+    /// A name another server holds is never touched by this server's own
+    /// claim of the same name, or by removing its link
+    #[rocket::async_test]
+    async fn another_servers_invite_is_never_deleted() {
+        let h = harness().await;
+        let (mine, my_token, _) = server_at(&h, 3).await;
+        let (other, _, _) = server_at(&h, 3).await;
+        assert_eq!(put(&h, &my_token, &mine.id, "race-name").await, Status::Ok);
+
+        // the state a claim by the other server leaves if it slips in while
+        // the name is free: the invite is theirs, this server's record
+        // still names it
+        h.db.delete_invite("race-name").await.unwrap();
+        h.db
+            .insert_invite(&revolt_database::Invite::Server {
+                code: "race-name".to_string(),
+                server: other.id.clone(),
+                creator: other.owner.clone(),
+                channel: other.channels[0].clone(),
+                max_uses: None,
+                uses: 0,
+                expires: None,
+                vanity: true,
+            })
+            .await
+            .unwrap();
+
+        // claiming the same name again changes nothing of theirs
+        assert_ne!(put(&h, &my_token, &mine.id, "race-name").await, Status::Ok);
+        let held = h.db.fetch_invite("race-name").await.unwrap();
+        assert!(matches!(&held, revolt_database::Invite::Server { server, .. } if server == &other.id));
+
+        // and neither does removing the link
+        let status = h
+            .client
+            .delete(format!("/servers/{}/vanity", mine.id))
+            .header(Header::new("x-session-token", my_token.clone()))
+            .dispatch()
+            .await
+            .status();
+        assert_eq!(status, Status::NoContent);
+        let held = h.db.fetch_invite("race-name").await.unwrap();
+        assert!(matches!(&held, revolt_database::Invite::Server { server, .. } if server == &other.id));
+    }
+
+    /// A server that claims its own name again keeps it, and may change where
+    /// it lands
+    #[rocket::async_test]
+    async fn claiming_the_same_name_again_keeps_it() {
+        let h = harness().await;
+        let (server, token, _) = server_at(&h, 3).await;
+        assert_eq!(put(&h, &token, &server.id, "same-name").await, Status::Ok);
+        assert_eq!(put(&h, &token, &server.id, "same-name").await, Status::Ok);
+        assert_eq!(fetch_invite(&h, "same-name").await, Status::Ok);
+        assert_eq!(put(&h, &token, &server.id, "new-name").await, Status::Ok);
+        assert_eq!(fetch_invite(&h, "same-name").await, Status::NotFound);
+        assert_eq!(fetch_invite(&h, "new-name").await, Status::Ok);
     }
 
     #[test]

@@ -18,7 +18,10 @@ use revolt_models::v0::{
     DataSafetyTarget, MessageSort, SafetyContextMessage, SafetyEvidence, SafetyEvidenceFile,
     SafetyProfileFacet, SafetyTarget, SafetyTargetKind,
 };
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_database::util::bridge::v0::ProfileViewer;
+use revolt_permissions::{
+    calculate_channel_permissions, calculate_user_permissions, ChannelPermission, UserPermission,
+};
 use revolt_result::{create_error, Result};
 use ulid::Ulid;
 
@@ -143,6 +146,31 @@ pub(crate) fn server_evidence(server: &Server, kind: SafetyTargetKind, now: i64)
         .map(file_ref)
         .collect();
     snap.metadata.insert("discoverable".into(), server.discoverable.to_string());
+    snap
+}
+
+/// A team's page as it is now: name, tag, description, logo and banner
+pub(crate) fn team_evidence(team: &revolt_database::Team, now: i64) -> SafetyEvidence {
+    let mut snap = evidence(SafetyTargetKind::Team, &team.id, now);
+    snap.author_id = Some(team.captain.clone());
+    snap.title = Some(truncate(&format!("[{}] {}", team.tag, team.name), 64));
+    snap.content = team.description.as_deref().map(|d| truncate(d, CONTENT_MAX));
+    snap.files = [team.logo.as_ref(), team.banner.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(file_ref)
+        .collect();
+    snap.metadata.insert("tag".into(), team.tag.clone());
+    snap.metadata.insert("members".into(), team.member_count.to_string());
+    if let Some(note) = &team.recruiting.note {
+        snap.metadata.insert("recruiting_note".into(), truncate(note, 200));
+    }
+    if !team.recruiting.questions.is_empty() {
+        snap.metadata.insert(
+            "recruiting_questions".into(),
+            truncate(&team.recruiting.questions.join(" | "), 400),
+        );
+    }
     snap
 }
 
@@ -377,10 +405,54 @@ pub async fn resolve(
             }
             resolved.target.facet = input.facet;
             resolved.owner_id = Some(user.id.clone());
-            let mut snap = user_evidence(&user, input.facet, now);
+            // the copy holds what the profile shows this reporter, no more:
+            // nothing when it is kept to fewer people, and without the
+            // personal sections when they are hidden from them
+            let (profile_visible, personal) = {
+                let mut query = DatabasePermissionQuery::new(db, reporter).user(&user);
+                let may_view = calculate_user_permissions(&mut query)
+                    .await
+                    .has_user_permission(UserPermission::ViewProfile)
+                    && user.audience_includes(&user.effective_privacy(db).await.profile, &reporter.id);
+                let band = revolt_database::util::age::owner_band(db, &user).await;
+                (
+                    may_view,
+                    may_view
+                        && revolt_database::util::age::may_see_personal_sections(
+                            band,
+                            false,
+                            user.is_friends_with(&reporter.id),
+                        ),
+                )
+            };
+            let mut shown = user.clone();
+            if !profile_visible {
+                shown.profile = None;
+            } else if let Some(profile) = shown.profile.take() {
+                let background = profile.background.clone();
+                let seen = profile.clone().for_viewer(ProfileViewer::Other { personal });
+                shown.profile = Some(revolt_database::UserProfile {
+                    content: seen.content,
+                    links: seen.links,
+                    interests: seen.interests,
+                    background,
+                    ..profile
+                });
+            }
+            let mut snap = user_evidence(&shown, input.facet, now);
             // what the profile shows from a linked Steam account, so staff can
             // judge the games and achievements a report is about
-            if let Ok(Some(steam)) = db.fetch_linked_account(&user.id, "steam").await {
+            let steam_visible = personal
+                && user.bot.is_none()
+                && reporter.bot.is_none()
+                && user.shows_section("games");
+            if let Some(steam) = db
+                .fetch_linked_account(&user.id, "steam")
+                .await
+                .ok()
+                .flatten()
+                .filter(|_| steam_visible)
+            {
                 if steam.shown && !steam.private {
                     let games: Vec<&str> = steam
                         .games
@@ -452,6 +524,16 @@ pub async fn resolve(
             let mut snap = server_evidence(&server, input.kind, now);
             snap.metadata.insert("reporter_is_member".into(), member.to_string());
             resolved.evidence.push(snap);
+        }
+
+        SafetyTargetKind::Team => {
+            // teams are public pages: anyone signed in may report one
+            let team = db.fetch_team(id).await.map_err(not_found)?;
+            if team.captain == reporter.id {
+                return Err(create_error!(CannotReportYourself));
+            }
+            resolved.owner_id = Some(team.captain.clone());
+            resolved.evidence.push(team_evidence(&team, now));
         }
 
         SafetyTargetKind::Channel => {

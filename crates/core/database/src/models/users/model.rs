@@ -97,6 +97,17 @@ auto_derived_partial!(
         /// Profile look (theme, name style, decoration)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub style: Option<v0::UserStyle>,
+        /// The team tag shown beside the name (proposal 0008): a team the
+        /// person is in and a copy of its tag, kept in step when the tag
+        /// changes, so no message or member list looks the team up
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub shown_team: Option<v0::ShownTeam>,
+        /// The tag pill beside the name: written from the worn team when
+        /// its level shows it (none below), kept in step on every change of
+        /// the team's tag, badge, colour or level, so nothing looks the team
+        /// up per message
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub team_tag: Option<v0::TeamTag>,
         /// Zrzur Feather subscription state (never sent to other users)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub plus: Option<UserPlus>,
@@ -132,6 +143,8 @@ auto_derived!(
         DisplayName,
         Pronouns,
         Style,
+        ShownTeam,
+        TeamTag,
 
         // internal fields
         Suspension,
@@ -281,6 +294,8 @@ impl Default for User {
             official_names: Default::default(),
             bot: Default::default(),
             style: Default::default(),
+            shown_team: None,
+            team_tag: None,
             plus: None,
             privacy: None,
             locale: None,
@@ -1328,11 +1343,21 @@ impl User {
                 username: partial.username.take(),
                 discriminator: partial.discriminator.take(),
                 flags: partial.flags.take(),
+                // the tag shows beside the name wherever the name does
+                shown_team: partial.shown_team.take(),
+                team_tag: partial.team_tag.take(),
                 ..Default::default()
             };
-            let (public_remove, private_remove): (Vec<FieldsUser>, Vec<FieldsUser>) = remove
-                .into_iter()
-                .partition(|field| matches!(field, FieldsUser::Avatar | FieldsUser::DisplayName));
+            let (public_remove, private_remove): (Vec<FieldsUser>, Vec<FieldsUser>) =
+                remove.into_iter().partition(|field| {
+                    matches!(
+                        field,
+                        FieldsUser::Avatar
+                            | FieldsUser::DisplayName
+                            | FieldsUser::ShownTeam
+                            | FieldsUser::TeamTag
+                    )
+                });
             if partial != PartialUser::default() || !private_remove.is_empty() {
                 EventV1::UserUpdate {
                     id: self.id.clone(),
@@ -1590,6 +1615,12 @@ impl User {
         if self.display_name.is_none() {
             clear.push(v0::FieldsUser::DisplayName);
         }
+        if self.shown_team.is_none() {
+            clear.push(v0::FieldsUser::ShownTeam);
+        }
+        if self.team_tag.is_none() {
+            clear.push(v0::FieldsUser::TeamTag);
+        }
         EventV1::UserUpdate {
             id: self.id.clone(),
             data: PartialUser {
@@ -1597,6 +1628,8 @@ impl User {
                 display_name: self.display_name.clone(),
                 username: Some(self.username.clone()),
                 discriminator: Some(self.discriminator.clone()),
+                shown_team: self.shown_team.clone(),
+                team_tag: self.team_tag.clone(),
                 ..Default::default()
             }
             .into(),
@@ -1612,9 +1645,17 @@ impl User {
             || partial.display_name.is_some()
             || partial.username.is_some()
             || partial.discriminator.is_some()
-            || remove
-                .iter()
-                .any(|field| matches!(field, FieldsUser::Avatar | FieldsUser::DisplayName))
+            || partial.shown_team.is_some()
+            || partial.team_tag.is_some()
+            || remove.iter().any(|field| {
+                matches!(
+                    field,
+                    FieldsUser::Avatar
+                            | FieldsUser::DisplayName
+                            | FieldsUser::ShownTeam
+                            | FieldsUser::TeamTag
+                )
+            })
     }
 
     /// Clear custom statuses whose expiry has passed, at most 1000 a pass
@@ -1674,6 +1715,8 @@ impl User {
             FieldsUser::DisplayName => self.display_name = None,
             FieldsUser::Pronouns => self.pronouns = None,
             FieldsUser::Style => self.style = None,
+            FieldsUser::ShownTeam => self.shown_team = None,
+            FieldsUser::TeamTag => self.team_tag = None,
             FieldsUser::Suspension => self.suspended_until = None,
             FieldsUser::None => {}
         }
@@ -1691,13 +1734,23 @@ impl User {
 
         account.delete_all_sessions(db, None).await?;
 
+        // what else the account is marked with (a ban) stays, and a
+        // suspension already running is never cut short by a later one
+        let flags = self.flags.unwrap_or_default();
+        let mut until = duration_days.and_then(|dur| {
+            Timestamp::now_utc().checked_add(iso8601_timestamp::Duration::days(dur as i64))
+        });
+        if flags & UserFlags::SuspendedUntil as i32 != 0
+            && let (Some(running), Some(new)) = (self.suspended_until, until)
+            && running > new
+        {
+            until = Some(running);
+        }
         self.update(
             db,
             PartialUser {
-                flags: Some(UserFlags::SuspendedUntil as i32),
-                suspended_until: duration_days.and_then(|dur| {
-                    Timestamp::now_utc().checked_add(iso8601_timestamp::Duration::days(dur as i64))
-                }),
+                flags: Some(flags | UserFlags::SuspendedUntil as i32),
+                suspended_until: until,
                 ..Default::default()
             },
             vec![],
@@ -1710,7 +1763,10 @@ impl User {
     /// Unsuspend the user
     pub async fn unsuspend(&mut self, db: &Database) -> Result<()> {
         let mut account = db.fetch_account(&self.id).await?;
-        if account.disabled {
+        // a banned account stays closed: ending a suspension (or its time
+        // running out) is no unban
+        let banned = self.flags.unwrap_or_default() & UserFlags::Banned as i32 != 0;
+        if account.disabled && !banned {
             account.disabled = false;
             account.save(db).await?;
         }
@@ -1766,6 +1822,8 @@ impl User {
                 FieldsUser::DisplayName,
                 FieldsUser::Pronouns,
                 FieldsUser::Style,
+                FieldsUser::ShownTeam,
+                FieldsUser::TeamTag,
                 FieldsUser::Suspension,
             ],
         )
@@ -1781,6 +1839,9 @@ impl User {
         db.delete_team_identity(&self.id).await?;
         db.delete_team_members_of(&self.id).await?;
         db.delete_team_activity_of(&self.id).await?;
+        // Player teams (proposal 0008): out of every team; a team they
+        // captained goes to its next member, or ends with nobody left
+        crate::leave_all_teams(db, self).await?;
         self.locale = None;
         self.privacy = None;
         self.profile = None;
@@ -1878,6 +1939,8 @@ impl User {
         // their answers to events go before the memberships: a seat they
         // held goes to the next waiting person
         crate::ServerEvent::forget_user(db, &self.id).await?;
+        // tournament answers go, MVP votes stay without their voter
+        crate::forget_tournament_user(db, &self.id).await?;
         db.clear_memberships(&self.id).await?;
         self.clear_relationships(db).await?;
         // their files first, as each message would on its own (forwarded
@@ -1958,7 +2021,11 @@ mod tests {
         assert_eq!(data.username.as_deref(), Some("layla"));
         assert_eq!(data.discriminator.as_deref(), Some("0001"));
         assert!(data.status.is_none() && data.pronouns.is_none() && data.online.is_none());
-        assert_eq!(clear, vec![v0::FieldsUser::Avatar], "no avatar now: it is cleared");
+        // no avatar, team or team tag now: each is cleared
+        assert_eq!(
+            clear,
+            vec![v0::FieldsUser::Avatar, v0::FieldsUser::ShownTeam, v0::FieldsUser::TeamTag]
+        );
     }
 
     /// A15: an unknown or reset token is an invalid session wherever it is

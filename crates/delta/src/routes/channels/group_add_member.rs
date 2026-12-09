@@ -30,6 +30,9 @@ pub async fn add_member(
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::InviteOthers)?;
 
+    // a team chat follows its team's roster
+    revolt_database::refuse_team_chat(db, &channel).await?;
+
     match &channel {
         Channel::Group { .. } => {
             // The member's privacy settings decide who may add them

@@ -3,7 +3,7 @@ use axum::{
     Json,
 };
 use revolt_database::User;
-use revolt_result::{create_error, Result};
+use revolt_result::Result;
 use serde::Deserialize;
 use utoipa::IntoParams;
 
@@ -35,7 +35,7 @@ pub async fn categories(
     tenor
         .categories(&params.locale)
         .await
-        .map_err(|_| create_error!(InternalError))
+        .map_err(revolt_result::Error::from)
         .map(|results| {
             (*results)
                 .clone()

@@ -623,7 +623,25 @@ pub async fn fulfil_order(db: &Database, order_id: &str) -> Result<()> {
         return Ok(());
     }
     let order = db.fetch_order(order_id).await?;
+    if order.revoked {
+        // the money was returned before the delivery took its turn (the
+        // order reads Paid until the refund is booked): nothing to give
+        db.finish_fulfilment(order_id, true, None).await?;
+        return Ok(());
+    }
     let result = grant(db, &order).await;
+    // and a refund that came while this ran: what was just given is taken
+    // back at once (revoke looks again after it flags the order, so one of
+    // the two always sees what the other did)
+    if result.is_ok() {
+        if let Ok(fresh) = db.fetch_order(order_id).await {
+            if fresh.revoked {
+                take_back(db, &fresh, false).await?;
+                db.finish_fulfilment(order_id, true, None).await?;
+                return Ok(());
+            }
+        }
+    }
     match &result {
         Ok(()) => {
             db.finish_fulfilment(order_id, true, None).await?;
@@ -804,6 +822,7 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
                     id: format!("{}:{n}", order.id),
                     user_id: order.user_id.clone(),
                     server_id: placed.then(|| server.clone()),
+                    team_id: None,
                     source: SuperchargeSource::Purchase,
                     created_at: now,
                     current_period_end: Some(from_epoch_ms(period_end)),
@@ -900,18 +919,61 @@ async fn place_or_queue(
     {
         return Ok(());
     }
+    // the listing left Discover (or the buyer may no longer pay for it)
+    // since the order was made: nothing was used, all of it goes back. A
+    // refund that fails fails the delivery, which is tried again.
+    if !crate::promotion_still_allowed(db, target_kind, target_id, &order.user_id).await? {
+        let current = db.fetch_order(&order.id).await?;
+        if current.revoked || current.status == OrderStatus::Refunded {
+            // refunded by an earlier attempt
+            return Ok(());
+        }
+        request_refund(
+            db,
+            &order.id,
+            None,
+            Some(true),
+            SYSTEM_ACTOR,
+            "the listing is no longer on Discover",
+        )
+        .await?;
+        return Ok(());
+    }
+    // places of listings that left Discover free up first (best effort)
+    if let Err(error) = crate::end_unlisted_promotions(db).await {
+        log::warn!("discover: ending places of unlisted listings failed: {error:?}");
+    }
     let days = promotion_days_of(&order.product, billing);
-    if claim_promotion(
-        db,
-        target_kind,
-        target_id,
-        kind,
-        &order.user_id,
-        days,
-        order.test,
-        &order.id,
-    )
-    .await?
+    // first come first served: while anyone waits for this tier a new order
+    // joins the back of the line instead of taking a place that just freed
+    // up. Adding time to the place this listing already holds skips nothing.
+    let holds_place = db
+        .fetch_active_promotions(now_ms())
+        .await?
+        .iter()
+        .any(|item| {
+            item.server_id == target_id
+                && item.kind == kind
+                && item.target_kind == target_kind
+                && item.test == order.test
+        });
+    let line_waiting = db
+        .fetch_waitlist()
+        .await?
+        .iter()
+        .any(|entry| entry.target_kind == target_kind && entry.kind == kind);
+    if (holds_place || !line_waiting)
+        && claim_promotion(
+            db,
+            target_kind,
+            target_id,
+            kind,
+            &order.user_id,
+            days,
+            order.test,
+            &order.id,
+        )
+        .await?
     {
         return Ok(());
     }
@@ -939,6 +1001,34 @@ async fn place_or_queue(
 
 /// Take back what an order gave (refund or lost dispute). Safe to repeat.
 pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &str) -> Result<()> {
+    take_back(db, order, true).await?;
+    db.update_order(
+        &order.id,
+        &OrderChanges {
+            revoked: Some(true),
+            ..Default::default()
+        },
+    )
+    .await?;
+    audit(
+        db,
+        actor,
+        "order.revoked",
+        Some(&order.id),
+        Some(beneficiary(order)),
+        Some(reason.to_string()),
+    )
+    .await;
+    // a delivery of this order that was running while the above read what
+    // there was to take back may have added to it since: look again now that
+    // the order is flagged (a delivery that ends after this sees the flag
+    // and takes back what it gave itself)
+    take_back(db, order, false).await
+}
+
+/// End what an order gave. `cancel_at_provider` also stops the provider's
+/// subscription (once is enough).
+async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool) -> Result<()> {
     let billing = config().await.features.billing;
     let provider = provider_named(&billing, &order.provider);
     let now = Timestamp::now_utc();
@@ -952,7 +1042,9 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
                     .await?
                     .filter(|sub| sub.order_id.as_deref() == Some(order.id.as_str())),
             };
-            if let (Some(id), Some(provider)) = (&order.provider_subscription_id, &provider) {
+            if let (true, Some(id), Some(provider)) =
+                (cancel_at_provider, &order.provider_subscription_id, &provider)
+            {
                 // no more charges for a subscription that was refunded
                 if let Err(error) = provider.cancel_subscription_now(id).await {
                     log::warn!("billing: cancelling {id} after refund failed: {error:?}");
@@ -992,7 +1084,7 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
             let mut items = db.fetch_supercharges_by_order(&order.id).await?;
             if let Some(id) = &order.provider_subscription_id {
                 items.extend(db.fetch_supercharges_by_provider_subscription(id).await?);
-                if let Some(provider) = &provider {
+                if let (true, Some(provider)) = (cancel_at_provider, &provider) {
                     if let Err(error) = provider.cancel_subscription_now(id).await {
                         log::warn!("billing: cancelling {id} after refund failed: {error:?}");
                     }
@@ -1002,9 +1094,7 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
             items.dedup_by(|a, b| a.id == b.id);
             for item in items {
                 db.delete_supercharge(&item.id).await?;
-                if let Some(server_id) = item.server_id {
-                    sync_server_supercharge(db, &server_id).await?;
-                }
+                crate::sync_supercharge_place(db, &item).await?;
             }
         }
         OrderProduct::DiscoverBoost { .. }
@@ -1020,23 +1110,6 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
         }
     }
 
-    db.update_order(
-        &order.id,
-        &OrderChanges {
-            revoked: Some(true),
-            ..Default::default()
-        },
-    )
-    .await?;
-    audit(
-        db,
-        actor,
-        "order.revoked",
-        Some(&order.id),
-        Some(beneficiary(order)),
-        Some(reason.to_string()),
-    )
-    .await;
     Ok(())
 }
 
@@ -1130,9 +1203,7 @@ pub async fn sync_subscription(
         if status == SubscriptionStatus::Canceled {
             for item in feathers {
                 db.delete_supercharge(&item.id).await?;
-                if let Some(server_id) = item.server_id {
-                    sync_server_supercharge(db, &server_id).await?;
-                }
+                crate::sync_supercharge_place(db, &item).await?;
             }
         } else {
             let end = effective_period_end(
@@ -2100,6 +2171,7 @@ pub async fn grant_feathers(
             id: format!("{id}:{n}"),
             user_id: user.id.clone(),
             server_id: server.as_ref().map(|server| server.id.clone()),
+            team_id: None,
             source: SuperchargeSource::Grant,
             created_at: now,
             current_period_end: Some(ends),
@@ -2156,17 +2228,17 @@ pub async fn end_grant(
             if items.is_empty() {
                 return Err(create_error!(NotFound));
             }
-            let mut servers = vec![];
+            let mut places = vec![];
             for item in &items {
                 db.delete_supercharge(&item.id).await?;
-                if let Some(server) = &item.server_id {
-                    if !servers.contains(server) {
-                        servers.push(server.clone());
+                if let Some(place) = crate::WingsTarget::of(item) {
+                    if !places.contains(&place) {
+                        places.push(place);
                     }
                 }
             }
-            for server in servers {
-                sync_server_supercharge(db, &server).await?;
+            for place in places {
+                crate::sync_wings_target(db, Some(&place)).await?;
             }
             audit(
                 db,

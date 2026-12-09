@@ -160,3 +160,8 @@ bots = 1000
 [features.billing]
 # the billing tests were written with US dollar amounts
 currency = "USD"
+
+# Teams: the tests check the free caps against Wings given by staff, so a
+# closed store does not hand every team level 3 here
+[features.teams]
+level_3_when_store_closed = false
