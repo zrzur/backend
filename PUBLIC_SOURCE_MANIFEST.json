@@ -4024,8 +4024,8 @@
     },
     {
       "path": "crates/core/models/src/v0/badges.rs",
-      "sha256": "53cdb173f0154fb49f712e68d48b2b66f02a3b185d56886a6d8133f81fe0ad64",
-      "bytes": 22164,
+      "sha256": "c57e92458bbbf9aae1622a46b0eb78381c71feb87355855bb79175b52a77be61",
+      "bytes": 22178,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5092,8 +5092,8 @@
     },
     {
       "path": "crates/delta/src/routes/badges/bugs.rs",
-      "sha256": "d765c3fa399192dc41c4ce15f181f49ef36f1b4355c01018720bd666449d082d",
-      "bytes": 17174,
+      "sha256": "d5a5474b3754115738b892e8abbc27e1bd33cc8479670d787d308c4c94b5212e",
+      "bytes": 17192,
       "category": "product-source-or-build-manifest"
     },
     {
