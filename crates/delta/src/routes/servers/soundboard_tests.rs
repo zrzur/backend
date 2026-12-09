@@ -346,7 +346,8 @@ async fn playing_a_sound_reaches_the_call() {
 
     sit_in(&s.voice, &s.member.id).await;
     // the people in the call hear it (here: the one playing)
-    let mut events = PubSubTestHelper::new(&s.member.id).await;
+    // sounds go to each listener's private topic (`<id>!`), not the public one
+    let mut events = PubSubTestHelper::new(&format!("{}!", s.member.id)).await;
     let (status, _) = send(&s.harness, &s.member_session, "POST", play.clone(), None).await;
     assert_eq!(status, Status::NoContent);
     let event = events
@@ -469,7 +470,7 @@ async fn a_sound_is_heard_by_the_people_in_the_call() {
     sit_in(&s.voice, &s.owner.id).await;
 
     // the listener gets it on their own topic, not through the channel
-    let mut listener = PubSubTestHelper::new(&s.owner.id).await;
+    let mut listener = PubSubTestHelper::new(&format!("{}!", s.owner.id)).await;
     let (status, _) = send(
         &s.harness,
         &s.member_session,

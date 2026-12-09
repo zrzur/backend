@@ -2021,7 +2021,11 @@ mod tests {
         assert_eq!(data.username.as_deref(), Some("layla"));
         assert_eq!(data.discriminator.as_deref(), Some("0001"));
         assert!(data.status.is_none() && data.pronouns.is_none() && data.online.is_none());
-        assert_eq!(clear, vec![v0::FieldsUser::Avatar], "no avatar now: it is cleared");
+        // no avatar, team or team tag now: each is cleared
+        assert_eq!(
+            clear,
+            vec![v0::FieldsUser::Avatar, v0::FieldsUser::ShownTeam, v0::FieldsUser::TeamTag]
+        );
     }
 
     /// A15: an unknown or reset token is an invalid session wherever it is

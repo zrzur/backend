@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn prefix_ranges_and_ids() {
         assert_eq!(staff_prefix_upper("abc").as_deref(), Some("abd"));
-        assert_eq!(staff_prefix_upper("زر").as_deref(), Some("زس"));
+        assert_eq!(staff_prefix_upper("زر").as_deref(), Some("زز"));
         assert_eq!(staff_prefix_upper(""), None);
         assert!(is_ulid("01ARZ3NDEKTSV4RRFFQ69G5FAV"));
         assert!(is_ulid("01arz3ndektsv4rrffq69g5fav"));
