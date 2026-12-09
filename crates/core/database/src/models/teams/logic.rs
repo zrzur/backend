@@ -973,6 +973,54 @@ pub async fn push_team_request(amqp: &crate::AMQP, user: &User, team: &Team, kin
         .await;
 }
 
+/// The message an invited person gets from the Zrzur account, in their
+/// language (the seven languages of the app, else English)
+pub fn team_invite_text(locale: Option<&str>, by: &str, team: &str, tag: &str, link: &str) -> String {
+    let lang = locale
+        .and_then(|l| l.split(['-', '_']).next())
+        .unwrap_or("en")
+        .to_ascii_lowercase();
+    match lang.as_str() {
+        "ar" => format!("دعاك {by} للانضمام إلى الفريق {team} [{tag}].\nافتح الدعوة لتقبلها أو ترفضها: {link}"),
+        "de" => format!(
+            "{by} hat dich in das Team {team} [{tag}] eingeladen.\nÖffne die Einladung, um sie anzunehmen oder abzulehnen: {link}"
+        ),
+        "fr" => format!(
+            "{by} t’a invité à rejoindre l’équipe {team} [{tag}].\nOuvre l’invitation pour l’accepter ou la refuser : {link}"
+        ),
+        "es" => format!(
+            "{by} te ha invitado al equipo {team} [{tag}].\nAbre la invitación para aceptarla o rechazarla: {link}"
+        ),
+        "ru" => format!(
+            "{by} приглашает вас в команду {team} [{tag}].\nОткройте приглашение, чтобы принять или отклонить его: {link}"
+        ),
+        "zh" => format!("{by} 邀请你加入战队 {team} [{tag}]。\n打开邀请即可接受或拒绝：{link}"),
+        _ => format!("{by} invited you to the team {team} [{tag}].\nOpen the invite to accept or decline it: {link}"),
+    }
+}
+
+/// Tell the person invited in their private messages, from the Zrzur
+/// account, so the invite waits there until they answer (owner,
+/// 2026-12-09: a notice alone was easy to miss). The message arrives like
+/// any message, with its push notification; only when it cannot be sent
+/// does the team push go out instead. Best effort: the invite stands.
+pub async fn send_team_invite(db: &Database, amqp: &crate::AMQP, invited: &User, team: &Team, by: &User) {
+    if invited.bot.is_some() {
+        return;
+    }
+    let app = config().await.hosts.app.trim_end_matches('/').to_string();
+    let link = format!("{app}/team/{}", team.id);
+    let name = by.display_name.clone().unwrap_or_else(|| by.username.clone());
+    let content = team_invite_text(invited.locale.as_deref(), &name, &team.name, &team.tag, &link);
+    if let Err(error) =
+        crate::send_official_message(db, Some(amqp), crate::OfficialAccount::Zrzur, &invited.id, content)
+            .await
+    {
+        log::warn!("team invite message not sent: {:?}", error.error_type);
+        push_team_request(amqp, invited, team, TeamPush::Invited).await;
+    }
+}
+
 #[cfg(test)]
 mod push_tests {
     use super::{team_push_text, TeamPush};
@@ -988,5 +1036,25 @@ mod push_tests {
         assert_eq!(body, "Your application was not accepted this time.");
         let (_, body) = team_push_text(TeamPush::Refused, Some("fr"), "X", "XX");
         assert!(body.starts_with("Your application"));
+    }
+
+    #[test]
+    fn team_invites_speak_the_persons_language() {
+        use super::team_invite_text;
+        let link = "https://app.example/team/T";
+        for (locale, word) in [
+            (Some("ar"), "الفريق"),
+            (Some("de-AT"), "eingeladen"),
+            (Some("fr"), "équipe"),
+            (Some("es"), "equipo"),
+            (Some("ru"), "команду"),
+            (Some("zh-Hans"), "战队"),
+            (None, "invited you"),
+        ] {
+            let text = team_invite_text(locale, "Maher", "Desert Falcons", "FAL", link);
+            assert!(text.contains(word), "{locale:?}: {text}");
+            assert!(text.contains("Desert Falcons [FAL]"), "{locale:?}");
+            assert!(text.ends_with(link), "{locale:?}");
+        }
     }
 }

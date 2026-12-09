@@ -31,6 +31,22 @@ pub fn staff_now() -> i64 {
         .unwrap_or_default()
 }
 
+/// Whether this account is the platform's owner: the founder set in the
+/// config, or an account with an active Owner grant (as the staff console
+/// counts them). The owner may take the names kept for Zrzur (usernames,
+/// team names and tags); nobody else can. A lookup that fails counts as no.
+pub async fn is_platform_owner(db: &Database, user_id: &str) -> bool {
+    if revolt_config::config().await.api.users.founder() == Some(user_id) {
+        return true;
+    }
+    let now = staff_now();
+    db.fetch_staff_grant(user_id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|grant| grant.is_owner(now))
+}
+
 /// What to write to the platform audit log
 #[derive(Debug, Clone, Default)]
 pub struct AuditRecord {

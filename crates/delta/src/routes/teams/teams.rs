@@ -93,8 +93,9 @@ pub async fn create(
     let crest = data.crest.as_ref().map(check_crest).transpose()?;
 
     check_team_slots(db, &user.id).await?;
-    let name = check_name(db, &data.name).await?;
-    let tag = check_tag(db, &data.tag).await?;
+    let owner = revolt_database::is_platform_owner(db, &user.id).await;
+    let name = check_name(db, &data.name, owner).await?;
+    let tag = check_tag(db, &data.tag, owner).await?;
     let description = match &data.description {
         Some(text) => check_text(db, "description", text, 500).await?,
         None => None,
@@ -232,13 +233,14 @@ pub async fn edit(
     let old_look = (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone());
     let mut released: Vec<String> = vec![];
 
+    let owner = revolt_database::is_platform_owner(db, &user.id).await;
     if let Some(name) = &data.name {
-        let name = check_name(db, name).await?;
+        let name = check_name(db, name, owner).await?;
         team.name_ci = team_name_key(&name);
         team.name = name;
     }
     if let Some(tag) = &data.tag {
-        team.tag = check_tag(db, tag).await?;
+        team.tag = check_tag(db, tag, owner).await?;
     }
     if let Some(text) = &data.description {
         team.description = check_text(db, "description", text, 500).await?;
