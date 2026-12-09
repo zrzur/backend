@@ -266,8 +266,12 @@ static BLOCKED_USERNAME_PATTERNS: Lazy<Regex> = Lazy::new(|| {
         .unwrap()
 });
 
+/// A username is Latin letters, digits, `_` and `.` (as on Discord): the
+/// display name is where any script goes. Owner, 2026-12-09: Arabic
+/// usernames "will cause problems" (look-alikes, typing a name to add a
+/// friend on a keyboard without Arabic, mixed-direction tags).
 static USERNAME_CODEPOINT_REGEX: Lazy<Regex> = Lazy::new(|| {
-    RegexBuilder::new("^(\\p{L}|[\\d_.-])+$")
+    RegexBuilder::new("^[a-z0-9_.]+$")
         .case_insensitive(true)
         .build()
         .unwrap()
@@ -703,6 +707,8 @@ impl User {
     fn validate_username_shape(username: &str) -> Result<()> {
         if !USERNAME_CODEPOINT_REGEX.is_match(username)
             || !validator::validate_length(username, Some(2), Some(32), None)
+            // no two dots in a row (Discord's rule too)
+            || username.contains("..")
         {
             return Err(create_error!(InvalidUsername));
         }
@@ -741,13 +747,15 @@ impl User {
             return Err(create_error!(InvalidUsername));
         }
 
-        // Arabic stays Arabic: the cure would turn it into Latin lookalikes
-        // ("ليلى" came out as "sjsj"). The letters are kept in the order they
-        // were typed; control characters that reorder text are not letters
-        // and are refused by the name rule.
+        // only the characters a username may have, checked on what was
+        // typed: the cure below would otherwise turn other letters into
+        // Latin lookalikes ("ليلى" came out as "sjsj") and accept them
+        if !USERNAME_CODEPOINT_REGEX.is_match(username) {
+            return Err(create_error!(InvalidUsername));
+        }
+
         let options = decancer::Options::default()
             .retain_capitalization()
-            .retain_arabic()
             .disable_bidi();
         let mut username = decancer::cure(username, options)
             .map_err(|_| create_error!(InvalidUsername))?
@@ -2171,11 +2179,9 @@ mod tests {
     async fn username_sanitisation_homoglyphs() {
         let username_homoglyphs = "𝔽𝕌Ňℕｙ";
 
-        let username_homoglyphs_sanitised =
-            User::sanitise_username(username_homoglyphs).await.unwrap();
-
-        assert_ne!(username_homoglyphs, username_homoglyphs_sanitised);
-        assert_eq!("funny", username_homoglyphs_sanitised);
+        // look-alike letters are refused as typed, not turned into "funny":
+        // a username is Latin letters, digits, _ and . only
+        assert!(User::sanitise_username(username_homoglyphs).await.is_err());
     }
 
     #[tokio::test]
@@ -2399,42 +2405,37 @@ mod tests {
         });
     }
     #[tokio::test]
-    async fn arabic_usernames_work() {
-        use crate::UNIQUE_DISCRIMINATOR;
+    async fn usernames_follow_the_latin_rule() {
         use revolt_result::ErrorType;
 
         database_test!(|db| async move {
-            // kept letter for letter, each one its owner's
-            for name in ["ليلى", "عبدالله", "أحمد", "محمد_علي", "سارة99", "نور.الهدى", "خالد-1"] {
+            // Latin letters, digits, _ and . are kept as typed
+            for name in ["layla", "Omar_99", "nour.alhuda", "x2"] {
                 let user = User::create(&db, name.to_string(), None, None)
                     .await
                     .unwrap_or_else(|error| panic!("{name}: {error:?}"));
                 assert_eq!(name, user.username, "{name} was changed");
-                assert_eq!(UNIQUE_DISCRIMINATOR, user.discriminator);
+            }
 
-                // found by name alone
-                let found = db
-                    .fetch_user_by_username(name, UNIQUE_DISCRIMINATOR)
-                    .await
-                    .unwrap();
-                assert_eq!(user.id, found.id);
-
-                // and taken for everyone else
-                let taken = User::create(&db, name.to_string(), None, None).await;
+            // other scripts, spaces, dashes and two dots in a row are refused,
+            // never turned into lookalikes
+            for name in ["ليلى", "Reemريم", "سارة99", "khaled-1", "a b", "nour..x", "Ꭺdmin"] {
+                let refused = User::create(&db, name.to_string(), None, None).await;
                 assert!(
-                    matches!(taken.unwrap_err().error_type, ErrorType::UsernameTaken),
-                    "{name} twice"
+                    matches!(refused.unwrap_err().error_type, ErrorType::InvalidUsername),
+                    "{name} was accepted"
                 );
             }
 
-            // a rename between Arabic names, and a mixed one
-            let mut user = User::create(&db, "ريم".to_string(), None, None)
+            // a rename follows the same rule; an existing name is not touched
+            let mut user = User::create(&db, "reem".to_string(), None, None)
                 .await
                 .unwrap();
-            user.update_username(&db, "ريم_2001".to_string()).await.unwrap();
-            assert_eq!("ريم_2001", user.username);
-            user.update_username(&db, "Reemريم".to_string()).await.unwrap();
-            assert_eq!("Reemريم", user.username);
+            let refused = user.update_username(&db, "ريم".to_string()).await;
+            assert!(matches!(refused.unwrap_err().error_type, ErrorType::InvalidUsername));
+            assert_eq!("reem", user.username);
+            user.update_username(&db, "reem.2001".to_string()).await.unwrap();
+            assert_eq!("reem.2001", user.username);
         });
     }
 
