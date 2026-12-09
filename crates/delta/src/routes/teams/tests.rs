@@ -322,6 +322,16 @@ async fn invites_and_applications_with_a_week_after_a_refusal() {
     let invite_id = invite["_id"].as_str().unwrap().to_string();
     let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": bob.id })).await;
     assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("pending")), "{body}");
+    // ...and waits in their messages, from the Zrzur account, with the way to it
+    let zrzur = revolt_database::official_account(&harness.db, revolt_database::OfficialAccount::Zrzur)
+        .await
+        .unwrap();
+    let dm = harness.db.find_direct_message_channel(&zrzur.id, &bob.id).await.unwrap();
+    let last = harness.db.fetch_last_message(dm.id()).await.unwrap().expect("a message");
+    let note = harness.db.fetch_message(&last).await.unwrap();
+    let text = note.content.unwrap_or_default();
+    assert!(text.contains("Sand Storm [SND]"), "{text}");
+    assert!(text.contains(&format!("/team/{team}")), "{text}");
     let (_, mine) = get(&harness, &bob_s, "/users/@me/team-requests").await;
     assert_eq!(mine["requests"][0]["_id"], invite_id.as_str(), "{mine}");
     assert_eq!(mine["teams"][0]["_id"], team.as_str());
