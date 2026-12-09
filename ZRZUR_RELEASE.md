@@ -1,6 +1,6 @@
-# Zrzur 26 — release 26.3.6
+# Zrzur 26 — release 26.4.0
 
-This repository is one component of Zrzur. The shared product version is **26.3.6**, the official release for everyone, on **main** (tag `v26.3.6`). The previous official release is 26.3.5 (tag `v26.3.5`). Original dependency, SDK and protocol versions remain compatibility identifiers.
+This repository is one component of Zrzur. The shared product version is **26.4.0**, the official release for everyone, on **main** (tag `v26.4.0`). The previous official release is 26.3.6 (tag `v26.3.6`). Original dependency, SDK and protocol versions remain compatibility identifiers.
 
 | Component | Source |
 |---|---|
@@ -13,8 +13,10 @@ This repository is one component of Zrzur. The shared product version is **26.3.
 
 Upstream licences, copyright notices and attribution are retained (see NOTICE). Git history was not carried over: this repository starts with a single initial commit.
 
-## Known limits of 26.3.6
+## Known limits of 26.4.0
 
+- The first start runs database migrations 108 to 113 (Create polls, teams, server applications, tournaments, tournament lists, admin panel indexes). Deploy the backend before the web app, or Create poll is missing on existing servers.
+- Teams, server applications and tournaments are new and can be switched off for the whole instance in the root config (`[features.teams]`, `features.applications`, `[features.tournaments]`); each server switches applications and tournaments on in its own settings.
 - Desktop apps are not code-signed yet: Windows SmartScreen and macOS Gatekeeper ask before the first start. Downloads and checksums are on zrzur.com/download and GitHub Releases.
 - Voice clips and recorded rooms are built but switched off on zrzur.com. Team applications and volunteer care run only where the server settings switch them on (`[features.team_applications]`, `[features.team_applications.volunteers]`).
 - The Linux app needs the system NSS libraries (`libnss3`).

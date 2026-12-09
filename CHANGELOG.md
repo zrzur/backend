@@ -4,6 +4,8 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [26.4.0] - 2026-12-09
+
 ### Security
 
 - Live updates no longer show people a block hides: the online state of someone who blocked you, the channels of a server you cannot see, or the profile changes of people from a group you left or a server whose voice rooms you left.
@@ -63,8 +65,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - When the staff desk asks for a code for each change, confirming a change now uses up a code as well.
 - Reading security bug reports needs a two-step sign-in for staff, like the rest of the staff tools.
 - Beta staff need a two-step sign-in to search users for the beta program, like on the other beta tools.
+
 ### Added
 
+- Create polls, a channel permission (bit 50): starting a poll needs it on top of Send Messages and Send Embeds. It is in the default permissions, and migration 108 adds it to every existing server's default permissions and to group permissions, so nothing changes until a server takes it away. Imported Discord servers map SEND_POLLS to it. Deploy this before a client that hides Create poll without it.
 - Applications: a server opens forms people apply with (staff, a team, a partner programme). Reviewers read the answers, vote and leave private notes, and accept (the form's roles are given, within role ranking) or refuse with a reason; the applicant is told in their private messages and can withdraw. Forms have requirements (account and member age, roles), a cooldown after a refusal, a pending limit and a panel message with an Apply button. Free servers have 1 form with 5 questions and 1 role on accept; Level 3 has 20 forms, 25 questions, 10 roles, votes and notes. Off by default per server; `[features] applications` switches the whole feature. Routes live under `/servers/{id}/member_applications` (`/servers/{id}/applications` stays the installed bot apps) and `GET /users/@me/applications`.
 - Tournaments (proposal 0006): a server switches them on in its settings and runs game tournaments in single or double elimination, round robin, or groups then knockout, solo or in teams. They have registration with a waitlist, eligibility rules, check-in, reports from both sides, referees for disputes, no-shows, private match rooms, a commentary voice room, participant and champion roles, announcements, a public list and summary on Discover, a public bracket page, calendar files, and trophies on profiles. Everything an organiser or referee does is logged. There is no money anywhere.
 - Tournaments also support registration questions with "I accept the rules", map veto, agreed match times in league play, "Run again" and weekly editions (Level 3), an MVP vote, and team substitutes.
@@ -92,9 +96,6 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Fixed
 
 - Two people joining an empty voice room at the same moment always land on the same voice server.
-### Added
-
-- Create polls, a channel permission (bit 50): starting a poll needs it on top of Send Messages and Send Embeds. It is in the default permissions, and migration 108 adds it to every existing server's default permissions and to group permissions, so nothing changes until a server takes it away. Imported Discord servers map SEND_POLLS to it. Deploy this before a client that hides Create poll without it.
 
 ## [26.3.6] - 2026-12-04
 
@@ -1212,7 +1213,8 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v26.3.6...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v26.4.0...HEAD
+[26.4.0]: https://github.com/zrzur/backend/releases/tag/v26.4.0
 [26.3.6]: https://github.com/zrzur/backend/releases/tag/v26.3.6
 [26.3.5]: https://github.com/zrzur/backend/releases/tag/v26.3.5
 [26.3.4]: https://github.com/zrzur/backend/releases/tag/v26.3.4
