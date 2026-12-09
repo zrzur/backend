@@ -1380,13 +1380,38 @@ pub async fn eliminate(db: &Database, id: &str) {
 }
 
 /// Entries out of play (disqualified, withdrawn)
-async fn out_of_play(db: &Database, tournament: &str) -> Result<HashSet<String>> {
+pub async fn out_of_play(db: &Database, tournament: &str) -> Result<HashSet<String>> {
     Ok(db
         .fetch_tournament_participants(tournament, &[PS::Disqualified, PS::Withdrawn], None, 5000)
         .await?
         .into_iter()
         .map(|p| p.id)
         .collect())
+}
+
+/// Whether this change of the bracket ends the tournament, as `progress`
+/// and `after_changes` find it: after the change everything that can move
+/// on moves on (`out`: the entries out of play) and every match is
+/// decided. The end of the groups is not the end (the knockout follows).
+/// A change that is refused ends nothing (`progress` refuses it as well).
+pub fn change_ends_tournament(
+    format: TournamentFormat,
+    matches: &[TournamentMatch],
+    out: &HashSet<String>,
+    change: impl FnOnce(&mut Vec<TournamentMatch>) -> Result<()>,
+) -> bool {
+    let mut after = matches.to_vec();
+    if change(&mut after).is_err() {
+        return false;
+    }
+    bracket::settle(&mut after, out, Timestamp::now_utc());
+    if !bracket::all_done(&after) {
+        return false;
+    }
+    !(format == TournamentFormat::GroupsKnockout
+        && !after
+            .iter()
+            .any(|m| m.bracket == TournamentBracket::Winners))
 }
 
 /// Change the bracket: `change` runs on a fresh copy of every match and
@@ -3796,6 +3821,66 @@ pub fn new_edition(t: &Tournament, shift: Duration, creator: &str, now: Timestam
     copy
 }
 
+/// Whether `user` may give this role of the server: the owner always, a
+/// member only while ranking above it (`member`: their membership)
+pub fn may_give_tournament_role(
+    server: &Server,
+    user: &str,
+    member: Option<&Member>,
+    role: &str,
+) -> bool {
+    if server.owner == user {
+        return true;
+    }
+    let Some(member) = member else {
+        return false;
+    };
+    let rank = member.get_ranking(server);
+    server.roles.get(role).is_some_and(|found| found.rank > rank)
+}
+
+/// A new edition (run again, the weekly repeat) keeps only the roles the
+/// one making it could set: those the server still has and `user` ranks
+/// above. Nobody who is no longer a member (`member` None) sets any.
+pub fn drop_roles_out_of_reach(
+    copy: &mut Tournament,
+    server: &Server,
+    user: &str,
+    member: Option<&Member>,
+) {
+    for role in [&mut copy.participant_role, &mut copy.champion_role] {
+        let keep = role.as_deref().is_some_and(|id| {
+            member.is_some()
+                && server.roles.contains_key(id)
+                && may_give_tournament_role(server, user, member, id)
+        });
+        if !keep {
+            *role = None;
+        }
+    }
+}
+
+/// The membership the weekly repeat acts with: its creator's, none when
+/// the account is gone or no longer a member
+async fn repeat_actor(db: &Database, server: &str, user: &str) -> Result<Option<Member>> {
+    match db.fetch_user(user).await {
+        Ok(found)
+            if found.flags.unwrap_or_default()
+                & (v0::UserFlags::Deleted as i32 | v0::UserFlags::Banned as i32)
+                == 0 => {}
+        Ok(_) => return Ok(None),
+        Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotFound) => {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    }
+    match db.fetch_member(server, user).await {
+        Ok(member) => Ok(Some(member)),
+        Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Whole weeks to move a tournament so it starts after `now` (at least one)
 pub fn weeks_ahead(starts_at: Timestamp, now: Timestamp) -> Duration {
     let mut weeks = 1;
@@ -3835,7 +3920,11 @@ async fn repeat(db: &Database, t: &Tournament, now: Timestamp) -> Result<bool> {
         // these never hold the others back)
         return Ok(false);
     }
-    let edition = new_edition(t, weeks_ahead(t.starts_at, now), &t.creator, now);
+    let mut edition = new_edition(t, weeks_ahead(t.starts_at, now), &t.creator, now);
+    // the edition is made in its creator's name: the roles they could not
+    // set today are left out, as "run again" does
+    let actor = repeat_actor(db, &t.server, &t.creator).await?;
+    drop_roles_out_of_reach(&mut edition, &server, &t.creator, actor.as_ref());
     db.insert_tournament(&edition).await?;
     // made at the same time as another tournament: the one over goes
     if db.count_open_tournaments(&t.server).await? > max {
@@ -4014,5 +4103,178 @@ mod storage_tests {
                 .is_empty());
             assert_eq!(t.status, TournamentStatus::Finished);
         });
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use std::collections::HashSet;
+
+    use iso8601_timestamp::Timestamp;
+    use revolt_models::v0::{
+        TournamentBracket, TournamentDecision, TournamentFormat, TournamentMatch, TournamentResult,
+    };
+
+    use super::{bracket, change_ends_tournament, decide_with};
+
+    fn seeds(n: usize) -> Vec<String> {
+        (1..=n).map(|i| format!("p{i}")).collect()
+    }
+
+    fn ids() -> impl FnMut() -> String {
+        let mut n = 0;
+        move || {
+            n += 1;
+            format!("m{n:03}")
+        }
+    }
+
+    const BO: bracket::BestOf = bracket::BestOf {
+        default: 1,
+        last: 1,
+    };
+
+    /// Side A wins this match
+    fn a_wins(all: &mut Vec<TournamentMatch>, id: &str) -> revolt_result::Result<()> {
+        let winner = all
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.a.clone())
+            .unwrap_or_default();
+        decide_with(
+            all,
+            id,
+            TournamentResult {
+                score_a: 1,
+                score_b: 0,
+                winner,
+                decided: TournamentDecision::Referee,
+            },
+        )
+    }
+
+    /// Side A wins every ready match but the ones `keep` names, until none
+    /// is left
+    fn play_until(all: &mut Vec<TournamentMatch>, keep: impl Fn(&TournamentMatch) -> bool) {
+        let none = HashSet::new();
+        loop {
+            bracket::settle(all, &none, Timestamp::now_utc());
+            let Some(id) = all
+                .iter()
+                .find(|m| m.is_open() && m.a.is_some() && m.b.is_some() && !keep(m))
+                .map(|m| m.id.clone())
+            else {
+                return;
+            };
+            a_wins(all, &id).unwrap();
+        }
+    }
+
+    /// Only the step that leaves no match to play ends a double
+    /// elimination: the losers' final does not while the grand final waits
+    /// for its winner, the grand final does
+    #[test]
+    fn only_the_grand_final_ends_a_double_elimination() {
+        let mut next = ids();
+        let mut all = bracket::double_elimination(
+            "t",
+            &seeds(4),
+            BO,
+            &mut next,
+            Timestamp::now_utc(),
+        );
+        let format = TournamentFormat::DoubleElimination;
+        let none = HashSet::new();
+        // everything but the last match of the losers bracket
+        let last_losers = all
+            .iter()
+            .filter(|m| m.bracket == TournamentBracket::Losers)
+            .max_by_key(|m| m.round)
+            .map(|m| m.id.clone())
+            .unwrap();
+        play_until(&mut all, |m| {
+            m.id == last_losers || m.bracket == TournamentBracket::GrandFinal
+        });
+        let open: Vec<&TournamentMatch> = all.iter().filter(|m| m.is_open()).collect();
+        assert_eq!(open.len(), 2, "{open:?}");
+        assert!(!change_ends_tournament(format, &all, &none, |x| a_wins(
+            x,
+            &last_losers
+        )));
+        a_wins(&mut all, &last_losers).unwrap();
+        bracket::settle(&mut all, &none, Timestamp::now_utc());
+        let grand = all
+            .iter()
+            .find(|m| m.bracket == TournamentBracket::GrandFinal)
+            .map(|m| m.id.clone())
+            .unwrap();
+        assert!(change_ends_tournament(format, &all, &none, |x| a_wins(
+            x, &grand
+        )));
+        // a change that is refused ends nothing
+        assert!(!change_ends_tournament(format, &all, &none, |_| Err(
+            super::conflict("status")
+        )));
+    }
+
+    /// A semi-final whose winner meets an entry already out of play ends
+    /// the tournament: the final goes to it at once
+    #[test]
+    fn a_final_against_someone_out_ends_with_the_semi_final() {
+        let mut next = ids();
+        let mut all =
+            bracket::single_elimination("t", &seeds(4), BO, &mut next, Timestamp::now_utc());
+        let format = TournamentFormat::SingleElimination;
+        let none = HashSet::new();
+        bracket::settle(&mut all, &none, Timestamp::now_utc());
+        let semis: Vec<String> = all
+            .iter()
+            .filter(|m| m.round == 1)
+            .map(|m| m.id.clone())
+            .collect();
+        a_wins(&mut all, &semis[0]).unwrap();
+        bracket::settle(&mut all, &none, Timestamp::now_utc());
+        let finalist = all
+            .iter()
+            .find(|m| m.id == semis[0])
+            .and_then(|m| m.result.as_ref())
+            .map(|r| r.winner.clone())
+            .unwrap();
+        assert!(!change_ends_tournament(format, &all, &none, |x| a_wins(
+            x, &semis[1]
+        )));
+        let out: HashSet<String> = [finalist].into();
+        assert!(change_ends_tournament(format, &all, &out, |x| a_wins(
+            x, &semis[1]
+        )));
+    }
+
+    /// The last group match is not the end: the knockout follows
+    #[test]
+    fn the_end_of_the_groups_is_not_the_end() {
+        let mut next = ids();
+        let mut all = bracket::round_robin(
+            "t",
+            &seeds(2),
+            TournamentBracket::Group { index: 0 },
+            1,
+            &mut next,
+            Timestamp::now_utc(),
+        );
+        let none = HashSet::new();
+        bracket::settle(&mut all, &none, Timestamp::now_utc());
+        let last = all[0].id.clone();
+        assert!(!change_ends_tournament(
+            TournamentFormat::GroupsKnockout,
+            &all,
+            &none,
+            |x| a_wins(x, &last)
+        ));
+        assert!(change_ends_tournament(
+            TournamentFormat::RoundRobin,
+            &all,
+            &none,
+            |x| a_wins(x, &last)
+        ));
     }
 }

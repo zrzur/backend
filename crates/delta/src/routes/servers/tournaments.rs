@@ -251,16 +251,10 @@ fn may_give_role(
     role: &Option<String>,
 ) -> Result<()> {
     let Some(role) = role else { return Ok(()) };
-    if server.owner == user.id {
-        return Ok(());
-    }
-    let rank = member
-        .as_ref()
-        .map(|m| m.get_ranking(server))
-        .unwrap_or(i64::MAX);
-    match server.roles.get(role) {
-        Some(found) if found.rank > rank => Ok(()),
-        _ => Err(create_error!(NotElevated)),
+    if revolt_database::may_give_tournament_role(server, &user.id, member.as_ref(), role) {
+        Ok(())
+    } else {
+        Err(create_error!(NotElevated))
     }
 }
 
@@ -271,28 +265,48 @@ fn may_hand_out(a: &Access, user: &User, role: &Option<String>) -> Result<()> {
     may_give_role(&a.server, user, &a.member, role)
 }
 
-/// Whether deciding these matches (`deciding`) could crown the champion:
-/// no other match is open and none of them is a group match (the end of
-/// the groups starts the knockout). The champion role then needs a rank
-/// above it.
+/// When this change of the bracket ends the tournament (`out`: an entry
+/// going out of play with it), it crowns the champion: the champion role
+/// then needs a rank above it. Any other step needs no such rank.
 async fn check_champion_role(
     db: &Database,
     a: &Access,
     user: &User,
-    deciding: impl Fn(&TournamentMatch) -> bool,
+    out: Option<&str>,
+    change: impl FnOnce(&mut Vec<TournamentMatch>) -> Result<()>,
 ) -> Result<()> {
     if a.tournament.champion_role.is_none() || a.tournament.status != TournamentStatus::Running {
         return Ok(());
     }
     let matches = db.fetch_tournament_matches(&a.tournament.id).await?;
-    let others_open = matches.iter().any(|m| m.is_open() && !deciding(m));
-    let group = matches
-        .iter()
-        .any(|m| deciding(m) && matches!(m.bracket, v0::TournamentBracket::Group { .. }));
-    if others_open || group {
-        return Ok(());
+    let mut gone = revolt_database::out_of_play(db, &a.tournament.id).await?;
+    gone.extend(out.map(str::to_string));
+    if revolt_database::change_ends_tournament(a.tournament.format, &matches, &gone, change) {
+        may_hand_out(a, user, &a.tournament.champion_role)
+    } else {
+        Ok(())
     }
-    may_hand_out(a, user, &a.tournament.champion_role)
+}
+
+/// A referee's result for this match: decided if open, changed if decided
+/// (the result it had comes back)
+fn set_result(
+    all: &mut [TournamentMatch],
+    id: &str,
+    result: TournamentResult,
+) -> Result<Option<TournamentResult>> {
+    let current = all
+        .iter()
+        .find(|x| x.id == id)
+        .ok_or_else(|| create_error!(NotFound))?;
+    if current.is_open() {
+        revolt_database::decide_with(all, id, result)?;
+        Ok(None)
+    } else {
+        let before = current.result.clone();
+        revolt_database::override_result(all, id, result)?;
+        Ok(before)
+    }
 }
 
 /// Whether this person plays for one of the match's sides
@@ -1939,8 +1953,8 @@ pub async fn disqualify(
                 return Err(conflict("own_match"));
             }
         }
-        // the open match going to the other side may decide the final
-        check_champion_role(db, &a, &user, involves).await?;
+        // the open match going to the other side may end the tournament
+        check_champion_role(db, &a, &user, Some(&entry.id), |_| Ok(())).await?;
     }
     let had_place = entry.status.has_place();
     entry.status = PS::Disqualified;
@@ -2192,11 +2206,7 @@ pub async fn run_again(
     };
     let mut copy = revolt_database::new_edition(&a.tournament, shift, &user.id, now);
     // roles you could not set yourself are not copied
-    for role in [&mut copy.participant_role, &mut copy.champion_role] {
-        if may_give_role(&a.server, &user, &a.member, role).is_err() {
-            *role = None;
-        }
-    }
+    revolt_database::drop_roles_out_of_reach(&mut copy, &a.server, &user.id, a.member.as_ref());
     // the copy keeps to today's limits (a level lost since)
     if copy.repeat_weekly && !limits.flag("tournament_repeat") {
         copy.repeat_weekly = false;
@@ -2890,8 +2900,6 @@ pub async fn resolve(
     if own_match(db, &found, &user.id).await {
         return Err(conflict("own_match"));
     }
-    // deciding the last match crowns the champion
-    check_champion_role(db, &a, &user, |x| x.id == found.id).await?;
     let winner_is_a = if found.a.as_ref() == Some(&data.winner) {
         true
     } else if found.b.as_ref() == Some(&data.winner) {
@@ -2914,19 +2922,15 @@ pub async fn resolve(
         decided: TournamentDecision::Referee,
     };
     let match_id = m.to_string();
+    // the result that ends the tournament crowns the champion
+    check_champion_role(db, &a, &user, None, |all| {
+        set_result(all, &match_id, result.clone()).map(|_| ())
+    })
+    .await?;
     let mut changed_from: Option<TournamentResult> = None;
     let matches = progress(db, &a.tournament, |all| {
-        let current = all
-            .iter()
-            .find(|x| x.id == match_id)
-            .ok_or_else(|| create_error!(NotFound))?;
-        if current.is_open() {
-            changed_from = None;
-            revolt_database::decide_with(all, &match_id, result.clone())
-        } else {
-            changed_from = current.result.clone();
-            revolt_database::override_result(all, &match_id, result.clone())
-        }
+        changed_from = set_result(all, &match_id, result.clone())?;
+        Ok(())
     })
     .await?;
     let decided = matches

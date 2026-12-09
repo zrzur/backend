@@ -4633,3 +4633,151 @@ async fn a_report_asks_the_other_side_and_a_dispute_the_referees() {
     // no referee named: the organiser who made it
     assert_eq!(mentioned(&disputed[0]), vec![t.owner.id.clone()]);
 }
+
+/// The champion role needs a rank above it only for the step that ends the
+/// tournament: a semi-final ends nothing; the other semi-final does once
+/// the finalist waiting for its winner is out of play (the final goes to
+/// that winner at once)
+#[rocket::async_test]
+async fn only_the_step_that_ends_the_tournament_needs_the_champion_rank() {
+    let t = T::new().await;
+    // made first: it ranks above everyone but the owner
+    let prize = t.harness.new_role(&t.server, 0, None).await;
+    let id = t.open(json!({ "champion_role": prize.id })).await;
+    for _ in 0..4 {
+        let p = t.person().await;
+        t.registered(&id, &p).await;
+    }
+    t.step(&id, "start").await;
+    let matches = t.matches(&id).await;
+    let referee = t.person().await;
+    let (status, body) = t
+        .owner_call(
+            Method::Put,
+            &t.path(&format!("/{id}/referees")),
+            Some(json!({ "referees": [referee.user.id] })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let semis: Vec<Value> = matches.into_iter().filter(|m| m["round"] == 1).collect();
+    assert_eq!(semis.len(), 2);
+    let decision =
+        |m: &Value| json!({ "score_a": 1, "score_b": 0, "winner": m["a"], "reason": "played" });
+
+    // a semi-final ends nothing
+    let (status, body) =
+        resolve_as(&t, &id, &match_id(&semis[0]), &referee.session, decision(&semis[0])).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(t.tournament(&id).await["status"], "Running");
+
+    // the finalist is out: the other semi-final now ends the tournament
+    let (status, body) = t
+        .owner_call(
+            Method::Post,
+            &t.path(&format!(
+                "/{id}/participants/{}/disqualify",
+                semis[0]["a"].as_str().unwrap()
+            )),
+            Some(json!({ "reason": "cheating" })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, error) =
+        resolve_as(&t, &id, &match_id(&semis[1]), &referee.session, decision(&semis[1])).await;
+    assert_eq!(status, Status::Forbidden, "{error}");
+    assert_eq!(error["type"], "NotElevated");
+    assert_eq!(t.tournament(&id).await["status"], "Running");
+    let (status, body) =
+        resolve_as(&t, &id, &match_id(&semis[1]), &t.owner_session, decision(&semis[1])).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let done = t.tournament(&id).await;
+    assert_eq!(done["status"], "Finished", "{done}");
+    assert_eq!(done["champion"], semis[1]["a"], "{done}");
+}
+
+/// A weekly tournament made by an organiser, its champion role set by the
+/// owner above them
+async fn weekly_by(t: &T, organiser: &Person, below: &str, above: &str) -> String {
+    let (status, body) = t
+        .call(
+            Method::Post,
+            &t.path(""),
+            &organiser.session,
+            Some(body(json!({ "repeat_weekly": true, "participant_role": below }))),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let id = body["tournament"]["_id"].as_str().unwrap().to_string();
+    let (status, body) = t
+        .owner_call(
+            Method::Patch,
+            &t.path(&format!("/{id}")),
+            Some(json!({ "champion_role": above })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    t.step(&id, "open").await;
+    let (a, b) = (t.person().await, t.person().await);
+    t.registered(&id, &a).await;
+    t.registered(&id, &b).await;
+    t.step(&id, "start").await;
+    t.play_out(&id).await;
+    id
+}
+
+/// The next edition of a weekly tournament, made by crond
+async fn next_edition(t: &T, id: &str) -> v0::Tournament {
+    let db = &t.harness.db;
+    let report = revolt_database::run_tournament_pass(db, Timestamp::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(report.repeated, 1, "{report:?}");
+    let finished = db.fetch_tournament(id).await.unwrap();
+    db.fetch_tournament(finished.next_edition.as_deref().unwrap())
+        .await
+        .unwrap()
+}
+
+/// The weekly repeat acts in its creator's name: it keeps only the roles
+/// they could set themselves, as "run again" does
+#[rocket::async_test]
+async fn a_weekly_edition_keeps_only_the_roles_its_creator_can_give() {
+    let t = T::new().await;
+    let above = t.harness.new_role(&t.server, 0, None).await;
+    let organiser = t.person().await;
+    t.grant(&organiser.user.id, ChannelPermission::ManageTournaments as u64)
+        .await;
+    // ranks below every role there is now (the organiser's too)
+    let server = t.harness.db.fetch_server(&t.server.id).await.unwrap();
+    let below = t.harness.new_role(&server, 0, None).await;
+    let id = weekly_by(&t, &organiser, &below.id, &above.id).await;
+    let next = next_edition(&t, &id).await;
+    assert_eq!(next.creator, organiser.user.id);
+    assert_eq!(next.participant_role.as_deref(), Some(below.id.as_str()));
+    assert_eq!(next.champion_role, None);
+}
+
+/// A creator no longer in the server gives no role at all
+#[rocket::async_test]
+async fn a_weekly_edition_of_a_creator_who_left_has_no_roles() {
+    let t = T::new().await;
+    let above = t.harness.new_role(&t.server, 0, None).await;
+    let organiser = t.person().await;
+    t.grant(&organiser.user.id, ChannelPermission::ManageTournaments as u64)
+        .await;
+    // ranks below every role there is now (the organiser's too)
+    let server = t.harness.db.fetch_server(&t.server.id).await.unwrap();
+    let below = t.harness.new_role(&server, 0, None).await;
+    let id = weekly_by(&t, &organiser, &below.id, &above.id).await;
+    let (status, body) = t
+        .owner_call(
+            Method::Delete,
+            &format!("/servers/{}/members/{}", t.server.id, organiser.user.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, Status::NoContent, "{body}");
+    let next = next_edition(&t, &id).await;
+    assert_eq!(next.participant_role, None);
+    assert_eq!(next.champion_role, None);
+}
