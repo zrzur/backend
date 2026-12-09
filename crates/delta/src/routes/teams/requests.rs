@@ -1,6 +1,6 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    announce_request, check_team_room, check_team_slots, join_team, push_team_request,
+    announce_request, check_team_room, check_team_slots, join_team, push_team_request, send_team_invite,
     team_leader_ids, teams_view, Database, RelationshipStatus, Team, TeamPush, TeamRequest, User,
     AMQP,
 };
@@ -148,7 +148,8 @@ pub async fn invite(
     let request = new_request(&team, &invited.id, TeamRequestKind::Invite, &user.id, message, vec![]);
     db.save_team_request(&request).await?;
     announce_request(db, &request).await?;
-    push_team_request(amqp, &invited, &team, TeamPush::Invited).await;
+    // a message from Zrzur that stays in their messages (with its push)
+    send_team_invite(db, amqp, &invited, &team, &user).await;
     Ok(Json(request.into()))
 }
 
