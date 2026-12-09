@@ -21,6 +21,8 @@ use crate::{
 pub struct TeamPlan {
     pub level: usize,
     pub wings: u32,
+    /// The home server's level the team follows (0: none)
+    pub server_level: u32,
     pub limits: PerkLimits,
 }
 
@@ -46,6 +48,7 @@ impl TeamPlan {
         v0::TeamPerks {
             level: self.level as u32,
             wings: self.wings,
+            server_level: (self.server_level > 0).then_some(self.server_level),
             limits: limits_view(&self.limits),
             levels: vec![],
         }
@@ -82,18 +85,36 @@ pub async fn team_plan(team: &Team) -> TeamPlan {
     let config = config().await;
     let billing = &config.features.billing;
     let wings = team.wings.clone().unwrap_or_default();
-    // without any perks (store and grants off) Wings count for nothing
-    let (count, stored) = if billing.perks_on() {
-        (wings.count, wings.level as usize)
+    // without any perks (store and grants off) Wings count for nothing.
+    // A team follows its home server: it has the higher of its own level
+    // and the level of the Wings on its home server (owner, 2026-12-09)
+    let (count, own, home) = if billing.perks_on() {
+        let top = config.features.teams.level_count(billing) as u32;
+        (wings.count, wings.level, team.home_level.unwrap_or_default().min(top))
     } else {
-        (0, 0)
+        (0, 0, 0)
     };
-    let (level, limits) = config.features.teams.team_limits(billing, stored);
+    let (level, limits) = config
+        .features
+        .teams
+        .team_limits(billing, own.max(home) as usize);
     TeamPlan {
         level,
         wings: count,
+        server_level: home,
         limits,
     }
+}
+
+/// The level of the Wings on a server as a team's home (0 for none, or a
+/// server that is gone)
+pub async fn home_level_of(db: &Database, server: &str) -> u32 {
+    db.fetch_server(server)
+        .await
+        .ok()
+        .and_then(|server| server.supercharge)
+        .map(|supercharge| supercharge.level)
+        .unwrap_or_default()
 }
 
 /// The limits of a team without a level (what every team has at least)

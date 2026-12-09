@@ -143,6 +143,7 @@ pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<(
         level: billing.level_for(count) as u32,
     };
 
+    let level = next.level;
     if server.supercharge.clone().unwrap_or_default() != next {
         server
             .update(
@@ -155,6 +156,9 @@ pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<(
             )
             .await?;
     }
+    // the teams at home here follow its level (only those not at it yet are
+    // written); their worn tags follow on the worker's next round
+    db.set_server_teams_home_level(server_id, level).await?;
     Ok(())
 }
 

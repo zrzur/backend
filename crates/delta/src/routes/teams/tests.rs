@@ -1200,7 +1200,7 @@ async fn the_limits_come_from_the_config() {
     assert_eq!((free.count("team_members"), two.count("team_members")), (10, 50));
     assert_eq!(free.count("teams_per_user"), 3);
     assert_eq!((free.count("team_logo_size"), two.count("team_logo_size")), (1_048_576, 2_500_000));
-    let plan = revolt_database::TeamPlan { level: 2, wings: 7, limits: two };
+    let plan = revolt_database::TeamPlan { level: 2, wings: 7, server_level: 0, limits: two };
     let value = serde_json::to_value(plan.perks()).unwrap();
     assert_eq!(value["level"], 2);
     assert_eq!(value["wings"], 7);
@@ -1521,37 +1521,72 @@ async fn a_servers_teams_for_its_members_only() {
 }
 
 #[rocket::async_test]
-async fn the_owner_may_take_names_kept_for_zrzur() {
+async fn a_team_follows_its_home_servers_level() {
     let harness = TestHarness::new().await;
-    let (_, owner_s, owner) = harness.new_user().await;
-    let (_, other_s, _) = harness.new_user().await;
-    make_owner(&harness.db, &owner).await;
+    let (_, alice_s, alice) = harness.new_user().await;
 
-    // the owner creates a team with a kept name and a kept tag
-    let body = homed(&harness, &owner_s, json!({ "name": "Zrzur Esports", "tag": "ZRZ" })).await;
-    let (status, body) = post(&harness, &owner_s, "/teams", body).await;
-    assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!(body["name"], "Zrzur Esports");
-    assert_eq!(body["tag"], "ZRZ");
-    let id = body["_id"].as_str().unwrap().to_string();
-
-    // and renames it to another kept name
-    let (status, body) = call(
+    let first = home(&harness, &alice_s).await;
+    let (status, team) = post(
         &harness,
-        Some(&owner_s),
-        Method::Patch,
-        &format!("/teams/{id}"),
-        Some(json!({ "name": "Official Squad", "tag": "ZR" })),
+        &alice_s,
+        "/teams",
+        json!({ "name": "Home Birds", "tag": "HB", "server": first }),
     )
     .await;
-    assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!(body["name"], "Official Squad");
+    assert_eq!(status, Status::Ok, "{team}");
+    assert_eq!(team["perks"]["level"], 0);
+    let id = team["_id"].as_str().unwrap().to_string();
 
-    // anyone else is still refused
-    let body = homed(&harness, &other_s, json!({ "name": "Zrzur Team", "tag": "ZT" })).await;
-    let (status, body) = post(&harness, &other_s, "/teams", body).await;
-    assert_eq!(status, Status::BadRequest, "{body}");
-    let body = homed(&harness, &other_s, json!({ "name": "Good Name", "tag": "ZRZ" })).await;
-    let (status, body) = post(&harness, &other_s, "/teams", body).await;
-    assert_eq!(status, Status::BadRequest, "{body}");
+    // 7 Wings on the home server: the team is at level 2 with none of its own
+    for wing in grant_wings(&harness.db, &alice.id, 7).await {
+        let (status, body) = post(
+            &harness,
+            &alice_s,
+            "/billing/supercharges",
+            json!({ "server": first, "supercharge": wing }),
+        )
+        .await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+    let (_, team) = get(&harness, &alice_s, &format!("/teams/{id}")).await;
+    assert_eq!(team["perks"]["level"], 2, "{team}");
+    assert_eq!(team["perks"]["server_level"], 2, "{team}");
+    assert_eq!(team["perks"]["wings"], 0, "{team}");
+    assert_eq!(team["perks"]["limits"]["team_banner"], true, "{team}");
+
+    // the worn tags follow on the worker's round
+    revolt_database::reconcile_team_tags(&harness.db).await.unwrap();
+    assert_eq!(harness.db.fetch_team(&id).await.unwrap().tag_level, Some(2));
+
+    // its own Wings still count where they are higher
+    give_wings(&harness, &alice_s, &alice, &id, 14).await;
+    let (_, perks) = get(&harness, &alice_s, &format!("/teams/{id}/perks")).await;
+    assert_eq!(perks["level"], 3, "{perks}");
+
+    // a new team at a home without Wings has its own level only
+    let second = home(&harness, &alice_s).await;
+    let (status, other) = post(
+        &harness,
+        &alice_s,
+        "/teams",
+        json!({ "name": "Far Birds", "tag": "FB", "server": second }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{other}");
+    assert_eq!(other["perks"]["level"], 0, "{other}");
+    assert!(other["perks"].get("server_level").is_none(), "{other}");
+
+    // moved to the raised server, it takes its level at once
+    let other_id = other["_id"].as_str().unwrap();
+    let (status, moved) = call(
+        &harness,
+        Some(&alice_s),
+        Method::Patch,
+        &format!("/teams/{other_id}"),
+        Some(json!({ "server": first })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{moved}");
+    let (_, moved) = get(&harness, &alice_s, &format!("/teams/{other_id}")).await;
+    assert_eq!(moved["perks"]["level"], 2, "{moved}");
 }

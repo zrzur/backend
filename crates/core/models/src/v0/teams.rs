@@ -118,6 +118,10 @@ auto_derived!(
         pub level: u32,
         /// Wings given to the team that count right now
         pub wings: u32,
+        /// The level of its home server's Wings, when it has one: a team
+        /// has the higher of this and the level of its own Wings
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub server_level: Option<u32>,
         pub limits: BTreeMap<String, PerkValue>,
         /// Every level with the Wings it needs and its limits, from level
         /// 0 (only in `GET /teams/<id>/perks`, not in the team object)

@@ -107,6 +107,8 @@ pub async fn create(
         None => None,
     };
 
+    // a new team takes its home server's level from the start
+    let home_level = revolt_database::home_level_of(db, &server).await;
     let now = Timestamp::now_utc();
     let id = ulid::Ulid::new().to_string();
     let mut team = Team {
@@ -132,6 +134,7 @@ pub async fn create(
         chat: None,
         wings: None,
         tag_level: None,
+        home_level: Some(home_level),
         created_at: now,
         updated_at: now,
     };
@@ -267,7 +270,15 @@ pub async fn edit(
         team.tag_badge = Some(badge.clone());
     }
     if let Some(server) = &data.server {
-        team.server = Some(check_home(db, server, &user.id).await?);
+        let home = check_home(db, server, &user.id).await?;
+        // the team takes its new home's level (written on its own: the
+        // level is never part of an edit)
+        let home_level = revolt_database::home_level_of(db, &home).await;
+        if team.home_level != Some(home_level) {
+            db.set_team_home_level(&team.id, home_level).await?;
+            team.home_level = Some(home_level);
+        }
+        team.server = Some(home);
     }
     if let Some(crest) = &data.crest {
         team.crest = Some(check_crest(crest)?);
