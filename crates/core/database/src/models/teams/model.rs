@@ -85,6 +85,12 @@ auto_derived_partial!(
         /// the billing worker rewrites them when it no longer matches
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub tag_level: Option<u32>,
+        /// The level of its home server's Wings (as counted, before the
+        /// store-closed rule), written when that level changes or the team
+        /// moves. The team has the higher of this and its own `wings.level`
+        /// (owner, 2026-12-09: a team follows its home server).
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub home_level: Option<u32>,
         pub created_at: Timestamp,
         pub updated_at: Timestamp,
     }

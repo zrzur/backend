@@ -35,9 +35,16 @@ pub trait AbstractTeams: Sync + Send {
     /// Write the level the worn tags were last written for (only that field)
     async fn set_team_tag_level(&self, id: &str, level: u32) -> Result<()>;
 
+    /// Write the home server's level on one team (only that field)
+    async fn set_team_home_level(&self, id: &str, level: u32) -> Result<()>;
+
+    /// Write a server's level on every team whose home it is
+    async fn set_server_teams_home_level(&self, server: &str, level: u32) -> Result<()>;
+
     /// Teams whose worn tags were written for another level than they have
     /// now: every team not at `all_at` while the store gives everyone that
-    /// level, else every team whose `tag_level` differs from `wings.level`
+    /// level, else every team whose `tag_level` differs from its level (the
+    /// higher of `wings.level` and `home_level`)
     async fn fetch_teams_to_retag(&self, all_at: Option<u32>) -> Result<Vec<Team>>;
 
     /// Delete a team with its memberships and requests
