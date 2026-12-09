@@ -191,6 +191,22 @@ async fn role_of(db: &Database, team: &str, user: &str) -> Option<TeamRole> {
     db.fetch_team_membership(team, user).await.ok().map(|m| m.role)
 }
 
+/// Make this person the platform's owner (an active Owner grant)
+async fn make_owner(db: &Database, user: &User) {
+    let grant = revolt_database::StaffGrant {
+        id: user.id.clone(),
+        roles: vec![revolt_database::StaffRole::Owner],
+        disabled: false,
+        expires_at: None,
+        last_totp_step: 0,
+        version: 1,
+        updated_at: revolt_database::staff_now(),
+        updated_by: "test".to_string(),
+        active_since: None,
+        activated_by: None,
+    };
+    assert!(db.save_staff_grant(&grant, None).await.unwrap());
+}
 // ----- creating ---------------------------------------------------------------
 
 #[rocket::async_test]
@@ -1502,4 +1518,40 @@ async fn a_servers_teams_for_its_members_only() {
     assert_eq!(response.status(), Status::Ok);
     let list: Value = response.into_json().await.unwrap();
     assert_eq!(list.as_array().unwrap().len(), 3);
+}
+
+#[rocket::async_test]
+async fn the_owner_may_take_names_kept_for_zrzur() {
+    let harness = TestHarness::new().await;
+    let (_, owner_s, owner) = harness.new_user().await;
+    let (_, other_s, _) = harness.new_user().await;
+    make_owner(&harness.db, &owner).await;
+
+    // the owner creates a team with a kept name and a kept tag
+    let body = homed(&harness, &owner_s, json!({ "name": "Zrzur Esports", "tag": "ZRZ" })).await;
+    let (status, body) = post(&harness, &owner_s, "/teams", body).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["name"], "Zrzur Esports");
+    assert_eq!(body["tag"], "ZRZ");
+    let id = body["_id"].as_str().unwrap().to_string();
+
+    // and renames it to another kept name
+    let (status, body) = call(
+        &harness,
+        Some(&owner_s),
+        Method::Patch,
+        &format!("/teams/{id}"),
+        Some(json!({ "name": "Official Squad", "tag": "ZR" })),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["name"], "Official Squad");
+
+    // anyone else is still refused
+    let body = homed(&harness, &other_s, json!({ "name": "Zrzur Team", "tag": "ZT" })).await;
+    let (status, body) = post(&harness, &other_s, "/teams", body).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    let body = homed(&harness, &other_s, json!({ "name": "Good Name", "tag": "ZRZ" })).await;
+    let (status, body) = post(&harness, &other_s, "/teams", body).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
 }
