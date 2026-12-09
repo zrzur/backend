@@ -28,7 +28,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
 /// Reports one user can send per day
 pub const BUG_REPORTS_PER_DAY: usize = 10;
 
-const PLATFORMS: [&str; 5] = ["web", "desktop-windows", "desktop-macos", "desktop-linux", "other"];
+const PLATFORMS: [&str; 7] = ["web", "desktop-windows", "desktop-macos", "desktop-linux", "android", "ios", "other"];
 
 fn status_name(status: &BugStatus) -> String {
     format!("{status:?}")

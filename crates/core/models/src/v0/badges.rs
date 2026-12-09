@@ -267,7 +267,7 @@ auto_derived!(
         pub expected: Option<String>,
         #[cfg_attr(feature = "validator", validate(length(max = 2000)))]
         pub actual: Option<String>,
-        /// web, desktop-windows, desktop-macos, desktop-linux or other
+        /// web, desktop-windows, desktop-macos, desktop-linux, android, ios or other
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
         pub platform: String,
         #[cfg_attr(feature = "validator", validate(length(max = 120)))]
