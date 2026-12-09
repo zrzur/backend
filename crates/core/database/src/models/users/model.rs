@@ -695,12 +695,22 @@ impl User {
     ///
     /// This will check if the username is a blocked name or contains a blocked pattern.
     fn validate_username(username: &str) -> Result<()> {
+        User::validate_username_shape(username)?;
+        User::validate_username_kept(username)
+    }
+
+    /// The characters and length of a username
+    fn validate_username_shape(username: &str) -> Result<()> {
         if !USERNAME_CODEPOINT_REGEX.is_match(username)
             || !validator::validate_length(username, Some(2), Some(32), None)
         {
             return Err(create_error!(InvalidUsername));
         }
+        Ok(())
+    }
 
+    /// The names kept for Zrzur and the patterns that pass for it
+    fn validate_username_kept(username: &str) -> Result<()> {
         let username_lowercase = username.to_lowercase();
 
         const BLOCKED_USERNAMES: &[&str] = &["admin", "revolt", "stoat", "zrzur"];
@@ -719,9 +729,15 @@ impl User {
     ///
     /// This will clean up Unicode homoglyphs and pad to the min username length with underscores.
     async fn sanitise_username(username: &str) -> Result<String> {
+        User::sanitise_username_as(username, false).await
+    }
+
+    /// [`User::sanitise_username`]; the platform's owner may take a name
+    /// that passes for an official one
+    async fn sanitise_username_as(username: &str, owner: bool) -> Result<String> {
         // the cure below turns Arabic letters into something else, so the
         // name rule looks at what the person typed as well
-        if crate::passes_for_official(username) {
+        if !owner && crate::passes_for_official(username) {
             return Err(create_error!(InvalidUsername));
         }
 
@@ -976,12 +992,19 @@ impl User {
     /// [`User::update_username`] without telling the servers (see
     /// [`User::update_held`]); whether the name changed
     pub async fn update_username_held(&mut self, db: &Database, username: String) -> Result<bool> {
-        let new_username = User::sanitise_username(&username).await?;
-        User::validate_username(&new_username)?;
+        // the owner of the platform may take the names kept for Zrzur
+        // (owner, 2026-12-09); everyone else is held to them
+        let owner = self.bot.is_none() && crate::is_platform_owner(db, &self.id).await;
+        let new_username = User::sanitise_username_as(&username, owner).await?;
+        User::validate_username_shape(&new_username)?;
+        if !owner {
+            User::validate_username_kept(&new_username)?;
+        }
 
         // a reserved name cannot be taken; an account that already carries
         // one keeps it (and may change its capitals)
-        if self.username.to_lowercase() != new_username.to_lowercase()
+        if !owner
+            && self.username.to_lowercase() != new_username.to_lowercase()
             && crate::is_reserved_username(&new_username, self.bot.is_some())
         {
             return Err(create_error!(InvalidUsername));
@@ -2339,6 +2362,42 @@ mod tests {
         });
     }
 
+    #[tokio::test]
+    async fn the_owner_may_take_a_kept_username() {
+        use crate::{StaffGrant, StaffRole};
+        use revolt_result::ErrorType;
+
+        database_test!(|db| async move {
+            let mut owner = User::create(&db, "Founder1".to_string(), None, None)
+                .await
+                .unwrap();
+            let grant = StaffGrant {
+                id: owner.id.clone(),
+                roles: vec![StaffRole::Owner],
+                disabled: false,
+                expires_at: None,
+                last_totp_step: 0,
+                version: 1,
+                updated_at: crate::staff_now(),
+                updated_by: "test".to_string(),
+                active_since: None,
+                activated_by: None,
+            };
+            assert!(db.save_staff_grant(&grant, None).await.unwrap());
+
+            // a name kept for Zrzur, and one on the reserved lists
+            owner.update_username(&db, "Zrzur".to_string()).await.unwrap();
+            assert_eq!("Zrzur", owner.username);
+            owner.update_username(&db, "Steam".to_string()).await.unwrap();
+            assert_eq!("Steam", owner.username);
+            // anyone else is refused
+            let mut person = User::create(&db, "Salma2".to_string(), None, None)
+                .await
+                .unwrap();
+            let refused = person.update_username(&db, "Zrzur".to_string()).await;
+            assert!(matches!(refused.unwrap_err().error_type, ErrorType::InvalidUsername));
+        });
+    }
     #[tokio::test]
     async fn arabic_usernames_work() {
         use crate::UNIQUE_DISCRIMINATOR;
