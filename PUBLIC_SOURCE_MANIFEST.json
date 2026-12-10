@@ -7840,8 +7840,8 @@
     },
     {
       "path": "crates/delta/src/util/test.rs",
-      "sha256": "cb4008030429fb26b1795cd148606edf7498b1a8377ac543384b563ade98637c",
-      "bytes": 23982,
+      "sha256": "d0e184128281939a6e5ca2cff4a28eb26541d80c0ac2429d4f197d713325a57b",
+      "bytes": 24394,
       "category": "product-source-or-build-manifest"
     },
     {
