@@ -584,3 +584,31 @@ async fn signing_out_removes_the_device() {
     other.clone().delete(&harness.db).await.unwrap();
     assert!(harness.db.fetch_e2ee_device(&other.id).await.unwrap().is_none());
 }
+
+#[rocket::async_test]
+async fn a_session_can_drop_its_device_and_start_again() {
+    let harness = harness().await;
+    let (_, session, _) = harness.new_user().await;
+    let (_, other_session, _) = harness.new_user().await;
+    register(&harness, &session).await;
+    register(&harness, &other_session).await;
+    call(
+        &harness,
+        "POST",
+        "/e2ee/devices/@me/key_packages",
+        &session,
+        Some(json!({ "key_packages": [BLOB, BLOB] })),
+        None,
+    )
+    .await;
+
+    let (status, _) = call(&harness, "DELETE", "/e2ee/devices/@me", &session, None, None).await;
+    assert_eq!(status, Status::NoContent);
+    assert!(harness.db.fetch_e2ee_device(&session.id).await.unwrap().is_none());
+    assert_eq!(harness.db.count_e2ee_key_packages(&session.id).await.unwrap(), 0);
+    // only its own device goes
+    assert!(harness.db.fetch_e2ee_device(&other_session.id).await.unwrap().is_some());
+
+    // the session is a new device with its next first save
+    register(&harness, &session).await;
+}

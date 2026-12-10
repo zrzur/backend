@@ -24,6 +24,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         bundle::save_bundle,
         devices::fetch_state,
         devices::save_state,
+        devices::delete_own_device,
         devices::upload_key_packages,
         devices::claim_key_packages,
         groups::fetch_welcomes,

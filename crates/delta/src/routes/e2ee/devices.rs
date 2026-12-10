@@ -10,6 +10,7 @@ use revolt_database::{
 use revolt_models::v0;
 use revolt_permissions::{calculate_user_permissions, UserPermission};
 use revolt_result::{create_error, Result};
+use rocket_empty::EmptyResponse;
 use rocket::{serde::json::Json, State};
 use ulid::Ulid;
 use validator::Validate;
@@ -59,6 +60,20 @@ pub async fn save_state(
         state: None,
         version,
     }))
+}
+
+/// # Delete Own Device
+///
+/// Remove this session's device: its locked state, its waiting KeyPackages
+/// and Welcomes. Used after starting encryption again with new keys (the
+/// old ones lost): the session then saves a first state again
+/// (`if_version` 0) and joins its chats as a new device.
+#[openapi(tag = "End-to-end Encryption")]
+#[delete("/devices/@me")]
+pub async fn delete_own_device(db: &State<Database>, session: Session) -> Result<EmptyResponse> {
+    assert_enabled().await?;
+    db.delete_e2ee_device(&session.id).await?;
+    Ok(EmptyResponse)
 }
 
 /// # Upload KeyPackages
