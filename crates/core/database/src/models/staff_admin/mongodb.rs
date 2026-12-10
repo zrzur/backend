@@ -113,8 +113,13 @@ impl AbstractStaffAdmin for MongoDb {
             .projection(doc! { "email": 1_i32 })
             .await
             .map_err(|_| create_database_error!("find", "accounts"))?;
+        // addresses are sealed (0024): open each, plain ones from before as they are
+        let sealer = crate::util::sealed::sealer().await?;
         let mut out = Vec::with_capacity(ids.len());
-        while let Some(Ok(doc)) = cursor.next().await {
+        while let Some(Ok(mut doc)) = cursor.next().await {
+            if crate::models::accounts::at_rest::open_account_document(&sealer, &mut doc).is_err() {
+                continue;
+            }
             if let (Ok(id), Ok(email)) = (doc.get_str("_id"), doc.get_str("email")) {
                 out.push((id.to_string(), email.to_string()));
             }

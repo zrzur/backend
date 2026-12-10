@@ -3,6 +3,8 @@ use sha1::Digest;
 use std::{collections::HashSet, sync::LazyLock};
 
 use revolt_config::config;
+
+use crate::util::sealed::{sealer, Sealer};
 use revolt_result::{Result, ToRevoltError};
 
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::new);
@@ -31,14 +33,45 @@ struct EasyPwnedResult {
     secure: bool,
 }
 
-/// Hash a password using argon2
-pub fn hash_password(plaintext_password: String) -> Result<String> {
-    argon2::hash_encoded(
-        plaintext_password.as_bytes(),
+/// Start of a peppered hash (0024): `$zr-pepper$v1$argon2id$...`. Hashes
+/// without it are from before the pepper; they are replaced at the next
+/// sign-in.
+pub const PEPPER_PREFIX: &str = "$zr-pepper$v1";
+
+/// What Argon2id hashes: the password under the server's pepper, so a
+/// database dump alone cannot be cracked, whatever the password
+fn peppered(sealer: &Sealer, plaintext_password: &str) -> zeroize::Zeroizing<Vec<u8>> {
+    sealer.pepper("password", plaintext_password.as_bytes())
+}
+
+/// Hash a password: pepper, then Argon2id
+pub async fn hash_password(plaintext_password: String) -> Result<String> {
+    let sealer = sealer().await?;
+    hash_password_with(&sealer, &plaintext_password)
+}
+
+pub fn hash_password_with(sealer: &Sealer, plaintext_password: &str) -> Result<String> {
+    let hash = argon2::hash_encoded(
+        &peppered(sealer, plaintext_password),
         nanoid::nanoid!(24).as_bytes(),
         &ARGON_CONFIG,
     )
-    .to_internal_error()
+    .to_internal_error()?;
+    Ok(format!("{PEPPER_PREFIX}{hash}"))
+}
+
+/// Whether a password matches its stored hash (peppered or from before)
+pub fn verify_password_with(sealer: &Sealer, stored: &str, plaintext_password: &str) -> bool {
+    match stored.strip_prefix(PEPPER_PREFIX) {
+        Some(hash) => argon2::verify_encoded(hash, &peppered(sealer, plaintext_password)),
+        None => argon2::verify_encoded(stored, plaintext_password.as_bytes()),
+    }
+    .unwrap_or(false)
+}
+
+/// Whether a stored hash should be made again (no pepper yet)
+pub fn needs_rehash(stored: &str) -> bool {
+    !stored.is_empty() && !stored.starts_with(PEPPER_PREFIX)
 }
 
 pub async fn assert_safe(password: &str) -> Result<()> {
@@ -121,6 +154,35 @@ fn is_trivial(password: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn sealer(pepper: u8) -> Sealer {
+        Sealer::new(&[("k1".to_string(), vec![1; 32])], &[2; 32], &[pepper; 32]).unwrap()
+    }
+
+    #[test]
+    fn peppered_hashes_verify_only_with_the_pepper() {
+        let with = sealer(3);
+        let stored = hash_password_with(&with, "correct horse battery").unwrap();
+        assert!(stored.starts_with("$zr-pepper$v1$argon2id$"));
+        assert!(!needs_rehash(&stored));
+        assert!(verify_password_with(&with, &stored, "correct horse battery"));
+        assert!(!verify_password_with(&with, &stored, "correct horse batterz"));
+        // the dump alone (another pepper, or none) checks nothing
+        assert!(!verify_password_with(&sealer(4), &stored, "correct horse battery"));
+        let bare = stored.strip_prefix(PEPPER_PREFIX).unwrap();
+        assert!(!argon2::verify_encoded(bare, b"correct horse battery").unwrap());
+    }
+
+    #[test]
+    fn hashes_from_before_the_pepper_still_verify_and_ask_for_a_rehash() {
+        let old = argon2::hash_encoded(b"an old password", b"saltsaltsaltsalt", &ARGON_CONFIG).unwrap();
+        assert!(needs_rehash(&old));
+        assert!(verify_password_with(&sealer(3), &old, "an old password"));
+        assert!(!verify_password_with(&sealer(3), &old, "another password"));
+        // a scrubbed account (empty hash) has nothing to upgrade or match
+        assert!(!needs_rehash(""));
+        assert!(!verify_password_with(&sealer(3), "", ""));
+    }
+
     #[test]
     fn trivial_passwords_are_detected() {
         assert!(is_trivial("aaaaaaaaaaaa"));
@@ -133,9 +195,10 @@ mod tests {
 
     #[test]
     fn hashes_use_argon2id_and_verify() {
-        let hash = hash_password("Zr7!pQ2mLw9x-long".to_string()).unwrap();
-        assert!(hash.starts_with("$argon2id$"));
-        assert!(argon2::verify_encoded(&hash, b"Zr7!pQ2mLw9x-long").unwrap());
-        assert!(!argon2::verify_encoded(&hash, b"wrong password").unwrap());
+        let hash = hash_password_with(&sealer(3), "Zr7!pQ2mLw9x-long").unwrap();
+        let argon = hash.strip_prefix(PEPPER_PREFIX).unwrap();
+        assert!(argon.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+        assert!(verify_password_with(&sealer(3), &hash, "Zr7!pQ2mLw9x-long"));
+        assert!(!verify_password_with(&sealer(3), &hash, "wrong password"));
     }
 }

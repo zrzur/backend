@@ -7371,6 +7371,7 @@ dependencies = [
  "rocket_cors",
  "rocket_empty",
  "rocket_prometheus",
+ "rust-argon2",
  "schemars",
  "serde",
  "serde_json",

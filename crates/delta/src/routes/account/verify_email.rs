@@ -57,7 +57,7 @@ pub async fn verify_email(
             }));
         };
         assert_safe(&password).await?;
-        account.password = hash_password(password)?;
+        account.password = hash_password(password).await?;
     }
     account.provisional = None;
 

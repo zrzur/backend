@@ -621,7 +621,23 @@ impl AbstractPlatformStaff for MongoDb {
         let members = collection == "server_members";
         let mut query = doc! {};
         if let Some((path, value)) = filter {
-            query.insert(path, value);
+            if (collection, path) == ("accounts", "email_normalised") {
+                // addresses are sealed: find them through the keyed index
+                // (and accounts not sealed yet by the plain value)
+                let sealer = crate::util::sealed::sealer().await?;
+                let normalised = match value.split_once('@') {
+                    Some((name, host)) if !name.is_empty() && !host.is_empty() => {
+                        crate::util::email::normalise_email(value.to_string())
+                    }
+                    _ => value.to_lowercase(),
+                };
+                query = doc! { "$or": [
+                    { crate::models::accounts::at_rest::EMAIL_INDEX: crate::models::accounts::at_rest::email_index(&sealer, &normalised) },
+                    { "email_normalised": value },
+                ] };
+            } else {
+                query.insert(path, value);
+            }
         }
         if let Some(after) = after {
             if members {

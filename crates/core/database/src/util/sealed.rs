@@ -232,6 +232,56 @@ impl Sealer {
     }
 }
 
+/// The sealer for a `[crypto]` configuration (keys in base64)
+pub fn from_config(crypto: &revolt_config::Crypto) -> Result<Sealer, String> {
+    use base64::engine::general_purpose::STANDARD;
+    let decode = |name: &str, value: &str| {
+        STANDARD
+            .decode(value.trim())
+            .map_err(|_| format!("crypto.{name} is not base64"))
+    };
+    let keys = crypto
+        .keys
+        .iter()
+        .map(|key| Ok((key.id.clone(), decode("keys", &key.key)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Sealer::new(&keys, &decode("index_key", &crypto.index_key)?, &decode("pepper", &crypto.pepper)?)
+}
+
+/// Made again only when the `[crypto]` settings change
+static CURRENT: std::sync::Mutex<Option<([u8; 32], std::sync::Arc<Sealer>)>> =
+    std::sync::Mutex::new(None);
+
+/// This server's sealer, from the configuration
+pub async fn sealer() -> revolt_result::Result<std::sync::Arc<Sealer>> {
+    use sha2::Digest;
+    let config = revolt_config::config().await;
+    let mut digest = Sha256::new();
+    for key in &config.crypto.keys {
+        for part in [&key.id, &key.key] {
+            digest.update((part.len() as u32).to_be_bytes());
+            digest.update(part.as_bytes());
+        }
+    }
+    for part in [&config.crypto.index_key, &config.crypto.pepper] {
+        digest.update((part.len() as u32).to_be_bytes());
+        digest.update(part.as_bytes());
+    }
+    let fingerprint: [u8; 32] = digest.finalize().into();
+    let mut current = CURRENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((known, sealer)) = current.as_ref() {
+        if *known == fingerprint {
+            return Ok(sealer.clone());
+        }
+    }
+    let made = std::sync::Arc::new(from_config(&config.crypto).map_err(|problem| {
+        log::error!("encryption at rest is not usable: {problem}");
+        create_error!(InternalError)
+    })?);
+    *current = Some((fingerprint, made.clone()));
+    Ok(made)
+}
+
 impl std::fmt::Debug for Sealer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ids: Vec<&str> = self.keys.iter().map(|key| key.id.as_str()).collect();

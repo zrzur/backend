@@ -328,6 +328,22 @@ proxy_key = ""
 # Turn on after every client in use sends tickets. Needs proxy_key.
 require_proxy_ticket = false
 
+[crypto]
+# Encryption at rest (proposal 0024): e-mail addresses and two-factor secrets
+# are stored sealed, looked up through a keyed index, and passwords are
+# peppered before Argon2id. The keys never live in the database.
+# EXAMPLE ONLY, not for production. A release run with these values refuses to start.
+# Generate each with `openssl rand -base64 32`; keep them in a secret file
+# (Revolt.overrides.toml readable only by the API) or environment variables
+# (REVOLT__CRYPTO__INDEX_KEY, REVOLT__CRYPTO__PEPPER).
+# WARNING: data sealed with a key cannot be read without it, and a changed
+# index_key or pepper stops every login. Back them up; never rotate index_key
+# or pepper on a server with accounts. To rotate a sealing key, put a new one
+# first and keep the old one after it (the first seals, every one opens).
+keys = [{ id = "example", key = "cEGnfRPmYNQs5VpsZ64p4UPAsLIiPeLCrkarmagtrDk=" }]
+index_key = "GzVimizG5J/58/QFMa4UUB6tAqpPgparCS0wr9iI2s0="
+pepper = "ZR/C4XVzwhFLIczfPQbDlb0PmFVzqwZuZ7w5jMmQTn8="
+
 [files]
 # Encryption key for stored files
 # Generate your own key using `openssl rand -base64 32`

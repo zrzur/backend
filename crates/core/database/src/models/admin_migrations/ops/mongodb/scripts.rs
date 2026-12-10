@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -132,6 +132,9 @@ const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 /// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
 /// 113, the next free revision, when assembled for 26.4.0.
 const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
+/// Encryption at rest, level 1 (0024): every account's address and TOTP
+/// secret sealed, `email_index` filled, and a unique index on it
+const PENDING_SEAL_ACCOUNTS: i32 = 114;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2838,6 +2841,14 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         fill_support_ticket_waiting(&db.db()).await;
     }
 
+    if revision <= PENDING_SEAL_ACCOUNTS {
+        info!("Running migration [revision {PENDING_SEAL_ACCOUNTS} / 10-12-2026]: Seal the e-mail addresses and TOTP secrets of accounts, index addresses by a keyed hash");
+        let sealer = crate::util::sealed::sealer()
+            .await
+            .expect("the [crypto] settings must be usable before accounts are sealed");
+        seal_accounts(&db.db(), &sealer).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3901,6 +3912,66 @@ pub fn account_secret_hashes(account: &Document) -> Document {
     set
 }
 
+/// Seals what is still plain in accounts (0024): addresses, the normalised
+/// address and the TOTP secret; fills `email_index`; values sealed with an
+/// older key are sealed again. Safe to stop and run again: what is done is
+/// skipped. Logs counts, never values. Returns (sealed, failed).
+pub async fn seal_accounts(db: &mongodb::Database, sealer: &crate::util::sealed::Sealer) -> (u64, u64) {
+    use crate::models::accounts::at_rest::{needs_sealing, reseal_account_document, EMAIL_INDEX};
+    let accounts = db.collection::<Document>("accounts");
+    let mut cursor = accounts
+        .find(doc! {})
+        .projection(doc! {
+            "email": 1_i32,
+            "email_normalised": 1_i32,
+            EMAIL_INDEX: 1_i32,
+            "mfa.totp_token": 1_i32,
+        })
+        .await
+        .expect("Failed to read accounts");
+    let (mut sealed, mut failed) = (0_u64, 0_u64);
+    while let Some(Ok(mut account)) = cursor.next().await {
+        if !needs_sealing(sealer, &account) {
+            continue;
+        }
+        let Ok(id) = account.get_str("_id").map(str::to_string) else {
+            continue;
+        };
+        if reseal_account_document(sealer, &mut account).is_err() {
+            failed += 1;
+            continue;
+        }
+        let mut set = Document::new();
+        for field in ["email", "email_normalised", EMAIL_INDEX] {
+            if let Some(value) = account.get(field) {
+                set.insert(field, value.clone());
+            }
+        }
+        if let Ok(secret) = account
+            .get_document("mfa")
+            .and_then(|mfa| mfa.get_document("totp_token"))
+            .and_then(|totp| totp.get_str("secret"))
+        {
+            set.insert("mfa.totp_token.secret", secret);
+        }
+        accounts
+            .update_one(doc! { "_id": &id }, doc! { "$set": set })
+            .await
+            .expect("Failed to seal an account");
+        sealed += 1;
+    }
+    // sparse: an account written by an older server during the change has
+    // none until it is sealed; unique: one account per address
+    db.run_command(doc! {
+        "createIndexes": "accounts",
+        "indexes": [{ "key": { EMAIL_INDEX: 1_i32 }, "name": EMAIL_INDEX, "unique": true, "sparse": true }]
+    })
+    .await
+    .expect("Failed to create the email_index index");
+    info!("Sealed {sealed} accounts ({failed} could not be opened with these keys)");
+    (sealed, failed)
+}
+
 /// Hashes the recovery codes and pending link tokens still stored in plain
 /// text ([account_secret_hashes]); the codes and links people hold keep
 /// working. Safe to run twice: a hashed value is never hashed again.
@@ -4573,6 +4644,67 @@ mod community_migration_tests {
 #[cfg(test)]
 mod statement_migration_tests {
     use crate::mongodb::bson::{doc, Document};
+
+    /// MongoDB only (0024): plain accounts are sealed, a run stopped half
+    /// way and started again finishes the rest, a second run changes
+    /// nothing, and no address or secret is left in the raw documents
+    #[tokio::test]
+    async fn accounts_are_sealed_and_a_stopped_run_resumes_on_mongodb() {
+        use crate::models::accounts::at_rest::{email_index, open_account_document, EMAIL_INDEX};
+        let db = crate::DatabaseInfo::Test(format!("seal_accounts_{}", ulid::Ulid::new()))
+            .connect()
+            .await
+            .expect("Database connection failed.");
+        let crate::Database::MongoDb(mongo) = &db else {
+            return;
+        };
+        let sealer = crate::util::sealed::Sealer::new(&[("t1".to_string(), vec![7; 32])], &[8; 32], &[9; 32]).unwrap();
+        let accounts = mongo.db().collection::<Document>("accounts");
+        let plain = |n: usize| {
+            doc! {
+                "_id": format!("01SEAL{n:020}"),
+                "email": format!("Synthetic.Person{n}@example.test"),
+                "email_normalised": format!("syntheticperson{n}@example.test"),
+                "password": "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaA",
+                "mfa": { "totp_token": { "status": "Enabled", "secret": format!("JBSWY3DPEHPK3P{n:02}") } },
+            }
+        };
+        let total = 40;
+        accounts.insert_many((0..total).map(plain)).await.unwrap();
+
+        // a run that stopped half way: the first 20 sealed by hand
+        for n in 0..20 {
+            let mut one = plain(n);
+            crate::models::accounts::at_rest::seal_account_document(&sealer, &mut one).unwrap();
+            accounts.replace_one(doc! { "_id": one.get_str("_id").unwrap() }, one.clone()).await.unwrap();
+        }
+        assert_eq!(super::seal_accounts(&mongo.db(), &sealer).await, (20, 0));
+        assert_eq!(super::seal_accounts(&mongo.db(), &sealer).await, (0, 0), "nothing left");
+
+        let mut cursor = accounts.find(doc! {}).await.unwrap();
+        let mut seen = 0;
+        use futures::StreamExt;
+        while let Some(Ok(mut stored)) = cursor.next().await {
+            let raw = format!("{stored:?}");
+            assert!(!raw.contains("example.test") && !raw.contains("JBSWY3DP"), "{raw}");
+            let n: usize = stored.get_str("_id").unwrap()[6..].parse().unwrap();
+            assert_eq!(
+                stored.get_str(EMAIL_INDEX).unwrap(),
+                email_index(&sealer, &format!("syntheticperson{n}@example.test"))
+            );
+            open_account_document(&sealer, &mut stored).unwrap();
+            assert_eq!(stored, plain(n));
+            seen += 1;
+        }
+        assert_eq!(seen, total);
+
+        // one account per address, through the index
+        let mut twin = plain(1);
+        crate::models::accounts::at_rest::seal_account_document(&sealer, &mut twin).unwrap();
+        twin.insert("_id", "01SEALTWIN");
+        assert!(accounts.insert_one(twin).await.is_err(), "the unique index refuses a second account");
+        mongo.db().drop().await.ok();
+    }
 
     /// MongoDB only: the team volunteer indexes can be made twice
     #[tokio::test]
