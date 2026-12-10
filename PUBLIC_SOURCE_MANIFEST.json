@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/source-check.yml",
-      "sha256": "3a944e7bdb921dffaa5b991872c597299ff4c780dbb36c7810370bc802915d86",
+      "sha256": "84eaac7dd574da38287fb6926d5025c834ac8f60906a6cf08f16418a288672e5",
       "bytes": 956,
       "category": "reviewed-build-and-ci"
     },
@@ -190,8 +190,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "3d5216eaaacaf4c36e2831b7f4313ca650dee6a05d63f6c55e1c290a75c2e28e",
-      "bytes": 222174,
+      "sha256": "0e8b4d1fd3ce72dff838255785a2c202c1279455a76bd348a0bcbda27926d69f",
+      "bytes": 222833,
       "category": "public-documentation"
     },
     {
@@ -262,7 +262,7 @@
     },
     {
       "path": "RELEASE.json",
-      "sha256": "00f77c9bb1a5e4edb0532fd8bad0ef25b83100c9135b6ed585d78e3e0984538b",
+      "sha256": "0dde9757438d410f98ecbbf0c1d03226be3d6022d10293a7223c3510585ea114",
       "bytes": 285,
       "category": "product-source-or-build-manifest"
     },
@@ -286,13 +286,13 @@
     },
     {
       "path": "ZRZUR_RELEASE.md",
-      "sha256": "7766c74a38881836e34c12461d849174589ae199be8505b91b03b3d56f4d9582",
+      "sha256": "a8c06c39ced6315423e10219e8c2bb1250e877c121a486daff36fe192347ad81",
       "bytes": 1919,
       "category": "public-documentation"
     },
     {
       "path": "ZRZUR_VERSION",
-      "sha256": "8c1567377d04c0a3bcb25b6832bbe6bb952e5752cedb2417e5788b6777f3c179",
+      "sha256": "2aad1ffe521a74b3c55c88fad87a883adf68101232e868fd7643ecf4bfc10759",
       "bytes": 344,
       "category": "product-source-or-build-manifest"
     },
@@ -3358,8 +3358,8 @@
     },
     {
       "path": "crates/core/database/src/models/users/model.rs",
-      "sha256": "19ee41553d3a514ead6de8f8b97630dd4cac288b2dc3ae9756fcdfb658a0e11e",
-      "bytes": 99421,
+      "sha256": "81f82ad8288a5a371b6cad0944e89138f57e74d22c92701eecc933e3b28b51cb",
+      "bytes": 100555,
       "category": "product-source-or-build-manifest"
     },
     {
