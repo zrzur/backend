@@ -49,6 +49,50 @@ pub fn check_message(channel: &Channel, data: &DataMessageSend, enabled: bool) -
     Ok(())
 }
 
+/// `FeatureDisabled` unless `features.e2ee.enabled`
+pub async fn assert_enabled() -> Result<()> {
+    if revolt_config::config().await.features.e2ee.enabled {
+        Ok(())
+    } else {
+        Err(create_error!(FeatureDisabled {
+            feature: "e2ee".to_string()
+        }))
+    }
+}
+
+/// A locked blob the server keeps for the delivery service: standard
+/// padded base64 of 1 to `max_bytes` bytes
+pub fn check_blob(data: &str, max_bytes: usize) -> Result<()> {
+    // refuse a huge string before decoding it
+    if data.is_empty() || data.len() > max_bytes.div_ceil(3) * 4 {
+        return Err(create_error!(InvalidOperation));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| create_error!(InvalidOperation))?;
+    if bytes.is_empty() || bytes.len() > max_bytes {
+        return Err(create_error!(InvalidOperation));
+    }
+    Ok(())
+}
+
+/// The people of an encrypted chat (a direct message or a private group);
+/// any other channel is refused
+pub fn chat_recipients(channel: &Channel) -> Result<&Vec<String>> {
+    match channel {
+        Channel::DirectMessage { recipients, .. } | Channel::Group { recipients, .. } => Ok(recipients),
+        _ => Err(create_error!(InvalidOperation)),
+    }
+}
+
+/// Unix milliseconds, as the delivery-service records keep them
+pub fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +118,19 @@ mod tests {
     }
 
     const CIPHERTEXT: &str = "AAECAwQFBgc="; // 8 bytes
+
+    #[test]
+    fn blobs_must_be_base64_within_the_limit() {
+        assert!(check_blob(CIPHERTEXT, 8).is_ok());
+        assert!(check_blob(CIPHERTEXT, 7).is_err());
+        assert!(check_blob("", 8).is_err());
+        assert!(check_blob("not base64!", 64).is_err());
+    }
+
+    #[test]
+    fn only_direct_messages_and_groups_have_chat_recipients() {
+        assert_eq!(chat_recipients(&dm()).unwrap().len(), 2);
+    }
 
     #[test]
     fn plain_messages_are_untouched() {

@@ -136,6 +136,7 @@ RecordingTimeUsedUp
 RenderFail
 RulesNotAccepted
 SafetyCaseConflict
+E2eeConflict
 ServerEventFull
 ServerEventInvalid
 ServerEventOverCapacity

@@ -92,6 +92,7 @@ impl IntoResponse for Error {
             ErrorType::ProfileTextFiltered { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ErrorType::TooManyReports { .. } => StatusCode::TOO_MANY_REQUESTS,
             ErrorType::SafetyCaseConflict => StatusCode::CONFLICT,
+            ErrorType::E2eeConflict => StatusCode::CONFLICT,
             ErrorType::UnknownApplication => StatusCode::NOT_FOUND,
             ErrorType::ApplicationNotInstalled => StatusCode::FORBIDDEN,
             ErrorType::ApplicationOffline => StatusCode::SERVICE_UNAVAILABLE,

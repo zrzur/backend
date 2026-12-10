@@ -1961,12 +1961,23 @@ impl User {
         let mut generator = db.find_group_message_channels(&self.id).await?;
 
         while let Some(groups) = generator.next_n(100).await? {
-            let ids = groups
+            let ids: Vec<String> = groups
                 .into_iter()
                 .map(|channel| channel.id().to_string())
                 .collect();
 
-            db.remove_user_from_groups(ids, &self.id).await?;
+            db.remove_user_from_groups(ids.clone(), &self.id).await?;
+
+            // the other members see the leave and take this person's
+            // devices out of the group's end-to-end encryption (0023)
+            for id in ids {
+                EventV1::ChannelGroupLeave {
+                    id: id.clone(),
+                    user: self.id.clone(),
+                }
+                .p(id)
+                .await;
+            }
         }
 
         Ok(())
@@ -1986,6 +1997,9 @@ impl User {
         }
 
         self.remove_from_all_groups(db).await?;
+        // end-to-end encryption: the locked bundle and every device go
+        db.delete_e2ee_devices_of(&self.id, None).await?;
+        db.delete_e2ee_bundle(&self.id).await?;
         // Plus ends and supercharges come off their servers
         crate::end_billing_for_user(db, &self.id).await?;
         // each server they were in counts a leave (insights), and its

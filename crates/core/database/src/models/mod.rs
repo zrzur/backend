@@ -41,6 +41,7 @@ mod ratelimit_events;
 mod safety_reports;
 mod safety_snapshots;
 mod saved_reminders;
+mod e2ee;
 mod server_bans;
 mod server_events;
 mod tournaments;
@@ -99,6 +100,7 @@ pub use ratelimit_events::*;
 pub use safety_reports::*;
 pub use safety_snapshots::*;
 pub use saved_reminders::*;
+pub use e2ee::*;
 pub use server_bans::*;
 pub use server_events::*;
 pub use tournaments::*;
@@ -178,6 +180,7 @@ pub trait AbstractDatabase:
     + teams::AbstractTeams
     + linked_accounts::AbstractLinkedAccounts
     + saved_reminders::AbstractSavedReminders
+    + e2ee::AbstractE2ee
     + desk_pending::AbstractDeskPending
 {
 }

@@ -505,6 +505,9 @@ pub enum ErrorType {
     },
     /// Someone else changed the Trust & Safety case first
     SafetyCaseConflict,
+    /// End-to-end encryption (proposal 0023): another commit or another
+    /// tab got there first; fetch what changed and try again
+    E2eeConflict,
     // ? Developer platform errors
     UnknownApplication,
     ApplicationNotInstalled,

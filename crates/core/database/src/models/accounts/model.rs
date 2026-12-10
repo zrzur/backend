@@ -1009,6 +1009,9 @@ impl Account {
     ) -> Result<()> {
         db.delete_all_sessions(&self.id, exclude_session_id.clone())
             .await?;
+        // their end-to-end encryption devices go with them (proposal 0023)
+        db.delete_e2ee_devices_of(&self.id, exclude_session_id.as_deref())
+            .await?;
         db.revoke_all_oauth_tokens(&self.id).await?;
 
         // Create and push event

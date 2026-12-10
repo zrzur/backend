@@ -106,6 +106,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::ProfileTextFiltered { .. } => Status::UnprocessableEntity,
             ErrorType::TooManyReports { .. } => Status::TooManyRequests,
             ErrorType::SafetyCaseConflict => Status::Conflict,
+            ErrorType::E2eeConflict => Status::Conflict,
             ErrorType::UnknownApplication => Status::NotFound,
             ErrorType::ApplicationNotInstalled => Status::Forbidden,
             ErrorType::ApplicationOffline => Status::ServiceUnavailable,

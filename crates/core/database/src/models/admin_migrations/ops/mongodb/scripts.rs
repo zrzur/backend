@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -132,6 +132,10 @@ const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 /// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
 /// 113, the next free revision, when assembled for 26.4.0.
 const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
+
+/// Indexes of the end-to-end encryption delivery service (proposal 0023).
+/// Only indexes, no data moves.
+const PENDING_E2EE_INDEXES: i32 = 114;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2838,6 +2842,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         fill_support_ticket_waiting(&db.db()).await;
     }
 
+    if revision <= PENDING_E2EE_INDEXES {
+        info!("Running migration [revision {PENDING_E2EE_INDEXES} / 10-12-2026]: Indexes for end-to-end encryption of direct messages and groups");
+        create_e2ee_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3246,6 +3255,29 @@ pub async fn create_activity_block_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the activity block indexes");
+}
+
+/// End-to-end encryption (proposal 0023): devices by person, KeyPackages
+/// claimed oldest first per device, one commit per chat and epoch (the
+/// unique index is what makes two commits for one epoch meet), Welcomes by
+/// device. Safe to run twice: creating an index that exists is a no-op.
+pub async fn create_e2ee_indexes(db: &mongodb::Database) {
+    for (collection, index) in [
+        ("e2ee_devices", doc! { "key": { "user": 1_i32 }, "name": "user" }),
+        (
+            "e2ee_key_packages",
+            doc! { "key": { "device": 1_i32, "created_at": 1_i32 }, "name": "device_oldest" },
+        ),
+        (
+            "e2ee_commits",
+            doc! { "key": { "channel": 1_i32, "epoch": 1_i32 }, "name": "channel_epoch", "unique": true },
+        ),
+        ("e2ee_welcomes", doc! { "key": { "device": 1_i32, "created_at": 1_i32 }, "name": "device_oldest" }),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .expect("Failed to create an end-to-end encryption index");
+    }
 }
 
 /// Saved messages are listed by person, newest first. Reminders are listed

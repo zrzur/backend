@@ -408,6 +408,21 @@ pub enum EventV1 {
         user: String,
     },
 
+    /// A commit moved the MLS group of an encrypted chat to the next epoch
+    /// (proposal 0023); members apply it before newer messages
+    E2eeCommit {
+        channel: String,
+        epoch: u64,
+        device: String,
+        data: String,
+    },
+
+    /// A Welcome waits for one of your devices: fetch `/e2ee/welcomes`
+    E2eeWelcome {
+        channel: String,
+        device: String,
+    },
+
     /// User started typing in a channel
     ChannelStartTyping {
         id: String,
@@ -716,6 +731,7 @@ impl EventV1 {
             | UserSlowmodes { .. }
             | MessagePollChoice { .. }
             | MessageReminderDue(_)
+            | E2eeWelcome { .. }
             | UserMoveVoiceChannel { .. }
             | InteractionCreate { .. }
             | InteractionStateUpdate { .. }
