@@ -29,6 +29,7 @@ pub mod proxy_ticket;
 pub mod permissions;
 pub mod raid;
 pub mod reference;
+pub mod sealed;
 pub mod server_import;
 pub mod session_handoff;
 pub mod server_import_fetch;

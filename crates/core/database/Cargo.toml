@@ -57,6 +57,10 @@ sha1 = { workspace = true }
 sha2 = { workspace = true }
 # webhook signatures (versions already in Cargo.lock)
 hmac = "0.12"
+# encryption at rest (proposal 0024)
+aes-gcm-siv = "0.11"
+hkdf = "0.12"
+zeroize = "1"
 hex = "0.4"
 
 # Serialisation
