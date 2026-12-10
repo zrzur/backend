@@ -1497,6 +1497,11 @@ impl Channel {
             }
         }
 
+        // an encrypted chat's group, commits, Welcomes and archive entries
+        if matches!(self, Channel::DirectMessage { .. } | Channel::Group { .. }) {
+            db.delete_e2ee_channel(self.id()).await?;
+        }
+
         let id = self.id().to_string();
         EventV1::ChannelDelete { id: id.clone() }.p(id).await;
         // TODO: missing functionality:

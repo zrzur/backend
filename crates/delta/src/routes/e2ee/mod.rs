@@ -5,12 +5,13 @@
 //! session: every route here needs a session (bots have none), and every
 //! route answers `FeatureDisabled` while `features.e2ee.enabled` is off.
 //!
-//! The two routes on a chat (`/channels/{id}/e2ee/...`) live in `groups` and
+//! The routes on a chat (`/channels/{id}/e2ee/...`) live in `groups` and
 //! are mounted with the channel routes.
 
 use revolt_rocket_okapi::revolt_okapi::openapi3::OpenApi;
 use rocket::Route;
 
+mod archive;
 mod bundle;
 mod devices;
 pub(crate) mod groups;
@@ -26,5 +27,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         devices::upload_key_packages,
         devices::claim_key_packages,
         groups::fetch_welcomes,
+        groups::ack_welcome,
+        archive::save_archive,
+        archive::fetch_archive,
     ]
 }

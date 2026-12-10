@@ -656,6 +656,10 @@ auto_derived!(
         pub embeds: Option<Vec<SendableEmbed>>,
         /// Replace the components (bots only); an empty list removes them
         pub components: Option<Vec<ComponentBlock>>,
+        /// New encrypted body of an encrypted message (proposal 0023)
+        #[serde(default)]
+        #[cfg_attr(feature = "validator", validate)]
+        pub e2ee: Option<DataMessageE2ee>,
     }
 
     /// Options for bulk deleting messages

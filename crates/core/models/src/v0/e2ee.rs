@@ -59,6 +59,20 @@ auto_derived!(
     pub struct DataE2eeClaim {
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 10)))]
         pub users: Vec<String>,
+        /// Devices the caller already has in the chat: none of theirs is claimed
+        #[serde(default)]
+        #[cfg_attr(feature = "validator", validate(length(max = 500)))]
+        pub have: Vec<String>,
+        /// Only list the devices; claim nothing (to see whether everyone in
+        /// a chat can take part before using anyone's KeyPackages)
+        #[serde(default)]
+        pub dry_run: bool,
+    }
+
+    /// A device of a person
+    pub struct E2eeDeviceRef {
+        pub user: String,
+        pub device: String,
     }
 
     /// One claimed KeyPackage
@@ -71,6 +85,10 @@ auto_derived!(
     /// Claimed KeyPackages; a device with none left is missing
     pub struct E2eeClaimed {
         pub key_packages: Vec<E2eeClaimedKeyPackage>,
+        /// Every device these people have now (the caller's own session
+        /// included): a member of the chat that is not here was signed out
+        #[serde(default)]
+        pub devices: Vec<E2eeDeviceRef>,
     }
 
     /// A Welcome for one new device
@@ -85,6 +103,17 @@ auto_derived!(
         pub commit: String,
         #[serde(default)]
         pub welcomes: Vec<DataE2eeWelcome>,
+        /// The group's signed GroupInfo after this commit: lets a new
+        /// session of someone in the chat join by itself
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub group_info: Option<String>,
+    }
+
+    /// A chat group's epoch and its latest GroupInfo
+    pub struct E2eeGroupInfo {
+        pub epoch: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub group_info: Option<String>,
     }
 
     /// A commit of a chat's group
@@ -103,8 +132,35 @@ auto_derived!(
 
     /// A Welcome into a chat for this device
     pub struct E2eeWelcomeOut {
+        /// Acknowledge it with `DELETE /e2ee/welcomes/{id}` once joined
+        pub id: String,
         pub channel: String,
         pub data: String,
+    }
+
+    /// One message of the account's history archive, locked
+    pub struct E2eeArchiveEntry {
+        pub message: String,
+        pub data: String,
+    }
+
+    /// Messages to keep in the account's history archive
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataE2eeArchive {
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 100)))]
+        pub entries: Vec<E2eeArchiveEntry>,
+    }
+
+    /// Ask for messages of the account's history archive
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataE2eeArchiveFetch {
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 100)))]
+        pub messages: Vec<String>,
+    }
+
+    /// Messages of the history archive (those that exist)
+    pub struct E2eeArchive {
+        pub entries: Vec<E2eeArchiveEntry>,
     }
 
     /// Options for fetching commits

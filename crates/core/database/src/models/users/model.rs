@@ -2000,6 +2000,7 @@ impl User {
         // end-to-end encryption: the locked bundle and every device go
         db.delete_e2ee_devices_of(&self.id, None).await?;
         db.delete_e2ee_bundle(&self.id).await?;
+        db.delete_e2ee_archive_of(&self.id).await?;
         // Plus ends and supercharges come off their servers
         crate::end_billing_for_user(db, &self.id).await?;
         // each server they were in counts a leave (insights), and its

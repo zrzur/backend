@@ -93,6 +93,7 @@ impl IntoResponse for Error {
             ErrorType::TooManyReports { .. } => StatusCode::TOO_MANY_REQUESTS,
             ErrorType::SafetyCaseConflict => StatusCode::CONFLICT,
             ErrorType::E2eeConflict => StatusCode::CONFLICT,
+            ErrorType::E2eeRequired => StatusCode::BAD_REQUEST,
             ErrorType::UnknownApplication => StatusCode::NOT_FOUND,
             ErrorType::ApplicationNotInstalled => StatusCode::FORBIDDEN,
             ErrorType::ApplicationOffline => StatusCode::SERVICE_UNAVAILABLE,

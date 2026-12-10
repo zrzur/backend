@@ -4,7 +4,7 @@ use mongodb::options::{FindOneOptions, FindOptions, UpdateOptions};
 use revolt_result::Result;
 
 use crate::MongoDb;
-use crate::{E2eeBundle, E2eeCommit, E2eeDevice, E2eeGroup, E2eeKeyPackage, E2eeWelcome};
+use crate::{E2eeArchiveEntry, E2eeBundle, E2eeCommit, E2eeDevice, E2eeGroup, E2eeKeyPackage, E2eeWelcome};
 
 use super::AbstractE2ee;
 
@@ -14,6 +14,7 @@ static KEY_PACKAGES: &str = "e2ee_key_packages";
 static GROUPS: &str = "e2ee_groups";
 static COMMITS: &str = "e2ee_commits";
 static WELCOMES: &str = "e2ee_welcomes";
+static ARCHIVE: &str = "e2ee_archive";
 
 fn duplicate(error: &mongodb::error::Error) -> bool {
     error.to_string().contains("E11000")
@@ -171,7 +172,14 @@ impl AbstractE2ee for MongoDb {
             .map_err(|_| create_database_error!("find_one", GROUPS))
     }
 
-    async fn accept_e2ee_commit(&self, commit: &E2eeCommit) -> Result<bool> {
+    async fn fetch_e2ee_group(&self, channel: &str) -> Result<Option<E2eeGroup>> {
+        self.col::<E2eeGroup>(GROUPS)
+            .find_one(doc! { "_id": channel })
+            .await
+            .map_err(|_| create_database_error!("find_one", GROUPS))
+    }
+
+    async fn accept_e2ee_commit(&self, commit: &E2eeCommit, group_info: Option<&str>) -> Result<bool> {
         // the unique index on (channel, epoch) is where two commits for one
         // epoch meet: exactly one insert wins
         if self.fetch_e2ee_epoch(&commit.channel).await? != commit.epoch {
@@ -182,15 +190,38 @@ impl AbstractE2ee for MongoDb {
             Err(error) if duplicate(&error) => return Ok(false),
             Err(_) => return Err(create_database_error!("insert_one", COMMITS)),
         }
+        let mut update = doc! { "$max": { "epoch": (commit.epoch + 1) as i64 } };
+        if let Some(info) = group_info {
+            update.insert("$set", doc! { "group_info": info });
+        }
         self.col::<E2eeGroup>(GROUPS)
-            .update_one(
-                doc! { "_id": &commit.channel },
-                doc! { "$max": { "epoch": (commit.epoch + 1) as i64 } },
-            )
+            .update_one(doc! { "_id": &commit.channel }, update)
             .with_options(UpdateOptions::builder().upsert(true).build())
             .await
             .map_err(|_| create_database_error!("update_one", GROUPS))?;
         Ok(true)
+    }
+
+    async fn prune_e2ee_commits(&self, before: i64) -> Result<u64> {
+        self.col::<E2eeCommit>(COMMITS)
+            .delete_many(doc! { "created_at": { "$lt": before } })
+            .await
+            .map(|result| result.deleted_count)
+            .map_err(|_| create_database_error!("delete_many", COMMITS))
+    }
+
+    async fn delete_e2ee_channel(&self, channel: &str) -> Result<()> {
+        self.col::<E2eeGroup>(GROUPS)
+            .delete_one(doc! { "_id": channel })
+            .await
+            .map_err(|_| create_database_error!("delete_one", GROUPS))?;
+        for collection in [COMMITS, WELCOMES, ARCHIVE] {
+            self.col::<Document>(collection)
+                .delete_many(doc! { "channel": channel })
+                .await
+                .map_err(|_| create_database_error!("delete_many", collection))?;
+        }
+        Ok(())
     }
 
     async fn fetch_e2ee_commits_after(&self, channel: &str, epoch: u64, limit: usize) -> Result<Vec<E2eeCommit>> {
@@ -214,16 +245,52 @@ impl AbstractE2ee for MongoDb {
             .map_err(|_| create_database_error!("insert_many", WELCOMES))
     }
 
-    async fn take_e2ee_welcomes(&self, device: &str) -> Result<Vec<E2eeWelcome>> {
-        let found: Vec<E2eeWelcome> =
-            self.e2ee_find(WELCOMES, doc! { "device": device }, doc! { "created_at": 1_i32, "_id": 1_i32 }, None).await?;
-        if !found.is_empty() {
-            let ids: Vec<&str> = found.iter().map(|welcome| welcome.id.as_str()).collect();
-            self.col::<E2eeWelcome>(WELCOMES)
-                .delete_many(doc! { "_id": { "$in": ids }, "device": device })
+    async fn fetch_e2ee_welcomes(&self, device: &str) -> Result<Vec<E2eeWelcome>> {
+        self.e2ee_find(WELCOMES, doc! { "device": device }, doc! { "created_at": 1_i32, "_id": 1_i32 }, Some(100))
+            .await
+    }
+
+    async fn delete_e2ee_welcome(&self, device: &str, id: &str) -> Result<bool> {
+        self.col::<E2eeWelcome>(WELCOMES)
+            .delete_one(doc! { "_id": id, "device": device })
+            .await
+            .map(|result| result.deleted_count == 1)
+            .map_err(|_| create_database_error!("delete_one", WELCOMES))
+    }
+
+    async fn save_e2ee_archive(&self, entries: &[E2eeArchiveEntry]) -> Result<()> {
+        for entry in entries {
+            self.col::<E2eeArchiveEntry>(ARCHIVE)
+                .replace_one(doc! { "_id": &entry.id }, entry)
+                .upsert(true)
                 .await
-                .map_err(|_| create_database_error!("delete_many", WELCOMES))?;
+                .map_err(|_| create_database_error!("replace_one", ARCHIVE))?;
         }
-        Ok(found)
+        Ok(())
+    }
+
+    async fn fetch_e2ee_archive(&self, user_id: &str, messages: &[String]) -> Result<Vec<E2eeArchiveEntry>> {
+        let ids: Vec<String> = messages.iter().map(|message| format!("{user_id}:{message}")).collect();
+        self.e2ee_find(ARCHIVE, doc! { "_id": { "$in": ids }, "user": user_id }, doc! { "_id": 1_i32 }, None)
+            .await
+    }
+
+    async fn delete_e2ee_archive_of(&self, user_id: &str) -> Result<()> {
+        self.col::<E2eeArchiveEntry>(ARCHIVE)
+            .delete_many(doc! { "user": user_id })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_many", ARCHIVE))
+    }
+
+    async fn delete_e2ee_archive_of_messages(&self, messages: &[String]) -> Result<()> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        self.col::<E2eeArchiveEntry>(ARCHIVE)
+            .delete_many(doc! { "message": { "$in": messages } })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_many", ARCHIVE))
     }
 }

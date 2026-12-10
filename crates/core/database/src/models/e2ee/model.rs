@@ -59,6 +59,9 @@ auto_derived!(
         #[serde(rename = "_id")]
         pub id: String,
         pub epoch: u64,
+        /// The latest signed GroupInfo (with the tree), from the last commit
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub group_info: Option<String>,
     }
 
     /// A commit that moved a chat's group from `epoch` to `epoch + 1`
@@ -68,6 +71,19 @@ auto_derived!(
         pub channel: String,
         pub epoch: u64,
         pub device: String,
+        pub data: String,
+        pub created_at: i64,
+    }
+
+    /// One message in a person's history archive: locked under a key only
+    /// their unlocked sessions hold, so a new session can read old messages
+    pub struct E2eeArchiveEntry {
+        /// `<user>:<message>`
+        #[serde(rename = "_id")]
+        pub id: String,
+        pub user: String,
+        pub channel: String,
+        pub message: String,
         pub data: String,
         pub created_at: i64,
     }
@@ -96,3 +112,7 @@ pub const E2EE_MAX_WELCOMES: usize = 100;
 pub const E2EE_MAX_COMMITS_FETCH: usize = 100;
 /// Wraps of one bundle key: one per passkey and one for the recovery words
 pub const E2EE_MAX_WRAPS: usize = 20;
+/// Largest locked archive entry, in bytes once decoded
+pub const E2EE_MAX_ARCHIVE_BYTES: usize = 96 * 1024;
+/// How long commits are kept for catching up: 30 days
+pub const E2EE_COMMIT_RETENTION_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;

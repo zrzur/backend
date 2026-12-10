@@ -107,6 +107,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::TooManyReports { .. } => Status::TooManyRequests,
             ErrorType::SafetyCaseConflict => Status::Conflict,
             ErrorType::E2eeConflict => Status::Conflict,
+            ErrorType::E2eeRequired => Status::BadRequest,
             ErrorType::UnknownApplication => Status::NotFound,
             ErrorType::ApplicationNotInstalled => Status::Forbidden,
             ErrorType::ApplicationOffline => Status::ServiceUnavailable,

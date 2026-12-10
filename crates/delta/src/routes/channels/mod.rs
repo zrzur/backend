@@ -88,6 +88,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         message_send::message_send,
         super::e2ee::groups::send_commit,
         super::e2ee::groups::fetch_commits,
+        super::e2ee::groups::fetch_group_info,
         message_forward::forward,
         message_request_accept::accept_request,
         message_query::query,

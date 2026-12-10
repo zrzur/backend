@@ -49,6 +49,9 @@ pub async fn send_commit(
     }
 
     check_blob(&data.commit, E2EE_MAX_BLOB_BYTES)?;
+    if let Some(info) = &data.group_info {
+        check_blob(info, E2EE_MAX_BLOB_BYTES)?;
+    }
     if data.welcomes.len() > E2EE_MAX_WELCOMES {
         return Err(create_error!(InvalidOperation));
     }
@@ -78,14 +81,17 @@ pub async fn send_commit(
     }
 
     let accepted = db
-        .accept_e2ee_commit(&E2eeCommit {
-            id: Ulid::new().to_string(),
-            channel: channel.clone(),
-            epoch: data.epoch,
-            device: session.id.clone(),
-            data: data.commit.clone(),
-            created_at: now,
-        })
+        .accept_e2ee_commit(
+            &E2eeCommit {
+                id: Ulid::new().to_string(),
+                channel: channel.clone(),
+                epoch: data.epoch,
+                device: session.id.clone(),
+                data: data.commit.clone(),
+                created_at: now,
+            },
+            data.group_info.as_deref(),
+        )
         .await?;
     if !accepted {
         return Err(create_error!(E2eeConflict));
@@ -147,7 +153,9 @@ pub async fn fetch_commits(
 
 /// # Fetch Welcomes
 ///
-/// The Welcomes waiting for this session. They are handed out once.
+/// The Welcomes waiting for this session (oldest first, at most 100). Each
+/// stays until it is acknowledged, so a tab that closes before joining
+/// finds it again.
 #[openapi(tag = "End-to-end Encryption")]
 #[get("/welcomes")]
 pub async fn fetch_welcomes(
@@ -156,13 +164,49 @@ pub async fn fetch_welcomes(
 ) -> Result<Json<Vec<v0::E2eeWelcomeOut>>> {
     assert_enabled().await?;
     Ok(Json(
-        db.take_e2ee_welcomes(&session.id)
+        db.fetch_e2ee_welcomes(&session.id)
             .await?
             .into_iter()
             .map(|welcome| v0::E2eeWelcomeOut {
+                id: welcome.id,
                 channel: welcome.channel,
                 data: welcome.data,
             })
             .collect(),
     ))
+}
+
+/// # Acknowledge Welcome
+///
+/// This session joined from the Welcome (or cannot use it): remove it.
+#[openapi(tag = "End-to-end Encryption")]
+#[delete("/welcomes/<id>")]
+pub async fn ack_welcome(db: &State<Database>, session: Session, id: String) -> Result<EmptyResponse> {
+    assert_enabled().await?;
+    if db.delete_e2ee_welcome(&session.id, &id).await? {
+        Ok(EmptyResponse)
+    } else {
+        Err(create_error!(NotFound))
+    }
+}
+
+/// # Fetch Group Info
+///
+/// A chat group's epoch and its latest signed GroupInfo: a new session of
+/// someone in the chat joins by itself from it (an external commit, sent
+/// with Send Commit at that epoch).
+#[openapi(tag = "End-to-end Encryption")]
+#[get("/<target>/e2ee/group_info")]
+pub async fn fetch_group_info(
+    db: &State<Database>,
+    session: Session,
+    target: Reference<'_>,
+) -> Result<Json<v0::E2eeGroupInfo>> {
+    assert_enabled().await?;
+    let (channel, _) = chat_of(db, &session, target).await?;
+    let group = db.fetch_e2ee_group(&channel).await?;
+    Ok(Json(v0::E2eeGroupInfo {
+        epoch: group.as_ref().map(|group| group.epoch).unwrap_or(0),
+        group_info: group.and_then(|group| group.group_info),
+    }))
 }

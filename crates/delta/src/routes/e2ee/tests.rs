@@ -27,6 +27,8 @@ async fn call(
         "GET" => client.get(path.to_string()),
         "PUT" => client.put(path.to_string()),
         "POST" => client.post(path.to_string()),
+        "PATCH" => client.patch(path.to_string()),
+        "DELETE" => client.delete(path.to_string()),
         _ => unreachable!(),
     }
     .header(Header::new("X-Session-Token", session.token.clone()));
@@ -55,6 +57,23 @@ async fn register(harness: &TestHarness, session: &Session) {
     .await;
     assert_eq!(status, Status::Ok);
     assert_eq!(body["version"], 1);
+}
+
+/// A private group of the two, owned by `a`
+async fn group(harness: &TestHarness, a: &User, b: &User) -> String {
+    let group = Channel::Group {
+        id: ulid::Ulid::new().to_string(),
+        name: "Trip".to_string(),
+        owner: a.id.clone(),
+        description: None,
+        recipients: vec![a.id.clone(), b.id.clone()],
+        icon: None,
+        last_message_id: None,
+        permissions: None,
+        nsfw: false,
+    };
+    harness.db.insert_channel(&group).await.unwrap();
+    group.id().to_string()
 }
 
 async fn dm(harness: &TestHarness, a: &User, b: &User) -> String {
@@ -308,15 +327,177 @@ async fn one_commit_per_epoch_and_welcomes_reach_their_device() {
     assert_eq!(body["epoch"], 2);
     assert_eq!(body["commits"].as_array().unwrap().len(), 1);
 
-    // the Welcome is handed out once, to Bob's session only
+    // the Welcome waits for Bob's session only, until he acknowledges it
     let (_, body) = call(&harness, "GET", "/e2ee/welcomes", &alice_session, None, None).await;
     assert!(body.as_array().unwrap().is_empty());
     let (status, body) = call(&harness, "GET", "/e2ee/welcomes", &bob_session, None, None).await;
     assert_eq!(status, Status::Ok);
     assert_eq!(body.as_array().unwrap().len(), 1);
     assert_eq!(body[0]["channel"], channel.as_str());
+    let welcome = body[0]["id"].as_str().unwrap().to_string();
+    let (_, body) = call(&harness, "GET", "/e2ee/welcomes", &bob_session, None, None).await;
+    assert_eq!(body.as_array().unwrap().len(), 1, "a tab that closed before joining finds it again");
+    let path = format!("/e2ee/welcomes/{welcome}");
+    let (status, _) = call(&harness, "DELETE", &path, &alice_session, None, None).await;
+    assert_eq!(status, Status::NotFound, "only its device acknowledges a Welcome");
+    let (status, _) = call(&harness, "DELETE", &path, &bob_session, None, None).await;
+    assert_eq!(status, Status::NoContent);
     let (_, body) = call(&harness, "GET", "/e2ee/welcomes", &bob_session, None, None).await;
     assert!(body.as_array().unwrap().is_empty());
+}
+
+#[rocket::async_test]
+async fn the_latest_group_info_lets_a_new_session_join() {
+    let harness = harness().await;
+    let (_, alice_session, alice) = harness.new_user().await;
+    let (_, bob_session, bob) = harness.new_user().await;
+    let (_, eve_session, _) = harness.new_user().await;
+    let channel = dm(&harness, &alice, &bob).await;
+    register(&harness, &alice_session).await;
+    let info_path = format!("/channels/{channel}/e2ee/group_info");
+
+    let (status, body) = call(&harness, "GET", &info_path, &bob_session, None, None).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(body["epoch"], 0);
+    assert!(body.get("group_info").is_none());
+
+    let commit_path = format!("/channels/{channel}/e2ee/commit");
+    let first = json!({ "epoch": 0, "commit": BLOB, "group_info": "AQID" });
+    let (status, _) = call(&harness, "POST", &commit_path, &alice_session, Some(first), None).await;
+    assert_eq!(status, Status::NoContent);
+    // a commit without one keeps the last
+    register(&harness, &bob_session).await;
+    let (status, _) =
+        call(&harness, "POST", &commit_path, &bob_session, Some(json!({ "epoch": 1, "commit": BLOB })), None).await;
+    assert_eq!(status, Status::NoContent);
+
+    let (_, body) = call(&harness, "GET", &info_path, &bob_session, None, None).await;
+    assert_eq!(body["epoch"], 2);
+    assert_eq!(body["group_info"], "AQID");
+    let (status, _) = call(&harness, "GET", &info_path, &eve_session, None, None).await;
+    assert_eq!(status, Status::NotFound);
+}
+
+#[rocket::async_test]
+async fn a_claim_skips_devices_the_chat_has_and_lists_every_device() {
+    let harness = harness().await;
+    let (_, alice_session, alice) = harness.new_user().await;
+    let (bob_account, bob_session, bob) = harness.new_user().await;
+    dm(&harness, &alice, &bob).await;
+    let bob_tab = bob_account.create_session(&harness.db, String::new()).await.unwrap();
+    for session in [&alice_session, &bob_session, &bob_tab] {
+        register(&harness, session).await;
+        call(
+            &harness,
+            "POST",
+            "/e2ee/devices/@me/key_packages",
+            session,
+            Some(json!({ "key_packages": [BLOB, BLOB] })),
+            None,
+        )
+        .await;
+    }
+
+    let claim = json!({ "users": [bob.id.clone()], "have": [bob_session.id.clone()] });
+    let (status, body) = call(&harness, "POST", "/e2ee/key_packages/claim", &alice_session, Some(claim), None).await;
+    assert_eq!(status, Status::Ok);
+    let packages = body["key_packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 1);
+    assert_eq!(packages[0]["device"], bob_tab.id.as_str());
+    let mut devices: Vec<&str> = body["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|device| device["device"].as_str().unwrap())
+        .collect();
+    devices.sort();
+    let mut expected = vec![bob_session.id.as_str(), bob_tab.id.as_str()];
+    expected.sort();
+    assert_eq!(devices, expected);
+    // the skipped device kept its KeyPackages
+    assert_eq!(harness.db.count_e2ee_key_packages(&bob_session.id).await.unwrap(), 2);
+
+    // a dry run lists the devices and claims nothing
+    let dry = json!({ "users": [bob.id.clone()], "dry_run": true });
+    let (_, body) = call(&harness, "POST", "/e2ee/key_packages/claim", &alice_session, Some(dry), None).await;
+    assert!(body["key_packages"].as_array().unwrap().is_empty());
+    assert_eq!(body["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(harness.db.count_e2ee_key_packages(&bob_tab.id).await.unwrap(), 1);
+}
+
+#[rocket::async_test]
+async fn encrypted_messages_their_archive_edits_and_deletes() {
+    let harness = harness().await;
+    let (_, alice_session, alice) = harness.new_user().await;
+    let (_, bob_session, bob) = harness.new_user().await;
+    let (_, eve_session, _) = harness.new_user().await;
+    let channel = group(&harness, &alice, &bob).await;
+    register(&harness, &alice_session).await;
+    let messages = format!("/channels/{channel}/messages");
+
+    // before the chat is encrypted, readable text still goes
+    let (status, _) = call(&harness, "POST", &messages, &alice_session, Some(json!({ "content": "hi" })), None).await;
+    assert_eq!(status, Status::Ok);
+
+    let (status, _) = call(
+        &harness,
+        "POST",
+        &format!("/channels/{channel}/e2ee/commit"),
+        &alice_session,
+        Some(json!({ "epoch": 0, "commit": BLOB })),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::NoContent);
+
+    // now it is refused, so nobody sends readable text by mistake
+    let (status, body) =
+        call(&harness, "POST", &messages, &alice_session, Some(json!({ "content": "oops" })), None).await;
+    assert_eq!(status, Status::BadRequest);
+    assert_eq!(body["type"], "E2eeRequired");
+
+    let sealed = json!({ "e2ee": { "epoch": 1, "device": alice_session.id.clone(), "data": BLOB } });
+    let (status, body) = call(&harness, "POST", &messages, &alice_session, Some(sealed), None).await;
+    assert_eq!(status, Status::Ok);
+    let message = body["_id"].as_str().unwrap().to_string();
+    assert!(body.get("content").is_none());
+    assert_eq!(body["e2ee"]["data"], BLOB);
+
+    // the archive: the sender keeps what she wrote, nobody outside can
+    let entry = json!({ "entries": [{ "message": message.clone(), "data": "AQID" }] });
+    let (status, _) = call(&harness, "PUT", "/e2ee/archive", &alice_session, Some(entry.clone()), None).await;
+    assert_eq!(status, Status::NoContent);
+    let (status, _) = call(&harness, "PUT", "/e2ee/archive", &eve_session, Some(entry), None).await;
+    assert_eq!(status, Status::NotFound);
+    let fetch = json!({ "messages": [message.clone(), "01NOSUCHMESSAGE0000000000"] });
+    let (_, body) = call(&harness, "POST", "/e2ee/archive/fetch", &alice_session, Some(fetch.clone()), None).await;
+    assert_eq!(body["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(body["entries"][0]["data"], "AQID");
+    let (_, body) = call(&harness, "POST", "/e2ee/archive/fetch", &bob_session, Some(fetch.clone()), None).await;
+    assert!(body["entries"].as_array().unwrap().is_empty(), "each person has their own archive");
+
+    // an edit replaces the ciphertext and drops the stale archived text
+    let path = format!("{messages}/{message}");
+    let (status, _) = call(&harness, "PATCH", &path, &alice_session, Some(json!({ "content": "plain" })), None).await;
+    assert_eq!(status, Status::Forbidden, "an encrypted message never turns readable");
+    let edit = json!({ "e2ee": { "epoch": 1, "device": alice_session.id.clone(), "data": "AQID" } });
+    let (status, body) = call(&harness, "PATCH", &path, &alice_session, Some(edit), None).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(body["e2ee"]["data"], "AQID");
+    let (_, body) = call(&harness, "POST", "/e2ee/archive/fetch", &alice_session, Some(fetch.clone()), None).await;
+    assert!(body["entries"].as_array().unwrap().is_empty());
+
+    // deleting the message deletes it from every archive
+    let entry = json!({ "entries": [{ "message": message.clone(), "data": "AQID" }] });
+    call(&harness, "PUT", "/e2ee/archive", &alice_session, Some(entry), None).await;
+    let (status, _) = call(&harness, "DELETE", &path, &alice_session, None, None).await;
+    assert_eq!(status, Status::NoContent);
+    assert!(harness
+        .db
+        .fetch_e2ee_archive(&alice.id, std::slice::from_ref(&message))
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[rocket::async_test]

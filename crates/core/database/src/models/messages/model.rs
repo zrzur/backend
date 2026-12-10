@@ -1647,6 +1647,10 @@ impl Message {
         Message::remove_files(db, std::slice::from_ref(self)).await?;
 
         db.delete_message(&self.id).await?;
+        if self.e2ee.is_some() {
+            // nobody's history archive keeps a deleted message
+            db.delete_e2ee_archive_of_messages(std::slice::from_ref(&self.id)).await?;
+        }
 
         if let Ok(mut channel) = db.fetch_channel(&self.channel).await {
             match &channel {
@@ -1706,8 +1710,10 @@ impl Message {
         // their files go as with a single delete, forwarded copies included
         Message::remove_files(db, &valid).await?;
 
+        let encrypted: Vec<String> = valid.iter().filter(|msg| msg.e2ee.is_some()).map(|msg| msg.id.clone()).collect();
         let valid_ids = valid.into_iter().map(|msg| msg.id).collect::<Vec<String>>();
         db.delete_messages(channel, &valid_ids).await?;
+        db.delete_e2ee_archive_of_messages(&encrypted).await?;
         let count = valid_ids.len();
         EventV1::BulkMessageDelete {
             channel: channel.to_string(),

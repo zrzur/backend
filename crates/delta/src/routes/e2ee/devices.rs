@@ -149,7 +149,10 @@ async fn may_claim(db: &Database, user: &User, target: &User) -> Result<bool> {
 ///
 /// Take one KeyPackage of every device of each person, to add them to an
 /// encrypted chat. Each KeyPackage is handed out once. A device with none
-/// left is missing from the answer. Your own session is never included.
+/// left is missing from the answer. Your own session and the devices in
+/// `have` are never claimed. `devices` lists every device these people have
+/// now, so the caller can remove a member that was signed out. With
+/// `dry_run` nothing is claimed: only `devices` is filled.
 #[openapi(tag = "End-to-end Encryption")]
 #[post("/key_packages/claim", data = "<data>")]
 pub async fn claim_key_packages(
@@ -162,8 +165,10 @@ pub async fn claim_key_packages(
     data.validate().map_err(|error| validation_failed(&error))?;
 
     let user = db.fetch_user(&session.user_id).await?;
+    let have: HashSet<String> = data.have.into_iter().collect();
     let mut seen = HashSet::new();
     let mut key_packages = vec![];
+    let mut devices = vec![];
 
     for id in data.users {
         if !seen.insert(id.clone()) {
@@ -178,7 +183,11 @@ pub async fn claim_key_packages(
         }
 
         for device in db.fetch_e2ee_devices_of(&target.id).await? {
-            if device.id == session.id {
+            devices.push(v0::E2eeDeviceRef {
+                user: device.user.clone(),
+                device: device.id.clone(),
+            });
+            if data.dry_run || device.id == session.id || have.contains(&device.id) {
                 continue;
             }
             if let Some(package) = db.claim_e2ee_key_package(&device.id).await? {
@@ -191,5 +200,5 @@ pub async fn claim_key_packages(
         }
     }
 
-    Ok(Json(v0::E2eeClaimed { key_packages }))
+    Ok(Json(v0::E2eeClaimed { key_packages, devices }))
 }

@@ -508,6 +508,9 @@ pub enum ErrorType {
     /// End-to-end encryption (proposal 0023): another commit or another
     /// tab got there first; fetch what changed and try again
     E2eeConflict,
+    /// End-to-end encryption (proposal 0023): this chat is encrypted, so a
+    /// readable message cannot be sent in it
+    E2eeRequired,
     // ? Developer platform errors
     UnknownApplication,
     ApplicationNotInstalled,

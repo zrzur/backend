@@ -137,6 +137,7 @@ RenderFail
 RulesNotAccepted
 SafetyCaseConflict
 E2eeConflict
+E2eeRequired
 ServerEventFull
 ServerEventInvalid
 ServerEventOverCapacity

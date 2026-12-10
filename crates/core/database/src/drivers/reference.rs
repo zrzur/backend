@@ -67,6 +67,7 @@ database_derived!(
         pub e2ee_groups: Arc<Mutex<HashMap<String, crate::E2eeGroup>>>,
         pub e2ee_commits: Arc<Mutex<HashMap<String, crate::E2eeCommit>>>,
         pub e2ee_welcomes: Arc<Mutex<HashMap<String, crate::E2eeWelcome>>>,
+        pub e2ee_archive: Arc<Mutex<HashMap<String, crate::E2eeArchiveEntry>>>,
         pub message_reminders: Arc<Mutex<HashMap<String, crate::MessageReminder>>>,
         pub community_reviews: Arc<Mutex<Vec<CommunityReview>>>,
         pub community_favourites: Arc<Mutex<Vec<(String, String)>>>,

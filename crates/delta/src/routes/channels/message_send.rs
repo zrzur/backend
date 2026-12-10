@@ -90,6 +90,13 @@ pub async fn send_inner(
         if session.user_id != user.id {
             return Err(create_error!(InvalidOperation));
         }
+    } else if matches!(channel, Channel::DirectMessage { .. } | Channel::Group { .. })
+        && user.bot.is_none()
+        && revolt_config::config().await.features.e2ee.enabled
+        && db.fetch_e2ee_epoch(channel.id()).await? > 0
+    {
+        // once a chat is encrypted, nobody sends it readable text by mistake
+        return Err(create_error!(E2eeRequired));
     }
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
     let permissions = calculate_channel_permissions(&mut query).await;

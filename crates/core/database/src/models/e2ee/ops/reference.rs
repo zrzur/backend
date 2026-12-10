@@ -1,7 +1,7 @@
 use revolt_result::Result;
 
 use crate::ReferenceDb;
-use crate::{E2eeBundle, E2eeCommit, E2eeDevice, E2eeGroup, E2eeKeyPackage, E2eeWelcome};
+use crate::{E2eeArchiveEntry, E2eeBundle, E2eeCommit, E2eeDevice, E2eeGroup, E2eeKeyPackage, E2eeWelcome};
 
 use super::AbstractE2ee;
 
@@ -124,18 +124,43 @@ impl AbstractE2ee for ReferenceDb {
         Ok(self.e2ee_groups.lock().await.get(channel).map(|group| group.epoch).unwrap_or(0))
     }
 
-    async fn accept_e2ee_commit(&self, commit: &E2eeCommit) -> Result<bool> {
+    async fn fetch_e2ee_group(&self, channel: &str) -> Result<Option<E2eeGroup>> {
+        Ok(self.e2ee_groups.lock().await.get(channel).cloned())
+    }
+
+    async fn accept_e2ee_commit(&self, commit: &E2eeCommit, group_info: Option<&str>) -> Result<bool> {
         let mut groups = self.e2ee_groups.lock().await;
-        let current = groups.get(&commit.channel).map(|group| group.epoch).unwrap_or(0);
-        if current != commit.epoch {
+        let current = groups.get(&commit.channel).cloned();
+        if current.as_ref().map(|group| group.epoch).unwrap_or(0) != commit.epoch {
             return Ok(false);
         }
         groups.insert(
             commit.channel.clone(),
-            E2eeGroup { id: commit.channel.clone(), epoch: commit.epoch + 1 },
+            E2eeGroup {
+                id: commit.channel.clone(),
+                epoch: commit.epoch + 1,
+                group_info: group_info
+                    .map(str::to_string)
+                    .or_else(|| current.and_then(|group| group.group_info)),
+            },
         );
         self.e2ee_commits.lock().await.insert(commit.id.clone(), commit.clone());
         Ok(true)
+    }
+
+    async fn prune_e2ee_commits(&self, before: i64) -> Result<u64> {
+        let mut commits = self.e2ee_commits.lock().await;
+        let count = commits.len();
+        commits.retain(|_, commit| commit.created_at >= before);
+        Ok((count - commits.len()) as u64)
+    }
+
+    async fn delete_e2ee_channel(&self, channel: &str) -> Result<()> {
+        self.e2ee_groups.lock().await.remove(channel);
+        self.e2ee_commits.lock().await.retain(|_, commit| commit.channel != channel);
+        self.e2ee_welcomes.lock().await.retain(|_, welcome| welcome.channel != channel);
+        self.e2ee_archive.lock().await.retain(|_, entry| entry.channel != channel);
+        Ok(())
     }
 
     async fn fetch_e2ee_commits_after(&self, channel: &str, epoch: u64, limit: usize) -> Result<Vec<E2eeCommit>> {
@@ -160,15 +185,54 @@ impl AbstractE2ee for ReferenceDb {
         Ok(())
     }
 
-    async fn take_e2ee_welcomes(&self, device: &str) -> Result<Vec<E2eeWelcome>> {
-        let mut store = self.e2ee_welcomes.lock().await;
-        let ids: Vec<String> = store
+    async fn fetch_e2ee_welcomes(&self, device: &str) -> Result<Vec<E2eeWelcome>> {
+        let mut found: Vec<E2eeWelcome> = self
+            .e2ee_welcomes
+            .lock()
+            .await
             .values()
             .filter(|welcome| welcome.device == device)
-            .map(|welcome| welcome.id.clone())
+            .cloned()
             .collect();
-        let mut taken: Vec<_> = ids.iter().filter_map(|id| store.remove(id)).collect();
-        taken.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        Ok(taken)
+        found.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        found.truncate(100);
+        Ok(found)
+    }
+
+    async fn delete_e2ee_welcome(&self, device: &str, id: &str) -> Result<bool> {
+        let mut store = self.e2ee_welcomes.lock().await;
+        if store.get(id).is_some_and(|welcome| welcome.device == device) {
+            store.remove(id);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn save_e2ee_archive(&self, entries: &[E2eeArchiveEntry]) -> Result<()> {
+        let mut store = self.e2ee_archive.lock().await;
+        for entry in entries {
+            store.insert(entry.id.clone(), entry.clone());
+        }
+        Ok(())
+    }
+
+    async fn fetch_e2ee_archive(&self, user_id: &str, messages: &[String]) -> Result<Vec<E2eeArchiveEntry>> {
+        let store = self.e2ee_archive.lock().await;
+        Ok(messages
+            .iter()
+            .filter_map(|message| store.get(&format!("{user_id}:{message}")))
+            .filter(|entry| entry.user == user_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_e2ee_archive_of(&self, user_id: &str) -> Result<()> {
+        self.e2ee_archive.lock().await.retain(|_, entry| entry.user != user_id);
+        Ok(())
+    }
+
+    async fn delete_e2ee_archive_of_messages(&self, messages: &[String]) -> Result<()> {
+        self.e2ee_archive.lock().await.retain(|_, entry| !messages.contains(&entry.message));
+        Ok(())
     }
 }

@@ -3259,8 +3259,9 @@ pub async fn create_activity_block_indexes(db: &mongodb::Database) {
 
 /// End-to-end encryption (proposal 0023): devices by person, KeyPackages
 /// claimed oldest first per device, one commit per chat and epoch (the
-/// unique index is what makes two commits for one epoch meet), Welcomes by
-/// device. Safe to run twice: creating an index that exists is a no-op.
+/// unique index is what makes two commits for one epoch meet), commits by
+/// age (pruned after 30 days), Welcomes by device and chat, archive entries
+/// by person, message and chat. Safe to run twice: creating an index that exists is a no-op.
 pub async fn create_e2ee_indexes(db: &mongodb::Database) {
     for (collection, index) in [
         ("e2ee_devices", doc! { "key": { "user": 1_i32 }, "name": "user" }),
@@ -3273,6 +3274,11 @@ pub async fn create_e2ee_indexes(db: &mongodb::Database) {
             doc! { "key": { "channel": 1_i32, "epoch": 1_i32 }, "name": "channel_epoch", "unique": true },
         ),
         ("e2ee_welcomes", doc! { "key": { "device": 1_i32, "created_at": 1_i32 }, "name": "device_oldest" }),
+        ("e2ee_welcomes", doc! { "key": { "channel": 1_i32 }, "name": "channel" }),
+        ("e2ee_commits", doc! { "key": { "created_at": 1_i32 }, "name": "created_at" }),
+        ("e2ee_archive", doc! { "key": { "user": 1_i32 }, "name": "user" }),
+        ("e2ee_archive", doc! { "key": { "message": 1_i32 }, "name": "message" }),
+        ("e2ee_archive", doc! { "key": { "channel": 1_i32 }, "name": "channel" }),
     ] {
         db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
             .await
