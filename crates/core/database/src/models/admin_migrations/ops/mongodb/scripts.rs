@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 116; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -133,8 +133,9 @@ const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 /// 113, the next free revision, when assembled for 26.4.0.
 const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
 /// Encryption at rest, level 1 (0024): every account's address and TOTP
-/// secret sealed, `email_index` filled, and a unique index on it
-const PENDING_SEAL_ACCOUNTS: i32 = 114;
+/// secret sealed, `email_index` filled, and a unique index on it. Revision
+/// 115: 114 is the E2EE indexes (0023), which ship with it in 27.0.0.
+const PENDING_SEAL_ACCOUNTS: i32 = 115;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
