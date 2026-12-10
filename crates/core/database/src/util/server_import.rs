@@ -64,6 +64,8 @@ pub static IMPORT_RIGHTS: Lazy<u64> = Lazy::new(|| {
         P::CreateThreads,
         P::SendMessageInThreads,
         P::CreateForumPosts,
+        P::UseSoundboard,
+        P::ManageEvents,
         P::CreatePolls,
     ]
     .into_iter()
@@ -116,7 +118,7 @@ const DISCORD_BITS: &[(u32, &str, Maps)] = &[
     (30, "MANAGE_GUILD_EXPRESSIONS", Maps::Held(&[])),
     (31, "USE_APPLICATION_COMMANDS", Maps::Nothing),
     (32, "REQUEST_TO_SPEAK", Maps::Nothing),
-    (33, "MANAGE_EVENTS", Maps::Nothing),
+    (33, "MANAGE_EVENTS", Maps::To(&[P::ManageEvents])),
     (34, "MANAGE_THREADS", Maps::Nothing),
     (35, "CREATE_PUBLIC_THREADS", Maps::To(&[P::CreateThreads])),
     (36, "CREATE_PRIVATE_THREADS", Maps::Nothing),
@@ -125,8 +127,9 @@ const DISCORD_BITS: &[(u32, &str, Maps)] = &[
     (39, "USE_EMBEDDED_ACTIVITIES", Maps::Nothing),
     (40, "MODERATE_MEMBERS", Maps::To(&[P::TimeoutMembers])),
     (41, "VIEW_CREATOR_MONETIZATION_ANALYTICS", Maps::Nothing),
-    (42, "USE_SOUNDBOARD", Maps::Nothing),
+    (42, "USE_SOUNDBOARD", Maps::To(&[P::UseSoundboard])),
     (43, "CREATE_GUILD_EXPRESSIONS", Maps::Nothing),
+    // not Manage Events: that would also hand out changing everyone's events
     (44, "CREATE_EVENTS", Maps::Nothing),
     (45, "USE_EXTERNAL_SOUNDS", Maps::Nothing),
     (46, "SEND_VOICE_MESSAGES", Maps::Nothing),
