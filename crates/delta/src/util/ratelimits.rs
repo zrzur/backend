@@ -58,6 +58,11 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("users", Some("@me"), Method::Get) if extra == Some("applications") => {
                     ("applications_read", None)
                 }
+                // scheduled messages: a bucket of their own, so scheduling
+                // can't be used to get round the send limits
+                ("users", Some("@me"), _) if extra == Some("scheduled_messages") => {
+                    ("scheduled_messages", None)
+                }
                 ("users", target, Method::Patch) => ("user_edit", target),
                 ("users", _, _) => {
                     if let Some("default_avatar") = extra {
@@ -231,6 +236,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             // server-side rendering of the public sites (cached there)
             "internal_sites" => 600,
             "user_edit" => 2,
+            "scheduled_messages" => 10,
             "connections" => 10,
             "users" => 20,
             "bots" => 10,

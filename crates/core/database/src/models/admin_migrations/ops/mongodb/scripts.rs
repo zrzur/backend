@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -132,6 +132,7 @@ const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 /// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
 /// 113, the next free revision, when assembled for 26.4.0.
 const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
+const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 114;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2838,6 +2839,13 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         fill_support_ticket_waiting(&db.db()).await;
     }
 
+    if revision <= PENDING_SCHEDULED_MESSAGE_INDEXES {
+        info!(
+            "Running migration [revision {PENDING_SCHEDULED_MESSAGE_INDEXES} / 10-12-2026]: Indexes for scheduled messages"
+        );
+        create_scheduled_message_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3246,6 +3254,20 @@ pub async fn create_activity_block_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the activity block indexes");
+}
+
+/// Scheduled messages are listed by author, soonest first, and delta finds
+/// the waiting ones that are due. Only indexes; safe to run twice.
+pub async fn create_scheduled_message_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "scheduled_messages",
+        "indexes": [
+            { "key": { "author": 1_i32, "send_at": 1_i32 }, "name": "author_send_at" },
+            { "key": { "state": 1_i32, "send_at": 1_i32 }, "name": "state_send_at" }
+        ]
+    })
+    .await
+    .expect("Failed to create the scheduled message indexes");
 }
 
 /// Saved messages are listed by person, newest first. Reminders are listed

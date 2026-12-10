@@ -27,7 +27,7 @@ mod message_query;
 mod message_request_accept;
 mod message_react;
 pub(crate) mod message_search;
-mod message_send;
+pub(crate) mod message_send;
 mod message_unpin;
 mod message_unreact;
 mod permissions_set;

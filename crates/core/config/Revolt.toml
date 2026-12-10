@@ -722,6 +722,18 @@ max_days_ahead = 366
 # A delivered reminder stays listed this long, then crond removes it
 keep_delivered_days = 30
 
+[features.scheduled_messages]
+# "Schedule message": write now, delta sends it at the chosen time through the
+# normal send path (permissions, blocks, AutoMod, slowmode checked again then).
+# Off, the routes answer FeatureDisabled and waiting messages are not sent.
+enabled = true
+# Messages one person may have waiting at the same time
+max_pending = 20
+# How far ahead a message may be scheduled
+max_days_ahead = 30
+# Messages one person may schedule in a day
+per_day = 100
+
 [features.community]
 # Community designs: only creators granted by staff can upload, and their
 # designs are published straight away (reviewers can still suspend them).

@@ -36,6 +36,7 @@ mod team_applications;
 mod team_volunteers;
 mod teams;
 mod plugins;
+mod scheduled_messages;
 mod policy_changes;
 mod ratelimit_events;
 mod safety_reports;
@@ -94,6 +95,7 @@ pub use team_applications::*;
 pub use team_volunteers::*;
 pub use teams::*;
 pub use plugins::*;
+pub use scheduled_messages::*;
 pub use policy_changes::*;
 pub use ratelimit_events::*;
 pub use safety_reports::*;
@@ -178,6 +180,7 @@ pub trait AbstractDatabase:
     + teams::AbstractTeams
     + linked_accounts::AbstractLinkedAccounts
     + saved_reminders::AbstractSavedReminders
+    + scheduled_messages::AbstractScheduledMessages
     + desk_pending::AbstractDeskPending
 {
 }

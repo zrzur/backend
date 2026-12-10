@@ -131,6 +131,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::TooManyChannels { .. } => Status::BadRequest,
             ErrorType::TooManyServerEvents { .. } => Status::BadRequest,
             ErrorType::TooManyReminders { .. } => Status::BadRequest,
+            ErrorType::TooManyScheduledMessages { .. } => Status::BadRequest,
             ErrorType::TooManySavedMessages { .. } => Status::BadRequest,
             ErrorType::TooManyServerEventDrafts { .. } => Status::BadRequest,
             ErrorType::ServerEventReasonRequired => Status::Forbidden,

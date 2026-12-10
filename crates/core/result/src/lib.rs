@@ -281,6 +281,11 @@ pub enum ErrorType {
     TooManyReminders {
         max: usize,
     },
+    /// This person has this many scheduled messages waiting already, or
+    /// scheduled this many today
+    TooManyScheduledMessages {
+        max: usize,
+    },
     /// This person has this many messages saved already
     TooManySavedMessages {
         max: usize,

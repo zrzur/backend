@@ -172,6 +172,7 @@ TooManyReplies
 TooManyReports
 TooManyRoles
 TooManySavedMessages
+TooManyScheduledMessages
 TooManyServerCreations
 TooManyServerEventDrafts
 TooManyServerEvents

@@ -2094,6 +2094,8 @@ pub struct Features {
     pub team_applications: Box<FeaturesTeamApplications>,
     #[serde(default)]
     pub saved_reminders: FeaturesSavedReminders,
+    #[serde(default)]
+    pub scheduled_messages: FeaturesScheduledMessages,
     /// Rich presence: what someone is doing right now ("Playing ..."),
     /// set by the desktop app, local apps over its RPC, and Steam. Boxed
     /// for the same reason as `team_applications`.
@@ -2437,6 +2439,48 @@ pub struct FeaturesSavedReminders {
     /// Days a delivered reminder stays in the list before crond removes it
     #[serde(default = "saved_reminders_keep_delivered_days")]
     pub keep_delivered_days: u32,
+}
+
+/// Messages written now and sent later (`/users/@me/scheduled_messages`;
+/// delta sends them through the normal send path, every rule checked again)
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesScheduledMessages {
+    /// Scheduling is open. Unset means on.
+    #[serde(default = "scheduled_messages_enabled")]
+    pub enabled: bool,
+    /// Messages one person may have waiting at the same time
+    #[serde(default = "scheduled_messages_max_pending")]
+    pub max_pending: usize,
+    /// How far ahead a message may be scheduled, in days
+    #[serde(default = "scheduled_messages_max_days_ahead")]
+    pub max_days_ahead: u32,
+    /// Messages one person may schedule in a day (a long-window rate limit)
+    #[serde(default = "scheduled_messages_per_day")]
+    pub per_day: usize,
+}
+
+fn scheduled_messages_enabled() -> bool {
+    true
+}
+fn scheduled_messages_max_pending() -> usize {
+    20
+}
+fn scheduled_messages_max_days_ahead() -> u32 {
+    30
+}
+fn scheduled_messages_per_day() -> usize {
+    100
+}
+
+impl Default for FeaturesScheduledMessages {
+    fn default() -> Self {
+        Self {
+            enabled: scheduled_messages_enabled(),
+            max_pending: scheduled_messages_max_pending(),
+            max_days_ahead: scheduled_messages_max_days_ahead(),
+            per_day: scheduled_messages_per_day(),
+        }
+    }
 }
 
 fn saved_reminders_max_saved() -> usize {

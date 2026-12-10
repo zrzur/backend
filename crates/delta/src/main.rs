@@ -102,6 +102,8 @@ pub async fn web() -> Rocket<Build> {
     tokio::spawn(util::linked_upkeep::run(db.clone()));
     // rich presence: Steam "now playing" for people who share it
     tokio::spawn(util::steam_now_playing::run(db.clone()));
+    // scheduled messages: sent through the normal send path when due
+    tokio::spawn(util::scheduled_messages::run(db.clone(), amqp.clone()));
 
     // Configure Rocket
     let rocket = rocket::build();
