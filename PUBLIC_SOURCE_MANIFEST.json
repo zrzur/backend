@@ -3358,8 +3358,8 @@
     },
     {
       "path": "crates/core/database/src/models/users/model.rs",
-      "sha256": "19ee41553d3a514ead6de8f8b97630dd4cac288b2dc3ae9756fcdfb658a0e11e",
-      "bytes": 99421,
+      "sha256": "81f82ad8288a5a371b6cad0944e89138f57e74d22c92701eecc933e3b28b51cb",
+      "bytes": 100555,
       "category": "product-source-or-build-manifest"
     },
     {
