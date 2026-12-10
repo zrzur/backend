@@ -2010,6 +2010,15 @@ impl FeaturesTeams {
     }
 }
 
+/// End-to-end encryption of direct messages and private groups
+/// (proposal 0023). Off by default until security level 1 ships
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct FeaturesE2ee {
+    /// Off: every `/e2ee` route and encrypted message answers `FeatureDisabled`
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Features {
     pub limits: FeaturesLimitsCollection,
@@ -2067,6 +2076,10 @@ pub struct Features {
     /// to names. Their paid side is the captain's Plus.
     #[serde(default)]
     pub teams: FeaturesTeams,
+
+    /// End-to-end encryption for direct messages and groups (proposal 0023)
+    #[serde(default)]
+    pub e2ee: FeaturesE2ee,
 
     #[serde(default)]
     pub advanced: FeaturesAdvanced,

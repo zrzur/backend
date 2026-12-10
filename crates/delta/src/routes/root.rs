@@ -92,6 +92,10 @@ pub struct RevoltFeatures {
     /// every team route answers `TeamsDisabled` and clients hide Teams
     #[serde(default)]
     pub teams: bool,
+    /// Whether direct messages and groups can be end-to-end encrypted
+    /// (`/e2ee`, encrypted messages). Off: clients send plain messages
+    #[serde(default)]
+    pub e2ee: bool,
     /// Whether servers can open application forms
     pub applications: bool,
     /// Whether servers can run tournaments
@@ -300,6 +304,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             polls: config.features.polls_enabled,
             server_events: config.features.server_events_enabled,
             teams: config.features.teams.enabled,
+            e2ee: config.features.e2ee.enabled,
             applications: config.features.applications,
             tournaments: config.features.tournaments.enabled,
             join_by_link: config.features.join_by_link_enabled

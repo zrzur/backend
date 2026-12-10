@@ -176,6 +176,7 @@ pub async fn create_thread(
                 interactions: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
                 components: data.components,
             }),

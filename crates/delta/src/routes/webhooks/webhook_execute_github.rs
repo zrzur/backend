@@ -461,6 +461,7 @@ pub async fn webhook_execute_github(
         components: None,
         interaction: None,
         poll: None,
+        e2ee: None,
         flags: None,
     };
     let delivery = Delivery {

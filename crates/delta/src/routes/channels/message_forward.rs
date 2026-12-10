@@ -173,6 +173,7 @@ pub async fn forward(
         components: None,
         interaction: None,
         poll: None,
+        e2ee: None,
         flags: None,
     };
 

@@ -10,6 +10,7 @@ pub mod captcha;
 pub mod category_view;
 pub mod cdn_purge;
 pub mod chunked;
+pub mod e2ee;
 pub mod email;
 mod funcs;
 pub mod idempotency;

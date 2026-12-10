@@ -85,6 +85,9 @@ auto_derived_partial!(
         /// Poll carried by this message, with its votes
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub poll: Option<Poll>,
+        /// End-to-end encrypted body (proposal 0023); `content` is empty then
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub e2ee: Option<revolt_models::v0::MessageE2ee>,
 
         /// Bitfield of message flags
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -454,6 +457,7 @@ impl Default for Message {
             pinned: None,
             forwarded: None,
             poll: None,
+            e2ee: None,
         }
     }
 }
@@ -565,6 +569,7 @@ impl Message {
             && (data.embeds.as_ref().is_none_or(|v| v.is_empty()))
             && (data.components.as_ref().is_none_or(|v| v.is_empty()))
             && data.poll.is_none()
+            && data.e2ee.is_none()
         {
             return Err(create_error!(EmptyMessage));
         }
@@ -1054,7 +1059,13 @@ impl Message {
         }
 
         // Set content
-        message.content = data.content;
+        message.content = data.content.filter(|_| data.e2ee.is_none());
+        // or the encrypted body (checked by `util::e2ee::check_message`)
+        message.e2ee = data.e2ee.map(|e2ee| revolt_models::v0::MessageE2ee {
+            epoch: e2ee.epoch,
+            device: e2ee.device,
+            data: e2ee.data,
+        });
 
         // Pass-through nonce value for clients
         message.nonce = Some(idempotency.into_key());

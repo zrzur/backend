@@ -1177,6 +1177,12 @@ ticket_custom_messages = false
 ticket_bot = false
 ticket_archive = false
 
+[features.e2ee]
+# End-to-end encryption of direct messages, private groups and their calls
+# (proposal 0023, MLS). Server channels are never encrypted. Off by default
+# until security level 1 (27.0.0) ships.
+enabled = false
+
 [features.teams]
 # Teams (proposal 0008): lasting groups of players across Zrzur with a name,
 # a tag beside their members' names, a captain, a team chat and a record.

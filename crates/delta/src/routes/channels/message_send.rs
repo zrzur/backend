@@ -73,6 +73,24 @@ pub async fn send_inner(
 
     // Ensure we have permissions to send a message
     let channel = target.as_channel(db).await?;
+
+    // End-to-end encrypted (proposal 0023): only in direct messages and
+    // groups, with nothing readable beside the ciphertext, from one of the
+    // sender's own sessions
+    if let Some(e2ee) = &data.e2ee {
+        let config = revolt_config::config().await;
+        revolt_database::util::e2ee::check_message(&channel, &data, config.features.e2ee.enabled)?;
+        if forwarded.is_some() {
+            return Err(create_error!(InvalidOperation));
+        }
+        let session = db
+            .fetch_session(&e2ee.device)
+            .await
+            .map_err(|_| create_error!(InvalidOperation))?;
+        if session.user_id != user.id {
+            return Err(create_error!(InvalidOperation));
+        }
+    }
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
     let permissions = calculate_channel_permissions(&mut query).await;
 
@@ -535,6 +553,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
@@ -578,6 +597,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
@@ -631,6 +651,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
@@ -680,6 +701,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
@@ -734,6 +756,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
@@ -774,6 +797,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
@@ -808,6 +832,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
@@ -861,6 +886,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(
@@ -909,6 +935,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(
@@ -983,6 +1010,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                e2ee: None,
                 flags: None,
             },
             v0::MessageAuthor::User(

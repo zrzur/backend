@@ -644,6 +644,7 @@ impl crate::Message {
             pinned: self.pinned,
             forwarded: self.forwarded,
             poll: self.poll.map(Into::into),
+            e2ee: self.e2ee,
         }
     }
 }
@@ -677,6 +678,7 @@ impl From<crate::PartialMessage> for PartialMessage {
             pinned: value.pinned,
             forwarded: value.forwarded,
             poll: value.poll.map(Into::into),
+            e2ee: value.e2ee,
         }
     }
 }
