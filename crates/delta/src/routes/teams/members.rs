@@ -154,7 +154,10 @@ pub async fn remove(
 /// # Hand Over Captaincy
 ///
 /// Captain only: make another member the captain. You become a co-captain.
-/// The team chat goes to the new captain too.
+/// The team chat goes to the new captain too. The captain of a team is its
+/// server's owner (owner, 2026-12-10), so while the server exists only its
+/// owner can take over (`TeamConflict { reason: "captain_is_server_owner" }`
+/// for anyone else); a server transfer moves the captaincy by itself.
 #[openapi(tag = "Teams")]
 #[post("/<target>/captain", data = "<data>")]
 pub async fn captain(
@@ -167,6 +170,15 @@ pub async fn captain(
     person(&user)?;
     let mut team = db.fetch_team(target).await?;
     require_role(db, &team, &user.id, TeamRole::Captain).await?;
+    let owner = match &team.server {
+        Some(server) => db.fetch_server(server).await.ok().map(|server| server.owner),
+        None => None,
+    };
+    if owner.is_some_and(|owner| owner != data.user) {
+        return Err(create_error!(TeamConflict {
+            reason: "captain_is_server_owner".to_string()
+        }));
+    }
     hand_over_captaincy(db, &mut team, &data.user).await?;
     Ok(Json(team.view_for(db, Some(&user.id)).await?))
 }

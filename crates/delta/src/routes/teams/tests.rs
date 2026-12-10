@@ -77,10 +77,43 @@ async fn homed(harness: &TestHarness, session: &Session, mut body: Value) -> Val
     body
 }
 
+/// Hand a server to `to` the way its owner does (with an MFA ticket)
+async fn transfer_server(harness: &TestHarness, owner: &Session, server: &str, to: &str) -> (Status, Value) {
+    let ticket = revolt_database::MFATicket::new(owner.user_id.clone(), true);
+    ticket.save(&harness.db).await.unwrap();
+    let response = harness
+        .client
+        .patch(format!("/servers/{server}"))
+        .header(ContentType::JSON)
+        .header(Header::new("x-session-token", owner.token.clone()))
+        .header(Header::new("x-mfa-ticket", ticket.token.clone()))
+        .body(json!({ "owner": to }).to_string())
+        .dispatch()
+        .await;
+    let status = response.status();
+    (status, response.into_json::<Value>().await.unwrap_or(Value::Null))
+}
+
+/// Put a team on another server straight in the database, as teams made
+/// before one team per server (26.4 and earlier) may be
+async fn rehome(db: &Database, team: &str, server: &str) {
+    let mut stored = db.fetch_team(team).await.unwrap();
+    stored.server = Some(server.to_string());
+    db.save_team(&stored).await.unwrap();
+}
+
 /// A team made through the API; its id
 async fn new_team(harness: &TestHarness, session: &Session, name: &str, tag: &str) -> String {
     let body = homed(harness, session, json!({ "name": name, "tag": tag })).await;
     let (status, body) = post(harness, session, "/teams", body).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    body["_id"].as_str().unwrap().to_string()
+}
+
+/// A team made through the API on `server`; its id
+async fn new_team_at(harness: &TestHarness, session: &Session, name: &str, tag: &str, server: &str) -> String {
+    let (status, body) =
+        post(harness, session, "/teams", json!({ "name": name, "tag": tag, "server": server })).await;
     assert_eq!(status, Status::Ok, "{body}");
     body["_id"].as_str().unwrap().to_string()
 }
@@ -268,7 +301,9 @@ async fn a_team_has_a_unique_name_and_no_reserved_words() {
     .await;
     assert_eq!(status, Status::Ok, "{body}");
 
-    // names and tags kept for Zrzur, and broken ones
+    // names and tags kept for Zrzur, and broken ones (on a server of bob's
+    // without a team: one team per server)
+    let spare = home(&harness, &bob_s).await;
     for (name, tag, field, reason) in [
         ("Zrzur Esports", "ZE", "name", "reserved"),
         ("Official Squad", "OS", "name", "reserved"),
@@ -282,7 +317,7 @@ async fn a_team_has_a_unique_name_and_no_reserved_words() {
             &harness,
             &bob_s,
             "/teams",
-            json!({ "name": name, "tag": tag, "server": bob_home }),
+            json!({ "name": name, "tag": tag, "server": spare }),
         )
         .await;
         assert_eq!(status, Status::BadRequest, "{name} / {tag}: {body}");
@@ -537,16 +572,21 @@ async fn the_captain_hands_over_and_disbands() {
     // the captain cannot just leave
     let (status, body) = delete(&harness, &cap_s, &format!("/teams/{team}/members/@me"), None).await;
     assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("captain_must_hand_over")), "{body}");
-    // only the captain hands over, to a member
+    // only the captain hands over, and only to the server's owner (the
+    // captain of a server's team is its owner)
     let (status, _) = post(&harness, &bob_s, &format!("/teams/{team}/captain"), json!({ "user": bob.id })).await;
     assert_eq!(status, Status::Forbidden);
-    let (_, _, stranger) = harness.new_user().await;
-    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/captain"), json!({ "user": stranger.id })).await;
-    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("not_member")), "{body}");
-
     let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/captain"), json!({ "user": bob.id })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("captain_is_server_owner")), "{body}");
+
+    // the server changes hands: its new owner is the captain at once
+    let server = harness.db.fetch_team(&team).await.unwrap().server.unwrap();
+    let stored_server = harness.db.fetch_server(&server).await.unwrap();
+    Member::create(&harness.db, &stored_server, &bob, None).await.unwrap();
+    let (status, body) = transfer_server(&harness, &cap_s, &server, &bob.id).await;
     assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!(body["captain"], bob.id.as_str());
+    let (_, body) = get(&harness, &bob_s, &format!("/teams/{team}")).await;
+    assert_eq!(body["captain"], bob.id.as_str(), "{body}");
     assert_eq!(role_of(&harness.db, &team, &bob.id).await, Some(TeamRole::Captain));
     assert_eq!(role_of(&harness.db, &team, &cap.id).await, Some(TeamRole::CoCaptain));
     let stored = harness.db.fetch_team(&team).await.unwrap();
@@ -1381,35 +1421,42 @@ async fn a_team_lives_in_a_server_its_captain_is_in() {
     let (status, body) =
         patch(&harness, &member_s, &format!("/teams/{id}"), json!({ "server": member_home })).await;
     assert_eq!((status, error_type(&body)), (Status::Forbidden, "TeamRoleRequired"), "{body}");
-    let (status, body) =
-        patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "server": elsewhere.id })).await;
-    assert_eq!((status, error_type(&body)), (Status::NotFound, "NotFound"), "{body}");
+    // a team belongs to its server: it never moves
+    let next_home = home(&harness, &cap_s).await;
+    for server in [elsewhere.id.clone(), next_home.clone()] {
+        let (status, body) =
+            patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "server": server })).await;
+        assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("team_server_fixed")), "{body}");
+    }
     assert_eq!(
         harness.db.fetch_team(&id).await.unwrap().server.as_deref(),
         Some(cap_home.as_str()),
         "the home stays"
     );
+    // naming its own server again changes nothing
+    let (status, body) = patch(
+        &harness,
+        &cap_s,
+        &format!("/teams/{id}"),
+        json!({ "server": cap_home, "description": "Same home" }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "remove": ["Server"] })).await;
     assert_eq!(status, Status::UnprocessableEntity, "the home cannot be cleared: {body}");
 
-    let next_home = home(&harness, &cap_s).await;
-    let (status, moved) =
-        patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "server": next_home })).await;
-    assert_eq!(status, Status::Ok, "{moved}");
-    assert_eq!(moved["server"], next_home.as_str());
-    assert_eq!(moved["home"]["_id"], next_home.as_str());
-
-    // a server that is gone: the id stays, the preview goes
-    harness.db.delete_server(&next_home).await.unwrap();
+    // a server removed without its team (as before deletions ended their
+    // teams): the id stays, the preview goes
+    harness.db.delete_server(&cap_home).await.unwrap();
     let (status, seen) = get(&harness, &member_s, &format!("/teams/{id}")).await;
     assert_eq!(status, Status::Ok, "{seen}");
-    assert_eq!(seen["server"], next_home.as_str());
+    assert_eq!(seen["server"], cap_home.as_str());
     assert!(seen.get("home").is_none(), "{seen}");
     let (status, mine) = get(&harness, &member_s, "/users/@me/teams").await;
     assert_eq!(status, Status::Ok, "{mine}");
     assert!(mine["teams"][0].get("home").is_none(), "{mine}");
 
-    // a team whose home is gone picks a new one before anything else
+    // such a team picks a new home before anything else
     let (status, body) =
         patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
     assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("home_required")), "{body}");
@@ -1423,15 +1470,19 @@ async fn a_team_lives_in_a_server_its_captain_is_in() {
     let (status, body) =
         patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
     assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("home_required")), "{body}");
+    // the new home: a server they own without a team
+    let (status, body) =
+        patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "server": elsewhere.id })).await;
+    assert_eq!((status, error_type(&body)), (Status::NotFound, "NotFound"), "{body}");
     let (status, body) = patch(
         &harness,
         &cap_s,
         &format!("/teams/{id}"),
-        json!({ "server": cap_home, "description": "Home again" }),
+        json!({ "server": next_home, "description": "Home again" }),
     )
     .await;
     assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!((body["server"].as_str(), body["description"].as_str()), (Some(cap_home.as_str()), Some("Home again")));
+    assert_eq!((body["server"].as_str(), body["description"].as_str()), (Some(next_home.as_str()), Some("Home again")));
 }
 
 #[rocket::async_test]
@@ -1502,18 +1553,13 @@ async fn a_servers_teams_for_its_members_only() {
     let server = harness.db.fetch_server(&shared).await.unwrap();
 
     let mut ids = vec![];
+    // several teams on one server: only teams from before one team per
+    // server (put there straight in the database)
     for (name, tag, extra) in [("Small Team", "SML", 0), ("Big Team", "BIG", 3), ("Mid Team", "MID", 1)] {
         let (_, cap_s, cap) = harness.new_user().await;
         Member::create(&harness.db, &server, &cap, None).await.unwrap();
-        let (status, team) = post(
-            &harness,
-            &cap_s,
-            "/teams",
-            json!({ "name": name, "tag": tag, "server": shared }),
-        )
-        .await;
-        assert_eq!(status, Status::Ok, "{team}");
-        let id = team["_id"].as_str().unwrap().to_string();
+        let id = new_team(&harness, &cap_s, name, tag).await;
+        rehome(&harness.db, &id, &shared).await;
         fill(&harness, &id, extra).await;
         ids.push(id);
     }
@@ -1606,9 +1652,9 @@ async fn a_team_follows_its_home_servers_level() {
     assert_eq!(other["perks"]["level"], 0, "{other}");
     assert!(other["perks"].get("server_level").is_none(), "{other}");
 
-    // moved to the raised server, it takes its level at once
+    // a team never moves to another server, raised or not
     let other_id = other["_id"].as_str().unwrap();
-    let (status, moved) = call(
+    let (status, body) = call(
         &harness,
         Some(&alice_s),
         Method::Patch,
@@ -1616,15 +1662,15 @@ async fn a_team_follows_its_home_servers_level() {
         Some(json!({ "server": first })),
     )
     .await;
-    assert_eq!(status, Status::Ok, "{moved}");
-    let (_, moved) = get(&harness, &alice_s, &format!("/teams/{other_id}")).await;
-    assert_eq!(moved["perks"]["level"], 1, "{moved}");
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("team_server_fixed")), "{body}");
 }
 
-/// A deleted home server takes the team's home and its level with it; the
-/// team stays, and its captain picks a new home before anything else
+/// A team belongs to its server (owner, 2026-12-10): deleting the server
+/// ends the team (tags, chat, Wings back unplaced). A team whose server was
+/// removed before that (26.4 and earlier) is not ended after the fact: the
+/// worker's sweep only takes the dead home and its level.
 #[rocket::async_test]
-async fn a_team_whose_home_server_is_deleted_keeps_going_without_its_level() {
+async fn deleting_a_server_ends_its_team() {
     let harness = TestHarness::new().await;
     let (_, alice_s, alice) = harness.new_user().await;
     let (_, bob_s, bob) = harness.new_user().await;
@@ -1639,52 +1685,78 @@ async fn a_team_whose_home_server_is_deleted_keeps_going_without_its_level() {
     assert_eq!(status, Status::Ok, "{team}");
     let id = team["_id"].as_str().unwrap().to_string();
     bring_in(&harness, &alice_s, &id, &bob_s, &bob).await;
-    for wing in grant_wings(&harness.db, &alice.id, 2).await {
-        post(&harness, &alice_s, "/billing/supercharges", json!({ "server": first, "supercharge": wing })).await;
-    }
-    let (_, seen) = get(&harness, &bob_s, &format!("/teams/{id}")).await;
-    assert_eq!(seen["perks"]["level"], 1, "the home's level: {seen}");
+    give_wings(&harness, &alice_s, &alice, &id, 2).await;
+    let chat = harness.db.fetch_team(&id).await.unwrap().chat.unwrap();
 
-    // the server is deleted
     let server = harness.db.fetch_server(&first).await.unwrap();
     server.delete(&harness.db).await.unwrap();
-    let stored = harness.db.fetch_team(&id).await.unwrap();
-    assert_eq!((stored.server.as_deref(), stored.home_level), (None, Some(0)), "{stored:?}");
-    let (status, seen) = get(&harness, &bob_s, &format!("/teams/{id}")).await;
-    assert_eq!(status, Status::Ok, "the team stays: {seen}");
-    assert!(seen.get("server").is_none() && seen.get("home").is_none(), "{seen}");
-    assert_eq!(seen["perks"]["level"], 0, "no free level from a server that is gone: {seen}");
-    assert_eq!(seen["member_count"], 2);
+    assert!(harness.db.fetch_team(&id).await.is_err(), "the team ends with its server");
+    let (status, _) = get(&harness, &bob_s, &format!("/teams/{id}")).await;
+    assert_eq!(status, Status::NotFound);
+    assert!(harness.db.fetch_user_team_memberships(&bob.id).await.unwrap().is_empty());
+    assert!(harness.db.fetch_channel(&chat).await.is_err(), "the chat went too");
+    let wings = harness.db.fetch_supercharges_by_user(&alice.id).await.unwrap();
+    assert!(!wings.is_empty() && wings.iter().all(|item| item.team_id.is_none()), "back to unplaced: {wings:?}");
 
-    // nothing else changes until it has a new home
-    let (status, body) = patch(&harness, &alice_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
-    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("home_required")), "{body}");
-    let next = home(&harness, &alice_s).await;
-    let (status, body) = patch(&harness, &alice_s, &format!("/teams/{id}"), json!({ "server": next })).await;
-    assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!(body["home"]["_id"], next.as_str());
-    let (status, _) = patch(&harness, &alice_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
-    assert_eq!(status, Status::Ok);
-
-    // a home deleted before deletions told their teams: the worker's sweep
-    // takes the home and its level the same way
+    // removed before deletions ended teams: the sweep keeps the team, takes the home
     let old_home = home(&harness, &alice_s).await;
-    let (_, old) = post(
-        &harness,
-        &alice_s,
-        "/teams",
-        json!({ "name": "Old Home", "tag": "OH", "server": old_home }),
-    )
-    .await;
-    let old_id = old["_id"].as_str().unwrap().to_string();
+    let old_id = new_team_at(&harness, &alice_s, "Old Home", "OH", &old_home).await;
     harness.db.set_team_home_level(&old_id, 2).await.unwrap();
     harness.db.delete_server(&old_home).await.unwrap();
     assert_eq!(harness.db.fetch_team(&old_id).await.unwrap().server.as_deref(), Some(old_home.as_str()));
+    let living = new_team(&harness, &alice_s, "Living Home", "LIV").await;
     revolt_database::forget_gone_homes(&harness.db).await.unwrap();
     let stored = harness.db.fetch_team(&old_id).await.unwrap();
     assert_eq!((stored.server.as_deref(), stored.home_level), (None, Some(0)), "{stored:?}");
-    // the team with a living home is untouched
-    assert_eq!(harness.db.fetch_team(&id).await.unwrap().server.as_deref(), Some(next.as_str()));
+    assert!(harness.db.fetch_team(&living).await.unwrap().server.is_some(), "a living home is untouched");
+}
+
+/// Only a server's owner makes its team, one per server; a transfer makes
+/// the new owner the captain (joined if they were not in it)
+#[rocket::async_test]
+async fn the_server_owner_makes_the_team_and_is_always_its_captain() {
+    let harness = TestHarness::new().await;
+    let (_, alice_s, alice) = harness.new_user().await;
+    let (_, carol_s, carol) = harness.new_user().await;
+    let (_, mod_s, moderator) = harness.new_user().await;
+    let server_id = home(&harness, &alice_s).await;
+    let server = harness.db.fetch_server(&server_id).await.unwrap();
+    for user in [&carol, &moderator] {
+        Member::create(&harness.db, &server, user, None).await.unwrap();
+    }
+
+    // a member who is not the owner cannot, whatever they may do there
+    let (status, body) = post(
+        &harness,
+        &mod_s,
+        "/teams",
+        json!({ "name": "Not Mine", "tag": "NMN", "server": server_id }),
+    )
+    .await;
+    assert_eq!((status, error_type(&body)), (Status::Forbidden, "NotOwner"), "{body}");
+
+    // the owner can, once
+    let id = new_team_at(&harness, &alice_s, "Owners Team", "OWN", &server_id).await;
+    let (status, body) = post(
+        &harness,
+        &alice_s,
+        "/teams",
+        json!({ "name": "Second Team", "tag": "SEC", "server": server_id }),
+    )
+    .await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("server_has_team")), "{body}");
+
+    // carol is not in the team; the server goes to her: she is its captain
+    let (status, body) = transfer_server(&harness, &alice_s, &server_id, &carol.id).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let stored = harness.db.fetch_team(&id).await.unwrap();
+    assert_eq!((stored.captain.as_str(), stored.member_count), (carol.id.as_str(), 2));
+    assert_eq!(role_of(&harness.db, &id, &carol.id).await, Some(TeamRole::Captain));
+    assert_eq!(role_of(&harness.db, &id, &alice.id).await, Some(TeamRole::CoCaptain));
+    assert!(chat_people(&harness.db, &id).await.contains(&carol.id), "the new captain is in the chat");
+    let (status, seen) = get(&harness, &carol_s, &format!("/teams/{id}")).await;
+    assert_eq!(status, Status::Ok);
+    assert!(seen["chat"].is_string(), "{seen}");
 }
 
 /// Joining one way closes the other: an invite waiting while the

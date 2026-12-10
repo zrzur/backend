@@ -223,12 +223,22 @@ impl Team {
 /// Most teams one server's deletion goes through
 const HOME_TEAMS_MAX: i64 = 100_000;
 
-/// A server was deleted: every team at home there loses its home and the
-/// level it took from it (owner, 2026-12-10: a team is always tied to a
-/// server). The teams stay, with their members, chat and record; the
-/// captain picks a new home before changing anything else (`edit` answers
-/// `TeamConflict { reason: "home_required" }` until then).
+/// A server was deleted: its team ends with it (owner, 2026-12-10: a team
+/// belongs to its server). [`disband_team`] takes the tag from everyone,
+/// puts the Wings on it back unplaced, removes the chat and tells members.
 pub async fn home_server_gone(db: &Database, server: &str) -> Result<()> {
+    for team in db.fetch_server_teams(server, HOME_TEAMS_MAX).await? {
+        disband_team(db, &team).await?;
+    }
+    Ok(())
+}
+
+/// A team whose server was deleted before deletions ended their teams
+/// (26.4 and earlier) is not disbanded after the fact: it only loses the
+/// dead home and the level it took from it. The captain then picks a server
+/// they own (`edit` answers `TeamConflict { reason: "home_required" }`
+/// until then).
+async fn clear_gone_home(db: &Database, server: &str) -> Result<()> {
     for team in db.fetch_server_teams(server, HOME_TEAMS_MAX).await? {
         db.clear_team_home(&team.id).await?;
         let team = db.fetch_team(&team.id).await?;
@@ -238,13 +248,37 @@ pub async fn home_server_gone(db: &Database, server: &str) -> Result<()> {
     Ok(())
 }
 
+/// The captain of a server's team is always the server's owner (owner,
+/// 2026-12-10): after a transfer the new owner takes the team. Not in it
+/// yet, they are added without the team or member caps (nothing is taken
+/// from anyone); the old captain stays as a co-captain.
+pub async fn server_owner_changed(db: &Database, server: &str, owner: &str) -> Result<()> {
+    let user = db.fetch_user(owner).await?;
+    for mut team in db.fetch_server_teams(server, HOME_TEAMS_MAX).await? {
+        if team.captain == owner {
+            continue;
+        }
+        if db.fetch_team_membership(&team.id, owner).await.is_err() {
+            let membership = TeamMembership::new(&team.id, owner, TeamRole::Member);
+            db.save_team_membership(&membership).await?;
+            db.refresh_team_member_count(&team.id).await?;
+            close_requests_of_member(db, &team.id, owner).await?;
+            let by = team.captain.clone();
+            team_chat_add(db, &team, &user, &by).await?;
+            team = db.fetch_team(&team.id).await?;
+        }
+        hand_over_captaincy(db, &mut team, owner).await?;
+    }
+    Ok(())
+}
+
 /// Teams read per page by [`forget_gone_homes`]
 const SWEEP_PAGE: i64 = 500;
 
 /// Teams whose home server was deleted before deletions told their teams
 /// (26.4 and earlier) still point at it and keep its level: once per
-/// process (the billing worker's first round) they lose that home the same
-/// way, so no level comes from a server that is gone
+/// process (the billing worker's first round) they lose that home (see
+/// [`clear_gone_home`]), so no level comes from a server that is gone
 pub async fn forget_gone_homes(db: &Database) -> Result<()> {
     let mut servers: Vec<String> = vec![];
     let mut after: Option<String> = None;
@@ -264,7 +298,7 @@ pub async fn forget_gone_homes(db: &Database) -> Result<()> {
         match db.fetch_server(server).await {
             Ok(_) => {}
             Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotFound) => {
-                home_server_gone(db, server).await?;
+                clear_gone_home(db, server).await?;
             }
             Err(error) => return Err(error),
         }
