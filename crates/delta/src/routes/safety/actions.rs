@@ -222,6 +222,16 @@ async fn remove_message(
                 files.push(file);
             }
         }
+        // media safety: these files can't be uploaded again while the action
+        // stands (nothing happens while the switch is off)
+        revolt_database::util::media_safety::block_removed_files(
+            db,
+            &files,
+            &case.id,
+            &format!("{:?}", case.category),
+            &actor.id,
+        )
+        .await?;
         revolt_database::File::remove_with_copies(db, &files).await?;
         message.delete(db).await?;
     }
@@ -554,8 +564,13 @@ async fn reverse(db: &Database, actor: &User, action: &SafetyAction) -> Result<(
                 revolt_database::util::activity::unblock_case(db, case_id).await?;
             }
         }
+        // the message stays removed; its files may be uploaded again
+        SafetyActionKind::RemoveMessage => {
+            if let Some(case_id) = &action.case_id {
+                revolt_database::util::media_safety::unblock_case(db, case_id).await?;
+            }
+        }
         SafetyActionKind::Warning
-        | SafetyActionKind::RemoveMessage
         | SafetyActionKind::ClearActivity
         | SafetyActionKind::RemoveDiscoverListing => {}
     }

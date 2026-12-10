@@ -100,6 +100,7 @@ LinkedSignInFailed
 LiveKitUnavailable
 LockedOut
 MasqueradeNameTaken
+MediaBlocked
 MfaRequired
 MissingHeaders
 MissingIntent

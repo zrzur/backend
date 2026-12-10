@@ -23,3 +23,4 @@ Size of the change against that commit, before publication cleaning: 671 files c
 
 Individual files generally carry no upstream header, so this file is the record of changes.
 Git history was not carried over; this repository starts with a single initial commit.
+- 2026-12-10: sensitive media (proposal 0026, off unless `[features.media_safety]` is enabled): files of a message Trust & Safety removed are blocked from being uploaded again, by exact hash and a perceptual fingerprint, until the action is reversed; per-person and per-server choices for pictures a person's own device flags.

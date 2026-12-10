@@ -540,6 +540,8 @@ impl User {
             if privacy.friend_requests == v0::FriendRequestPrivacy::Everyone {
                 privacy.friend_requests = v0::FriendRequestPrivacy::Mutual;
             }
+            // flagged pictures are never shown unblurred (proposal 0026)
+            privacy.media_filter = privacy.media_filter.for_young();
         }
         privacy.share_activity = Some(self.bot.is_none() && privacy.share_activity.unwrap_or(false));
         privacy.activity_friends_only = match band {

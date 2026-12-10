@@ -13,6 +13,7 @@ mod channels;
 mod community_items;
 mod platform_words;
 mod activity_blocks;
+mod media_blocks;
 mod desk_pending;
 mod discover_requests;
 mod emojis;
@@ -71,6 +72,7 @@ pub use channels::*;
 pub use community_items::*;
 pub use platform_words::*;
 pub use activity_blocks::*;
+pub use media_blocks::*;
 pub use desk_pending::*;
 pub use discover_requests::*;
 pub use emojis::*;
@@ -161,6 +163,7 @@ pub trait AbstractDatabase:
     + community_items::AbstractCommunityItems
     + platform_words::AbstractPlatformWords
     + activity_blocks::AbstractActivityBlocks
+    + media_blocks::AbstractMediaBlocks
     + plugins::AbstractPlugins
     + billing::AbstractBilling
     + trust_safety::AbstractTrustSafety

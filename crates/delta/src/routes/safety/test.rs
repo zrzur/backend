@@ -1791,3 +1791,87 @@ async fn a_user_report_copies_only_the_profile_the_reporter_may_see() {
         assert!(!item.metadata.contains_key("steam"));
     }
 }
+
+/// Media safety (proposal 0026): a picture of a message removed on a case
+/// can't be uploaded again, the same bytes or a picture very like it; the
+/// refusal is recorded; reversing the action lifts the block. Synthetic
+/// hashes only.
+#[rocket::async_test]
+async fn files_of_a_removed_message_are_blocked_until_the_action_is_reversed() {
+    use revolt_database::util::media_safety::{block_removed_files, check_upload};
+    use revolt_database::{perceptual_from_hex, File, Metadata};
+    use revolt_result::ErrorType;
+
+    revolt_config::overwrite_config(|config| config.features.media_safety.enabled = true).await;
+    let harness = TestHarness::new().await;
+    let s = scene(&harness).await;
+
+    // a picture sent with a message, fingerprinted at upload
+    let sha = format!("test-sha-{}", Ulid::new());
+    let fingerprint = 0x00ff_00ff_00ff_00ffu64;
+    check_upload(&harness.db, &sha, Some(fingerprint), &s.author.id).await.unwrap();
+    let file = File {
+        id: Ulid::new().to_string(),
+        tag: "attachments".into(),
+        filename: "synthetic.png".into(),
+        hash: Some(sha.clone()),
+        uploaded_at: None,
+        uploader_id: Some(s.author.id.clone()),
+        used_for: None,
+        deleted: None,
+        reported: None,
+        purged: None,
+        metadata: Metadata::Image { width: 8, height: 8, thumbhash: None, animated: None },
+        content_type: "image/png".into(),
+        size: 100,
+        message_id: None,
+        user_id: None,
+        server_id: None,
+        object_id: None,
+        forwarded_from: None,
+    };
+    harness.db.insert_attachment(&file).await.unwrap();
+    let mut message = s.message.clone();
+    message.id = Ulid::new().to_string();
+    message.attachments = Some(vec![file.clone()]);
+    harness.db.insert_message(&message).await.unwrap();
+
+    let case = public_case_at(&harness, "Message", message_link(&s, &message.id)).await;
+    let actor = reviewer(&harness, vec![PlatformPermission::SafetyReview, PlatformPermission::SafetyAction]).await;
+    let (status, body) = post(&harness, &actor, &format!("/safety/admin/reports/{}/actions", case.id), serde_json::json!({
+        "kind": "RemoveMessage", "public_reason": "Shared without consent", "version": case.version,
+        "statement": { "ground": { "type": "Terms", "rule": "rule:IllegalContent" }, "facts": "Intimate picture shared without consent" }
+    })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let action: SafetyAction = serde_json::from_str(&body).unwrap();
+
+    let blocks = harness.db.fetch_media_blocks_of_case(&case.id).await.unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].sha256, sha);
+    assert_eq!(blocks[0].perceptual.as_deref().and_then(perceptual_from_hex), Some(fingerprint));
+
+    // the same bytes again, from anyone
+    let (_, _, other) = harness.new_user().await;
+    let refused = check_upload(&harness.db, &sha, None, &other.id).await.unwrap_err();
+    assert!(matches!(refused.error_type, ErrorType::MediaBlocked));
+    // re-encoded: other bytes, a fingerprint 3 bits away
+    let refused = check_upload(&harness.db, "test-sha-reencoded", Some(fingerprint ^ 0b1011), &other.id)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused.error_type, ErrorType::MediaBlocked));
+    // a different picture passes
+    check_upload(&harness.db, "test-sha-different", Some(!fingerprint), &other.id).await.unwrap();
+    let hits = harness.db.fetch_media_block_hits_of_user(&other.id, 10).await.unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits.iter().filter(|hit| hit.matched == "exact").count(), 1);
+
+    // removing it again on another case keeps one block
+    assert_eq!(block_removed_files(&harness.db, &[file], "another-case", "Other", "system").await.unwrap(), 0);
+
+    // the action is reversed: the picture may come back
+    let (status, body) = post(&harness, &actor, &format!("/safety/admin/actions/{}/revoke", action.id),
+        serde_json::json!({ "reason": "Consent was given" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(harness.db.fetch_media_blocks_of_case(&case.id).await.unwrap().is_empty());
+    check_upload(&harness.db, &sha, Some(fingerprint), &other.id).await.unwrap();
+}
