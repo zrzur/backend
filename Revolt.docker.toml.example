@@ -183,6 +183,15 @@ team_id = ""
 [january]
 blocked_domains = []
 
+[crypto]
+# Encryption at rest (e-mail addresses, two-factor secrets, password pepper).
+# Without this section the example keys from the source are used, which a
+# release run refuses. Generate each with `openssl rand -base64 32`, set them
+# once, back them up, and never change index_key or pepper afterwards.
+# keys = [{ id = "k1", key = "<openssl rand -base64 32>" }]
+# index_key = "<openssl rand -base64 32>"
+# pepper = "<openssl rand -base64 32>"
+
 [files]
 # Encryption key for stored files
 # Generate your own key using `openssl rand -base64 32`

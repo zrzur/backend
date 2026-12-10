@@ -1,3 +1,5 @@
+#[cfg(feature = "mongodb")]
+pub mod at_rest;
 #[cfg(feature = "axum-impl")]
 mod axum;
 mod export;

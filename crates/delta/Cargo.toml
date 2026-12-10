@@ -91,3 +91,5 @@ revolt-database = { workspace = true, features = ["test-utils"] }
 # staff tests generate TOTP codes
 base32 = { workspace = true }
 totp-lite = { workspace = true }
+# 0024: a password hash from before the pepper
+rust-argon2 = { workspace = true }

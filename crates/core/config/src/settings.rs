@@ -672,6 +672,32 @@ pub struct FilesS3 {
     pub default_bucket: String,
 }
 
+/// A sealing key: `key` is base64 of at least 32 random bytes
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+pub struct CryptoKey {
+    pub id: String,
+    pub key: String,
+}
+
+/// Encryption at rest (proposal 0024). Never printed: the configuration is
+/// logged at start, so `Debug` shows key ids only.
+#[derive(Deserialize, Clone)]
+pub struct Crypto {
+    /// The first key seals; every key opens (rotation)
+    pub keys: Vec<CryptoKey>,
+    /// Keyed index for lookups (login by e-mail)
+    pub index_key: String,
+    /// Mixed into passwords before Argon2id
+    pub pepper: String,
+}
+
+impl std::fmt::Debug for Crypto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ids: Vec<&str> = self.keys.iter().map(|key| key.id.as_str()).collect();
+        f.debug_struct("Crypto").field("key_ids", &ids).finish_non_exhaustive()
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Files {
     pub encryption_key: String,
@@ -2673,6 +2699,7 @@ pub struct Settings {
     pub pushd: Pushd,
     pub january: January,
     pub files: Files,
+    pub crypto: Crypto,
     pub features: Features,
     pub sentry: Sentry,
     pub production: bool,
@@ -2746,6 +2773,16 @@ impl Settings {
                 bad.push(name);
             }
         }
+        for (name, value) in [("crypto.index_key", &self.crypto.index_key), ("crypto.pepper", &self.crypto.pepper)] {
+            if shipped_default(name).as_deref() == Some(value.as_str()) {
+                bad.push(name);
+            }
+        }
+        if let Some(example) = shipped_default("crypto.keys[0].key") {
+            if self.crypto.keys.iter().any(|key| key.key == example) {
+                bad.push("crypto.keys");
+            }
+        }
         // the mail login of the example file is public
         if self.api.smtp.password == EXAMPLE_SMTP_LOGIN {
             bad.push("api.smtp.password");
@@ -2808,6 +2845,14 @@ impl Settings {
                 "WARNING: stored files are encrypted with the current key, so changing the key ",
                 "without re-encrypting them makes those files unreadable. ",
                 "On a server that already holds files, do not rotate the key until you have a backup and a re-encryption plan."
+            ));
+        }
+        if bad.iter().any(|name| name.starts_with("crypto.")) {
+            msg.push_str(concat!(
+                " Encryption at rest: generate each with `openssl rand -base64 32`. ",
+                "WARNING: on a server that already has accounts, a new key makes the sealed ",
+                "addresses and two-factor secrets unreadable and a new index_key or pepper stops ",
+                "every login: move such a server only with the migration in proposal 0024 and a backup."
             ));
         }
         if bad.contains(&"database.mongodb") || bad.contains(&"database.redis") {
@@ -4332,6 +4377,9 @@ mod release_integrity_tests {
                 "files.s3.access_key_id",
                 "files.s3.secret_access_key",
                 "rabbit.password",
+                "crypto.index_key",
+                "crypto.pepper",
+                "crypto.keys",
                 "database.mongodb",
                 "database.redis",
             ]
@@ -4350,6 +4398,9 @@ mod release_integrity_tests {
             .cloned()
             .unwrap();
         assert!(msg.contains("refusing to start"));
+        assert!(text.contains("stops every login"), "crypto rotation warning");
+        assert!(!format!("{:?}", s.crypto).contains(&s.crypto.pepper), "Debug hides keys");
+        assert!(!msg.contains(&s.crypto.keys[0].key));
         for value in [
             &s.files.encryption_key,
             &s.files.s3.secret_access_key,
@@ -4364,7 +4415,7 @@ mod release_integrity_tests {
     fn a_release_build_refuses_examples_even_on_a_local_host() {
         let s = shipped();
         assert!(s.example_secrets_for(false, false).is_empty(), "the dev stack and tests");
-        assert_eq!(s.example_secrets_for(true, false).len(), 7);
+        assert_eq!(s.example_secrets_for(true, false).len(), 10);
         assert!(s.example_secrets_for(true, true).is_empty(), "a person asked for it");
     }
 
@@ -4372,11 +4423,11 @@ mod release_integrity_tests {
     fn the_local_exception_never_reaches_a_real_deploy() {
         let mut s = shipped();
         s.hosts.api = "https://api.example.org".into();
-        assert_eq!(s.example_secrets_for(false, true).len(), 7);
-        assert_eq!(s.example_secrets_for(true, true).len(), 7);
+        assert_eq!(s.example_secrets_for(false, true).len(), 10);
+        assert_eq!(s.example_secrets_for(true, true).len(), 10);
         let mut s = shipped();
         s.production = true;
-        assert_eq!(s.example_secrets_for(true, true).len(), 7);
+        assert_eq!(s.example_secrets_for(true, true).len(), 10);
     }
 
     #[test]
@@ -4433,6 +4484,9 @@ mod release_integrity_tests {
         s.api.security.captcha.turnstile_secret = "own-turnstile".into();
         s.api.security.captcha.turnstile_sitekey = "own-turnstile-site".into();
         s.january.embed_key = "own-embed".into();
+        s.crypto.keys = vec![super::CryptoKey { id: "k1".into(), key: "own-sealing-key".into() }];
+        s.crypto.index_key = "own-index".into();
+        s.crypto.pepper = "own-pepper".into();
         s
     }
 
@@ -4440,7 +4494,7 @@ mod release_integrity_tests {
     fn a_public_api_host_is_treated_as_production() {
         let mut s = shipped();
         s.hosts.api = "https://api.example.org".into();
-        assert_eq!(s.default_secrets_in_use().len(), 7);
+        assert_eq!(s.default_secrets_in_use().len(), 10);
         s.hosts.api = "http://localhost:14702".into();
         assert!(s.default_secrets_in_use().is_empty());
     }

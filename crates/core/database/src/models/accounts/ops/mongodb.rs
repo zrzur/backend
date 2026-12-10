@@ -13,6 +13,35 @@ use mongodb::options::{
 use revolt_result::Result;
 
 const COL: &str = "accounts";
+
+use crate::models::accounts::at_rest::{email_index, open_account_document, seal_account_document, EMAIL_INDEX};
+
+/// Stored documents to accounts (opening sealed fields, 0024)
+async fn open_accounts(documents: Vec<Document>) -> Result<Vec<Account>> {
+    let sealer = crate::util::sealed::sealer().await?;
+    documents
+        .into_iter()
+        .map(|mut document| {
+            open_account_document(&sealer, &mut document)?;
+            bson::from_document(document).map_err(|_| create_database_error!("from_document", COL))
+        })
+        .collect()
+}
+
+async fn open_account(document: Option<Document>) -> Result<Option<Account>> {
+    Ok(match document {
+        Some(document) => open_accounts(vec![document]).await?.pop(),
+        None => None,
+    })
+}
+
+/// An account as stored: sealed fields and the address index
+async fn sealed_document(account: &Account) -> Result<Document> {
+    let mut document = to_document(account).map_err(|_| create_database_error!("to_document", COL))?;
+    let sealer = crate::util::sealed::sealer().await?;
+    seal_account_document(&sealer, &mut document)?;
+    Ok(document)
+}
 const EXPORT_COL: &str = "data_exports";
 const EXPORT_CHUNK_COL: &str = "data_export_chunks";
 
@@ -20,7 +49,8 @@ const EXPORT_CHUNK_COL: &str = "data_export_chunks";
 impl AbstractAccounts for MongoDb {
     /// Find account by id
     async fn fetch_account(&self, id: &str) -> Result<Account> {
-        query!(self, find_one_by_id, COL, id)?.ok_or_else(|| create_error!(UnknownUser))
+        let document: Option<Document> = query!(self, find_one_by_id, COL, id)?;
+        open_account(document).await?.ok_or_else(|| create_error!(UnknownUser))
     }
 
     async fn fetch_verified_account_ids(&self, ids: &[String]) -> Result<std::collections::HashSet<String>> {
@@ -51,12 +81,17 @@ impl AbstractAccounts for MongoDb {
         &self,
         normalised_email: &str,
     ) -> Result<Option<Account>> {
-        query!(
+        // by the keyed index; an account not sealed yet by its plain address
+        let sealer = crate::util::sealed::sealer().await?;
+        let document: Option<Document> = query!(
             self,
             find_one_with_options,
             COL,
             doc! {
-                "email_normalised": normalised_email
+                "$or": [
+                    { EMAIL_INDEX: email_index(&sealer, normalised_email) },
+                    { "email_normalised": normalised_email },
+                ]
             },
             FindOneOptions::builder()
                 .collation(
@@ -66,12 +101,13 @@ impl AbstractAccounts for MongoDb {
                         .build(),
                 )
                 .build()
-        )
+        )?;
+        open_account(document).await
     }
 
     /// Find account with active pending email verification
     async fn fetch_account_with_email_verification(&self, token: &str) -> Result<Account> {
-        query!(
+        let document: Option<Document> = query!(
             self,
             find_one,
             COL,
@@ -81,13 +117,13 @@ impl AbstractAccounts for MongoDb {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
             }
-        )?
-        .ok_or_else(|| create_error!(InvalidToken))
+        )?;
+        open_account(document).await?.ok_or_else(|| create_error!(InvalidToken))
     }
 
     /// Find account with active password reset
     async fn fetch_account_with_password_reset(&self, token: &str) -> Result<Account> {
-        query!(
+        let document: Option<Document> = query!(
             self,
             find_one,
             COL,
@@ -97,13 +133,13 @@ impl AbstractAccounts for MongoDb {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
             }
-        )?
-        .ok_or_else(|| create_error!(InvalidToken))
+        )?;
+        open_account(document).await?.ok_or_else(|| create_error!(InvalidToken))
     }
 
     /// Find account with active deletion token
     async fn fetch_account_with_deletion_token(&self, token: &str) -> Result<Account> {
-        query!(
+        let document: Option<Document> = query!(
             self,
             find_one,
             COL,
@@ -113,13 +149,13 @@ impl AbstractAccounts for MongoDb {
                     "$gte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
             }
-        )?
-        .ok_or_else(|| create_error!(InvalidToken))
+        )?;
+        open_account(document).await?.ok_or_else(|| create_error!(InvalidToken))
     }
 
     /// Find accounts which are due to be deleted
     async fn fetch_accounts_due_for_deletion(&self) -> Result<Vec<Account>> {
-        query!(
+        let documents: Vec<Document> = query!(
             self,
             find,
             COL,
@@ -129,11 +165,13 @@ impl AbstractAccounts for MongoDb {
                     "$lte": to_bson(&Timestamp::now_utc()).unwrap()
                 }
             }
-        )
+        )?;
+        open_accounts(documents).await
     }
 
     async fn fetch_accounts_scheduled_for_deletion(&self, limit: i64) -> Result<Vec<Account>> {
-        self.col::<Account>(COL)
+        let documents: Vec<Document> = self
+            .col::<Document>(COL)
             .find(doc! { "deletion.status": "Scheduled" })
             .sort(doc! { "deletion.after": -1 })
             .limit(limit)
@@ -141,11 +179,12 @@ impl AbstractAccounts for MongoDb {
             .map_err(|_| create_database_error!("find", COL))?
             .try_collect()
             .await
-            .map_err(|_| create_database_error!("collect", COL))
+            .map_err(|_| create_database_error!("collect", COL))?;
+        open_accounts(documents).await
     }
 
     async fn fetch_provisional_accounts_before(&self, before: Timestamp) -> Result<Vec<Account>> {
-        query!(
+        let documents: Vec<Document> = query!(
             self,
             find,
             COL,
@@ -154,7 +193,8 @@ impl AbstractAccounts for MongoDb {
                     "$lte": to_bson(&before).unwrap()
                 }
             }
-        )
+        )?;
+        open_accounts(documents).await
     }
 
     // Save account
@@ -165,7 +205,7 @@ impl AbstractAccounts for MongoDb {
                     "_id": &account.id
                 },
                 doc! {
-                    "$set": to_document(account).map_err(|_| create_database_error!("to_document", COL))?
+                    "$set": sealed_document(account).await?
                 },
             )
             .with_options(UpdateOptions::builder().upsert(true).build())
@@ -175,8 +215,7 @@ impl AbstractAccounts for MongoDb {
     }
 
     async fn save_account_own_changes(&self, account: &Account) -> Result<()> {
-        let mut document =
-            to_document(account).map_err(|_| create_database_error!("to_document", COL))?;
+        let mut document = sealed_document(account).await?;
         document.remove("disabled");
         document.remove("deletion");
         self.col::<Account>(COL)
@@ -399,13 +438,20 @@ impl AbstractAccounts for MongoDb {
     }
 
     async fn bump_lockout_count(&self, id: &str) -> Result<Account> {
+        let document = self.bump_lockout_document(id).await?;
+        open_account(document).await?.ok_or_else(|| create_error!(UnknownUser))
+    }
+}
+
+impl MongoDb {
+    async fn bump_lockout_document(&self, id: &str) -> Result<Option<Document>> {
         // Mirrors `Lockout::after_failure`, in one atomic step: a running lock
         // is left as it is, attempts older than an hour are forgotten.
         let now = Timestamp::now_utc();
         let now_bson = to_bson(&now).expect("bson time error");
         let forget_before = to_bson(&(now + Duration::hours(-1))).expect("bson time error");
 
-        self.col::<Account>(COL)
+        self.col::<Document>(COL)
             .find_one_and_update(
                 doc! {
                     "_id": id
@@ -470,7 +516,6 @@ impl AbstractAccounts for MongoDb {
                     .build(),
             )
             .await
-            .map_err(|_| create_database_error!("find_one_and_update", COL))?
-            .ok_or_else(|| create_error!(UnknownUser))
+            .map_err(|_| create_database_error!("find_one_and_update", COL))
     }
 }

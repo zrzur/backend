@@ -303,7 +303,7 @@ impl Account {
                 next
             }
             Some(age) => {
-                self.verify_password(current_password.unwrap_or_default())?;
+                self.verify_password(current_password.unwrap_or_default()).await?;
                 let raises = check_age_change(age, birth)?;
 
                 let mut next = AccountAge::declare(birth);

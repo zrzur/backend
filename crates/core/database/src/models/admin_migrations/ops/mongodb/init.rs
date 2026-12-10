@@ -315,6 +315,14 @@ pub async fn create_database(db: &MongoDb) {
             },
             {
                 "key": {
+                    "email_index": 1
+                },
+                "name": "email_index",
+                "unique": true,
+                "sparse": true
+            },
+            {
+                "key": {
                     "email_normalised": 1
                 },
                 "name": "email_normalised",
