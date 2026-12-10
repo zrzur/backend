@@ -277,6 +277,18 @@ static USERNAME_CODEPOINT_REGEX: Lazy<Regex> = Lazy::new(|| {
         .unwrap()
 });
 
+/// A bot's username comes from the name its owner gives it (spaces become
+/// `_`, see `v0::bot_username`) and keeps the earlier rule: letters of any
+/// script, digits, `_`, `.` and `-`. The Latin rule is for people's
+/// usernames (owner, 2026-12-09); bots carry a number tag and are found by
+/// their id, not typed by name.
+static BOT_USERNAME_CODEPOINT_REGEX: Lazy<Regex> = Lazy::new(|| {
+    RegexBuilder::new("^(\\p{L}|[\\d_.-])+$")
+        .case_insensitive(true)
+        .build()
+        .unwrap()
+});
+
 #[allow(clippy::derivable_impls)]
 impl Default for User {
     fn default() -> Self {
@@ -323,12 +335,13 @@ impl User {
         I: Into<Option<String>>,
         D: Into<Option<PartialUser>>,
     {
-        let new_username = User::sanitise_username(&username).await?;
-        User::validate_username(&new_username)?;
-
         // a person owns their username; a bot gets a number tag as before
         let data: Option<PartialUser> = data.into();
         let is_bot = data.as_ref().is_some_and(|data| data.bot.is_some());
+
+        let new_username = User::sanitise_username_as(&username, false, is_bot).await?;
+        User::validate_username_shape(&new_username, is_bot)?;
+        User::validate_username_kept(&new_username)?;
         if crate::is_reserved_username(&new_username, is_bot) {
             return Err(create_error!(InvalidUsername));
         }
@@ -699,16 +712,25 @@ impl User {
     ///
     /// This will check if the username is a blocked name or contains a blocked pattern.
     fn validate_username(username: &str) -> Result<()> {
-        User::validate_username_shape(username)?;
+        User::validate_username_shape(username, false)?;
         User::validate_username_kept(username)
     }
 
+    /// The characters a username may have: a person's or a bot's
+    fn username_rule(bot: bool) -> &'static Regex {
+        if bot {
+            &BOT_USERNAME_CODEPOINT_REGEX
+        } else {
+            &USERNAME_CODEPOINT_REGEX
+        }
+    }
+
     /// The characters and length of a username
-    fn validate_username_shape(username: &str) -> Result<()> {
-        if !USERNAME_CODEPOINT_REGEX.is_match(username)
+    fn validate_username_shape(username: &str, bot: bool) -> Result<()> {
+        if !User::username_rule(bot).is_match(username)
             || !validator::validate_length(username, Some(2), Some(32), None)
-            // no two dots in a row (Discord's rule too)
-            || username.contains("..")
+            // no two dots in a row (Discord's rule too), for people
+            || (!bot && username.contains(".."))
         {
             return Err(create_error!(InvalidUsername));
         }
@@ -735,12 +757,12 @@ impl User {
     ///
     /// This will clean up Unicode homoglyphs and pad to the min username length with underscores.
     async fn sanitise_username(username: &str) -> Result<String> {
-        User::sanitise_username_as(username, false).await
+        User::sanitise_username_as(username, false, false).await
     }
 
     /// [`User::sanitise_username`]; the platform's owner may take a name
     /// that passes for an official one
-    async fn sanitise_username_as(username: &str, owner: bool) -> Result<String> {
+    async fn sanitise_username_as(username: &str, owner: bool, bot: bool) -> Result<String> {
         // the cure below turns Arabic letters into something else, so the
         // name rule looks at what the person typed as well
         if !owner && crate::passes_for_official(username) {
@@ -750,13 +772,18 @@ impl User {
         // only the characters a username may have, checked on what was
         // typed: the cure below would otherwise turn other letters into
         // Latin lookalikes ("ليلى" came out as "sjsj") and accept them
-        if !USERNAME_CODEPOINT_REGEX.is_match(username) {
+        if !User::username_rule(bot).is_match(username) {
             return Err(create_error!(InvalidUsername));
         }
 
-        let options = decancer::Options::default()
+        let mut options = decancer::Options::default()
             .retain_capitalization()
             .disable_bidi();
+        // a bot's Arabic name stays Arabic (the cure would turn it into
+        // Latin lookalikes)
+        if bot {
+            options = options.retain_arabic();
+        }
         let mut username = decancer::cure(username, options)
             .map_err(|_| create_error!(InvalidUsername))?
             .to_string();
@@ -1003,8 +1030,9 @@ impl User {
         // the owner of the platform may take the names kept for Zrzur
         // (owner, 2026-12-09); everyone else is held to them
         let owner = self.bot.is_none() && crate::is_platform_owner(db, &self.id).await;
-        let new_username = User::sanitise_username_as(&username, owner).await?;
-        User::validate_username_shape(&new_username)?;
+        let bot = self.bot.is_some();
+        let new_username = User::sanitise_username_as(&username, owner, bot).await?;
+        User::validate_username_shape(&new_username, bot)?;
         if !owner {
             User::validate_username_kept(&new_username)?;
         }
