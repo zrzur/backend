@@ -5,7 +5,7 @@
 
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
-    announce_team, disband_team, refresh_team_tags, save_team_changes, team_name_key,
+    announce_team, disband_team, save_team_changes, team_name_key,
     teams_view, Database,
     StaffPermission,
 };
@@ -124,7 +124,6 @@ pub async fn act(
                     .map(|tag| format!(", tag {:?} -> {:?}", team.tag, tag))
                     .unwrap_or_default()
             ));
-            let tag_changed = tag.as_ref().is_some_and(|tag| tag != &team.tag);
             team.name_ci = team_name_key(&name);
             team.name = name;
             if let Some(tag) = tag {
@@ -133,9 +132,6 @@ pub async fn act(
             team.updated_at = Timestamp::now_utc();
             audited(db, record, async {
                 save_team_changes(db, &before, &team).await?;
-                if tag_changed {
-                    refresh_team_tags(db, &team).await?;
-                }
                 announce_team(db, &team).await
             })
             .await?;

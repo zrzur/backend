@@ -23,6 +23,7 @@ mod reminders;
 mod saved_reminders_tests;
 mod saved;
 mod fetch_profile;
+mod server_tags;
 mod tournaments;
 mod fetch_self;
 mod fetch_user;
@@ -65,6 +66,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         crate::routes::servers::events::mine,
         // Teams you are in and invites waiting for you
         crate::routes::teams::profile::user_teams,
+        // Server tags you can wear
+        server_tags::wearable,
         crate::routes::teams::requests::mine,
         // Your applications across your servers
         crate::routes::servers::applications::mine,

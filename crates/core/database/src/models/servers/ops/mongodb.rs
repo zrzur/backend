@@ -34,6 +34,18 @@ impl AbstractServers for MongoDb {
             .await)
     }
 
+    async fn fetch_server_ids_with_perks(&self) -> Result<Vec<String>> {
+        Ok(self
+            .col::<Document>(COL)
+            .find(doc! { "perks.0": { "$exists": true } })
+            .projection(doc! { "_id": 1_i32 })
+            .await
+            .map_err(|_| create_database_error!("find", "servers"))?
+            .filter_map(|s| async { s.ok()?.get_str("_id").ok().map(str::to_string) })
+            .collect()
+            .await)
+    }
+
     async fn fetch_servers<'a>(&self, ids: &'a [String]) -> Result<Vec<Server>> {
         Ok(self
             .col::<Server>(COL)
@@ -223,6 +235,7 @@ impl IntoDocumentPath for FieldsServer {
             FieldsServer::Lobby => "lobby",
             FieldsServer::Tickets => "tickets",
             FieldsServer::VanityInvite => "vanity_invite",
+            FieldsServer::Tag => "tag",
         })
     }
 }

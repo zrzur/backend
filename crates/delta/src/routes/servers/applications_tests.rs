@@ -144,7 +144,7 @@ impl T {
             .update_server(
                 &self.server.id,
                 &revolt_database::PartialServer {
-                    supercharge: Some(v0::ServerSupercharge { count: 14, level: 3 }),
+                    supercharge: Some(v0::ServerSupercharge { count: 14, level: 3, perks: vec![] }),
                     ..Default::default()
                 },
                 vec![],

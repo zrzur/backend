@@ -92,6 +92,13 @@ auto_derived_partial!(
         /// Supercharges on the server and the level they reach
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub supercharge: Option<v0::ServerSupercharge>,
+        /// Perks chosen to buy with Wings, in order (proposal 0025);
+        /// `supercharge.perks` are the active ones
+        #[serde(skip_serializing_if = "Vec::is_empty", default)]
+        pub perks: Vec<String>,
+        /// The server tag (kept while the `server_tag` perk is off)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub tag: Option<v0::ServerTag>,
         /// Custom invite link, a Wings level perk
         #[serde(skip_serializing_if = "Option::is_none")]
         pub vanity_invite: Option<v0::ServerVanityInvite>,
@@ -228,6 +235,7 @@ auto_derived!(
         Lobby,
         VanityInvite,
         Tickets,
+        Tag,
     }
 
     /// Optional fields on server object
@@ -336,6 +344,8 @@ impl Server {
             events_enabled: false,
             tournaments: None,
             supercharge: None,
+            perks: vec![],
+            tag: None,
             vanity_invite: None,
         };
         (server, blueprint)
@@ -763,6 +773,8 @@ impl Server {
         // its teams stay, without a home (and its level) until their
         // captains pick a new one
         crate::home_server_gone(db, &self.id).await?;
+        // nobody wears its tag any more
+        crate::clear_server_tag_wearers(db, &self.id).await?;
         // its tournaments go with it: entries, matches, log and votes (their
         // match and commentary rooms are its channels and go below)
         crate::delete_tournaments_of_server(db, &self.id).await?;
@@ -787,6 +799,7 @@ impl Server {
             FieldsServer::Lobby => self.lobby = None,
             FieldsServer::Tickets => self.tickets = None,
             FieldsServer::VanityInvite => self.vanity_invite = None,
+            FieldsServer::Tag => self.tag = None,
         }
     }
 
@@ -847,6 +860,9 @@ impl Server {
         }
         if partial.automod.is_some() {
             before.automod = self.automod.clone();
+        }
+        if partial.tag.is_some() || remove.contains(&FieldsServer::Tag) {
+            before.tag = self.tag.clone();
         }
 
         before

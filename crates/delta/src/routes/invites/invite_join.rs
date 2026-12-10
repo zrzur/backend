@@ -44,7 +44,8 @@ pub async fn join_invite(
     let invite = target.as_invite(db).await?;
     revolt_database::check_vanity_open(db, &invite).await?;
 
-    // Joining a discoverable server by its ID uses an unstored invite, so there's no use to consume
+    // Joining a server by its ID (Discover, or the card of its active tag)
+    // uses an unstored invite, so there's no use to consume
     let is_discoverable_server =
         matches!(&invite, Invite::Server { code, server, .. } if code == server);
 
@@ -104,7 +105,9 @@ pub async fn join_invite(
             }
 
             take_use(db, invite.code(), stored).await?;
-            let source = if is_discoverable_server {
+            // by id from a tag's card: not a Discover join unless listed
+            let from_discover = is_discoverable_server && server.discoverable;
+            let source = if from_discover {
                 revolt_database::InsightJoinSource::Discover
             } else if *vanity {
                 revolt_database::InsightJoinSource::Vanity
@@ -120,7 +123,7 @@ pub async fn join_invite(
             };
 
             // joins from Discover count for a server in the paid top row
-            if is_discoverable_server {
+            if from_discover {
                 revolt_database::record_promotion_event(
                     db,
                     &server.id,

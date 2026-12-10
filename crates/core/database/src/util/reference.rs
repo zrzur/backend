@@ -49,10 +49,11 @@ impl<'a> Reference<'a> {
     pub async fn as_invite(&self, db: &Database) -> Result<Invite> {
         if ulid::Ulid::from_str(self.id).is_ok() {
             let server = self.as_server(db).await?;
-            // joining by id is for Discover: never into a locked server
-            // (an approval server turns the join into a request)
-            if !server.discoverable
-                || server.access.unwrap_or_default() == revolt_models::v0::ServerAccess::Locked
+            // joining by id is for Discover and for the card of an active
+            // server tag (proposal 0025): never into a locked server (an
+            // approval server turns the join into a request)
+            if server.access.unwrap_or_default() == revolt_models::v0::ServerAccess::Locked
+                || !(server.discoverable || crate::server_tag_now(&server).await.is_some())
             {
                 return Err(create_error!(NotFound));
             }

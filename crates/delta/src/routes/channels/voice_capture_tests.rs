@@ -200,6 +200,7 @@ async fn wings(s: &Setup, level: u32) {
                 supercharge: Some(v0::ServerSupercharge {
                     count: level * 5,
                     level,
+                    perks: vec![],
                 }),
                 ..Default::default()
             },

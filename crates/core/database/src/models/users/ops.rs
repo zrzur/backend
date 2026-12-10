@@ -20,6 +20,9 @@ pub trait AbstractUsers: Sync + Send {
     /// Fetch multiple users by their ids
     async fn fetch_users<'a>(&self, ids: &'a [String]) -> Result<Vec<User>>;
 
+    /// Fetch the users wearing a server's tag (`server_tag.server`)
+    async fn fetch_users_wearing_server_tag(&self, server: &str) -> Result<Vec<User>>;
+
     /// Accounts by id, oldest first, without any of the bits in `bit`, with
     /// ids after `after` (if any) and before `before`. Bots are left out.
     async fn fetch_users_without_badge(

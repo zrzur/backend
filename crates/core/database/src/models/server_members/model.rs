@@ -427,6 +427,8 @@ impl Member {
         if moved {
             crate::sync_server_supercharge(db, &server.id).await?;
         }
+        // the server's tag goes with the membership
+        crate::clear_server_tag_of(db, &self.id.user, &server.id).await?;
 
         EventV1::ServerMemberLeave {
             id: self.id.server.to_string(),

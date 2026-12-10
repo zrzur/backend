@@ -97,6 +97,18 @@ impl AbstractUsers for MongoDb {
             .await)
     }
 
+    /// Fetch the users wearing a server's tag
+    async fn fetch_users_wearing_server_tag(&self, server: &str) -> Result<Vec<User>> {
+        Ok(self
+            .col::<User>(COL)
+            .find(doc! { "server_tag.server": server })
+            .await
+            .map_err(|_| create_database_error!("find", COL))?
+            .filter_map(|user| async { user.ok() })
+            .collect::<Vec<User>>()
+            .await)
+    }
+
     /// Fetch all discriminators in use for a username
     async fn fetch_discriminators_in_use(&self, username: &str) -> Result<Vec<String>> {
         #[derive(Deserialize)]
@@ -509,8 +521,7 @@ impl IntoDocumentPath for FieldsUser {
             FieldsUser::DisplayName => "display_name",
             FieldsUser::Pronouns => "pronouns",
             FieldsUser::Style => "style",
-            FieldsUser::ShownTeam => "shown_team",
-            FieldsUser::TeamTag => "team_tag",
+            FieldsUser::ServerTag => "server_tag",
             FieldsUser::Suspension => "suspended_until",
             FieldsUser::None => "none",
         })

@@ -129,7 +129,11 @@ pub async fn counted_at(db: &Database, target: &WingsTarget) -> Result<Vec<Super
     Ok(counted)
 }
 
-/// Recount a server's supercharges and tell its members if the level changed
+/// Recount a server's supercharges and tell its members if the level or
+/// the active perks changed. The Wings are split (proposal 0025): the
+/// chosen perks take theirs first, in order, while the Wings pay for them;
+/// the level counts only the rest. When the active perks change, the worn
+/// copies of the server's tag follow.
 pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<()> {
     let billing = config().await.features.billing;
     let Ok(mut server) = db.fetch_server(server_id).await else {
@@ -138,13 +142,16 @@ pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<(
     };
 
     let count = counted_supercharges(db, server_id).await?.len();
+    let (perks, used) = crate::split_server_wings(&server, count).await;
     let next = v0::ServerSupercharge {
         count: count as u32,
-        level: billing.level_for(count) as u32,
+        level: billing.level_for(count.saturating_sub(used)) as u32,
+        perks,
     };
 
     let level = next.level;
     if server.supercharge.clone().unwrap_or_default() != next {
+        let active_before = crate::server_active_perks(&server).await;
         server
             .update(
                 db,
@@ -155,6 +162,9 @@ pub async fn sync_server_supercharge(db: &Database, server_id: &str) -> Result<(
                 vec![],
             )
             .await?;
+        if crate::server_active_perks(&server).await != active_before {
+            crate::refresh_server_tag_wearers(db, &server).await?;
+        }
     }
     // the teams at home here follow its level (only those not at it yet are
     // written); their worn tags follow on the worker's next round
@@ -473,9 +483,8 @@ async fn record_renewal(
     db.insert_order(&order).await.map(|_| ())
 }
 
-/// Recount every server and team that has or shows supercharges, and
-/// rewrite the worn team tags whose level changed (also when the store
-/// opened or closed). Requests that race each other can leave a count
+/// Recount every server and team that has or shows supercharges, and the
+/// teams whose level changed (also when the store opened or closed). Requests that race each other can leave a count
 /// briefly off; this puts it right.
 pub async fn reconcile_supercharge_levels(db: &Database) -> Result<()> {
     for server_id in db.fetch_supercharge_server_ids().await? {
@@ -484,7 +493,19 @@ pub async fn reconcile_supercharge_levels(db: &Database) -> Result<()> {
     for team_id in db.fetch_supercharge_team_ids().await? {
         crate::sync_team_wings(db, &team_id).await?;
     }
-    crate::reconcile_team_tags(db).await
+    // once a start: every server that chose perks, Wings or not, is
+    // recounted and its wearers brought in step (the store may have opened
+    // or closed since the last run)
+    static PERKS_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !PERKS_CHECKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        for server_id in db.fetch_server_ids_with_perks().await? {
+            sync_server_supercharge(db, &server_id).await?;
+            if let Ok(server) = db.fetch_server(&server_id).await {
+                crate::refresh_server_tag_wearers(db, &server).await?;
+            }
+        }
+    }
+    crate::reconcile_team_levels(db).await
 }
 
 /// Check for lapsed subscriptions and recount server levels every minute,

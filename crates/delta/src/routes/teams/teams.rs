@@ -1,7 +1,7 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
     announce_team, check_team_slots, create_team_chat, disband_team, events::client::EventV1,
-    refresh_team_tags, refuse_by_level, save_team_changes, team_level_required, team_name_key,
+    refuse_by_level, save_team_changes, team_level_required, team_name_key,
     team_plan, team_slots, with_home, Database,
     File, PartialChannel, Team, TeamMembership, User,
 };
@@ -272,8 +272,6 @@ pub async fn edit(
     }
 
     let old_name = team.name.clone();
-    let old_look = (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone());
-    let old_home_level = team.home_level;
     let mut released: Vec<String> = vec![];
 
     let owner = revolt_database::is_platform_owner(db, &user.id).await;
@@ -429,12 +427,6 @@ pub async fn edit(
                     .ok();
             }
         }
-    }
-    // a new look, or a new home with another level: the worn tags follow
-    if (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone()) != old_look
-        || team.home_level != old_home_level
-    {
-        refresh_team_tags(db, &team).await?;
     }
     announce_team(db, &team).await?;
     let plan = team_plan(&team).await;

@@ -82,6 +82,7 @@ pub(crate) fn as_edit(request: &AccountChangeRequest) -> v0::DataEditUser {
         flags: None,
         style: None,
         shown_team: None,
+        server_tag: None,
         remove,
     }
 }
