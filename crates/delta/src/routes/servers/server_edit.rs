@@ -421,6 +421,8 @@ pub async fn edit(
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| user.username.clone());
         crate::util::official::server_transferred_email(db, &server.owner, &server.name, Some(from)).await;
+        // the server's team follows its owner: the new owner is its captain
+        revolt_database::server_owner_changed(db, &server.id, &server.owner).await?;
     }
 
     AuditLogEntryAction::ServerEdit {

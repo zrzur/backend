@@ -1908,7 +1908,8 @@ pub struct FeaturesTeams {
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// While the store is closed (billing off, self-hosted) every team gets
-    /// level 3, as every server does (proposal 0007)
+    /// the top team level, as every server gets level 3 (proposal 0007).
+    /// The name stays for existing configs.
     #[serde(default = "default_true")]
     pub level_3_when_store_closed: bool,
     /// Limits of a team without a Wings level
@@ -1958,6 +1959,10 @@ impl FeaturesTeams {
     /// server one (None: the level cannot be reached)
     pub fn threshold(&self, billing: &FeaturesBilling, level: usize) -> Option<usize> {
         let i = level.checked_sub(1)?;
+        // past the last team level there is none (never a server threshold)
+        if level > self.level_count(billing) {
+            return None;
+        }
         self.levels
             .get(i)
             .and_then(|level| level.supercharges)
@@ -1980,12 +1985,21 @@ impl FeaturesTeams {
         limits
     }
 
+    /// The highest team level (1 in the shipped config: one level holds
+    /// every team feature)
+    pub fn top_level(&self, billing: &FeaturesBilling) -> usize {
+        self.level_count(billing)
+    }
+
     /// The level and limits a team at `level` (from its Wings) has right
-    /// now. With the store closed every team gets level 3, like servers.
+    /// now, never above the top level. With the store closed every team
+    /// gets the top level, as every server gets level 3.
     pub fn team_limits(&self, billing: &FeaturesBilling, level: usize) -> (usize, PerkLimits) {
+        let top = self.top_level(billing);
         if !billing.available() && self.level_3_when_store_closed {
-            (3, self.limits_at(self.levels.len().max(3)))
+            (top, self.limits_at(top))
         } else {
+            let level = level.min(top);
             (level, self.limits_at(level))
         }
     }
@@ -3019,35 +3033,49 @@ mod vanity_level_tests {
         assert!(teams.enabled);
         let at = |level| teams.limits_at(level);
         assert_eq!(at(0).count("team_members"), 10);
-        assert_eq!(at(1).count("team_members"), 10);
-        assert_eq!(at(2).count("team_members"), 50);
-        assert_eq!((at(0).count("team_cocaptains"), at(2).count("team_cocaptains")), (1, 5));
-        assert_eq!((at(0).count("team_questions"), at(1).count("team_questions")), (1, 3));
-        assert!(!at(0).flag("team_tag") && at(1).flag("team_tag"));
-        assert!(!at(1).flag("team_tag_colour") && at(2).flag("team_tag_colour"));
-        assert!(!at(1).flag("team_banner") && at(2).flag("team_banner"));
-        assert!(!at(1).flag("team_animated_logo") && at(2).flag("team_animated_logo"));
-        assert!(!at(2).flag("team_featured") && at(3).flag("team_featured"));
+        assert_eq!((at(0).count("team_cocaptains"), at(0).count("team_questions")), (1, 1));
+        assert!(!at(0).flag("team_tag") && !at(0).flag("team_banner"));
         assert_eq!(at(3).count("teams_per_user"), 3);
-        assert_eq!(teams.level_allowing(|l| l.flag("team_tag")), Some(1));
-        assert_eq!(teams.level_allowing(|l| l.flag("team_banner")), Some(2));
+
+        // one level holds every team feature (owner, 2026-12-10: a team
+        // costs 2 Wings in total, not 2 / 7 / 14)
+        assert_eq!(teams.top_level(&billing), 1);
+        let top = at(1);
+        assert_eq!(top.count("team_members"), 50);
+        assert_eq!(top.count("team_cocaptains"), 5);
+        assert_eq!(top.count("team_questions"), 3);
+        for flag in [
+            "team_tag",
+            "team_tag_colour",
+            "team_banner",
+            "team_animated_logo",
+            "team_featured",
+        ] {
+            assert!(top.flag(flag), "{flag} at the one team level");
+            assert_eq!(teams.level_allowing(|l| l.flag(flag)), Some(1), "{flag}");
+        }
         assert_eq!(teams.level_allowing(|l| l.count("team_members") > 50), None);
 
-        // the server thresholds unless a team level sets its own
+        // 2 Wings and the team has everything; more Wings change nothing
+        assert_eq!(teams.threshold(&billing, 1), Some(2));
+        assert_eq!(teams.threshold(&billing, 2), None);
         assert_eq!(
             (0..16).map(|w| teams.level_for(&billing, w)).collect::<Vec<_>>(),
-            vec![0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3]
+            vec![0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
         );
         let mut own = teams.clone();
         own.levels[0].supercharges = Some(1);
         assert_eq!(own.level_for(&billing, 1), 1);
 
-        // the store closed: every team is level 3
+        // the store closed: every team has the top level
         assert!(!billing.available());
-        assert_eq!(teams.team_limits(&billing, 0), (3, at(3)));
+        assert_eq!(teams.team_limits(&billing, 0), (1, top.clone()));
         let mut strict = teams.clone();
         strict.level_3_when_store_closed = false;
-        assert_eq!(strict.team_limits(&billing, 1), (1, at(1)));
+        assert_eq!(strict.team_limits(&billing, 0), (0, at(0)));
+        // a level from before (a home server at level 3, Wings counted at
+        // level 3) is never above the top
+        assert_eq!(strict.team_limits(&billing, 3), (1, top));
     }
 
     #[test]

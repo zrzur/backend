@@ -62,19 +62,38 @@ async fn check_logo(db: &Database, file: &File, limits: &PerkLimits) -> Result<(
     Ok(())
 }
 
-/// The home server of a team: one the person is a member of (`NotFound`
-/// otherwise, as for any server they cannot see)
-async fn check_home(db: &Database, server: &str, user: &str) -> Result<String> {
-    db.fetch_member(server, user)
+/// The server a team is made for (owner, 2026-12-10): one you own, with no
+/// team yet. A server you are not in stays hidden (`NotFound`); one you are
+/// in but do not own is `NotOwner`, whoever you are; one with a team
+/// already is `TeamConflict { reason: "server_has_team" }`.
+async fn check_team_server(db: &Database, server: &str, user: &str) -> Result<String> {
+    let found = db
+        .fetch_server(server)
         .await
         .map_err(|_| create_error!(NotFound))?;
+    if found.owner != user {
+        db.fetch_member(server, user)
+            .await
+            .map_err(|_| create_error!(NotFound))?;
+        return Err(create_error!(NotOwner));
+    }
+    if !db.fetch_server_teams(server, 1).await?.is_empty() {
+        return Err(server_has_team());
+    }
     Ok(server.to_string())
+}
+
+fn server_has_team() -> revolt_result::Error {
+    create_error!(TeamConflict {
+        reason: "server_has_team".to_string()
+    })
 }
 
 /// # Create Team
 ///
 /// Create a team with you as its captain, and its group chat. `server` is
-/// the team's home: a server you are a member of. You can be in at most
+/// the team's home: a server you own, which has no team yet (one team per
+/// server; the server's owner is always its captain). You can be in at most
 /// `teams_per_user` teams. Names are unique whatever the capitals; tags may
 /// repeat. `crest` (shape, symbol, colour from the fixed lists) is free.
 #[openapi(tag = "Teams")]
@@ -89,7 +108,7 @@ pub async fn create(
     revolt_database::Account::assert_confirmed(db, &user.id).await?;
     let data = data.into_inner();
     data.validate().map_err(|e| validation(&e))?;
-    let server = check_home(db, &data.server, &user.id).await?;
+    let server = check_team_server(db, &data.server, &user.id).await?;
     let crest = data.crest.as_ref().map(check_crest).transpose()?;
 
     check_team_slots(db, &user.id).await?;
@@ -168,6 +187,16 @@ pub async fn create(
         }
         return Err(error);
     }
+    // two teams made for one server at once: the older one stays
+    let rivals = db.fetch_server_teams(&data.server, 10).await?;
+    if rivals.iter().any(|other| other.id < id) {
+        db.delete_team_membership(&id, &user.id).await?;
+        db.delete_team(&id).await?;
+        if let Some(logo) = &team.logo {
+            db.mark_attachment_as_deleted(&logo.id).await.ok();
+        }
+        return Err(server_has_team());
+    }
     let chat = create_team_chat(db, &team).await?;
     team.chat = Some(chat.id().to_string());
     db.save_team(&team).await?;
@@ -181,8 +210,9 @@ pub async fn create(
 ///
 /// The team's Wings level, the Wings that count and every limit it has
 /// there, by key (the same as the team's `perks`), plus `levels`: every
-/// level with the Wings it needs and its limits. While the store is closed
-/// every team has level 3. Anyone signed in.
+/// level with the Wings it needs and its limits (one level: 2 Wings unlock
+/// every team feature). While the store is closed every team has the top
+/// level. Anyone signed in.
 #[openapi(tag = "Teams")]
 #[get("/<target>/perks")]
 pub async fn perks(db: &State<Database>, _user: User, target: &str) -> Result<Json<v0::TeamPerks>> {
@@ -209,8 +239,11 @@ pub async fn fetch(db: &State<Database>, user: User, target: &str) -> Result<Jso
 ///
 /// Captain only. The badge, the tag colour, the banner, an animated logo and
 /// more application questions need the team's Wings level
-/// (`LevelRequired`). `server` moves the team's home to another server you
-/// are a member of; it cannot be cleared. `crest` is free.
+/// (`LevelRequired`). A team belongs to its server: `server` cannot change
+/// (`TeamConflict { reason: "team_server_fixed" }`). Only a team whose
+/// server was deleted before deletions ended their teams sets a new one, a
+/// server you own with no team, and it must do that first: anything else
+/// answers `TeamConflict { reason: "home_required" }`. `crest` is free.
 #[openapi(tag = "Teams")]
 #[patch("/<target>", data = "<data>")]
 pub async fn edit(
@@ -229,8 +262,18 @@ pub async fn edit(
     let plan = team_plan(&team).await;
     let limits = &plan.limits;
 
+    // a team is always tied to a server (owner, 2026-12-10): a team whose
+    // home was deleted (or made before homes) picks one before anything else
+    let homed = revolt_database::has_home(db, &team).await;
+    if data.server.is_none() && !homed {
+        return Err(create_error!(TeamConflict {
+            reason: "home_required".to_string()
+        }));
+    }
+
     let old_name = team.name.clone();
     let old_look = (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone());
+    let old_home_level = team.home_level;
     let mut released: Vec<String> = vec![];
 
     let owner = revolt_database::is_platform_owner(db, &user.id).await;
@@ -269,8 +312,13 @@ pub async fn edit(
         }
         team.tag_badge = Some(badge.clone());
     }
-    if let Some(server) = &data.server {
-        let home = check_home(db, server, &user.id).await?;
+    if let Some(server) = data.server.as_ref().filter(|s| team.server.as_ref() != Some(*s) || !homed) {
+        if homed {
+            return Err(create_error!(TeamConflict {
+                reason: "team_server_fixed".to_string()
+            }));
+        }
+        let home = check_team_server(db, server, &user.id).await?;
         // the team takes its new home's level (written on its own: the
         // level is never part of an edit)
         let home_level = revolt_database::home_level_of(db, &home).await;
@@ -337,6 +385,11 @@ pub async fn edit(
         }
     }
 
+    // refused before any upload is claimed, so a refusal leaves no file
+    // tied to the team
+    if data.banner.is_some() && !limits.flag("team_banner") {
+        return Err(team_level_required("team_banner", |l| l.flag("team_banner")).await);
+    }
     if let Some(logo) = &data.logo {
         let file = File::use_team_logo(db, logo, &team.id, &user.id).await?;
         check_logo(db, &file, limits).await?;
@@ -345,9 +398,6 @@ pub async fn edit(
         }
     }
     if let Some(banner) = &data.banner {
-        if !limits.flag("team_banner") {
-            return Err(team_level_required("team_banner", |l| l.flag("team_banner")).await);
-        }
         let file = File::use_team_banner(db, banner, &team.id, &user.id).await?;
         if let Some(old) = team.banner.replace(file) {
             released.push(old.id);
@@ -380,7 +430,10 @@ pub async fn edit(
             }
         }
     }
-    if (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone()) != old_look {
+    // a new look, or a new home with another level: the worn tags follow
+    if (team.tag.clone(), team.tag_badge.clone(), team.tag_colour.clone()) != old_look
+        || team.home_level != old_home_level
+    {
         refresh_team_tags(db, &team).await?;
     }
     announce_team(db, &team).await?;

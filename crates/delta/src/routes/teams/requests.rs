@@ -102,6 +102,36 @@ async fn decide(
     announce_request(db, request).await
 }
 
+/// Join after the request was accepted. When joining fails (the team
+/// filled up, the person reached their team limit, a block) the request is
+/// put back as it was, so it is not left "accepted" for someone who never
+/// joined; when they are in the team already it is withdrawn.
+async fn join_accepted(
+    db: &Database,
+    team: &Team,
+    joiner: &User,
+    by: &str,
+    before: &TeamRequest,
+) -> Result<revolt_database::TeamMembership> {
+    match join_team(db, team, joiner, by).await {
+        Ok(membership) => Ok(membership),
+        Err(error) => {
+            let mut back = before.clone();
+            let member = matches!(
+                &error.error_type,
+                revolt_result::ErrorType::TeamConflict { reason } if reason == "already_member"
+            );
+            if member {
+                back.status = TeamRequestStatus::Withdrawn;
+                back.decided_at = Some(Timestamp::now_utc());
+            }
+            db.save_team_request(&back).await?;
+            announce_request(db, &back).await?;
+            Err(error)
+        }
+    }
+}
+
 async fn optional_text(
     db: &Database,
     field: &str,
@@ -313,8 +343,9 @@ pub async fn accept(
     let applicant = db.fetch_user(&request.user).await?;
     check_team_slots(db, &applicant.id).await?;
     check_team_room(db, &team).await?;
+    let before = request.clone();
     decide(db, &mut request, TeamRequestStatus::Accepted, None).await?;
-    let membership = join_team(db, &team, &applicant, &user.id).await?;
+    let membership = join_accepted(db, &team, &applicant, &user.id, &before).await?;
     push_team_request(amqp, &applicant, &team, TeamPush::Accepted).await;
     Ok(Json(membership.into()))
 }
@@ -397,8 +428,9 @@ pub async fn accept_invite(
     refuse_blocked(&user, &request.by)?;
     check_team_slots(db, &user.id).await?;
     check_team_room(db, &team).await?;
+    let before = request.clone();
     decide(db, &mut request, TeamRequestStatus::Accepted, None).await?;
-    let membership = join_team(db, &team, &user, &request.by).await?;
+    let membership = join_accepted(db, &team, &user, &request.by, &before).await?;
     Ok(Json(membership.into()))
 }
 
