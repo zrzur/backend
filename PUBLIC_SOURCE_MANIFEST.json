@@ -544,8 +544,8 @@
     },
     {
       "path": "crates/core/config/Revolt.toml",
-      "sha256": "1eeca1baf71b4b3dcff99c90881688b173e25429c5fad62bbfad51ab1ba527b4",
-      "bytes": 51260,
+      "sha256": "7c8abd0568033c092e63c68853ed3c70f4c17958d6261012a5e863ad7b3d7fe8",
+      "bytes": 51335,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -574,8 +574,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "cb727e068e33bc7497720917dd44f42fc0f736200633b7d95e6c1d1b7c34f719",
-      "bytes": 170982,
+      "sha256": "533a9c8116aecb08a0a32876944ea918a6c658e67c8ce0f456de91ffe27bb5c2",
+      "bytes": 171154,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -1362,6 +1362,12 @@
       "path": "crates/core/database/assets/sound-library/sounds/voice-you-win.ogg",
       "sha256": "886fe789c25b22cc51147f985300c3bc89be9c3136da79703ca845a6794166bd",
       "bytes": 12974,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "crates/core/database/fixtures/discord_template_sample.json",
+      "sha256": "cd093b50857adefc8545aebee9046b11b50c207e51deffaebbe76cb0d9e3bf24",
+      "bytes": 6099,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3712,8 +3718,8 @@
     },
     {
       "path": "crates/core/database/src/util/server_import.rs",
-      "sha256": "bd738aa2a062d3386192cf7e1c98d6a3a0f43f7f522dff9b6aca1348a2f66a49",
-      "bytes": 27902,
+      "sha256": "7b15981c14e7ecc74c1234b945721fd42147e6ebb31ff9a3f6e1f60b7ef18fa6",
+      "bytes": 28062,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3724,8 +3730,8 @@
     },
     {
       "path": "crates/core/database/src/util/server_import_tests.rs",
-      "sha256": "56c3d8cced749102bf81f9cf1aa2e61d16ef77549873a331a0229af3cfde6694",
-      "bytes": 28978,
+      "sha256": "3568f92d2d3287ca39b7be3a762042e34118b5ccdda3ccfa37550780a38a5673",
+      "bytes": 33756,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6490,8 +6496,8 @@
     },
     {
       "path": "crates/delta/src/routes/servers/server_import.rs",
-      "sha256": "444cf61203708bc1f8b54caa533ee1f67451309592b6cba4e14556aab5fa53f7",
-      "bytes": 36889,
+      "sha256": "935944333e4caeb1091d96642686c5214c8a5bfc538e1592ff0fb15863cc66d4",
+      "bytes": 37005,
       "category": "product-source-or-build-manifest"
     },
     {
