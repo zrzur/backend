@@ -118,6 +118,7 @@ impl IntoResponse for Error {
             ErrorType::TooManyServerEvents { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManyReminders { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManySavedMessages { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::TooManyUserNotes { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManyServerEventDrafts { .. } => StatusCode::BAD_REQUEST,
             ErrorType::ServerEventReasonRequired => StatusCode::FORBIDDEN,
             ErrorType::ServerEventFull => StatusCode::CONFLICT,

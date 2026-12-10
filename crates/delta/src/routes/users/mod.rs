@@ -22,6 +22,9 @@ mod reminders;
 #[cfg(test)]
 mod saved_reminders_tests;
 mod saved;
+mod notes;
+#[cfg(test)]
+mod notes_tests;
 mod fetch_profile;
 mod tournaments;
 mod fetch_self;
@@ -61,6 +64,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         reminders::create,
         reminders::edit,
         reminders::delete,
+        // Private notes about other people
+        notes::list,
+        notes::fetch,
+        notes::edit,
         // Your events across your servers
         crate::routes::servers::events::mine,
         // Teams you are in and invites waiting for you

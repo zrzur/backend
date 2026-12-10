@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -132,6 +132,11 @@ const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 /// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
 /// 113, the next free revision, when assembled for 26.4.0.
 const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
+/// Private notes about other people: listed by writer, newest first, and
+/// removed by person when an account is deleted. Indexes only. Revision 114
+/// on its own branch (P7-18); renumber to the next free revision when
+/// assembled with other branches.
+const PENDING_USER_NOTE_INDEXES: i32 = 114;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2838,6 +2843,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         fill_support_ticket_waiting(&db.db()).await;
     }
 
+    if revision <= PENDING_USER_NOTE_INDEXES {
+        info!("Running migration [revision {PENDING_USER_NOTE_INDEXES} / 10-12-2026]: Indexes for private notes about other people");
+        create_user_note_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3270,6 +3280,21 @@ pub async fn create_saved_reminder_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the message reminder indexes");
+}
+
+/// Private notes are listed by writer, most recently changed first, and
+/// removed by the person they are about when that account is deleted. Only
+/// indexes, no data moves. Safe to run twice.
+pub async fn create_user_note_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "user_notes",
+        "indexes": [
+            { "key": { "user_id": 1_i32, "updated_at": -1_i32 }, "name": "user_newest" },
+            { "key": { "target_id": 1_i32 }, "name": "target" }
+        ]
+    })
+    .await
+    .expect("Failed to create the user note indexes");
 }
 
 /// Indexes for answers to events: the attendee list of one answer (paged by
@@ -4956,6 +4981,29 @@ mod statement_migration_tests {
                 .unwrap();
             assert_eq!(names.len(), wanted, "{collection}: {names:?}");
         }
+        db.drop_database().await;
+    }
+
+    /// MongoDB only: the user note indexes can be made twice
+    #[tokio::test]
+    async fn user_note_indexes_run_twice_on_mongodb() {
+        let db = crate::DatabaseInfo::Test("user_note_indexes".to_string())
+            .connect()
+            .await
+            .expect("Database connection failed.");
+        let crate::Database::MongoDb(mongo) = &db else {
+            return;
+        };
+        for _ in 0..2 {
+            super::create_user_note_indexes(&mongo.db()).await;
+        }
+        let names = mongo
+            .db()
+            .collection::<Document>("user_notes")
+            .list_index_names()
+            .await
+            .unwrap();
+        assert_eq!(names.len(), 3, "{names:?}");
         db.drop_database().await;
     }
 

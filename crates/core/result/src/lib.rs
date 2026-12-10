@@ -285,6 +285,10 @@ pub enum ErrorType {
     TooManySavedMessages {
         max: usize,
     },
+    /// This person keeps this many notes about other people already
+    TooManyUserNotes {
+        max: usize,
+    },
     /// A server has this many draft events already
     TooManyServerEventDrafts {
         max: usize,
