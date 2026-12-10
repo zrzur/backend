@@ -4,6 +4,16 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [26.4.1] - 2026-12-10
+
+### Changed
+
+- Usernames are Latin letters, digits, `_` and `.` only, with no two dots in a row, as on Discord. The display name still takes any script. Existing usernames are kept; the rule applies to new accounts and renames. Look-alike letters are refused as typed instead of being turned into another name.
+- Bots keep the earlier username rule (letters of any script, digits, `_`, `.` and `-`), so a bot named in Arabic or with a dash can still be made and renamed.
+- A team follows its home server's level.
+- Team invites arrive as a message from the Zrzur account.
+- The platform owner may take the usernames kept for Zrzur.
+
 ## [26.4.0] - 2026-12-09
 
 ### Security
