@@ -1182,8 +1182,9 @@ ticket_archive = false
 # a tag beside their members' names, a captain, a team chat and a record.
 # Off: every /teams route answers TeamsDisabled and the apps hide teams.
 enabled = true
-# While the store is closed (billing off, self-hosted) every team gets
-# level 3, as every server does (proposal 0007).
+# While the store is closed (billing off, self-hosted) every team gets the
+# top team level (every feature), as every server gets level 3 (proposal
+# 0007). The name stays for existing configs.
 level_3_when_store_closed = true
 
 [features.teams.free]
@@ -1209,14 +1210,17 @@ team_featured = false
 teams_per_user = 3
 
 # Team levels, lowest first. Each entry raises any key above; what it does
-# not set comes from the level below. The Wings a level needs are the server
-# thresholds of [[features.billing.levels]] (2 / 7 / 14) unless an entry sets
-# its own `supercharges = N`.
+# not set comes from the level below. Without its own `supercharges = N` a
+# level needs the server threshold of the same level in
+# [[features.billing.levels]].
+#
+# A team has one level (owner, 2026-12-10): 2 Wings on the team (or a home
+# server with Wings level 1 or higher) unlock every team feature at once.
+# There is no second or third team level to pay for.
 [[features.teams.levels]]
+supercharges = 2
 team_tag = true
 team_questions = 3
-
-[[features.teams.levels]]
 team_members = 50
 team_cocaptains = 5
 team_tag_colour = true
@@ -1224,8 +1228,6 @@ team_banner = true
 team_animated_logo = true
 # as large as any icon upload (`file_upload_size_limit.icons`)
 team_logo_size = 2_500_000
-
-[[features.teams.levels]]
 team_featured = true
 
 [features.billing.discover]

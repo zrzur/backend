@@ -176,6 +176,17 @@ impl AbstractTeams for MongoDb {
             .map_err(|_| create_database_error!("update_one", TEAMS))
     }
 
+    async fn clear_team_home(&self, id: &str) -> Result<()> {
+        self.col::<Document>(TEAMS)
+            .update_one(
+                doc! { "_id": id },
+                doc! { "$set": { "home_level": 0_i64 }, "$unset": { "server": 1 } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", TEAMS))
+    }
+
     async fn set_server_teams_home_level(&self, server: &str, level: u32) -> Result<()> {
         self.col::<Document>(TEAMS)
             .update_many(
@@ -187,14 +198,17 @@ impl AbstractTeams for MongoDb {
             .map_err(|_| create_database_error!("update_many", TEAMS))
     }
 
-    async fn fetch_teams_to_retag(&self, all_at: Option<u32>) -> Result<Vec<Team>> {
+    async fn fetch_teams_to_retag(&self, all_at: Option<u32>, top: u32) -> Result<Vec<Team>> {
         let filter = match all_at {
             Some(level) => doc! { "tag_level": { "$ne": level as i64 } },
             None => doc! { "$expr": { "$ne": [
                 { "$ifNull": ["$tag_level", 0_i64] },
-                { "$max": [
-                    { "$ifNull": ["$wings.level", 0_i64] },
-                    { "$ifNull": ["$home_level", 0_i64] },
+                { "$min": [
+                    { "$max": [
+                        { "$ifNull": ["$wings.level", 0_i64] },
+                        { "$ifNull": ["$home_level", 0_i64] },
+                    ] },
+                    top as i64,
                 ] },
             ] } },
         };

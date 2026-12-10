@@ -78,19 +78,27 @@ pub async fn team_level_table() -> Vec<v0::TeamLevelInfo> {
         .collect()
 }
 
-/// The level and limits of a team, from the Wings given to it (stored on
+/// The level and limits of a team, from the Wings given to it (counted on
 /// the team by [`sync_team_wings`]). While the store is closed every team
-/// has level 3 (`features.teams.level_3_when_store_closed`), like servers.
+/// has the top level (`features.teams.level_3_when_store_closed`), like
+/// servers.
 pub async fn team_plan(team: &Team) -> TeamPlan {
     let config = config().await;
     let billing = &config.features.billing;
+    let teams = &config.features.teams;
     let wings = team.wings.clone().unwrap_or_default();
     // without any perks (store and grants off) Wings count for nothing.
     // A team follows its home server: it has the higher of its own level
-    // and the level of the Wings on its home server (owner, 2026-12-09)
+    // and the level of the Wings on its home server (owner, 2026-12-09).
+    // The own level comes from the count under today's thresholds, so a
+    // level stored under older ones (2 / 7 / 14) never lingers.
     let (count, own, home) = if billing.perks_on() {
-        let top = config.features.teams.level_count(billing) as u32;
-        (wings.count, wings.level, team.home_level.unwrap_or_default().min(top))
+        let top = teams.top_level(billing) as u32;
+        (
+            wings.count,
+            teams.level_for(billing, wings.count as usize) as u32,
+            team.home_level.unwrap_or_default().min(top),
+        )
     } else {
         (0, 0, 0)
     };
@@ -125,10 +133,11 @@ pub async fn team_free_limits() -> PerkLimits {
 /// `LevelRequired` for a team limit: the lowest team level whose limits
 /// pass `allowed` (the highest level when none does)
 pub async fn team_level_required(feature: &str, allowed: impl Fn(&PerkLimits) -> bool) -> Error {
-    let teams = config().await.features.teams;
+    let config = config().await;
+    let teams = &config.features.teams;
     let level = teams
         .level_allowing(allowed)
-        .unwrap_or_else(|| teams.levels.len().max(3));
+        .unwrap_or_else(|| teams.top_level(&config.features.billing));
     create_error!(LevelRequired {
         level,
         feature: feature.to_string()
@@ -208,6 +217,66 @@ impl Team {
             None => false,
         };
         Ok(with_home(db, self.into_view(&plan, member)).await)
+    }
+}
+
+/// Most teams one server's deletion goes through
+const HOME_TEAMS_MAX: i64 = 100_000;
+
+/// A server was deleted: every team at home there loses its home and the
+/// level it took from it (owner, 2026-12-10: a team is always tied to a
+/// server). The teams stay, with their members, chat and record; the
+/// captain picks a new home before changing anything else (`edit` answers
+/// `TeamConflict { reason: "home_required" }` until then).
+pub async fn home_server_gone(db: &Database, server: &str) -> Result<()> {
+    for team in db.fetch_server_teams(server, HOME_TEAMS_MAX).await? {
+        db.clear_team_home(&team.id).await?;
+        let team = db.fetch_team(&team.id).await?;
+        refresh_team_tags(db, &team).await?;
+        announce_team(db, &team).await?;
+    }
+    Ok(())
+}
+
+/// Teams read per page by [`forget_gone_homes`]
+const SWEEP_PAGE: i64 = 500;
+
+/// Teams whose home server was deleted before deletions told their teams
+/// (26.4 and earlier) still point at it and keep its level: once per
+/// process (the billing worker's first round) they lose that home the same
+/// way, so no level comes from a server that is gone
+pub async fn forget_gone_homes(db: &Database) -> Result<()> {
+    let mut servers: Vec<String> = vec![];
+    let mut after: Option<String> = None;
+    loop {
+        let page = db.search_teams(None, after.as_deref(), SWEEP_PAGE).await?;
+        let full = page.len() as i64 == SWEEP_PAGE;
+        after = page.last().map(|team| team.id.clone());
+        servers.extend(page.into_iter().filter_map(|team| team.server));
+        if !full {
+            break;
+        }
+    }
+    servers.sort();
+    servers.dedup();
+    // one by one: `fetch_servers` fails on a missing id in some drivers
+    for server in &servers {
+        match db.fetch_server(server).await {
+            Ok(_) => {}
+            Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotFound) => {
+                home_server_gone(db, server).await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Whether a team has a home server that still exists
+pub async fn has_home(db: &Database, team: &Team) -> bool {
+    match &team.server {
+        Some(server) => db.fetch_server(server).await.is_ok(),
+        None => false,
     }
 }
 
@@ -592,6 +661,7 @@ pub async fn join_team(db: &Database, team: &Team, user: &User, by: &str) -> Res
         return Err(error);
     }
     db.refresh_team_member_count(&team.id).await?;
+    close_requests_of_member(db, &team.id, &user.id).await?;
     team_chat_add(db, team, user, by).await?;
     announce_member(
         db,
@@ -605,6 +675,30 @@ pub async fn join_team(db: &Database, team: &Team, user: &User, by: &str) -> Res
     let team = db.fetch_team(&team.id).await?;
     announce_team(db, &team).await?;
     Ok(membership)
+}
+
+/// Someone who just joined has nothing left to ask or answer: their other
+/// open requests with this team (an invite while their application was
+/// accepted, or the other way round) are withdrawn, and the people they
+/// concern are told
+async fn close_requests_of_member(db: &Database, team: &str, user: &str) -> Result<()> {
+    let now = Timestamp::now_utc();
+    for mut request in db
+        .fetch_user_team_requests(user, v0::TeamRequestStatus::Pending)
+        .await?
+        .into_iter()
+        .filter(|request| request.team == team)
+    {
+        if db
+            .decide_team_request(&request.id, v0::TeamRequestStatus::Withdrawn, None, now)
+            .await?
+        {
+            request.status = v0::TeamRequestStatus::Withdrawn;
+            request.decided_at = Some(now);
+            announce_request(db, &request).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Take a person out of a team: the membership, their tag, their Wings on
@@ -827,17 +921,36 @@ pub async fn refresh_team_tags(db: &Database, team: &Team) -> Result<()> {
 /// written: a recount, or the store opening or closing (the billing worker
 /// runs this every minute)
 pub async fn reconcile_team_tags(db: &Database) -> Result<()> {
+    static HOMES_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let swept = if HOMES_CHECKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        Ok(())
+    } else {
+        forget_gone_homes(db).await
+    };
+    if let Err(error) = swept {
+        // tried again on the next start
+        log::warn!("teams with a deleted home not checked: {:?}", error.error_type);
+    }
     let config = config().await;
     let billing = &config.features.billing;
-    let all_at = if !billing.available() && config.features.teams.level_3_when_store_closed {
-        Some(3)
+    let teams = &config.features.teams;
+    let top = teams.top_level(billing) as u32;
+    let all_at = if !billing.available() && teams.level_3_when_store_closed {
+        Some(top)
     } else if !billing.perks_on() {
         Some(0)
     } else {
         None
     };
-    for team in db.fetch_teams_to_retag(all_at).await? {
-        refresh_team_tags(db, &team).await?;
+    for team in db.fetch_teams_to_retag(all_at, top).await? {
+        // Wings counted under older thresholds: count again (which writes
+        // the level and the tags), else only the tags
+        let wings = team.wings.clone().unwrap_or_default();
+        if all_at.is_none() && wings.level != teams.level_for(billing, wings.count as usize) as u32 {
+            sync_team_wings(db, &team.id).await?;
+        } else {
+            refresh_team_tags(db, &team).await?;
+        }
     }
     Ok(())
 }

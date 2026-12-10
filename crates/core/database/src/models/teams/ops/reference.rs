@@ -88,6 +88,14 @@ impl AbstractTeams for ReferenceDb {
         Ok(())
     }
 
+    async fn clear_team_home(&self, id: &str) -> Result<()> {
+        if let Some(team) = self.teams.lock().await.get_mut(id) {
+            team.server = None;
+            team.home_level = Some(0);
+        }
+        Ok(())
+    }
+
     async fn set_server_teams_home_level(&self, server: &str, level: u32) -> Result<()> {
         for team in self.teams.lock().await.values_mut() {
             if team.server.as_deref() == Some(server) {
@@ -97,7 +105,7 @@ impl AbstractTeams for ReferenceDb {
         Ok(())
     }
 
-    async fn fetch_teams_to_retag(&self, all_at: Option<u32>) -> Result<Vec<Team>> {
+    async fn fetch_teams_to_retag(&self, all_at: Option<u32>, top: u32) -> Result<Vec<Team>> {
         Ok(self
             .teams
             .lock()
@@ -109,7 +117,7 @@ impl AbstractTeams for ReferenceDb {
                     Some(level) => team.tag_level != Some(level),
                     None => {
                         let own = team.wings.as_ref().map(|w| w.level).unwrap_or_default();
-                        tagged != own.max(team.home_level.unwrap_or_default())
+                        tagged != own.max(team.home_level.unwrap_or_default()).min(top)
                     }
                 }
             })

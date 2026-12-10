@@ -760,6 +760,9 @@ impl Server {
         db.delete_applications_of_server(&self.id).await?;
         // its events are called off and kept for their retention time
         crate::ServerEvent::close_all_of_server(db, &self.id).await?;
+        // its teams stay, without a home (and its level) until their
+        // captains pick a new one
+        crate::home_server_gone(db, &self.id).await?;
         // its tournaments go with it: entries, matches, log and votes (their
         // match and commentary rooms are its channels and go below)
         crate::delete_tournaments_of_server(db, &self.id).await?;

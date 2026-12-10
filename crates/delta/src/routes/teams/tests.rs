@@ -158,7 +158,9 @@ async fn give_wings(harness: &TestHarness, session: &Session, user: &User, team:
 /// Put a team straight at a level (its Wings state), for tests about what a
 /// level allows rather than about giving Wings
 async fn set_level(db: &Database, team: &str, level: u32) {
-    let count = [0, 2, 7, 14][level as usize];
+    // one team level (2 Wings): anything above it is the same level
+    let level = level.min(1);
+    let count = [0, 2][level as usize];
     db.set_team_wings(team, &v0::ServerSupercharge { count, level })
         .await
         .unwrap();
@@ -464,12 +466,12 @@ async fn what_the_captain_co_captains_and_members_may_do() {
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}/members/{}", co.id), json!({ "role": "Captain" })).await;
     assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("use_captain_route")), "{body}");
 
-    // a free team has one co-captain; a second needs level 2
+    // a free team has one co-captain; a second needs the team level (2 Wings)
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}/members/{}", other.id), json!({ "role": "CoCaptain" })).await;
     assert_eq!(status, Status::Forbidden, "{body}");
     assert_eq!(error_type(&body), "LevelRequired");
     assert_eq!(body["feature"], "team_cocaptains");
-    assert_eq!(body["level"], 2);
+    assert_eq!(body["level"], 1);
 
     // a member does not invite or edit
     let (status, body) = post(&harness, &mem_s, &format!("/teams/{team}/invites"), json!({ "user": outsider.id })).await;
@@ -497,8 +499,8 @@ async fn what_the_captain_co_captains_and_members_may_do() {
     assert_eq!(status, Status::NoContent);
     assert_eq!(role_of(&harness.db, &team, &other.id).await, None);
 
-    // at level 2, a second co-captain; a co-captain cannot remove another
-    set_level(&harness.db, &team, 2).await;
+    // at the team level, a second co-captain; a co-captain cannot remove another
+    set_level(&harness.db, &team, 1).await;
     bring_in(&harness, &cap_s, &team, &other_s, &other).await;
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}/members/{}", other.id), json!({ "role": "CoCaptain" })).await;
     assert_eq!(status, Status::Ok, "{body}");
@@ -598,31 +600,31 @@ async fn a_person_is_in_at_most_three_teams() {
 }
 
 #[rocket::async_test]
-async fn the_caps_of_each_level_and_losing_a_level_keeps_everything() {
+async fn two_wings_unlock_everything_and_losing_them_keeps_everything() {
     let harness = TestHarness::new().await;
     let (_, cap_s, _) = harness.new_user().await;
     let team = new_team(&harness, &cap_s, "Cap Test", "CAP").await;
     fill(&harness, &team, 9).await; // 10 with the captain: the free cap
 
+    // free: every paid look and the larger roster name the one team level
     let (_, eve_s, eve) = harness.new_user().await;
     let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": eve.id })).await;
     assert_eq!(status, Status::Forbidden, "{body}");
     assert_eq!(error_type(&body), "LevelRequired");
-    assert_eq!((body["feature"].as_str(), body["level"].as_u64()), (Some("team_members"), Some(2)));
-
-    // free: no badge (level 1), no tag colour or banner (level 2), one question
+    assert_eq!((body["feature"].as_str(), body["level"].as_u64()), (Some("team_members"), Some(1)));
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag_badge": "crown" })).await;
     assert_eq!((status, error_type(&body)), (Status::Forbidden, "LevelRequired"), "{body}");
     assert_eq!((body["feature"].as_str(), body["level"].as_u64()), (Some("team_tag"), Some(1)));
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag_colour": "#ff8800" })).await;
     assert_eq!((status, error_type(&body)), (Status::Forbidden, "LevelRequired"), "{body}");
-    assert_eq!((body["feature"].as_str(), body["level"].as_u64()), (Some("team_tag_colour"), Some(2)));
+    assert_eq!((body["feature"].as_str(), body["level"].as_u64()), (Some("team_tag_colour"), Some(1)));
     let two_questions = json!({ "recruiting": { "questions": ["One?", "Two?"] } });
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), two_questions.clone()).await;
     assert_eq!((status, body["feature"].as_str()), (Status::Forbidden, Some("team_questions")), "{body}");
     assert_eq!(body["level"], 1);
 
-    // level 1: the badge (only ids from the list) and three questions; still 10 members
+    // 2 Wings: the badge (only ids from the list), the colour, three
+    // questions, 50 members, 5 co-captains and the highlight, all at once
     set_level(&harness.db, &team, 1).await;
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag_badge": "nope" })).await;
     assert_eq!((status, body["field"].as_str(), body["reason"].as_str()), (Status::BadRequest, Some("tag_badge"), Some("unknown")), "{body}");
@@ -633,11 +635,6 @@ async fn the_caps_of_each_level_and_losing_a_level_keeps_everything() {
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(body["perks"]["level"], 1);
     assert_eq!(body["perks"]["limits"]["team_questions"], 3);
-    let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": eve.id })).await;
-    assert_eq!((status, error_type(&body)), (Status::Forbidden, "LevelRequired"), "{body}");
-
-    // level 2: 50 members, the colour shows; not featured yet
-    set_level(&harness.db, &team, 2).await;
     bring_in(&harness, &cap_s, &team, &eve_s, &eve).await;
     assert_eq!(harness.db.fetch_team(&team).await.unwrap().member_count, 11);
     let (status, body) = patch(
@@ -651,25 +648,36 @@ async fn the_caps_of_each_level_and_losing_a_level_keeps_everything() {
     assert_eq!(body["tag_colour"], "#ff8800");
     assert_eq!(body["perks"]["limits"]["team_members"], 50);
     assert_eq!(body["perks"]["limits"]["team_cocaptains"], 5);
-    assert!(body.get("featured").is_none(), "the highlight is level 3: {body}");
-    // level 3: the "Recruiting now" highlight
-    set_level(&harness.db, &team, 3).await;
+    assert_eq!(body["perks"]["limits"]["team_banner"], true);
+    assert_eq!(body["perks"]["limits"]["team_animated_logo"], true);
+    assert_eq!(body["featured"], true, "the highlight comes with the same 2 Wings: {body}");
+
+    // the level table: one level at 2 Wings, so clients hard-code nothing
     let (_, body) = get(&harness, &cap_s, &format!("/teams/{team}/perks")).await;
-    assert_eq!((body["level"].as_u64(), body["wings"].as_u64()), (Some(3), Some(14)), "{body}");
-    assert_eq!(body["limits"]["team_featured"], true);
-    // the level table: thresholds and limits, so clients hard-code nothing
+    assert_eq!((body["level"].as_u64(), body["wings"].as_u64()), (Some(1), Some(2)), "{body}");
     let table: Vec<(u64, u64)> = body["levels"]
         .as_array()
         .unwrap()
         .iter()
         .map(|l| (l["level"].as_u64().unwrap(), l["wings"].as_u64().unwrap()))
         .collect();
-    assert_eq!(table, vec![(0, 0), (1, 2), (2, 7), (3, 14)], "{body}");
+    assert_eq!(table, vec![(0, 0), (1, 2)], "{body}");
     assert_eq!(body["levels"][1]["limits"]["team_tag"], true);
-    assert_eq!(body["levels"][2]["limits"]["team_members"], 50);
+    assert_eq!(body["levels"][1]["limits"]["team_members"], 50);
+    assert_eq!(body["levels"][1]["limits"]["team_featured"], true);
     let (_, body) = get(&harness, &eve_s, &format!("/teams/{team}")).await;
     assert_eq!(body["featured"], true, "{body}");
     assert!(body["perks"].get("levels").is_none(), "the table is only in /perks: {body}");
+
+    // a count stored under the old thresholds (14 Wings at "level 3") is
+    // read as the one level
+    harness
+        .db
+        .set_team_wings(&team, &v0::ServerSupercharge { count: 14, level: 3 })
+        .await
+        .unwrap();
+    let (_, body) = get(&harness, &cap_s, &format!("/teams/{team}/perks")).await;
+    assert_eq!((body["level"].as_u64(), body["wings"].as_u64()), (Some(1), Some(14)), "{body}");
 
     // the level is lost: nobody is removed, nothing is deleted, the looks pause
     set_level(&harness.db, &team, 0).await;
@@ -688,8 +696,8 @@ async fn the_caps_of_each_level_and_losing_a_level_keeps_everything() {
     let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": fay.id })).await;
     assert_eq!((status, error_type(&body)), (Status::Forbidden, "LevelRequired"), "{body}");
 
-    // and at level 2 the cap is 50, then full whatever the level
-    set_level(&harness.db, &team, 2).await;
+    // and with the level the cap is 50, then full whatever the level
+    set_level(&harness.db, &team, 1).await;
     fill(&harness, &team, 39).await;
     assert_eq!(harness.db.fetch_team(&team).await.unwrap().member_count, 50);
     let (status, body) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": fay.id })).await;
@@ -734,12 +742,12 @@ async fn members_give_wings_and_the_level_rises_and_falls() {
     let (status, _) = get(&harness, &out_s, &format!("/billing/teams/{team}")).await;
     assert_eq!(status, Status::NotFound);
 
-    // five more: level 2
+    // two Wings already unlock everything: five more change no level
     give_wings(&harness, &cap_s, &cap, &team, 5).await;
     let (_, body) = get(&harness, &cap_s, &format!("/teams/{team}")).await;
-    assert_eq!((body["perks"]["level"].as_u64(), body["perks"]["wings"].as_u64()), (Some(2), Some(7)));
+    assert_eq!((body["perks"]["level"].as_u64(), body["perks"]["wings"].as_u64()), (Some(1), Some(7)));
 
-    // taking one back drops a level; leaving takes yours with you
+    // taking Wings back keeps the level while 2 are left; leaving takes yours with you
     let mine: Vec<String> = harness
         .db
         .fetch_supercharges_by_user(&cap.id)
@@ -881,7 +889,7 @@ async fn the_team_chat_follows_the_roster() {
 
     // a team chat holds the team's whole cap (it is not limited by
     // `limits.global.group_size`, 10 in production; the test config has 100)
-    set_level(&harness.db, &team, 2).await;
+    set_level(&harness.db, &team, 1).await;
     let stored = harness.db.fetch_team(&team).await.unwrap();
     for _ in 0..49 {
         let (_, _, user) = harness.new_user().await;
@@ -931,7 +939,7 @@ async fn only_a_team_you_are_in_shows_beside_your_name() {
     let listed = list["users"].as_array().unwrap().iter().find(|u| u["_id"] == bob.id.as_str()).unwrap();
     assert_eq!(listed["team_tag"]["badge"], "flame", "{listed}");
 
-    // level 2 with a colour; a new tag reaches everyone wearing it
+    // the same level gives the colour; a new tag reaches everyone wearing it
     give_wings(&harness, &giver_s, &giver, &team, 5).await;
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag": "TG2", "tag_colour": "#00aa55" })).await;
     assert_eq!(status, Status::Ok, "{body}");
@@ -948,11 +956,11 @@ async fn only_a_team_you_are_in_shows_beside_your_name() {
     let stored = harness.db.fetch_user(&bob.id).await.unwrap();
     assert!(stored.team_tag.is_none(), "{:?}", stored.team_tag);
     assert!(stored.shown_team.is_some(), "the choice is kept");
-    // and comes back with the level (level 1: no colour)
+    // and comes back, colour and all, with 2 Wings
     give_wings(&harness, &giver_s, &giver, &team, 2).await;
     let stored = harness.db.fetch_user(&bob.id).await.unwrap();
     let pill = stored.team_tag.unwrap();
-    assert_eq!((pill.badge.as_deref(), pill.colour), (Some("flame"), None));
+    assert_eq!((pill.badge.as_deref(), pill.colour.as_deref()), (Some("flame"), Some("#00aa55")));
 
     // taking it off clears both, wearing again brings both, leaving clears it
     let (status, me) = patch(&harness, &bob_s, "/users/@me", json!({ "remove": ["ShownTeam"] })).await;
@@ -974,9 +982,10 @@ async fn only_a_team_you_are_in_shows_beside_your_name() {
 }
 
 /// The store closed with `level_3_when_store_closed` on (the shipped
-/// default): every team is level 3 without any Wings, like servers
+/// default): every team has the top level (every feature) without any
+/// Wings, as every server has level 3
 #[rocket::async_test]
-async fn with_the_store_closed_every_team_is_level_3() {
+async fn with_the_store_closed_every_team_has_every_feature() {
     revolt_config::overwrite_config(|config| {
         config.features.teams.level_3_when_store_closed = true;
     })
@@ -987,7 +996,7 @@ async fn with_the_store_closed_every_team_is_level_3() {
     let team = new_team(&harness, &cap_s, "Closed Store", "CST").await;
     let (status, body) = get(&harness, &cap_s, &format!("/teams/{team}/perks")).await;
     assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!((body["level"].as_u64(), body["wings"].as_u64()), (Some(3), Some(0)));
+    assert_eq!((body["level"].as_u64(), body["wings"].as_u64()), (Some(1), Some(0)));
     assert_eq!(body["limits"]["team_members"], 50);
     assert_eq!(body["limits"]["team_featured"], true);
     let (status, body) = patch(
@@ -1004,7 +1013,7 @@ async fn with_the_store_closed_every_team_is_level_3() {
     assert_eq!(me["team_tag"], json!({ "team": team, "tag": "CST", "badge": "crown", "colour": "#123456" }), "{me}");
     // the billing worker notes the level the tags were written for
     revolt_database::reconcile_supercharge_levels(&harness.db).await.unwrap();
-    assert_eq!(harness.db.fetch_team(&team).await.unwrap().tag_level, Some(3));
+    assert_eq!(harness.db.fetch_team(&team).await.unwrap().tag_level, Some(1));
 }
 
 // ----- Discover and profiles ---------------------------------------------------------------
@@ -1196,14 +1205,14 @@ async fn a_closed_account_leaves_its_teams() {
 #[rocket::async_test]
 async fn the_limits_come_from_the_config() {
     let teams = revolt_config::config().await.features.teams;
-    let (free, two) = (teams.limits_at(0), teams.limits_at(2));
+    let (free, two) = (teams.limits_at(0), teams.limits_at(1));
     assert_eq!((free.count("team_members"), two.count("team_members")), (10, 50));
     assert_eq!(free.count("teams_per_user"), 3);
     assert_eq!((free.count("team_logo_size"), two.count("team_logo_size")), (1_048_576, 2_500_000));
-    let plan = revolt_database::TeamPlan { level: 2, wings: 7, server_level: 0, limits: two };
+    let plan = revolt_database::TeamPlan { level: 1, wings: 2, server_level: 0, limits: two };
     let value = serde_json::to_value(plan.perks()).unwrap();
-    assert_eq!(value["level"], 2);
-    assert_eq!(value["wings"], 7);
+    assert_eq!(value["level"], 1);
+    assert_eq!(value["wings"], 2);
     assert_eq!(value["limits"]["team_members"], 50);
     assert_eq!(value["limits"]["team_banner"], true);
     let _: v0::TeamPerks = serde_json::from_value(value).unwrap();
@@ -1247,7 +1256,7 @@ async fn logo(harness: &TestHarness, user: &User, size: isize, content_type: &st
 }
 
 #[rocket::async_test]
-async fn a_logo_is_1_mib_free_and_larger_and_animated_at_level_2() {
+async fn a_logo_is_1_mib_free_and_larger_and_animated_with_two_wings() {
     let harness = TestHarness::new().await;
     let (_, cap_s, cap) = harness.new_user().await;
     const MIB: isize = 1_048_576;
@@ -1265,7 +1274,7 @@ async fn a_logo_is_1_mib_free_and_larger_and_animated_at_level_2() {
     assert_eq!(status, Status::BadRequest, "{body}");
     assert_eq!(error_type(&body), "TeamLogoTooLarge");
     assert_eq!(body["max"], MIB);
-    assert_eq!(body["level"], 2);
+    assert_eq!(body["level"], 1);
     assert_eq!(body["level_max"], 2_500_000);
 
     // exactly 1 MiB is fine, and the limit is on the team
@@ -1289,15 +1298,15 @@ async fn a_logo_is_1_mib_free_and_larger_and_animated_at_level_2() {
     let gif = logo(&harness, &cap, 500_000, "image/gif").await;
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "logo": gif })).await;
     assert_eq!((status, error_type(&body)), (Status::Forbidden, "LevelRequired"), "{body}");
-    assert_eq!((body["feature"].as_str(), body["level"].as_u64()), (Some("team_animated_logo"), Some(2)));
+    assert_eq!((body["feature"].as_str(), body["level"].as_u64()), (Some("team_animated_logo"), Some(1)));
     assert_eq!(
         harness.db.fetch_team(&id).await.unwrap().logo.map(|f| f.id),
         Some(fits.clone()),
         "the old logo stays"
     );
 
-    // level 2: up to the icon upload limit, animated too
-    set_level(&harness.db, &id, 2).await;
+    // the team level: up to the icon upload limit, animated too
+    set_level(&harness.db, &id, 1).await;
     let two = logo(&harness, &cap, 2_000_000, "image/png").await;
     let (status, body) = patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "logo": two })).await;
     assert_eq!(status, Status::Ok, "{body}");
@@ -1400,12 +1409,29 @@ async fn a_team_lives_in_a_server_its_captain_is_in() {
     assert_eq!(status, Status::Ok, "{mine}");
     assert!(mine["teams"][0].get("home").is_none(), "{mine}");
 
-    // a team from before homes has neither
+    // a team whose home is gone picks a new one before anything else
+    let (status, body) =
+        patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("home_required")), "{body}");
+
+    // a team from before homes has neither, and the same rule
     let mut old = harness.db.fetch_team(&id).await.unwrap();
     old.server = None;
     harness.db.save_team(&old).await.unwrap();
     let (_, seen) = get(&harness, &member_s, &format!("/teams/{id}")).await;
     assert!(seen.get("server").is_none() && seen.get("home").is_none(), "{seen}");
+    let (status, body) =
+        patch(&harness, &cap_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("home_required")), "{body}");
+    let (status, body) = patch(
+        &harness,
+        &cap_s,
+        &format!("/teams/{id}"),
+        json!({ "server": cap_home, "description": "Home again" }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!((body["server"].as_str(), body["description"].as_str()), (Some(cap_home.as_str()), Some("Home again")));
 }
 
 #[rocket::async_test]
@@ -1537,7 +1563,8 @@ async fn a_team_follows_its_home_servers_level() {
     assert_eq!(team["perks"]["level"], 0);
     let id = team["_id"].as_str().unwrap().to_string();
 
-    // 7 Wings on the home server: the team is at level 2 with none of its own
+    // 7 Wings on the home server (server level 2): the team has its one
+    // level, with none of its own
     for wing in grant_wings(&harness.db, &alice.id, 7).await {
         let (status, body) = post(
             &harness,
@@ -1549,19 +1576,22 @@ async fn a_team_follows_its_home_servers_level() {
         assert_eq!(status, Status::Ok, "{body}");
     }
     let (_, team) = get(&harness, &alice_s, &format!("/teams/{id}")).await;
-    assert_eq!(team["perks"]["level"], 2, "{team}");
-    assert_eq!(team["perks"]["server_level"], 2, "{team}");
+    assert_eq!(team["perks"]["level"], 1, "{team}");
+    assert_eq!(team["perks"]["server_level"], 1, "{team}");
     assert_eq!(team["perks"]["wings"], 0, "{team}");
     assert_eq!(team["perks"]["limits"]["team_banner"], true, "{team}");
+    assert_eq!(team["perks"]["limits"]["team_featured"], true, "{team}");
 
-    // the worn tags follow on the worker's round
+    // the worn tags follow on the worker's round, once (the server's level
+    // 2 is never "higher" than the team's top level)
     revolt_database::reconcile_team_tags(&harness.db).await.unwrap();
-    assert_eq!(harness.db.fetch_team(&id).await.unwrap().tag_level, Some(2));
+    assert_eq!(harness.db.fetch_team(&id).await.unwrap().tag_level, Some(1));
+    assert!(harness.db.fetch_teams_to_retag(None, 1).await.unwrap().iter().all(|t| t.id != id));
 
-    // its own Wings still count where they are higher
-    give_wings(&harness, &alice_s, &alice, &id, 14).await;
+    // its own Wings count too
+    give_wings(&harness, &alice_s, &alice, &id, 2).await;
     let (_, perks) = get(&harness, &alice_s, &format!("/teams/{id}/perks")).await;
-    assert_eq!(perks["level"], 3, "{perks}");
+    assert_eq!(perks["level"], 1, "{perks}");
 
     // a new team at a home without Wings has its own level only
     let second = home(&harness, &alice_s).await;
@@ -1588,5 +1618,123 @@ async fn a_team_follows_its_home_servers_level() {
     .await;
     assert_eq!(status, Status::Ok, "{moved}");
     let (_, moved) = get(&harness, &alice_s, &format!("/teams/{other_id}")).await;
-    assert_eq!(moved["perks"]["level"], 2, "{moved}");
+    assert_eq!(moved["perks"]["level"], 1, "{moved}");
+}
+
+/// A deleted home server takes the team's home and its level with it; the
+/// team stays, and its captain picks a new home before anything else
+#[rocket::async_test]
+async fn a_team_whose_home_server_is_deleted_keeps_going_without_its_level() {
+    let harness = TestHarness::new().await;
+    let (_, alice_s, alice) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let first = home(&harness, &alice_s).await;
+    let (status, team) = post(
+        &harness,
+        &alice_s,
+        "/teams",
+        json!({ "name": "Lost Home", "tag": "LH", "server": first }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{team}");
+    let id = team["_id"].as_str().unwrap().to_string();
+    bring_in(&harness, &alice_s, &id, &bob_s, &bob).await;
+    for wing in grant_wings(&harness.db, &alice.id, 2).await {
+        post(&harness, &alice_s, "/billing/supercharges", json!({ "server": first, "supercharge": wing })).await;
+    }
+    let (_, seen) = get(&harness, &bob_s, &format!("/teams/{id}")).await;
+    assert_eq!(seen["perks"]["level"], 1, "the home's level: {seen}");
+
+    // the server is deleted
+    let server = harness.db.fetch_server(&first).await.unwrap();
+    server.delete(&harness.db).await.unwrap();
+    let stored = harness.db.fetch_team(&id).await.unwrap();
+    assert_eq!((stored.server.as_deref(), stored.home_level), (None, Some(0)), "{stored:?}");
+    let (status, seen) = get(&harness, &bob_s, &format!("/teams/{id}")).await;
+    assert_eq!(status, Status::Ok, "the team stays: {seen}");
+    assert!(seen.get("server").is_none() && seen.get("home").is_none(), "{seen}");
+    assert_eq!(seen["perks"]["level"], 0, "no free level from a server that is gone: {seen}");
+    assert_eq!(seen["member_count"], 2);
+
+    // nothing else changes until it has a new home
+    let (status, body) = patch(&harness, &alice_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("home_required")), "{body}");
+    let next = home(&harness, &alice_s).await;
+    let (status, body) = patch(&harness, &alice_s, &format!("/teams/{id}"), json!({ "server": next })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["home"]["_id"], next.as_str());
+    let (status, _) = patch(&harness, &alice_s, &format!("/teams/{id}"), json!({ "description": "x" })).await;
+    assert_eq!(status, Status::Ok);
+
+    // a home deleted before deletions told their teams: the worker's sweep
+    // takes the home and its level the same way
+    let old_home = home(&harness, &alice_s).await;
+    let (_, old) = post(
+        &harness,
+        &alice_s,
+        "/teams",
+        json!({ "name": "Old Home", "tag": "OH", "server": old_home }),
+    )
+    .await;
+    let old_id = old["_id"].as_str().unwrap().to_string();
+    harness.db.set_team_home_level(&old_id, 2).await.unwrap();
+    harness.db.delete_server(&old_home).await.unwrap();
+    assert_eq!(harness.db.fetch_team(&old_id).await.unwrap().server.as_deref(), Some(old_home.as_str()));
+    revolt_database::forget_gone_homes(&harness.db).await.unwrap();
+    let stored = harness.db.fetch_team(&old_id).await.unwrap();
+    assert_eq!((stored.server.as_deref(), stored.home_level), (None, Some(0)), "{stored:?}");
+    // the team with a living home is untouched
+    assert_eq!(harness.db.fetch_team(&id).await.unwrap().server.as_deref(), Some(next.as_str()));
+}
+
+/// Joining one way closes the other: an invite waiting while the
+/// application was accepted is withdrawn, and an accept that cannot join
+/// is never left "accepted"
+#[rocket::async_test]
+async fn joining_closes_the_other_requests_and_a_failed_accept_is_not_accepted() {
+    let harness = TestHarness::new().await;
+    let (_, cap_s, _) = harness.new_user().await;
+    let (_, bob_s, bob) = harness.new_user().await;
+    let team = new_team(&harness, &cap_s, "Two Ways", "TWW").await;
+    patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "recruiting": { "open": true } })).await;
+
+    let (status, invite) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": bob.id })).await;
+    assert_eq!(status, Status::Ok, "{invite}");
+    let (status, application) = post(&harness, &bob_s, &format!("/teams/{team}/apply"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{application}");
+    let (status, body) = post(
+        &harness,
+        &cap_s,
+        &format!("/teams/{team}/requests/{}/accept", application["_id"].as_str().unwrap()),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let invite_id = invite["_id"].as_str().unwrap();
+    assert_eq!(
+        harness.db.fetch_team_request(invite_id).await.unwrap().status,
+        v0::TeamRequestStatus::Withdrawn,
+        "the invite closed when he joined"
+    );
+    let (_, mine) = get(&harness, &bob_s, "/users/@me/team-requests").await;
+    assert!(mine["requests"].as_array().unwrap().is_empty(), "{mine}");
+    let (status, body) = post(&harness, &bob_s, &format!("/team-requests/{invite_id}/accept"), json!({})).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("not_pending")), "{body}");
+
+    // an invite still open for someone already in (written before this
+    // rule): accepting fails and the invite is withdrawn, never "accepted"
+    let (_, cleo_s, cleo) = harness.new_user().await;
+    let (_, invite) = post(&harness, &cap_s, &format!("/teams/{team}/invites"), json!({ "user": cleo.id })).await;
+    harness
+        .db
+        .save_team_membership(&revolt_database::TeamMembership::new(&team, &cleo.id, TeamRole::Member))
+        .await
+        .unwrap();
+    let id = invite["_id"].as_str().unwrap();
+    let (status, body) = post(&harness, &cleo_s, &format!("/team-requests/{id}/accept"), json!({})).await;
+    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("already_member")), "{body}");
+    assert_eq!(
+        harness.db.fetch_team_request(id).await.unwrap().status,
+        v0::TeamRequestStatus::Withdrawn
+    );
 }

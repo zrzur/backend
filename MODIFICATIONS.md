@@ -19,6 +19,7 @@ Size of the change against that commit, before publication cleaning: 671 files c
 - 2026-12-08: Team home server and crest (proposal 0008): `server`/`home` and `crest` on teams, `GET /servers/<id>/teams`.
 - 2026-12-08: paid features review: Discover places re-check the listing at delivery and in line (refund in full when it left Discover), places of unlisted listings end (unused share refunded unless the owner withdrew their own) and stop counting, sandbox and live share the places, new orders never skip the line; live Wings keep counting while the store is closed; a member leaving moves their Wings with compare-and-swap.
 - 2026-12-09: usernames are Latin letters, digits, `_` and `.` only (no two dots in a row); other scripts and look-alike letters are refused, not converted. Display names keep any script.
+- 2026-12-10: Teams cost 2 Wings in total: one team level with every team feature (was 2 / 7 / 14). A deleted home server takes its teams' home and level (`home_required` until the captain picks a new one); joining a team closes the person's other open requests to it, and an accept that cannot join is not left accepted.
 
 Individual files generally carry no upstream header, so this file is the record of changes.
 Git history was not carried over; this repository starts with a single initial commit.
