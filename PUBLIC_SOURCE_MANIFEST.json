@@ -544,8 +544,8 @@
     },
     {
       "path": "crates/core/config/Revolt.toml",
-      "sha256": "1eeca1baf71b4b3dcff99c90881688b173e25429c5fad62bbfad51ab1ba527b4",
-      "bytes": 51260,
+      "sha256": "8c0cc17b78c063c5d3d672a4ecd7554c01a15f49216961af4d05b789c19259fc",
+      "bytes": 51305,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -574,8 +574,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "cb727e068e33bc7497720917dd44f42fc0f736200633b7d95e6c1d1b7c34f719",
-      "bytes": 170982,
+      "sha256": "16273a3cf6d36033ef6d4a2f09ee7355c6c12bd95f6ac60f60a0ffd22351d294",
+      "bytes": 171369,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7618,8 +7618,8 @@
     },
     {
       "path": "crates/delta/src/routes/webhooks/parity_tests.rs",
-      "sha256": "c57a808beecdb97d553d2f88290ef81045fa589725859bd6e20db7afac5033d0",
-      "bytes": 28333,
+      "sha256": "1299a4ff854cb6c6535d4f8f6520afcbec268e3078a02a7977c06f1588e46224",
+      "bytes": 28334,
       "category": "product-source-or-build-manifest"
     },
     {
