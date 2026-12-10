@@ -644,6 +644,13 @@ async fn production_starts_on_own_values() {
         config.january.embed_key = "not-an-example".into();
         config.api.smtp.username = "not-an-example".into();
         config.api.smtp.password = "not-an-example".into();
+        // encryption at rest (0024): own keys, 32 bytes each
+        config.crypto.keys = vec![revolt_config::CryptoKey {
+            id: "own".into(),
+            key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".into(),
+        }];
+        config.crypto.index_key = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=".into();
+        config.crypto.pepper = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=".into();
     })
     .await;
     let harness = TestHarness::new().await;
