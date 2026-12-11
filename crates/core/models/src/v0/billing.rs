@@ -129,8 +129,12 @@ auto_derived!(
     pub struct ServerSupercharge {
         /// Active supercharges on the server
         pub count: u32,
-        /// Level reached (0 = none)
+        /// Level reached (0 = none); on a server, with the Wings the active
+        /// perks do not use
         pub level: u32,
+        /// The server's active perks (proposal 0025), in their chosen order
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+        pub perks: Vec<String>,
     }
 
     /// Perks of one supercharge level

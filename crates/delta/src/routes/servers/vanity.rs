@@ -214,7 +214,7 @@ mod tests {
             .update(
                 &h.db,
                 PartialServer {
-                    supercharge: Some(v0::ServerSupercharge { count: level * 5, level }),
+                    supercharge: Some(v0::ServerSupercharge { count: level * 5, level, perks: vec![] }),
                     ..Default::default()
                 },
                 vec![],
@@ -488,7 +488,7 @@ mod tests {
             .update(
                 &h.db,
                 PartialServer {
-                    supercharge: Some(v0::ServerSupercharge { count: level * 5, level }),
+                    supercharge: Some(v0::ServerSupercharge { count: level * 5, level, perks: vec![] }),
                     vanity_invite: Some(vanity),
                     ..Default::default()
                 },

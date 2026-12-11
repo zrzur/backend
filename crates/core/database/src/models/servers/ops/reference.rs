@@ -49,6 +49,15 @@ impl AbstractServers for ReferenceDb {
             .collect())
     }
 
+    async fn fetch_server_ids_with_perks(&self) -> Result<Vec<String>> {
+        let servers = self.servers.lock().await;
+        Ok(servers
+            .values()
+            .filter(|server| !server.perks.is_empty())
+            .map(|server| server.id.clone())
+            .collect())
+    }
+
     async fn fetch_owned_servers(&self, user_id: &str) -> Result<Vec<Server>> {
         let servers = self.servers.lock().await;
 

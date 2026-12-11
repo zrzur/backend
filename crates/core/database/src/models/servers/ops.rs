@@ -22,6 +22,9 @@ pub trait AbstractServers: Sync + Send {
     /// Fetch every server that holds a custom invite link
     async fn fetch_servers_with_vanity(&self) -> Result<Vec<Server>>;
 
+    /// Ids of every server that chose perks to buy with Wings (proposal 0025)
+    async fn fetch_server_ids_with_perks(&self) -> Result<Vec<String>>;
+
     /// Fetch servers listed on Discover, newest first, optionally filtered by name
     async fn fetch_discoverable_servers(
         &self,

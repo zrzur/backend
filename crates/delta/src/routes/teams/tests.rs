@@ -1,6 +1,6 @@
 //! Teams (proposal 0008) through the API: creating, joining, roles, the
-//! captaincy, Wings and the caps of each level, blocks, the team chat, the
-//! tag beside names, Discover and the check tournaments call. Staff actions
+//! captaincy, Wings and the caps of each level, blocks, the team chat, no
+//! tag beside names (proposal 0025), Discover and the check tournaments call. Staff actions
 //! are in `staff/test_player_teams.rs`. The test config keeps the store
 //! closed with `level_3_when_store_closed = false`, so a team's level comes
 //! from the Wings given to it (staff-given Wings count with the store
@@ -194,7 +194,7 @@ async fn set_level(db: &Database, team: &str, level: u32) {
     // one team level (2 Wings): anything above it is the same level
     let level = level.min(1);
     let count = [0, 2][level as usize];
-    db.set_team_wings(team, &v0::ServerSupercharge { count, level })
+    db.set_team_wings(team, &v0::ServerSupercharge { count, level, perks: vec![] })
         .await
         .unwrap();
 }
@@ -713,7 +713,7 @@ async fn two_wings_unlock_everything_and_losing_them_keeps_everything() {
     // read as the one level
     harness
         .db
-        .set_team_wings(&team, &v0::ServerSupercharge { count: 14, level: 3 })
+        .set_team_wings(&team, &v0::ServerSupercharge { count: 14, level: 3, perks: vec![] })
         .await
         .unwrap();
     let (_, body) = get(&harness, &cap_s, &format!("/teams/{team}/perks")).await;
@@ -943,82 +943,47 @@ async fn the_team_chat_follows_the_roster() {
 
 // ----- the tag beside names --------------------------------------------------------------
 
+/// Teams have no tag beside names since proposal 0025 (server tags took
+/// its place): wearing a team answers `InvalidOperation`, and leaving or
+/// disbanding a team touches nobody's server tag
 #[rocket::async_test]
-async fn only_a_team_you_are_in_shows_beside_your_name() {
+async fn teams_no_longer_put_a_tag_beside_names() {
     let harness = TestHarness::new().await;
     let (_, cap_s, _) = harness.new_user().await;
     let (_, bob_s, bob) = harness.new_user().await;
     let team = new_team(&harness, &cap_s, "Tag Test", "TAG").await;
+    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
 
     let (status, body) = patch(&harness, &bob_s, "/users/@me", json!({ "shown_team": team })).await;
-    assert_eq!((status, body["reason"].as_str()), (Status::Conflict, Some("not_member")), "{body}");
-
-    // below level 1 the tag is worn (kept) but no pill shows
-    bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
-    let (status, me) = patch(&harness, &bob_s, "/users/@me", json!({ "shown_team": team })).await;
-    assert_eq!(status, Status::Ok, "{me}");
-    assert_eq!(me["shown_team"], json!({ "id": team, "tag": "TAG" }));
-    assert!(me.get("team_tag").is_none(), "hidden below its level: {me}");
-
-    // two Wings from a member: level 1, the pill appears for the wearer
-    let (_, giver_s, giver) = harness.new_user().await;
-    bring_in(&harness, &cap_s, &team, &giver_s, &giver).await;
-    give_wings(&harness, &giver_s, &giver, &team, 2).await;
-    let stored = harness.db.fetch_user(&bob.id).await.unwrap();
-    assert_eq!(
-        stored.team_tag,
-        Some(v0::TeamTag { team: team.clone(), tag: "TAG".into(), badge: None, colour: None })
-    );
-    // with a badge
-    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag_badge": "flame" })).await;
-    assert_eq!(status, Status::Ok, "{body}");
-    // others see it on the user object, and in the team's member list
-    let (_, seen) = get(&harness, &cap_s, &format!("/users/{}", bob.id)).await;
-    assert_eq!(seen["team_tag"], json!({ "team": team, "tag": "TAG", "badge": "flame" }), "{seen}");
-    let (_, list) = get(&harness, &cap_s, &format!("/teams/{team}/members")).await;
-    let listed = list["users"].as_array().unwrap().iter().find(|u| u["_id"] == bob.id.as_str()).unwrap();
-    assert_eq!(listed["team_tag"]["badge"], "flame", "{listed}");
-
-    // the same level gives the colour; a new tag reaches everyone wearing it
-    give_wings(&harness, &giver_s, &giver, &team, 5).await;
-    let (status, body) = patch(&harness, &cap_s, &format!("/teams/{team}"), json!({ "tag": "TG2", "tag_colour": "#00aa55" })).await;
-    assert_eq!(status, Status::Ok, "{body}");
-    let stored = harness.db.fetch_user(&bob.id).await.unwrap();
-    assert_eq!(stored.shown_team.unwrap().tag, "TG2");
-    let pill = stored.team_tag.unwrap();
-    assert_eq!((pill.tag.as_str(), pill.colour.as_deref()), ("TG2", Some("#00aa55")));
-
-    // the Wings are taken back: the pill goes, the choice stays
-    for item in harness.db.fetch_supercharges_by_user(&giver.id).await.unwrap() {
-        let (status, body) = patch(&harness, &giver_s, &format!("/billing/supercharges/{}", item.id), json!({ "unplace": true })).await;
-        assert_eq!(status, Status::Ok, "{body}");
-    }
-    let stored = harness.db.fetch_user(&bob.id).await.unwrap();
-    assert!(stored.team_tag.is_none(), "{:?}", stored.team_tag);
-    assert!(stored.shown_team.is_some(), "the choice is kept");
-    // and comes back, colour and all, with 2 Wings
-    give_wings(&harness, &giver_s, &giver, &team, 2).await;
-    let stored = harness.db.fetch_user(&bob.id).await.unwrap();
-    let pill = stored.team_tag.unwrap();
-    assert_eq!((pill.badge.as_deref(), pill.colour.as_deref()), (Some("flame"), Some("#00aa55")));
-
-    // taking it off clears both, wearing again brings both, leaving clears it
-    let (status, me) = patch(&harness, &bob_s, "/users/@me", json!({ "remove": ["ShownTeam"] })).await;
-    assert_eq!(status, Status::Ok, "{me}");
+    assert_eq!((status, error_type(&body)), (Status::BadRequest, "InvalidOperation"), "{body}");
+    let (_, me) = get(&harness, &bob_s, "/users/@me").await;
     assert!(me.get("shown_team").is_none() && me.get("team_tag").is_none(), "{me}");
-    let (_, me) = patch(&harness, &bob_s, "/users/@me", json!({ "shown_team": team })).await;
-    assert_eq!(me["team_tag"]["tag"], "TG2", "{me}");
-    delete(&harness, &bob_s, &format!("/teams/{team}/members/@me"), None).await;
-    let stored = harness.db.fetch_user(&bob.id).await.unwrap();
-    assert!(stored.shown_team.is_none() && stored.team_tag.is_none());
 
-    // disbanding clears it for everyone still wearing it
-    let (_, me) = patch(&harness, &giver_s, "/users/@me", json!({ "shown_team": team })).await;
-    assert!(me["team_tag"].is_object(), "{me}");
-    let (status, _) = delete(&harness, &cap_s, &format!("/teams/{team}"), Some(json!({ "name": "Tag Test" }))).await;
-    assert_eq!(status, Status::NoContent);
-    let stored = harness.db.fetch_user(&giver.id).await.unwrap();
-    assert!(stored.shown_team.is_none() && stored.team_tag.is_none());
+    // a server tag Bob wears stays when he leaves the team
+    let worn = v0::WornServerTag {
+        server: "S".into(),
+        tag: "SRV".into(),
+        badge: "shield".into(),
+        colour: "#112233".into(),
+    };
+    let mut stored = harness.db.fetch_user(&bob.id).await.unwrap();
+    stored
+        .update(
+            &harness.db,
+            revolt_database::PartialUser {
+                server_tag: Some(worn.clone()),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+    delete(&harness, &bob_s, &format!("/teams/{team}/members/@me"), None).await;
+    assert_eq!(harness.db.fetch_user(&bob.id).await.unwrap().server_tag, Some(worn));
+
+    // the team's short tag stays: tournament brackets show it
+    let (_, body) = get(&harness, &cap_s, &format!("/teams/{team}")).await;
+    assert_eq!(body["tag"], "TAG", "{body}");
 }
 
 /// The store closed with `level_3_when_store_closed` on (the shipped
@@ -1049,9 +1014,9 @@ async fn with_the_store_closed_every_team_has_every_feature() {
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(body["featured"], true);
     bring_in(&harness, &cap_s, &team, &bob_s, &bob).await;
-    let (_, me) = patch(&harness, &bob_s, "/users/@me", json!({ "shown_team": team })).await;
-    assert_eq!(me["team_tag"], json!({ "team": team, "tag": "CST", "badge": "crown", "colour": "#123456" }), "{me}");
-    // the billing worker notes the level the tags were written for
+    let (_, seen) = get(&harness, &bob_s, &format!("/teams/{team}")).await;
+    assert_eq!((seen["tag_badge"].as_str(), seen["tag_colour"].as_str()), (Some("crown"), Some("#123456")), "{seen}");
+    // the billing worker notes the level it saw
     revolt_database::reconcile_supercharge_levels(&harness.db).await.unwrap();
     assert_eq!(harness.db.fetch_team(&team).await.unwrap().tag_level, Some(1));
 }
@@ -1628,9 +1593,9 @@ async fn a_team_follows_its_home_servers_level() {
     assert_eq!(team["perks"]["limits"]["team_banner"], true, "{team}");
     assert_eq!(team["perks"]["limits"]["team_featured"], true, "{team}");
 
-    // the worn tags follow on the worker's round, once (the server's level
+    // the worker notes the level on its round, once (the server's level
     // 2 is never "higher" than the team's top level)
-    revolt_database::reconcile_team_tags(&harness.db).await.unwrap();
+    revolt_database::reconcile_team_levels(&harness.db).await.unwrap();
     assert_eq!(harness.db.fetch_team(&id).await.unwrap().tag_level, Some(1));
     assert!(harness.db.fetch_teams_to_retag(None, 1).await.unwrap().iter().all(|t| t.id != id));
 

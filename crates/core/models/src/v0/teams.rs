@@ -14,8 +14,9 @@ use validator::Validate;
 
 use super::{File, PerkValue, User};
 
-/// The badges a team tag can carry (proposal 0008), by id. This is the one
-/// list: the API checks against it and the apps ship an icon for each id.
+/// The base badges, by id: a server tag's (proposal 0025, the packs are in
+/// `SERVER_TAG_PACKS`) and a team crest's symbol. This is the one list: the
+/// API checks against it and the apps ship an icon for each id.
 pub const TEAM_BADGES: &[&str] = &[
     "sword", "shield", "crown", "flame", "star", "bolt", "skull", "dragon", "wolf", "falcon",
     "lion", "bird", "trophy", "target", "rocket", "gem", "heart", "moon", "sun", "leaf", "wave",
@@ -287,29 +288,6 @@ auto_derived!(
         pub decided_at: Option<Timestamp>,
         /// When a pending request runs out
         pub expires_at: Timestamp,
-    }
-
-    /// The team whose tag a person chose to wear, with a copy of its tag
-    pub struct ShownTeam {
-        /// Team id
-        pub id: String,
-        /// The team's tag
-        pub tag: String,
-    }
-
-    /// The tag pill beside a person's name, as clients render it: present
-    /// only while the worn team's level has `team_tag`
-    pub struct TeamTag {
-        /// Team id
-        pub team: String,
-        /// The team's tag (2 to 4 characters)
-        pub tag: String,
-        /// Badge id (one of [`TEAM_BADGES`])
-        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
-        pub badge: Option<String>,
-        /// `#rrggbb`, only while the team has `team_tag_colour`
-        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
-        pub colour: Option<String>,
     }
 
     /// The members of a team with their users

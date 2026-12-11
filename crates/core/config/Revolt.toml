@@ -1050,6 +1050,27 @@ free_server_emoji = 50
 # Official server and the role its Plus members get (leave empty for none)
 hq_server = ""
 plus_role = ""
+# Seconds between two changes of a server's tag (proposal 0025); the first
+# setting is free
+# server_tag_cooldown_secs = 3600
+
+# Perks a server buys with Wings apart from its level (proposal 0025). Not
+# set: the defaults below. An id left out keeps its default price.
+# [[features.billing.perks]]
+# id = "server_tag"
+# wings = 2
+# [[features.billing.perks]]
+# id = "badges_critters"
+# wings = 2
+# [[features.billing.perks]]
+# id = "badges_pets"
+# wings = 3
+# [[features.billing.perks]]
+# id = "badges_plants"
+# wings = 3
+# [[features.billing.perks]]
+# id = "badges_flex"
+# wings = 5
 
 # Payment providers (a buyer picks one). Secrets are never written here:
 # each provider reads them from environment variables. A provider whose

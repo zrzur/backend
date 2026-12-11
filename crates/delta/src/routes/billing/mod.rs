@@ -470,7 +470,10 @@ pub async fn server_supercharges(
         .map_err(|_| create_error!(NotFound))?;
     let billing = config().await.features.billing;
     let items = revolt_database::counted_supercharges(db, &server.id).await?;
-    Ok(Json(supercharge_info(&items, billing.level_for(items.len()))))
+    // the level counts only the Wings the active perks do not use
+    let (_, used) = revolt_database::split_server_wings(&server, items.len()).await;
+    let level = billing.level_for(items.len().saturating_sub(used));
+    Ok(Json(supercharge_info(&items, level)))
 }
 
 /// # Team Wings

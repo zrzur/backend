@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -132,6 +132,10 @@ const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 /// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
 /// 113, the next free revision, when assembled for 26.4.0.
 const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
+/// Server tags (proposal 0025): teams lose the tag beside names, so every
+/// user's `shown_team` and `team_tag` go; the index finds the wearers of a
+/// server's tag. Revision 114, the next free one on 2026-12-10.
+const PENDING_SERVER_TAGS: i32 = 114;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2838,6 +2842,12 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         fill_support_ticket_waiting(&db.db()).await;
     }
 
+    if revision <= PENDING_SERVER_TAGS {
+        info!("Running migration [revision {PENDING_SERVER_TAGS} / 10-12-2026]: Server tags: team tags leave users, and an index for the wearers of a server's tag");
+        clear_team_tags_of_users(&db.db()).await;
+        create_server_tag_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3090,6 +3100,40 @@ pub async fn create_admin_scale_indexes(db: &mongodb::Database) {
         {
             warn!("Could not create an admin index on {collection}: {error}");
         }
+    }
+}
+
+/// Teams have no tag beside names since proposal 0025: every user's
+/// `shown_team` and `team_tag` go (safe to run twice)
+pub async fn clear_team_tags_of_users(db: &mongodb::Database) {
+    if let Err(error) = db
+        .collection::<Document>("users")
+        .update_many(
+            doc! { "$or": [
+                { "shown_team": { "$exists": true } },
+                { "team_tag": { "$exists": true } },
+            ] },
+            doc! { "$unset": { "shown_team": 1_i32, "team_tag": 1_i32 } },
+        )
+        .await
+    {
+        warn!("Could not clear the team tags of users: {error}");
+    }
+}
+
+/// The wearers of a server's tag, found when the tag changes or a member
+/// leaves (sparse: most people wear none)
+pub async fn create_server_tag_indexes(db: &mongodb::Database) {
+    if let Err(error) = db
+        .run_command(doc! {
+            "createIndexes": "users",
+            "indexes": [
+                { "key": { "server_tag.server": 1_i32 }, "name": "server_tag_server", "sparse": true }
+            ]
+        })
+        .await
+    {
+        warn!("Could not create the server tag index: {error}");
     }
 }
 

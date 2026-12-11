@@ -1408,6 +1408,48 @@ pub struct FeaturesBilling {
     /// them unless they set their own)
     #[serde(default)]
     pub free: PerkLimits,
+
+    /// Perks a server buys with Wings apart from its level (proposal
+    /// 0025), with their price in Wings. Empty or missing: the code's
+    /// defaults ([`default_server_perks`]). An id the code does not know is
+    /// ignored; a known id left out keeps its default price.
+    #[serde(default)]
+    pub perks: Vec<PerkPrice>,
+    /// Seconds between two changes of a server's tag (the first setting is
+    /// free)
+    #[serde(default = "default_server_tag_cooldown_secs")]
+    pub server_tag_cooldown_secs: u64,
+}
+
+/// One perk's price in Wings (`[[features.billing.perks]]`)
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PerkPrice {
+    /// Perk id, e.g. `server_tag` or `badges_pets`
+    pub id: String,
+    /// Wings it uses while active
+    pub wings: usize,
+}
+
+/// The server perks and their prices when the config names none: the
+/// server tag, then the four badge packs
+pub fn default_server_perks() -> Vec<PerkPrice> {
+    [
+        ("server_tag", 2),
+        ("badges_critters", 2),
+        ("badges_pets", 3),
+        ("badges_plants", 3),
+        ("badges_flex", 5),
+    ]
+    .into_iter()
+    .map(|(id, wings)| PerkPrice {
+        id: id.to_string(),
+        wings,
+    })
+    .collect()
+}
+
+fn default_server_tag_cooldown_secs() -> u64 {
+    60 * 60
 }
 
 fn default_max_supercharges() -> usize {
@@ -1766,6 +1808,73 @@ impl FeaturesBilling {
             .iter()
             .take_while(|level| supercharges >= level.supercharges)
             .count()
+    }
+
+    /// Every server perk with its price: the defaults, in their order, with
+    /// the prices the config sets
+    pub fn perk_prices(&self) -> Vec<PerkPrice> {
+        default_server_perks()
+            .into_iter()
+            .map(|default| {
+                self.perks
+                    .iter()
+                    .find(|price| price.id == default.id)
+                    .cloned()
+                    .unwrap_or(default)
+            })
+            .collect()
+    }
+
+    /// Wings one perk uses (None: no such perk)
+    pub fn perk_wings(&self, id: &str) -> Option<usize> {
+        self.perk_prices()
+            .into_iter()
+            .find(|price| price.id == id)
+            .map(|price| price.wings)
+    }
+
+    /// Which of the chosen perks the server's `wings` pay for, in order, and
+    /// the Wings they use. `server_tag` is paid first wherever it stands,
+    /// as every other perk (a badge pack) needs it; then the others in the
+    /// chosen order while the Wings still free pay for each. Unknown ids
+    /// and repeats are skipped.
+    pub fn split_perks(&self, chosen: &[String], wings: usize) -> (Vec<String>, usize) {
+        const TAG: &str = "server_tag";
+        let mut active: Vec<String> = vec![];
+        let mut used = 0;
+        let tag_price = match self.perk_wings(TAG) {
+            Some(price) if chosen.iter().any(|id| id == TAG) && price <= wings => price,
+            _ => return (active, used),
+        };
+        used += tag_price;
+        for id in chosen {
+            if active.contains(id) {
+                continue;
+            }
+            if id == TAG {
+                active.push(id.clone());
+                continue;
+            }
+            let Some(price) = self.perk_wings(id) else {
+                continue;
+            };
+            if used + price <= wings {
+                used += price;
+                active.push(id.clone());
+            }
+        }
+        (active, used)
+    }
+
+    /// The perks active with the store closed: every perk, free, once the
+    /// server chose `server_tag` (the same rule as [`Self::server_limits`]:
+    /// limits are there to sell Wings, not to hold back self-hosters)
+    pub fn perks_store_closed(&self, chosen: &[String]) -> Vec<String> {
+        if chosen.iter().any(|id| id == "server_tag") {
+            self.perk_prices().into_iter().map(|price| price.id).collect()
+        } else {
+            vec![]
+        }
     }
 
     /// Level that unlocks a custom invite link, if any level does
@@ -4728,5 +4837,61 @@ mod staff_desk_settings_tests {
         assert!(!no_bot.features.staff_desk.on());
         let off = settings("[features.staff_desk]\nbot = \"01BOT\"\nplaces = [\"01CH\"]\n");
         assert!(!off.features.staff_desk.on());
+    }
+}
+
+#[cfg(test)]
+mod server_perk_tests {
+    use super::{FeaturesBilling, PerkPrice};
+
+    fn ids(items: &[&str]) -> Vec<String> {
+        items.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn perks_are_paid_in_order_with_the_tag_first() {
+        let billing = FeaturesBilling::default();
+        // the defaults, with no config
+        assert_eq!(billing.perk_wings("server_tag"), Some(2));
+        assert_eq!(billing.perk_wings("badges_flex"), Some(5));
+        assert_eq!(billing.perk_wings("nope"), None);
+
+        let chosen = ids(&["server_tag", "badges_pets", "badges_critters"]);
+        assert_eq!(billing.split_perks(&chosen, 1), (vec![], 0));
+        assert_eq!(billing.split_perks(&chosen, 2), (ids(&["server_tag"]), 2));
+        // 4 Wings: the pets pack (3) does not fit, the critters (2) do
+        assert_eq!(
+            billing.split_perks(&chosen, 4),
+            (ids(&["server_tag", "badges_critters"]), 4)
+        );
+        assert_eq!(
+            billing.split_perks(&chosen, 7),
+            (ids(&["server_tag", "badges_pets", "badges_critters"]), 7)
+        );
+        // the order of the packs decides which stays
+        let reordered = ids(&["badges_critters", "server_tag", "badges_pets"]);
+        assert_eq!(
+            billing.split_perks(&reordered, 5),
+            (ids(&["badges_critters", "server_tag"]), 4)
+        );
+        // a pack without the tag is never active
+        assert_eq!(billing.split_perks(&ids(&["badges_pets"]), 20), (vec![], 0));
+
+        // prices from the config; unknown ids ignored
+        let billing = FeaturesBilling {
+            perks: vec![
+                PerkPrice { id: "server_tag".into(), wings: 1 },
+                PerkPrice { id: "mystery".into(), wings: 1 },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(billing.perk_wings("server_tag"), Some(1));
+        assert_eq!(billing.perk_wings("badges_pets"), Some(3));
+        assert_eq!(billing.perk_wings("mystery"), None);
+        assert_eq!(billing.perk_prices().len(), 5);
+
+        // the store closed: every perk once the tag is chosen
+        assert_eq!(billing.perks_store_closed(&ids(&["server_tag"])).len(), 5);
+        assert!(billing.perks_store_closed(&ids(&["badges_pets"])).is_empty());
     }
 }

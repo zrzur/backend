@@ -48,6 +48,9 @@ mod creation_limits_tests;
 mod server_import;
 pub(crate) mod server_delete;
 mod server_edit;
+pub(crate) mod server_tags;
+#[cfg(test)]
+mod server_tags_tests;
 mod server_fetch;
 mod soundboard;
 #[cfg(test)]
@@ -204,6 +207,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         tournaments::commentary_open,
         tournaments::log,
         perks::perks,
+        server_tags::perk_on,
+        server_tags::perk_off,
+        server_tags::perk_order,
+        server_tags::profile,
         events::list,
         events::create,
         events::fetch,

@@ -3390,7 +3390,7 @@ mod test {
                 .update_server(
                     &s.server.id,
                     &revolt_database::PartialServer {
-                        supercharge: Some(v0::ServerSupercharge { count: 14, level }),
+                        supercharge: Some(v0::ServerSupercharge { count: 14, level, perks: vec![] }),
                         ..Default::default()
                     },
                     vec![],
@@ -3493,7 +3493,7 @@ mod test {
             .update_server(
                 &s.server.id,
                 &revolt_database::PartialServer {
-                    supercharge: Some(v0::ServerSupercharge { count: 0, level: 0 }),
+                    supercharge: Some(v0::ServerSupercharge { count: 0, level: 0, perks: vec![] }),
                     ..Default::default()
                 },
                 vec![],

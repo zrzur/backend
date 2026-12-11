@@ -1523,6 +1523,7 @@ async fn free_servers_are_held_to_the_free_limits() {
                 supercharge: Some(v0::ServerSupercharge {
                     count: 14,
                     level: 3,
+                    perks: vec![],
                 }),
                 ..Default::default()
             },

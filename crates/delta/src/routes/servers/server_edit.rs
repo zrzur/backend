@@ -57,6 +57,7 @@ pub async fn edit(
         && data.events_enabled.is_none()
         && data.tournaments.is_none()
         && data.default_notifications.is_none()
+        && data.tag.is_none()
         && data.remove.is_empty()
     {
         // an empty edit returns the server: only to its members, like a
@@ -84,6 +85,7 @@ pub async fn edit(
         || data.access.is_some()
         || data.verification_level.is_some()
         || data.rules_screening.is_some()
+        || data.tag.is_some()
         || !data.remove.is_empty()
     {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageServer)?;
@@ -144,6 +146,7 @@ pub async fn edit(
         access: new_access,
         verification_level,
         rules_screening,
+        tag,
         remove,
     } = data;
 
@@ -390,6 +393,9 @@ pub async fn edit(
         super::tournaments::check_server_settings(db, &server, settings).await?;
     }
 
+    // the server tag (proposal 0025): any change takes it off every wearer
+    let tag_changed = super::server_tags::edit_tag(db, &user, &server, tag, &mut partial, &mut remove).await?;
+
     let before = server.generate_diff(&partial, &remove);
 
     let updated = server.update(db, partial.clone(), remove).await;
@@ -397,6 +403,10 @@ pub async fn edit(
         super::tickets::unlock(held).await;
     }
     updated?;
+
+    if tag_changed {
+        revolt_database::clear_server_tag_wearers(db, &server.id).await?;
+    }
 
     // tournaments switched off: the ones not over are cancelled (logged)
     if tournaments_were_on && !revolt_database::tournaments_on(&server) {

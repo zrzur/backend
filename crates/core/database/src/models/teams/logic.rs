@@ -1,5 +1,6 @@
 //! What teams do: plans and limits, joining and leaving, the captaincy,
-//! disbanding, the tag beside names, and the check tournaments call.
+//! disbanding, and the check tournaments call. (The tag beside names is a
+//! server tag since proposal 0025; `Team.tag` is the short name brackets show.)
 
 use std::collections::HashMap;
 
@@ -9,7 +10,7 @@ use revolt_models::v0::{self, MessageAuthor, TeamRole};
 use revolt_result::{Error, Result};
 
 use crate::{
-    events::client::EventV1, Channel, Database, PartialChannel, PartialUser, SystemMessage, Team,
+    events::client::EventV1, Channel, Database, PartialChannel, SystemMessage, Team,
     TeamMembership, User,
 };
 
@@ -224,8 +225,7 @@ impl Team {
 const HOME_TEAMS_MAX: i64 = 100_000;
 
 /// A server was deleted: its team ends with it (owner, 2026-12-10: a team
-/// belongs to its server). [`disband_team`] takes the tag from everyone,
-/// puts the Wings on it back unplaced, removes the chat and tells members.
+/// belongs to its server). [`disband_team`] puts the Wings on it back unplaced, removes the chat and tells members.
 pub async fn home_server_gone(db: &Database, server: &str) -> Result<()> {
     for team in db.fetch_server_teams(server, HOME_TEAMS_MAX).await? {
         disband_team(db, &team).await?;
@@ -242,7 +242,6 @@ async fn clear_gone_home(db: &Database, server: &str) -> Result<()> {
     for team in db.fetch_server_teams(server, HOME_TEAMS_MAX).await? {
         db.clear_team_home(&team.id).await?;
         let team = db.fetch_team(&team.id).await?;
-        refresh_team_tags(db, &team).await?;
         announce_team(db, &team).await?;
     }
     Ok(())
@@ -374,7 +373,7 @@ pub async fn teams_view(
 // ----- Wings -------------------------------------------------------------------
 
 /// Recount the Wings on a team. When the count or level changed the
-/// members get `TeamUpdate` and the worn tags are rewritten.
+/// members get `TeamUpdate`.
 pub async fn sync_team_wings(db: &Database, team_id: &str) -> Result<()> {
     let Ok(team) = db.fetch_team(team_id).await else {
         // a team that ended keeps nothing
@@ -387,12 +386,12 @@ pub async fn sync_team_wings(db: &Database, team_id: &str) -> Result<()> {
     let next = v0::ServerSupercharge {
         count: count as u32,
         level: config.features.teams.level_for(&config.features.billing, count) as u32,
+        perks: vec![],
     };
     if team.wings.clone().unwrap_or_default() != next {
         db.set_team_wings(team_id, &next).await?;
         let team = db.fetch_team(team_id).await?;
         announce_team(db, &team).await?;
-        refresh_team_tags(db, &team).await?;
     }
     Ok(())
 }
@@ -735,7 +734,7 @@ async fn close_requests_of_member(db: &Database, team: &str, user: &str) -> Resu
     Ok(())
 }
 
-/// Take a person out of a team: the membership, their tag, their Wings on
+/// Take a person out of a team: the membership, their Wings on
 /// it (back to unplaced), the chat and the events. The captain cannot leave
 /// this way (hand over or disband first). `by`: who removed them, `None`
 /// when they left.
@@ -748,7 +747,6 @@ pub async fn leave_team(db: &Database, team: &Team, user: &User, by: Option<&str
     }
     db.delete_team_membership(&team.id, &user.id).await?;
     db.refresh_team_member_count(&team.id).await?;
-    clear_shown_team(db, user, &team.id).await?;
     db.unplace_supercharges_from_team(&team.id, Some(&user.id))
         .await?;
     sync_team_wings(db, &team.id).await?;
@@ -793,15 +791,12 @@ pub async fn hand_over_captaincy(db: &Database, team: &mut Team, to: &str) -> Re
     Ok(())
 }
 
-/// End a team: its chat, everyone's tag, its pending requests, its files
+/// End a team: its chat, its pending requests, its files
 /// and the team itself; the Wings on it go back to their owners, unplaced.
 /// Members are told with `TeamDelete`.
 pub async fn disband_team(db: &Database, team: &Team) -> Result<()> {
     let members = db.fetch_team_memberships(&team.id).await?;
     let ids: Vec<String> = members.iter().map(|m| m.id.user.clone()).collect();
-    for user in db.fetch_users(&ids).await? {
-        clear_shown_team(db, &user, &team.id).await?;
-    }
     db.withdraw_team_requests(Some(&team.id), None).await?;
     db.unplace_supercharges_from_team(&team.id, None).await?;
     if let Some(chat) = &team.chat {
@@ -856,105 +851,13 @@ pub async fn leave_all_teams(db: &Database, user: &User) -> Result<()> {
     Ok(())
 }
 
-// ----- the tag beside names -----------------------------------------------------
+// ----- levels ------------------------------------------------------------------
 
-/// The pill beside a wearer's name at the team's level: none below
-/// `team_tag`; the colour only with `team_tag_colour`
-pub fn team_tag_of(team: &Team, plan: &TeamPlan) -> Option<v0::TeamTag> {
-    if !plan.limits.flag("team_tag") {
-        return None;
-    }
-    Some(v0::TeamTag {
-        team: team.id.clone(),
-        tag: team.tag.clone(),
-        badge: team.tag_badge.clone(),
-        colour: team
-            .tag_colour
-            .clone()
-            .filter(|_| plan.limits.flag("team_tag_colour")),
-    })
-}
-
-/// Wear a team's tag: the choice (`shown_team`) and the pill at the team's
-/// level (`team_tag`, none below it). Only a team the person is in.
-pub async fn wear_team(
-    db: &Database,
-    user: &User,
-    team: &str,
-) -> Result<(v0::ShownTeam, Option<v0::TeamTag>)> {
-    if db.fetch_team_membership(team, &user.id).await.is_err() {
-        return Err(create_error!(TeamConflict {
-            reason: "not_member".to_string()
-        }));
-    }
-    let team = db.fetch_team(team).await?;
-    let plan = team_plan(&team).await;
-    Ok((
-        v0::ShownTeam {
-            id: team.id.clone(),
-            tag: team.tag.clone(),
-        },
-        team_tag_of(&team, &plan),
-    ))
-}
-
-/// Stop wearing a team's tag (when it was the one worn)
-pub async fn clear_shown_team(db: &Database, user: &User, team: &str) -> Result<()> {
-    let user = db.fetch_user(&user.id).await?;
-    let wears = user.shown_team.as_ref().is_some_and(|shown| shown.id == team)
-        || user.team_tag.as_ref().is_some_and(|tag| tag.team == team);
-    if wears {
-        let mut user = user;
-        user.update(
-            db,
-            PartialUser::default(),
-            vec![crate::FieldsUser::ShownTeam, crate::FieldsUser::TeamTag],
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-/// The team's tag, badge, colour or level changed: every member wearing it
-/// gets the new copy (and loses the pill below `team_tag`). Notes the level
-/// the copies are for, so the billing worker knows when to do it again.
-pub async fn refresh_team_tags(db: &Database, team: &Team) -> Result<()> {
-    let plan = team_plan(team).await;
-    let shown = v0::ShownTeam {
-        id: team.id.clone(),
-        tag: team.tag.clone(),
-    };
-    let pill = team_tag_of(team, &plan);
-    let ids = team_member_ids(db, &team.id).await?;
-    for mut user in db.fetch_users(&ids).await? {
-        if !user.shown_team.as_ref().is_some_and(|s| s.id == team.id) {
-            continue;
-        }
-        let mut partial = PartialUser::default();
-        let mut remove = vec![];
-        if user.shown_team.as_ref() != Some(&shown) {
-            partial.shown_team = Some(shown.clone());
-        }
-        if user.team_tag != pill {
-            match &pill {
-                Some(pill) => partial.team_tag = Some(pill.clone()),
-                None => remove.push(crate::FieldsUser::TeamTag),
-            }
-        }
-        if partial != PartialUser::default() || !remove.is_empty() {
-            user.update(db, partial, remove).await?;
-        }
-    }
-    if team.tag_level != Some(plan.level as u32) {
-        db.set_team_tag_level(&team.id, plan.level as u32).await?;
-    }
-    Ok(())
-}
-
-/// Rewrite the worn tags of every team whose level changed since they were
-/// written: a recount, or the store opening or closing (the billing worker
-/// runs this every minute)
-pub async fn reconcile_team_tags(db: &Database) -> Result<()> {
+/// Recount the teams whose level changed since it was last noted: Wings
+/// counted under older thresholds, or the store opening or closing (the
+/// billing worker runs this every minute). Teams have no tag beside names
+/// since proposal 0025; `tag_level` only notes the level last seen.
+pub async fn reconcile_team_levels(db: &Database) -> Result<()> {
     static HOMES_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let swept = if HOMES_CHECKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         Ok(())
@@ -977,13 +880,15 @@ pub async fn reconcile_team_tags(db: &Database) -> Result<()> {
         None
     };
     for team in db.fetch_teams_to_retag(all_at, top).await? {
-        // Wings counted under older thresholds: count again (which writes
-        // the level and the tags), else only the tags
+        // Wings counted under older thresholds: count again
         let wings = team.wings.clone().unwrap_or_default();
         if all_at.is_none() && wings.level != teams.level_for(billing, wings.count as usize) as u32 {
             sync_team_wings(db, &team.id).await?;
-        } else {
-            refresh_team_tags(db, &team).await?;
+        }
+        let team = db.fetch_team(&team.id).await?;
+        let level = team_plan(&team).await.level as u32;
+        if team.tag_level != Some(level) {
+            db.set_team_tag_level(&team.id, level).await?;
         }
     }
     Ok(())

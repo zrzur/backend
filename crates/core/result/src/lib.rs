@@ -359,6 +359,30 @@ pub enum ErrorType {
         level: usize,
         feature: String,
     },
+    /// A field of a server tag (proposal 0025) was refused. `field`: `tag`,
+    /// `badge`, `colour` or `server_tag`; `reason`, for example: `length`,
+    /// `characters`, `filtered`, `reserved`, `unknown`, `locked`,
+    /// `not_member`, `no_tag`
+    ServerTagInvalid {
+        field: String,
+        reason: String,
+    },
+    /// The server needs this perk turned on and paid for with Wings first
+    /// (`server_tag`, `badges_critters`, ...)
+    PerkRequired {
+        perk: String,
+    },
+    /// The server's tag was changed too recently; try again after this
+    /// many seconds
+    ServerTagCooldown {
+        retry_after_secs: u64,
+    },
+    /// The Wings on the server not used by its active perks (`free`) do not
+    /// pay for this perk (`needed`)
+    NotEnoughWings {
+        needed: usize,
+        free: usize,
+    },
     /// The person needs Zrzur Plus for `feature`. (Teams answered this
     /// before their paid side moved to Wings; they use `LevelRequired` now.
     /// Kept: error codes are never removed.)

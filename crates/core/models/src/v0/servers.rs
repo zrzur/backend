@@ -1,4 +1,4 @@
-﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerApplications, ServerSupercharge, ServerTournaments, RE_COLOUR};
+﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerApplications, ServerSupercharge, ServerTag, ServerTournaments, RE_COLOUR};
 use iso8601_timestamp::Timestamp;
 
 use revolt_permissions::{Override, OverrideField};
@@ -123,6 +123,20 @@ auto_derived_partial!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub supercharge: Option<ServerSupercharge>,
+        /// Perks the server chose to buy with Wings, in order (proposal
+        /// 0025); `supercharge.perks` are the active ones
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub perks: Vec<String>,
+        /// The server tag members can wear (shown only while the
+        /// `server_tag` perk is active)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub tag: Option<ServerTag>,
 
         /// Custom invite link (zrzur.cc/<code>), a Wings level perk
         #[cfg_attr(
@@ -251,6 +265,8 @@ auto_derived!(
         Lobby,
         VanityInvite,
         Tickets,
+        /// The server tag
+        Tag,
     }
 
     /// What a server does when someone joins. Bots are left out of both.
@@ -1261,6 +1277,9 @@ auto_derived!(
         pub tournaments: Option<ServerTournaments>,
         /// Notifications for members who never chose a level for this server
         pub default_notifications: Option<ServerNotificationLevel>,
+        /// The server tag (proposal 0025); needs Manage Server and the
+        /// `server_tag` perk. Any change takes it off every wearer
+        pub tag: Option<super::DataServerTag>,
 
         /// Fields to remove from server object
         #[cfg_attr(feature = "serde", serde(default))]

@@ -78,6 +78,18 @@ impl AbstractUsers for ReferenceDb {
             .collect()
     }
 
+    /// Fetch the users wearing a server's tag
+    async fn fetch_users_wearing_server_tag(&self, server: &str) -> Result<Vec<User>> {
+        Ok(self
+            .users
+            .lock()
+            .await
+            .values()
+            .filter(|user| user.server_tag.as_ref().is_some_and(|tag| tag.server == server))
+            .cloned()
+            .collect())
+    }
+
     /// Fetch all discriminators in use for a username
     async fn fetch_discriminators_in_use(&self, username: &str) -> Result<Vec<String>> {
         let users = self.users.lock().await;

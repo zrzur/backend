@@ -23,5 +23,18 @@ auto_derived!(
         /// The same keys at the highest level, for hints such as "up to 16;
         /// 1024 with Level 3"
         pub top: BTreeMap<String, PerkValue>,
+        /// Perks the server chose, in order (proposal 0025): the order
+        /// decides which stay active when Wings fall
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub chosen: Vec<String>,
+        /// The chosen perks active right now
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub active: Vec<String>,
+        /// Every perk on offer with its price in Wings and its badges
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub catalog: Vec<super::ServerPerkInfo>,
+        /// How the server's Wings are split between perks and the level
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub wings: super::ServerWingsSplit,
     }
 );
