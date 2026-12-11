@@ -238,8 +238,8 @@
     },
     {
       "path": "MODIFICATIONS.md",
-      "sha256": "ee3f8c152b84be19e0607ba8058b4024c8d1cc5237feed857c04308eb0512f36",
-      "bytes": 9908,
+      "sha256": "92cd0aa9c62b0ae8e0b6fed748ad3e3c7c47221e8a91828dd9af17fb46f31fce",
+      "bytes": 10045,
       "category": "public-documentation"
     },
     {
@@ -544,8 +544,8 @@
     },
     {
       "path": "crates/core/config/Revolt.toml",
-      "sha256": "fdce1c99f92bc8a459361c6522c2d9438dc18e1e34db2068fb3d431a3f3d4821",
-      "bytes": 55925,
+      "sha256": "08c2c6f6633d35d0610642d6525bfa96ad7c1e94db57a51a80a39f3b8cdf9933",
+      "bytes": 56102,
       "category": "product-source-or-build-manifest"
     },
     {
