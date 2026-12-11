@@ -305,8 +305,11 @@ async fn place_order(
     id: &str,
     provider_name: &str,
     simulated: bool,
+    share: (Option<String>, u32),
 ) -> Result<Option<(Priced, BillingOrder)>> {
-    let priced = check(db, user, &product, billing).await?;
+    // prices by country (P7-06): fixed on the order now, charged as is
+    let (country, percent) = share;
+    let priced = revolt_database::at_share(check(db, user, &product, billing).await?, percent);
     let mut order = BillingOrder::new(
         id.to_string(),
         user.id.clone(),
@@ -318,6 +321,10 @@ async fn place_order(
     );
     order.quantity = priced.quantity;
     order.unit_amount = priced.unit_amount;
+    if percent < 100 {
+        order.country = country;
+        order.price_percent = Some(percent);
+    }
     if simulated {
         // simulated: waiting for the app to confirm
         order.status = OrderStatus::Pending;
@@ -340,6 +347,7 @@ async fn place_order(
 pub async fn create_order(
     db: &State<Database>,
     user: User,
+    country: crate::util::request_country::RequestCountry,
     data: Json<v0::DataCreateOrder>,
 ) -> Result<Json<v0::OrderCheckout>> {
     let billing = billing().await?;
@@ -429,7 +437,8 @@ pub async fn create_order(
     // parallel orders can't both pass a limit the other would reach
     let lock = crate::util::redis_lock::take(format!("billing-order:{}", user.id), 10).await?;
     let simulated = provider.is_none();
-    let made = place_order(db, &user, data.product, &billing, &id, provider_name, simulated).await;
+    let share = crate::util::request_country::buyer_share(db, &user.id, &country).await;
+    let made = place_order(db, &user, data.product, &billing, &id, provider_name, simulated, share).await;
     crate::util::redis_lock::release(lock).await;
     let Some((priced, order)) = made? else {
         // a parallel request with the same key won

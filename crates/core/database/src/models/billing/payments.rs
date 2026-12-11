@@ -293,6 +293,15 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
     Ok(priced)
 }
 
+/// Prices by country (P7-06): the same product at a share of the base
+/// price, in percent. 100 changes nothing.
+pub fn at_share(mut priced: Priced, percent: u32) -> Priced {
+    if percent < 100 {
+        priced.unit_amount = crate::scaled(priced.unit_amount, percent);
+    }
+    priced
+}
+
 /// Price of a gift link: the same as buying it for yourself, months times
 /// the monthly price (and times the Wings' count)
 pub fn gift_price(item: &GiftItem, billing: &FeaturesBilling) -> Result<Priced> {
@@ -397,7 +406,8 @@ pub async fn open_checkout(
     }
     let config = config().await;
     let customer_id = ensure_customer(db, provider, &order.user_id).await?;
-    let priced = price_of(&order.product, billing)?;
+    let percent = order.price_percent.unwrap_or(100);
+    let priced = at_share(price_of(&order.product, billing)?, percent);
     // the order was priced when made; never charge anything else
     if priced.amount()? != order.amount || priced.quantity != order.quantity {
         return Err(create_error!(InvalidOperation));
@@ -413,7 +423,9 @@ pub async fn open_checkout(
         OrderProduct::Supercharge { .. } => settings.map(|entry| entry.supercharge_price_id.clone()),
         _ => None,
     }
-    .filter(|id| !id.is_empty());
+    .filter(|id| !id.is_empty())
+    // a provider price is the base price: a country's share goes inline
+    .filter(|_| percent >= 100);
 
     let session = provider
         .create_checkout(&CheckoutRequest {
@@ -435,6 +447,7 @@ pub async fn open_checkout(
             success_url,
             cancel_url,
             expires_at,
+            collect_address: billing.regional.enabled && billing.regional.collect_billing_address,
         })
         .await?;
 
@@ -604,11 +617,13 @@ pub async fn verify_checkout(
                     provider_payment_id: session.payment_intent.clone(),
                     provider_subscription_id: session.subscription.clone(),
                     provider_invoice_id: session.invoice.clone(),
+                    billing_country: session.country.clone(),
                     ..Default::default()
                 },
             )
             .await?;
         if moved {
+            regional_check(db, &order, session.country.as_deref()).await;
             audit(
                 db,
                 SYSTEM_ACTOR,
@@ -626,6 +641,34 @@ pub async fn verify_checkout(
         log::warn!("billing: delivering {} failed: {error:?}", order.id);
     }
     Ok(CheckoutOutcome::Paid)
+}
+
+/// Prices by country (P7-06): a price given for one country but paid with
+/// a billing address in a dearer one is kept (the money is in), and staff
+/// see it as an issue to look at
+async fn regional_check(db: &Database, order: &BillingOrder, billing_country: Option<&str>) {
+    let percent = order.price_percent.unwrap_or(100);
+    let Some(country) = billing_country.and_then(crate::country_code) else {
+        return;
+    };
+    if percent >= 100 {
+        return;
+    }
+    let regional = config().await.features.billing.regional;
+    let due = regional.percent(crate::tier_of(db, &country).await);
+    if due > percent {
+        save_issue(
+            db,
+            "regional_price_country",
+            Some(order),
+            format!(
+                "priced at {percent}% for {} but paid with a billing address in {country} ({due}%)",
+                order.country.as_deref().unwrap_or("?")
+            ),
+            false,
+        )
+        .await;
+    }
 }
 
 /// Store receipt and invoice links of a paid order (best effort)
@@ -2752,6 +2795,7 @@ mod tests {
             client_reference_id: Some("u1-key".into()),
             order_id: Some("u1-key".into()),
             expires_at: 0,
+            country: None,
         }
     }
 

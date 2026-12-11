@@ -562,3 +562,95 @@ pub(super) async fn end_grant_core(
     crate::util::official::grant_ended(db, &data.user, data.grant.is_none(), &data.reason).await;
     crate::routes::billing::overview_of(db, &data.user).await
 }
+
+fn region_view(
+    regional: &revolt_config::RegionalPrices,
+    country: &str,
+    stored: Option<&revolt_database::PriceRegion>,
+) -> v0::PriceRegionView {
+    let built_in = revolt_database::built_in_tier(country);
+    let tier = stored.map(|region| region.tier).unwrap_or(built_in);
+    v0::PriceRegionView {
+        country: country.to_string(),
+        tier,
+        percent: regional.percent(tier),
+        built_in_tier: built_in,
+        changed: stored.is_some(),
+    }
+}
+
+/// # Prices by country
+///
+/// Each country's purchasing-power tier (P7-06): the ones outside tier 1
+/// and the ones staff moved.
+#[get("/billing/prices")]
+pub async fn price_regions(db: &State<Database>, staff: StaffContext) -> Result<Json<v0::PriceRegions>> {
+    staff.require(db, StaffPermission::BillingRead).await?;
+    let regional = revolt_config::config().await.features.billing.regional;
+    let stored = db.fetch_price_regions().await?;
+    let mut countries: Vec<String> = revolt_database::BUILT_IN_TIERS
+        .iter()
+        .flat_map(|(_, list)| list.iter().map(|c| c.to_string()))
+        .chain(stored.iter().map(|region| region.country.clone()))
+        .collect();
+    countries.sort();
+    countries.dedup();
+    Ok(Json(v0::PriceRegions {
+        enabled: regional.enabled,
+        tiers: regional.tiers.clone(),
+        countries: countries
+            .iter()
+            .map(|country| {
+                region_view(&regional, country, stored.iter().find(|r| &r.country == country))
+            })
+            .collect(),
+    }))
+}
+
+/// # Move a country to another price tier
+///
+/// Applies to orders made from now on; orders already made keep their
+/// price. Leaving out `tier` puts the country back where the code has it.
+#[put("/billing/prices/<country>", data = "<data>")]
+pub async fn set_price_region(
+    db: &State<Database>,
+    staff: StaffContext,
+    country: &str,
+    data: Json<v0::DataPriceRegion>,
+) -> Result<Json<v0::PriceRegionView>> {
+    staff
+        .require_step_up(db, StaffPermission::BillingManage)
+        .await?;
+    let data = validated(data.into_inner())?;
+    short_reason(&data.reason)?;
+    let country = revolt_database::country_code(country).ok_or_else(|| create_error!(InvalidOperation))?;
+    if data
+        .tier
+        .is_some_and(|tier| !(1..=revolt_database::MAX_PRICE_TIER).contains(&tier))
+    {
+        return Err(create_error!(InvalidOperation));
+    }
+    let mut record = staff.record("staff.billing.price_region", Some(StaffPermission::BillingManage));
+    record.target_kind = Some("country".to_string());
+    record.target_id = Some(country.clone());
+    record.reason = Some(data.reason.trim().chars().take(500).collect());
+    record.summary = Some(match data.tier {
+        Some(tier) => format!("tier {tier}"),
+        None => "built-in tier".to_string(),
+    });
+    let region = data.tier.map(|tier| revolt_database::PriceRegion {
+        country: country.clone(),
+        tier,
+        changed_by: staff.user.id.clone(),
+        changed_at: epoch_ms(Timestamp::now_utc()),
+    });
+    audited(db, record, async {
+        match &region {
+            Some(region) => db.save_price_region(region).await,
+            None => db.delete_price_region(&country).await,
+        }
+    })
+    .await?;
+    let regional = revolt_config::config().await.features.billing.regional;
+    Ok(Json(region_view(&regional, &country, region.as_ref())))
+}

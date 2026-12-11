@@ -1059,6 +1059,7 @@ fn changes_doc(changes: &OrderChanges) -> bson::Document {
         ("invoice_url", &changes.invoice_url),
         ("receipt_url", &changes.receipt_url),
         ("dispute_status", &changes.dispute_status),
+        ("billing_country", &changes.billing_country),
     ];
     for (field, value) in strings {
         if let Some(value) = value {

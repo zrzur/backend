@@ -2626,3 +2626,119 @@ async fn gift_link_items_are_checked_before_paying() {
     .await;
     assert_ne!(status, Status::Ok);
 }
+
+/// Prices by country (P7-06): the share is set on the order from where the
+/// buyer is, charged as is, kept after a tier changes, and a billing
+/// address in a dearer country is shown to staff
+#[rocket::async_test]
+async fn regional_price_is_fixed_on_the_order() {
+    let (harness, mock) = sandbox(|config| {
+        config.api.security.trust_cloudflare = true;
+        config.features.billing.regional.enabled = true;
+    })
+    .await;
+    let (_, session, _user) = harness.new_user().await;
+    let from = |country: &'static str| Header::new("CF-IPCountry", country);
+
+    // where the request is from: Egypt is tier 5 (40%)
+    let response = harness
+        .client
+        .get("/billing/plans")
+        .header(auth(&session))
+        .header(from("EG"))
+        .dispatch()
+        .await;
+    let plans: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
+    assert_eq!(plans["country"], "EG");
+    assert_eq!(plans["price_percent"], 40);
+    assert_eq!(plans["plus_price"], 200);
+
+    // no country: the base price
+    let (_, plans) = get_json(&harness, &session, "/billing/plans").await;
+    assert_eq!(plans["price_percent"], 100);
+    assert_eq!(plans["plus_price"], 499);
+    assert!(plans.get("country").is_none() || plans["country"].is_null());
+
+    let response = harness
+        .client
+        .post("/billing/orders")
+        .header(auth(&session))
+        .header(from("EG"))
+        .header(ContentType::JSON)
+        .body(json!({ "product": { "type": "Plus" }, "idempotency_key": "regional-price-key-1" }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    let checkout: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
+    assert_eq!(checkout["order"]["amount"], 200, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let form = &mock.requests("/v1/checkout/sessions")[0];
+    assert_eq!(form["line_items[0][price_data][unit_amount]"], "200");
+    assert_eq!(form["billing_address_collection"], "required");
+    assert!(!form.keys().any(|key| key.starts_with("payment_method_types")));
+
+    // staff move Egypt to tier 1 before payment: the order keeps its price
+    harness
+        .db
+        .save_price_region(&revolt_database::PriceRegion {
+            country: "EG".to_string(),
+            tier: 1,
+            changed_by: "staff".to_string(),
+            changed_at: 0,
+        })
+        .await
+        .unwrap();
+
+    // paid with a German billing address
+    let session_id = session_id_of(&checkout);
+    mock.pay(&session_id);
+    mock.edit_session(&session_id, |s| {
+        s["customer_details"] = json!({ "address": { "country": "de" } })
+    });
+    assert_eq!(webhook(&harness, "evt_regional", "checkout.session.completed", &session_id).await, Status::Ok);
+    settle(&harness).await;
+    assert_eq!(order_status(&harness, &order_id).await, OrderStatus::Paid);
+    let order = harness.db.fetch_order(&order_id).await.unwrap();
+    assert_eq!(order.amount, 200);
+    assert_eq!(order.country.as_deref(), Some("EG"));
+    assert_eq!(order.price_percent, Some(40));
+    assert_eq!(order.billing_country.as_deref(), Some("DE"));
+    let issues = harness.db.fetch_reconciliation_issues(false, 50).await.unwrap();
+    assert!(
+        issues.iter().any(|issue| format!("{issue:?}").contains("regional_price_country")),
+        "{issues:?}"
+    );
+
+    // the billing country now wins over the request's
+    let response = harness
+        .client
+        .get("/billing/plans")
+        .header(auth(&session))
+        .header(from("EG"))
+        .dispatch()
+        .await;
+    let plans: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
+    assert_eq!(plans["country"], "DE");
+    assert_eq!(plans["price_percent"], 100);
+}
+
+/// Without Cloudflare in front, a country header from the client is ignored
+#[rocket::async_test]
+async fn regional_country_header_needs_cloudflare() {
+    let (harness, _mock) = sandbox(|config| {
+        config.api.security.trust_cloudflare = false;
+        config.features.billing.regional.enabled = true;
+    })
+    .await;
+    let (_, session, _user) = harness.new_user().await;
+    let response = harness
+        .client
+        .get("/billing/plans")
+        .header(auth(&session))
+        .header(Header::new("CF-IPCountry", "EG"))
+        .dispatch()
+        .await;
+    let plans: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
+    assert_eq!(plans["price_percent"], 100);
+    assert_eq!(plans["plus_price"], 499);
+}

@@ -181,6 +181,7 @@ fn session_from(value: &Value) -> Result<CheckoutSession> {
         client_reference_id: string(&value["client_reference_id"]),
         order_id: string(&value["metadata"]["zrzur_order_id"]).or_else(|| string(&value["metadata"]["zarzour_order_id"])),
         expires_at: int(&value["expires_at"]),
+        country: string(&value["customer_details"]["address"]["country"]).map(|c| c.to_uppercase()),
     })
 }
 
@@ -259,6 +260,12 @@ impl PaymentProvider for StripeProvider {
             pair("metadata[zrzur_user_id]", &request.user_id),
             pair("line_items[0][quantity]", line.quantity),
         ];
+        // No `payment_method_types`: Stripe shows the methods turned on in
+        // the Dashboard that suit the buyer's country and currency (its
+        // dynamic payment methods), so local ways to pay need no code here.
+        if request.collect_address {
+            form.push(pair("billing_address_collection", "required"));
+        }
         match &line.price_id {
             Some(price) => form.push(pair("line_items[0][price]", price)),
             None => {

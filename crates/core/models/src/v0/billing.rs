@@ -280,6 +280,13 @@ auto_derived!(
         pub plus_yearly_price: u32,
         /// Monthly supercharge price in minor units
         pub supercharge_price: u32,
+        /// Prices by country (P7-06): the country these prices are for,
+        /// when they are not the base prices
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub country: Option<String>,
+        /// Share of the base price in these prices, in percent
+        #[cfg_attr(feature = "serde", serde(default = "hundred"))]
+        pub price_percent: u32,
         /// Supercharges included with Plus
         pub plus_free_supercharges: u32,
         /// Emoji slots of a server with no supercharges
@@ -807,6 +814,39 @@ auto_derived!(
         pub revoke: Option<bool>,
     }
 
+    /// Prices by country (P7-06) in the staff console
+    pub struct PriceRegions {
+        /// Prices by country are on (`features.billing.regional`)
+        pub enabled: bool,
+        /// Share of the base price per tier, tier 1 first, in percent
+        pub tiers: Vec<u32>,
+        /// Countries not in tier 1, and every country staff moved
+        pub countries: Vec<PriceRegionView>,
+    }
+
+    /// One country's tier
+    pub struct PriceRegionView {
+        /// ISO 3166-1 alpha-2
+        pub country: String,
+        pub tier: u8,
+        /// Share of the base price, in percent (100 while off)
+        pub percent: u32,
+        /// The tier that comes with the code
+        pub built_in_tier: u8,
+        /// Staff moved it
+        pub changed: bool,
+    }
+
+    /// Move a country to another tier (staff only, kept in the audit log)
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataPriceRegion {
+        /// 1 to 5; left out: back to the tier that comes with the code
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub tier: Option<u8>,
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
+        pub reason: String,
+    }
+
     /// Give Plus to someone without payment (staff only, needs an MFA
     /// ticket, kept in the audit log)
     #[cfg_attr(feature = "validator", derive(Validate))]
@@ -999,4 +1039,9 @@ mod tests {
         );
         assert!(OrderStatus::sources_of(Created).is_empty());
     }
+}
+
+#[cfg(feature = "serde")]
+fn hundred() -> u32 {
+    100
 }

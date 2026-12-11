@@ -137,8 +137,15 @@ fn plan_limits(limits: &FeaturesLimits, reminders: usize, voice_clips: u32) -> v
 /// purchases can't be made.
 #[openapi(tag = "Billing")]
 #[get("/plans")]
-pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
+pub async fn plans(
+    db: &State<Database>,
+    user: User,
+    country: crate::util::request_country::RequestCountry,
+) -> Result<Json<v0::BillingPlans>> {
     let config = config().await;
+    // prices by country (P7-06): what this buyer would pay now
+    let (country, percent) = crate::util::request_country::buyer_share(db, &user.id, &country).await;
+    let share = |amount: u32| revolt_database::scaled(amount, percent);
     let billing = &config.features.billing;
     let free = &config.features.limits.default;
     let plus = config.features.limits.roles.get("plus").unwrap_or(free);
@@ -193,14 +200,26 @@ pub async fn plans(user: User) -> Result<Json<v0::BillingPlans>> {
         portal_available: mode.uses_provider(),
         products: if mode.active() || preview {
             catalog(billing)
+                .into_iter()
+                .map(|mut product| {
+                    product.price = share(product.price);
+                    product
+                })
+                .collect()
         } else {
             vec![]
         },
         test_mode: mode.active() && !mode.live(),
         currency: billing.currency.clone(),
-        plus_price: billing.plus_price,
-        plus_yearly_price: billing.plus_yearly_price,
-        supercharge_price: billing.supercharge_price,
+        plus_price: share(billing.plus_price),
+        plus_yearly_price: if billing.plus_yearly_price == 0 {
+            0
+        } else {
+            share(billing.plus_yearly_price)
+        },
+        supercharge_price: share(billing.supercharge_price),
+        country,
+        price_percent: percent,
         plus_free_supercharges: billing.plus_free_supercharges as u32,
         free_server_emoji: billing.server_emoji(0, config.features.limits.global.server_emoji)
             as u32,

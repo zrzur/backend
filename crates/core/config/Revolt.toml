@@ -1335,6 +1335,19 @@ team_animated_logo = true
 team_logo_size = 2_500_000
 team_featured = true
 
+[features.billing.regional]
+# Prices by country (P7-06). Off: everyone pays the prices above. On: a
+# buyer from a country in a lower purchasing-power tier pays that tier's
+# share of each price (tier 1 is the base). Which tier a country is in
+# comes with the code; staff change it in the console (Billing, Prices by
+# country). The country is the billing country of the buyer's last paid
+# order, else CF-IPCountry when `api.security.trust_cloudflare` is on,
+# else tier 1. Payment methods are the provider's own dynamic choice for
+# the buyer's country (Stripe: set them in the Dashboard).
+enabled = false
+tiers = [100, 85, 70, 55, 40]
+collect_billing_address = true
+
 [features.billing.discover]
 # Paid placement on Discover (only while billing is available)
 # Members a server needs to show up without a boost

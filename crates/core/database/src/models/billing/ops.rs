@@ -68,6 +68,8 @@ pub struct OrderChanges {
     pub amount_refunded: Option<u32>,
     pub dispute_status: Option<String>,
     pub revoked: Option<bool>,
+    /// Prices by country (P7-06): the billing address country after payment
+    pub billing_country: Option<String>,
 }
 
 /// Staff search over orders
