@@ -544,8 +544,8 @@
     },
     {
       "path": "crates/core/config/Revolt.toml",
-      "sha256": "7331a56fc0400d53e9ab9be97040da7037d49b388d6b5823fd60ed840a204614",
-      "bytes": 52504,
+      "sha256": "39a3009e016eb06cfbda16240f97e8290072f24349720b187bc38ba110908eff",
+      "bytes": 52806,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -574,8 +574,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "fa6f3d23f9cc8521beb01607b7c25af9b803a28d107a8485cfedf8433f657802",
-      "bytes": 173825,
+      "sha256": "54b882e5f84047523be15c690ff32f7f165eb16dace64d5cea88331c212c3a04",
+      "bytes": 174080,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4108,8 +4108,8 @@
     },
     {
       "path": "crates/core/models/src/v0/channels.rs",
-      "sha256": "1c4b382fad8644dff4d4c44ae16979364545673c6d023d3f5a1f9fd71557d043",
-      "bytes": 33652,
+      "sha256": "fa7d869aa538b935d05e0caeffe3697df78e38787ec30da66437a2d89df2d0cb",
+      "bytes": 34030,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5674,8 +5674,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/voice_join.rs",
-      "sha256": "afaa06b4d7cd8e15bee3993cb17394c4f518c688d71157b41dc91313e0bd6208",
-      "bytes": 24121,
+      "sha256": "4dedc0ce79e57c751a329d652dbe03f70714440b37d69f207b750e00a94a2770",
+      "bytes": 28244,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6154,8 +6154,8 @@
     },
     {
       "path": "crates/delta/src/routes/root.rs",
-      "sha256": "b1ea2cd85fd99cfd9e44cfcf8bc42ea50bd80bb6b7247c91c94d974b858dfec2",
-      "bytes": 23547,
+      "sha256": "c6c87b279ae22a4a3cf461489900fef5d8c98ee0b74ebc9010988f1568341268",
+      "bytes": 23821,
       "category": "product-source-or-build-manifest"
     },
     {
