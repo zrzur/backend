@@ -290,11 +290,19 @@ async fn one_commit_per_epoch_and_welcomes_reach_their_device() {
     let (status, _) = call(&harness, "POST", &commit_path, &alice_session, Some(first), None).await;
     assert_eq!(status, Status::NoContent);
 
-    // Bob raced for the same epoch and lost
-    let late = json!({ "epoch": 0, "commit": BLOB });
+    // Bob raced for the same epoch and lost; the Welcome he sent with it is
+    // not left behind (Welcomes are stored before the commit is accepted)
+    let late = json!({
+        "epoch": 0,
+        "commit": BLOB,
+        "welcomes": [{ "device": alice_session.id.clone(), "data": BLOB }]
+    });
     let (status, body) = call(&harness, "POST", &commit_path, &bob_session, Some(late), None).await;
     assert_eq!(status, Status::Conflict);
     assert_eq!(body["type"], "E2eeConflict");
+    let (status, body) = call(&harness, "GET", "/e2ee/welcomes", &alice_session, None, None).await;
+    assert_eq!(status, Status::Ok);
+    assert!(body.as_array().unwrap().is_empty(), "{body}");
 
     // he catches up, then commits the next epoch
     let (status, body) = call(

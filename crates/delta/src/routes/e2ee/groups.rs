@@ -80,6 +80,12 @@ pub async fn send_commit(
         ));
     }
 
+    // the Welcomes first: once the new epoch is visible, a welcomed device
+    // that looks finds its Welcome, and never joins from outside instead
+    // (which would leave it unable to read what was sent in this epoch)
+    let stored: Vec<E2eeWelcome> = welcomes.iter().map(|(_, welcome)| welcome.clone()).collect();
+    db.insert_e2ee_welcomes(&stored).await?;
+
     let accepted = db
         .accept_e2ee_commit(
             &E2eeCommit {
@@ -94,11 +100,12 @@ pub async fn send_commit(
         )
         .await?;
     if !accepted {
+        // someone else's commit came first: these Welcomes are for nothing
+        for welcome in &stored {
+            let _ = db.delete_e2ee_welcome(&welcome.device, &welcome.id).await;
+        }
         return Err(create_error!(E2eeConflict));
     }
-
-    let stored: Vec<E2eeWelcome> = welcomes.iter().map(|(_, welcome)| welcome.clone()).collect();
-    db.insert_e2ee_welcomes(&stored).await?;
 
     EventV1::E2eeCommit {
         channel: channel.clone(),
