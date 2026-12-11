@@ -808,7 +808,11 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
             .await?;
             sync_user_plus(db, to).await
         }
-        OrderProduct::Supercharge { server, quantity } => {
+        OrderProduct::Supercharge {
+            server,
+            team,
+            quantity,
+        } => {
             let quantity = quantity.unwrap_or(1).max(1);
             let period_end = if order.provider == "test" {
                 epoch_ms(now + billing_month())
@@ -816,13 +820,16 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
                 provider_period_end(order).await.0
             };
             // still a member? otherwise they wait unplaced in their list
-            let placed = db.fetch_member(server, &order.user_id).await.is_ok();
+            let placed = match team {
+                Some(team) => db.fetch_team_membership(team, &order.user_id).await.is_ok(),
+                None => db.fetch_member(server, &order.user_id).await.is_ok(),
+            };
             for n in 0..quantity {
                 db.ensure_supercharge(&Supercharge {
                     id: format!("{}:{n}", order.id),
                     user_id: order.user_id.clone(),
-                    server_id: placed.then(|| server.clone()),
-                    team_id: None,
+                    server_id: (placed && team.is_none()).then(|| server.clone()),
+                    team_id: placed.then(|| team.clone()).flatten(),
                     source: SuperchargeSource::Purchase,
                     created_at: now,
                     current_period_end: Some(from_epoch_ms(period_end)),
@@ -834,7 +841,10 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
                 .await?;
             }
             if placed {
-                sync_server_supercharge(db, server).await?;
+                match team {
+                    Some(team) => crate::sync_team_wings(db, team).await?,
+                    None => sync_server_supercharge(db, server).await?,
+                }
             }
             Ok(())
         }

@@ -180,10 +180,23 @@ async fn check(
                 return Err(create_error!(Blocked));
             }
         }
-        OrderProduct::Supercharge { server, .. } => {
-            db.fetch_member(server, &user.id)
-                .await
-                .map_err(|_| create_error!(NotFound))?;
+        OrderProduct::Supercharge { server, team, .. } => {
+            match team {
+                // a team you are in, and only a team
+                Some(team) => {
+                    if !server.is_empty() {
+                        return Err(create_error!(InvalidOperation));
+                    }
+                    db.fetch_team_membership(team, &user.id)
+                        .await
+                        .map_err(|_| create_error!(NotFound))?;
+                }
+                None => {
+                    db.fetch_member(server, &user.id)
+                        .await
+                        .map_err(|_| create_error!(NotFound))?;
+                }
+            }
             // held, and on the way in orders not paid yet
             let owned = db.fetch_supercharges_by_user(&user.id).await?.len();
             let ordered: usize = payable_orders(db, user)

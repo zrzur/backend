@@ -517,9 +517,14 @@ auto_derived!(
             #[serde(skip_serializing_if = "Option::is_none", default)]
             note: Option<String>,
         },
-        /// Feathers (supercharges), monthly each, placed on a server
+        /// Feathers (supercharges), monthly each, placed on a server, or on
+        /// a team you are in (`team`; `server` is then left empty)
         Supercharge {
+            #[serde(default)]
             server: String,
+            /// The team they go to instead of a server
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            team: Option<String>,
             /// How many (1 when left out)
             #[serde(skip_serializing_if = "Option::is_none", default)]
             quantity: Option<u32>,
