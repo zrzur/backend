@@ -11,6 +11,7 @@ use revolt_database::{
         login_limit::{clear_login_failures, count_login_failure, login_gate, LoginGate},
         mail,
         mfa_limit::{clear_mfa_failures, mfa_is_paused, release_mfa_attempt, reserve_mfa_attempt},
+        passkey,
     },
     Account, Database, DeletionInfo, EmailVerification, MFATicket,
 };
@@ -40,9 +41,9 @@ pub async fn login(
 
     let data = data.into_inner();
     let keep_account = match &data {
-        v0::DataLogin::Email { keep_account, .. } | v0::DataLogin::MFA { keep_account, .. } => {
-            *keep_account
-        }
+        v0::DataLogin::Email { keep_account, .. }
+        | v0::DataLogin::MFA { keep_account, .. }
+        | v0::DataLogin::Passkey { keep_account, .. } => *keep_account,
     };
     let (account, name) = match data {
         v0::DataLogin::Email {
@@ -180,6 +181,11 @@ pub async fn login(
 
             (account, friendly_name)
         }
+        v0::DataLogin::Passkey {
+            passkey,
+            friendly_name,
+            ..
+        } => (passkey_sign_in(db, passkey).await?, friendly_name),
     };
 
     // Generate a session name
@@ -252,6 +258,54 @@ pub async fn login(
 /// When the account's own scheduled deletion happens, if that is the only
 /// reason it is closed: the person asked for it (not staff), it was open
 /// before, and it is not suspended, banned or marked as spam
+/// Check a passkey sign-in and keep its new signature counter. Every
+/// refusal is the same `InvalidCredentials`, whether the passkey is unknown,
+/// the challenge was used or the signature is wrong.
+async fn passkey_sign_in(db: &Database, assertion: v0::PasskeyAssertion) -> Result<Account> {
+    let refused = || create_error!(InvalidCredentials);
+    let rp = passkey::RelyingParty::current().await.ok_or_else(refused)?;
+    let client_data = passkey::unb64(&assertion.client_data_json).ok_or_else(refused)?;
+    let authenticator_data = passkey::unb64(&assertion.authenticator_data).ok_or_else(refused)?;
+    let signature = passkey::unb64(&assertion.signature).ok_or_else(refused)?;
+    // the challenge works once, whatever the answer
+    let challenge = passkey::challenge_of(&client_data).ok_or_else(refused)?;
+    if passkey::take_challenge(&challenge).await != Some(passkey::purpose_sign_in()) {
+        return Err(refused());
+    }
+    let id = passkey::b64(&passkey::unb64(&assertion.id).ok_or_else(refused)?);
+    let mut account = db.fetch_account_by_passkey(&id).await?.ok_or_else(refused)?;
+    let stored = account
+        .passkeys
+        .iter_mut()
+        .find(|stored| stored.id == id)
+        .ok_or_else(refused)?;
+    match passkey::verify_assertion(
+        &rp,
+        &challenge,
+        &stored.public_key,
+        stored.counter,
+        &client_data,
+        &authenticator_data,
+        &signature,
+    ) {
+        Ok(counter) => {
+            stored.counter = counter;
+            stored.last_used_at = Some(Timestamp::now_utc());
+        }
+        Err(reason) => {
+            log::info!("passkey sign-in refused for {}: {reason}", account.id);
+            return Err(refused());
+        }
+    }
+    account.save(db).await?;
+
+    // as after a password: an unconfirmed e-mail cannot sign in
+    if let EmailVerification::Pending { .. } = account.verification {
+        return Err(create_error!(UnverifiedAccount));
+    }
+    Ok(account)
+}
+
 async fn own_deletion(db: &Database, account: &Account) -> Option<Timestamp> {
     let Some(DeletionInfo::Scheduled {
         after,

@@ -44,6 +44,14 @@ impl AbstractAccounts for ReferenceDb {
             .cloned())
     }
 
+    async fn fetch_account_by_passkey(&self, credential_id: &str) -> Result<Option<Account>> {
+        let accounts = self.accounts.lock().await;
+        Ok(accounts
+            .values()
+            .find(|account| account.passkeys.iter().any(|passkey| passkey.id == credential_id))
+            .cloned())
+    }
+
     /// Find account with active pending email verification
     async fn fetch_account_with_email_verification(&self, token_to_match: &str) -> Result<Account> {
         let accounts = self.accounts.lock().await;

@@ -81,6 +81,7 @@ mod tests {
             terms: None,
             provisional: None,
             email_revert: None,
+            passkeys: vec![],
         };
         db.save_account(&account).await.unwrap();
         account.create_session(db, String::new()).await.unwrap().token

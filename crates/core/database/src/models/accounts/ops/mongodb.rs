@@ -69,6 +69,10 @@ impl AbstractAccounts for MongoDb {
         )
     }
 
+    async fn fetch_account_by_passkey(&self, credential_id: &str) -> Result<Option<Account>> {
+        query!(self, find_one, COL, doc! { "passkeys.id": credential_id })
+    }
+
     /// Find account with active pending email verification
     async fn fetch_account_with_email_verification(&self, token: &str) -> Result<Account> {
         query!(

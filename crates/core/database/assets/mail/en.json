@@ -241,6 +241,28 @@
       ],
       "button": "Reset password"
     },
+    "passkey-added": {
+      "subject": "A passkey was added to your Zrzur account",
+      "preheader": "You can now sign in with it.",
+      "heading": "A passkey was added",
+      "body": [
+        "{hi}",
+        "A passkey was added to your Zrzur account on {when}. It can sign in without your password.",
+        "{@secure}"
+      ],
+      "button": "Reset password"
+    },
+    "passkey-removed": {
+      "subject": "A passkey was removed from your Zrzur account",
+      "preheader": "It can no longer sign in.",
+      "heading": "A passkey was removed",
+      "body": [
+        "{hi}",
+        "A passkey was removed from your Zrzur account on {when}. It can no longer sign in.",
+        "{@secure}"
+      ],
+      "button": "Reset password"
+    },
     "recovery-codes": {
       "subject": "New recovery codes for your Zrzur account",
       "preheader": "Your old recovery codes no longer work.",

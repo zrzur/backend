@@ -110,6 +110,12 @@ auto_derived_partial!(
         /// [EMAIL_REVERT_HOURS]. Written as null when cleared.
         #[serde(default)]
         pub email_revert: Option<EmailRevert>,
+
+        /// Passkeys that sign in to this account (at most
+        /// [crate::util::passkey::PASSKEY_LIMIT]). Always written, so
+        /// removing the last one clears it.
+        #[serde(default)]
+        pub passkeys: Vec<Passkey>,
     },
     "PartialAccount"
 );
@@ -200,6 +206,21 @@ auto_derived!(
         pub old_email: String,
         pub token: String,
         pub expiry: Timestamp,
+    }
+
+    /// A passkey: its credential id and public key (never a secret)
+    pub struct Passkey {
+        /// Credential id, base64url
+        pub id: String,
+        /// Uncompressed P-256 public key, base64url
+        pub public_key: String,
+        /// Signature counter the device last sent
+        pub counter: u32,
+        /// The name the person gave it
+        pub name: String,
+        pub created_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub last_used_at: Option<Timestamp>,
     }
 
     /// Password reset information
@@ -594,6 +615,7 @@ impl Account {
                 terms,
                 provisional: None,
                 email_revert: None,
+                passkeys: vec![],
             };
 
             // Send email verification
@@ -864,13 +886,16 @@ impl Account {
         self.verification = EmailVerification::Verified;
         self.email_revert = None;
         self.mfa = Default::default();
+        // whoever changed the address may have added a passkey of their own
+        self.passkeys.clear();
         self.password_reset = None;
         self.lockout = None;
         self.save(db).await?;
         self.delete_all_sessions(db, None).await?;
 
         // without mail there was no link to follow; the reset is best effort
-        if let Err(err) = self.start_password_reset(db, true).await {
+        // the plain reset mail ("reset-existing" is about a sign-up attempt)
+        if let Err(err) = self.start_password_reset(db, false).await {
             log::warn!("email revert of {}: no reset mail: {err:?}", self.id);
         }
         Ok(())
