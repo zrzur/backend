@@ -1424,28 +1424,24 @@ pub struct FeaturesBilling {
 /// One perk's price in Wings (`[[features.billing.perks]]`)
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PerkPrice {
-    /// Perk id, e.g. `server_tag` or `badges_pets`
+    /// Perk id, e.g. `server_tag`
     pub id: String,
     /// Wings it uses while active
     pub wings: usize,
 }
 
-/// The server perks and their prices when the config names none: the
-/// server tag, then the four badge packs
+/// The server perks and their prices when the config names none: only the
+/// server tag, at one Wing (Maher, 2026-12-11: two was too much). Its badges are free (there are no badge packs any more); a
+/// perk id the config or a server's choice still names that is not here
+/// is ignored.
 pub fn default_server_perks() -> Vec<PerkPrice> {
-    [
-        ("server_tag", 2),
-        ("badges_critters", 2),
-        ("badges_pets", 3),
-        ("badges_plants", 3),
-        ("badges_flex", 5),
-    ]
-    .into_iter()
-    .map(|(id, wings)| PerkPrice {
-        id: id.to_string(),
-        wings,
-    })
-    .collect()
+    [("server_tag", 1)]
+        .into_iter()
+        .map(|(id, wings)| PerkPrice {
+            id: id.to_string(),
+            wings,
+        })
+        .collect()
 }
 
 fn default_server_tag_cooldown_secs() -> u64 {
@@ -1835,7 +1831,7 @@ impl FeaturesBilling {
 
     /// Which of the chosen perks the server's `wings` pay for, in order, and
     /// the Wings they use. `server_tag` is paid first wherever it stands,
-    /// as every other perk (a badge pack) needs it; then the others in the
+    /// as every other perk needs it; then the others in the
     /// chosen order while the Wings still free pay for each. Unknown ids
     /// and repeats are skipped.
     pub fn split_perks(&self, chosen: &[String], wings: usize) -> (Vec<String>, usize) {
@@ -4851,47 +4847,45 @@ mod server_perk_tests {
     #[test]
     fn perks_are_paid_in_order_with_the_tag_first() {
         let billing = FeaturesBilling::default();
-        // the defaults, with no config
-        assert_eq!(billing.perk_wings("server_tag"), Some(2));
-        assert_eq!(billing.perk_wings("badges_flex"), Some(5));
+        // the defaults, with no config: only the tag
+        assert_eq!(billing.perk_wings("server_tag"), Some(1));
+        assert_eq!(billing.perk_prices().len(), 1);
+        // the old badge packs are gone: free with the tag
+        assert_eq!(billing.perk_wings("badges_flex"), None);
         assert_eq!(billing.perk_wings("nope"), None);
 
+        // a server that chose packs before keeps only the tag, at its price
         let chosen = ids(&["server_tag", "badges_pets", "badges_critters"]);
-        assert_eq!(billing.split_perks(&chosen, 1), (vec![], 0));
-        assert_eq!(billing.split_perks(&chosen, 2), (ids(&["server_tag"]), 2));
-        // 4 Wings: the pets pack (3) does not fit, the critters (2) do
-        assert_eq!(
-            billing.split_perks(&chosen, 4),
-            (ids(&["server_tag", "badges_critters"]), 4)
-        );
-        assert_eq!(
-            billing.split_perks(&chosen, 7),
-            (ids(&["server_tag", "badges_pets", "badges_critters"]), 7)
-        );
-        // the order of the packs decides which stays
-        let reordered = ids(&["badges_critters", "server_tag", "badges_pets"]);
+        assert_eq!(billing.split_perks(&chosen, 0), (vec![], 0));
+        assert_eq!(billing.split_perks(&chosen, 1), (ids(&["server_tag"]), 1));
+        assert_eq!(billing.split_perks(&chosen, 9), (ids(&["server_tag"]), 1));
+        let reordered = ids(&["badges_critters", "server_tag"]);
         assert_eq!(
             billing.split_perks(&reordered, 5),
-            (ids(&["badges_critters", "server_tag"]), 4)
+            (ids(&["server_tag"]), 1)
         );
-        // a pack without the tag is never active
+        // nothing without the tag
         assert_eq!(billing.split_perks(&ids(&["badges_pets"]), 20), (vec![], 0));
 
-        // prices from the config; unknown ids ignored
+        // prices from the config; unknown ids (an old pack too) ignored
         let billing = FeaturesBilling {
             perks: vec![
-                PerkPrice { id: "server_tag".into(), wings: 1 },
+                PerkPrice { id: "server_tag".into(), wings: 3 },
+                PerkPrice { id: "badges_pets".into(), wings: 3 },
                 PerkPrice { id: "mystery".into(), wings: 1 },
             ],
             ..Default::default()
         };
-        assert_eq!(billing.perk_wings("server_tag"), Some(1));
-        assert_eq!(billing.perk_wings("badges_pets"), Some(3));
+        assert_eq!(billing.perk_wings("server_tag"), Some(3));
+        assert_eq!(billing.perk_wings("badges_pets"), None);
         assert_eq!(billing.perk_wings("mystery"), None);
-        assert_eq!(billing.perk_prices().len(), 5);
+        assert_eq!(billing.perk_prices().len(), 1);
 
-        // the store closed: every perk once the tag is chosen
-        assert_eq!(billing.perks_store_closed(&ids(&["server_tag"])).len(), 5);
+        // the store closed: the tag once it is chosen
+        assert_eq!(
+            billing.perks_store_closed(&ids(&["server_tag", "badges_pets"])),
+            ids(&["server_tag"])
+        );
         assert!(billing.perks_store_closed(&ids(&["badges_pets"])).is_empty());
     }
 }
