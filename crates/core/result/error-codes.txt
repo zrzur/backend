@@ -219,3 +219,4 @@ VerificationRequired
 VoiceNotAgreed
 VosoUnavailable
 GiftCodeUsed
+TooManyUserNotes
