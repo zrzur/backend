@@ -113,6 +113,7 @@ NotAVoiceChannel
 NotAuthenticated
 NotConnected
 NotElevated
+NotEnoughWings
 NotFound
 NotFriends
 NotInGroup
@@ -124,6 +125,7 @@ OfficialAccount
 OfficialServerTaken
 OperationFailed
 PayloadTooLarge
+PerkRequired
 PluginsDisabled
 PlusRequired
 PollEnded
@@ -140,6 +142,8 @@ ServerEventFull
 ServerEventInvalid
 ServerEventOverCapacity
 ServerEventReasonRequired
+ServerTagCooldown
+ServerTagInvalid
 ShortPassword
 SignedDeliveryRejected
 SoundAlreadyAdded
