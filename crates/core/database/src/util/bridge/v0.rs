@@ -643,6 +643,7 @@ impl crate::Message {
             flags: self.flags.unwrap_or_default(),
             pinned: self.pinned,
             forwarded: self.forwarded,
+            sticker: self.sticker,
             poll: self.poll.map(Into::into),
         }
     }
@@ -676,6 +677,7 @@ impl From<crate::PartialMessage> for PartialMessage {
             flags: value.flags,
             pinned: value.pinned,
             forwarded: value.forwarded,
+            sticker: value.sticker,
             poll: value.poll.map(Into::into),
         }
     }
@@ -2309,6 +2311,12 @@ impl From<crate::AuditLogEntryAction> for AuditLogEntryAction {
             crate::AuditLogEntryAction::SoundboardSoundDelete { sound, name } => {
                 AuditLogEntryAction::SoundboardSoundDelete { sound, name }
             }
+            crate::AuditLogEntryAction::StickerCreate { sticker, name } => {
+                AuditLogEntryAction::StickerCreate { sticker, name }
+            }
+            crate::AuditLogEntryAction::StickerDelete { sticker, name } => {
+                AuditLogEntryAction::StickerDelete { sticker, name }
+            }
             crate::AuditLogEntryAction::StageEnd { channel } => {
                 AuditLogEntryAction::StageEnd { channel }
             }
@@ -2862,6 +2870,29 @@ impl From<crate::SoundboardSound> for SoundboardSound {
             duration_ms: value.duration_ms,
             volume: value.volume,
             library_id: value.library_id,
+        }
+    }
+}
+
+impl From<crate::Sticker> for Sticker {
+    fn from(value: crate::Sticker) -> Self {
+        Sticker {
+            id: value.id,
+            server: value.server,
+            creator_id: value.creator_id,
+            name: value.name,
+            description: value.description,
+            emoji: value.emoji,
+            animated: value.animated,
+        }
+    }
+}
+
+impl From<FieldsSticker> for crate::FieldsSticker {
+    fn from(value: FieldsSticker) -> Self {
+        match value {
+            FieldsSticker::Description => crate::FieldsSticker::Description,
+            FieldsSticker::Emoji => crate::FieldsSticker::Emoji,
         }
     }
 }

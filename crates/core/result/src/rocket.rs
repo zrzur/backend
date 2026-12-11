@@ -92,6 +92,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::ImportTargetNotEmpty => Status::Conflict,
             ErrorType::TooManyEmoji { .. } => Status::BadRequest,
             ErrorType::TooManySounds { .. } => Status::BadRequest,
+            ErrorType::TooManyStickers { .. } => Status::BadRequest,
             ErrorType::TooManyVoiceClips { .. } => Status::BadRequest,
             ErrorType::RecordingTimeUsedUp { .. } => Status::BadRequest,
             ErrorType::VoiceNotAgreed => Status::Forbidden,

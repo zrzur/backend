@@ -138,6 +138,7 @@ async fn share(
         components: None,
         interaction: None,
         poll: None,
+        sticker: None,
         flags: None,
     };
     super::message_send::send_inner(

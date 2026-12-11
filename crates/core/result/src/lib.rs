@@ -471,6 +471,10 @@ pub enum ErrorType {
     TooManySounds {
         max: usize,
     },
+    /// This server has as many stickers as it may have
+    TooManyStickers {
+        max: usize,
+    },
     /// This library sound is on the server's soundboard already
     SoundAlreadyAdded,
     /// The sound library is not ready on this server yet; try again in a minute

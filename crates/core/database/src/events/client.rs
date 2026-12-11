@@ -8,7 +8,7 @@ use revolt_models::v0::{
     FieldsWebhook, Member, MemberCompositeKey, Message, PartialChannel, PartialEmoji,
     PartialMember, PartialMessage, PartialRole, PartialServer, PartialUser, PartialUserVoiceState,
     PartialWebhook, PolicyChange, PollAnswerCount, RemovalIntention, Report, Server, ServerEvent,
-    SoundboardSound, User, UserSettings, UserVoiceState, Webhook,
+    SoundboardSound, Sticker, User, UserSettings, UserVoiceState, Webhook,
 };
 
 use crate::{Account, Database, Session, amqp::get_amqp};
@@ -370,6 +370,15 @@ pub enum EventV1 {
 
     /// New soundboard sound (sent to the server)
     SoundboardSoundCreate(SoundboardSound),
+    /// New sticker (sent to the server)
+    StickerCreate(Sticker),
+    /// A sticker changed (the whole sticker)
+    StickerUpdate(Sticker),
+    /// A sticker was removed
+    StickerDelete {
+        id: String,
+        server: String,
+    },
     /// A soundboard sound changed (the whole sound)
     SoundboardSoundUpdate(SoundboardSound),
     /// A soundboard sound was removed

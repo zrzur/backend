@@ -85,6 +85,9 @@ auto_derived_partial!(
         /// Poll carried by this message, with its votes
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub poll: Option<Poll>,
+        /// Sticker carried by this message, as it was when sent
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub sticker: Option<revolt_models::v0::MessageSticker>,
 
         /// Bitfield of message flags
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -454,6 +457,7 @@ impl Default for Message {
             pinned: None,
             forwarded: None,
             poll: None,
+            sticker: None,
         }
     }
 }
@@ -565,6 +569,7 @@ impl Message {
             && (data.embeds.as_ref().is_none_or(|v| v.is_empty()))
             && (data.components.as_ref().is_none_or(|v| v.is_empty()))
             && data.poll.is_none()
+            && data.sticker.is_none()
         {
             return Err(create_error!(EmptyMessage));
         }
@@ -619,6 +624,14 @@ impl Message {
             Some(Poll::from_data(data_poll, Timestamp::now_utc()))
         } else {
             None
+        };
+
+        let sticker = match &data.sticker {
+            Some(sticker_id) => Some(
+                Message::sticker_to_send(db, &channel, &author, forwarded.is_some(), sticker_id)
+                    .await?,
+            ),
+            None => None,
         };
 
         let allow_mass_mentions = allow_mentions && config.features.mass_mentions_enabled;
@@ -721,6 +734,7 @@ impl Message {
             components: data.components.filter(|components| !components.is_empty()),
             interaction: data.interaction,
             poll,
+            sticker,
             ..Default::default()
         };
         let is_forward = forwarded.is_some();
@@ -1450,6 +1464,35 @@ impl Message {
         }
 
         Ok(())
+    }
+
+    /// The sticker a new message may carry. Only people and bots under their
+    /// own account send one (a webhook or a forwarded copy never), only in a
+    /// server's channels, and only a sticker of that server; any other is
+    /// answered as not found, so a sticker of a server you are not in stays
+    /// unknown.
+    async fn sticker_to_send(
+        db: &Database,
+        channel: &Channel,
+        author: &MessageAuthor<'_>,
+        forwarded: bool,
+        sticker_id: &str,
+    ) -> Result<v0::MessageSticker> {
+        if forwarded || !matches!(author, MessageAuthor::User(_)) {
+            return Err(create_error!(InvalidOperation));
+        }
+        let Some(server_id) = channel.server() else {
+            return Err(create_error!(InvalidOperation));
+        };
+        let sticker = db.fetch_sticker(sticker_id).await?;
+        if sticker.server != server_id {
+            return Err(create_error!(NotFound));
+        }
+        Ok(v0::MessageSticker {
+            id: sticker.id,
+            name: sticker.name,
+            animated: sticker.animated,
+        })
     }
 
     /// Check whether any of the given emoji IDs belong to a server other than `server_id`

@@ -34,6 +34,7 @@ mod preview;
 mod ratelimits;
 mod small;
 mod sound;
+mod stickers;
 mod utils;
 mod voice;
 mod voice_copy;
