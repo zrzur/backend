@@ -715,6 +715,10 @@ pub enum ErrorType {
         max: usize,
     },
     FileTypeNotAllowed,
+    /// This file (or a picture very like it) was removed earlier for
+    /// breaking the rules, and can't be uploaded again. Checked
+    /// automatically at upload (proposal 0026).
+    MediaBlocked,
     ImageProcessingFailed,
     NoEmbedData,
 

@@ -75,6 +75,7 @@ impl AbstractAttachmentHashes for ReferenceDb {
     async fn delete_attachment_hash(&self, id: &str) -> Result<()> {
         let mut file_hashes = self.file_hashes.lock().await;
         if file_hashes.remove(id).is_some() {
+            self.file_fingerprints.lock().await.remove(id);
             Ok(())
         } else {
             Err(create_error!(NotFound))
@@ -86,6 +87,7 @@ impl AbstractAttachmentHashes for ReferenceDb {
         let mut file_hashes = self.file_hashes.lock().await;
         if file_hashes.get(id).is_some_and(|hash| hash.path == path) {
             file_hashes.remove(id);
+            self.file_fingerprints.lock().await.remove(id);
             Ok(true)
         } else {
             Ok(false)

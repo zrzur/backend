@@ -1082,6 +1082,7 @@ impl crate::Server {
             threads_disabled: self.threads_disabled,
             forums_disabled: self.forums_disabled,
             events_enabled: self.events_enabled,
+            media_filter: self.media_filter,
             tournaments: self.tournaments,
             approximate_member_count,
         }
@@ -1130,6 +1131,7 @@ impl From<Server> for crate::Server {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
         }
     }
@@ -1173,6 +1175,7 @@ impl From<crate::PartialServer> for PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
             approximate_member_count: None,
         }
@@ -1219,6 +1222,7 @@ impl From<PartialServer> for crate::PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
         }
     }

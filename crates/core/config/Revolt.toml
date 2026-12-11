@@ -1010,6 +1010,18 @@ allow = [
     "wikipedia.org",
 ]
 
+[features.media_safety]
+# Proposal 0026. Off: nothing below happens. On: every picture uploaded gets a
+# perceptual fingerprint (a 64-bit difference hash, kept with the file), the
+# files of a message Trust & Safety removes are blocked from being uploaded
+# again (same bytes, or a picture within `perceptual_max_distance` bits), and
+# clients are told where the on-device nudity classifier is. No outside hash
+# list is used: see the proposal and the legal check first.
+enabled = false
+perceptual_max_distance = 6
+# ONNX model served from Zrzur's own CDN; empty: no on-device classifier
+client_model_url = ""
+
 [features.vanity]
 # Custom invite links (zrzur.cc/<name>). Official and partner servers may
 # always hold one. Any other server needs min_members members and must be

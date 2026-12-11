@@ -75,6 +75,9 @@ pub async fn edit_privacy(
     if let Some(private_account) = data.private_account {
         privacy.private_account = private_account;
     }
+    if let Some(media_filter) = data.media_filter {
+        privacy.media_filter = media_filter;
+    }
     // under 18 the server keeps direct messages to friends, so that is what
     // is saved and answered, whatever was asked for
     let mut privacy_user = user.clone();

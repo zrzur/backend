@@ -2146,6 +2146,45 @@ pub struct Features {
     /// sites. Boxed for the same reason as `team_applications`.
     #[serde(default)]
     pub link_safety: Box<FeaturesLinkSafety>,
+    /// Media safety (proposal 0026): files Trust & Safety removed can't be
+    /// uploaded again, and clients may blur flagged pictures on the device.
+    /// Boxed for the same reason as `team_applications`.
+    #[serde(default)]
+    pub media_safety: Box<FeaturesMediaSafety>,
+}
+
+/// Media safety (proposal 0026). Off unless `enabled`: then every picture
+/// gets a perceptual fingerprint at upload, files removed on a Trust &
+/// Safety case are blocked by fingerprint, and clients learn where the
+/// on-device classifier is. Nothing here reads or sends a picture anywhere
+/// else; outside hash lists are not part of this switch.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesMediaSafety {
+    /// Fingerprints on upload, re-upload blocking, the client filter
+    #[serde(default)]
+    pub enabled: bool,
+    /// Bits two picture fingerprints may differ in and still count as the
+    /// same picture (0 to 64; 0 means only exactly the same fingerprint)
+    #[serde(default = "media_safety_distance")]
+    pub perceptual_max_distance: u32,
+    /// Address of the on-device nudity classifier (ONNX) clients load; empty:
+    /// no classifier, nothing is blurred by it
+    #[serde(default)]
+    pub client_model_url: String,
+}
+
+fn media_safety_distance() -> u32 {
+    6
+}
+
+impl Default for FeaturesMediaSafety {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            perceptual_max_distance: media_safety_distance(),
+            client_model_url: String::new(),
+        }
+    }
 }
 
 /// The word lists behind AutoMod's "Commonly flagged words" (Zrzur Shield).
