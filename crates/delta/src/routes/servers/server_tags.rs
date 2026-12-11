@@ -7,7 +7,7 @@ use revolt_config::config;
 use revolt_database::{
     server_active_perks, server_perks, server_tag_now,
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    Database, FieldsServer, PartialServer, Server, User,
+    Database, DiscoverRequestType, FieldsServer, PartialServer, Server, User,
 };
 use revolt_models::v0;
 use revolt_permissions::{calculate_server_permissions, ChannelPermission};
@@ -331,8 +331,20 @@ pub async fn profile(
     if !member && tag.is_none() {
         return Err(create_error!(NotFound));
     }
+    // the Discover keywords, only while the server is listed there
+    let tags = if server.is_listed() {
+        db.fetch_discover_request_by_item_id(DiscoverRequestType::Server, &server.id)
+            .await
+            .map(|request| request.tags)
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
     Ok(Json(v0::ServerProfile {
         member_count: server.get_approximate_member_count(db).await,
+        online_count: server.get_approximate_online_count(db).await,
+        link: server.vanity_invite.as_ref().map(|vanity| vanity.code.clone()),
+        tags,
         id: server.id,
         name: server.name,
         icon: server.icon.map(Into::into),

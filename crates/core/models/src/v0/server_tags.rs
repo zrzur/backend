@@ -180,6 +180,25 @@ auto_derived!(
         )]
         pub description: Option<String>,
         pub member_count: usize,
+        /// Approximate number of members online (cached, as on Discover;
+        /// missing for very large servers)
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        pub online_count: Option<usize>,
+        /// The server's custom link name, if it has one
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        pub link: Option<String>,
+        /// Its Discover listing tags, while it is listed
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Vec::is_empty")
+        )]
+        pub tags: Vec<String>,
         /// Who can join: `Open`, `Approval` or `Locked`
         pub access: ServerAccess,
         /// The tag as it shows (badge falls back to `shield`), while active
