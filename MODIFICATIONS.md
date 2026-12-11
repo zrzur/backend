@@ -23,3 +23,4 @@ Size of the change against that commit, before publication cleaning: 671 files c
 
 Individual files generally carry no upstream header, so this file is the record of changes.
 Git history was not carried over; this repository starts with a single initial commit.
+- 2026-12-10: account security (proposal 0026): "Keep my account" at sign-in cancels the account's own scheduled deletion (`keep_account`; never for a deletion staff asked for or a closed account), and "This wasn't me" lets the old address undo an e-mail change for 48 hours (`POST /auth/account/revert_email/<id>/<token>`: old address back, every session ended, MFA off, password reset sent).

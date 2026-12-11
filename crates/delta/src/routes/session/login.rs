@@ -12,7 +12,7 @@ use revolt_database::{
         mail,
         mfa_limit::{clear_mfa_failures, mfa_is_paused, release_mfa_attempt, reserve_mfa_attempt},
     },
-    Account, Database, EmailVerification, MFATicket,
+    Account, Database, DeletionInfo, EmailVerification, MFATicket,
 };
 use revolt_models::v0;
 use revolt_result::{create_error, ErrorType, Result};
@@ -38,12 +38,19 @@ pub async fn login(
     ))
     .await;
 
-    let (account, name) = match data.into_inner() {
+    let data = data.into_inner();
+    let keep_account = match &data {
+        v0::DataLogin::Email { keep_account, .. } | v0::DataLogin::MFA { keep_account, .. } => {
+            *keep_account
+        }
+    };
+    let (account, name) = match data {
         v0::DataLogin::Email {
             email,
             password,
             friendly_name,
             captcha,
+            ..
         } => {
             let email_normalised = normalise_email(email);
 
@@ -124,6 +131,7 @@ pub async fn login(
             mfa_ticket,
             mfa_response,
             friendly_name,
+            ..
         } => {
             // Resolve the MFA ticket
             let ticket = &mut db.fetch_ticket_by_token(&mfa_ticket).await?;
@@ -192,6 +200,31 @@ pub async fn login(
         account.disabled = db.fetch_account(&account.id).await?.disabled;
     }
 
+    // Their own deletion is waiting: the person who gave the password (and
+    // passed MFA) may keep the account, which cancels the deletion and signs
+    // in; until then the answer says when it will be deleted. Never for a
+    // deletion staff asked for, or an account closed for another reason.
+    if account.disabled
+        && let Some(after) = own_deletion(db, &account).await
+    {
+        if !keep_account {
+            return Ok(Json(v0::ResponseLogin::Disabled {
+                user_id: account.id,
+                restriction: Some(v0::AccountRestriction {
+                    kind: "DeletionScheduled".to_string(),
+                    until: Some(after.format().to_string()),
+                    reason: None,
+                    reference: None,
+                    appealable: false,
+                }),
+            }));
+        }
+        account.deletion = None;
+        account.disabled = false;
+        account.save(db).await?;
+        mail::account::deletion_cancelled(db, &account).await;
+    }
+
     // Prevent disabled accounts from logging in
     if account.disabled {
         let restriction = restriction_of(db, &account.id).await;
@@ -214,6 +247,26 @@ pub async fn login(
         mail::account::new_sign_in(db, &account, name).await;
     }
     Ok(Json(v0::ResponseLogin::Success(session.into())))
+}
+
+/// When the account's own scheduled deletion happens, if that is the only
+/// reason it is closed: the person asked for it (not staff), it was open
+/// before, and it is not suspended, banned or marked as spam
+async fn own_deletion(db: &Database, account: &Account) -> Option<Timestamp> {
+    let Some(DeletionInfo::Scheduled {
+        after,
+        requested_by: None,
+        disabled_before: false,
+    }) = &account.deletion
+    else {
+        return None;
+    };
+    let user = db.fetch_user(&account.id).await.ok()?;
+    let held = v0::UserFlags::SuspendedUntil as i32
+        | v0::UserFlags::Banned as i32
+        | v0::UserFlags::Spam as i32;
+    (user.flags.unwrap_or_default() & held == 0 && user.suspended_until.is_none())
+        .then_some(*after)
 }
 
 /// Why a closed account is closed, for the person who just gave its
@@ -618,6 +671,96 @@ mod tests {
         let restriction = restriction.expect("the restriction");
         assert_eq!(restriction.kind, "Banned");
         assert!(restriction.until.is_none());
+    }
+
+    async fn sign_in(harness: &TestHarness, email: &str, keep: bool) -> v0::ResponseLogin {
+        let res = harness
+            .client
+            .post("/auth/session/login")
+            .header(ContentType::JSON)
+            .body(
+                json!({ "email": email, "password": "password_insecure", "keep_account": keep })
+                    .to_string(),
+            )
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Ok);
+        serde_json::from_str::<v0::ResponseLogin>(&res.into_string().await.unwrap())
+            .expect("`ResponseLogin`")
+    }
+
+    /// During the grace period of their own deletion, the person who gives
+    /// the password is told when it happens, and "Keep my account" cancels
+    /// it and signs in
+    #[rocket::async_test]
+    async fn keep_my_account_cancels_an_own_deletion() {
+        let harness = TestHarness::new().await;
+        let (mut account, _, _) = harness.new_user().await;
+        account.schedule_deletion(&harness.db).await.unwrap();
+
+        let v0::ResponseLogin::Disabled { restriction, .. } =
+            sign_in(&harness, &account.email, false).await
+        else {
+            panic!("not disabled");
+        };
+        let restriction = restriction.expect("the restriction");
+        assert_eq!(restriction.kind, "DeletionScheduled");
+        assert!(restriction.until.is_some());
+        // nothing changed by asking
+        let stored = harness.db.fetch_account(&account.id).await.unwrap();
+        assert!(stored.disabled && stored.deletion.is_some());
+
+        assert!(matches!(
+            sign_in(&harness, &account.email, true).await,
+            v0::ResponseLogin::Success(_)
+        ));
+        let stored = harness.db.fetch_account(&account.id).await.unwrap();
+        assert!(!stored.disabled);
+        assert!(stored.deletion.is_none());
+    }
+
+    /// A deletion staff asked for, or an account that was closed already,
+    /// is never cancelled by signing in
+    #[rocket::async_test]
+    async fn keep_my_account_is_not_for_staff_deletions_or_closed_accounts() {
+        let harness = TestHarness::new().await;
+
+        let (mut staff_asked, _, _) = harness.new_user().await;
+        staff_asked
+            .schedule_deletion_for(&harness.db, Some("01STAFF".to_string()))
+            .await
+            .unwrap();
+
+        let (mut closed, _, _) = harness.new_user().await;
+        closed.disabled = true;
+        closed.save(&harness.db).await.unwrap();
+        closed.schedule_deletion(&harness.db).await.unwrap();
+
+        let (mut banned, _, user) = harness.new_user().await;
+        banned.schedule_deletion(&harness.db).await.unwrap();
+        harness
+            .db
+            .update_user(
+                &user.id,
+                &revolt_database::PartialUser {
+                    flags: Some(v0::UserFlags::Banned as i32),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        for account in [staff_asked, closed, banned] {
+            let v0::ResponseLogin::Disabled { restriction, .. } =
+                sign_in(&harness, &account.email, true).await
+            else {
+                panic!("signed in");
+            };
+            assert_ne!(restriction.map(|r| r.kind).as_deref(), Some("DeletionScheduled"));
+            let stored = harness.db.fetch_account(&account.id).await.unwrap();
+            assert!(stored.disabled && stored.deletion.is_some());
+        }
     }
 
     #[rocket::async_test]

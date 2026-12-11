@@ -209,6 +209,7 @@ impl TestHarness {
             ))),
             terms: Some(revolt_database::TermsAcceptance::current()),
             provisional: None,
+            email_revert: None,
         };
 
         self.db.save_account(&account).await.expect("`Account`");

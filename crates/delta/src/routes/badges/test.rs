@@ -1232,6 +1232,7 @@ mod automatic_badges {
                 age: None,
                 terms: None,
                 provisional: None,
+                email_revert: None,
             })
             .await
             .unwrap();

@@ -63,6 +63,7 @@ pub async fn verify_email(
 
     // Update account email
     let mut old_email = None;
+    let mut revert_token = None;
     let response = if let EmailVerification::Moving { new_email, .. } = &account.verification {
         old_email = Some(account.email.clone());
         account.email = new_email.clone();
@@ -78,6 +79,11 @@ pub async fn verify_email(
     // Mark as verified
     account.verification = EmailVerification::Verified;
 
+    // the old address can undo the change for a while ("This wasn't me")
+    if let Some(old_email) = &old_email {
+        revert_token = account.offer_email_revert(old_email);
+    }
+
     // The real owner of the e-mail address takes the account over: end
     // every session made before it was confirmed
     if was_provisional {
@@ -90,7 +96,9 @@ pub async fn verify_email(
     // the old address hears that it no longer is the account's; a new
     // account is welcomed
     match old_email {
-        Some(old_email) => mail::account::email_changed(db, &account, old_email).await,
+        Some(old_email) => {
+            mail::account::email_changed(db, &account, old_email, revert_token).await
+        }
         None => mail::account::welcome(db, &account).await,
     }
     Ok(Json(response))

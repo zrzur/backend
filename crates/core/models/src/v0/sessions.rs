@@ -119,6 +119,11 @@ auto_derived!(
             /// (the answer is then `CaptchaFailed`).
             #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
             captcha: Option<String>,
+            /// "Keep my account": cancel the account's own scheduled deletion
+            /// and sign in (the answer was `Disabled` with a restriction of
+            /// kind `DeletionScheduled`)
+            #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "crate::if_false"))]
+            keep_account: bool,
         },
         MFA {
             /// Unvalidated or authorised MFA ticket
@@ -131,6 +136,9 @@ auto_derived!(
             mfa_response: Option<MFAResponse>,
             /// Friendly name used for the session
             friendly_name: Option<String>,
+            /// "Keep my account", as for `Email`
+            #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "crate::if_false"))]
+            keep_account: bool,
         },
     }
 
@@ -152,7 +160,9 @@ auto_derived!(
 
     /// The restriction on an account, as its owner sees it at sign-in
     pub struct AccountRestriction {
-        /// `Banned` or `Suspended` (a closed account without either: `Disabled`)
+        /// `Banned` or `Suspended` (a closed account without either: `Disabled`);
+        /// `DeletionScheduled` for an account its owner asked to delete, which
+        /// signs in again with `keep_account` until `until`
         pub kind: String,
         /// When a suspension ends (ISO 8601)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]

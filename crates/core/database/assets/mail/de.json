@@ -168,6 +168,17 @@
       "body": [
         "{hi}",
         "die E-Mail-Adresse deines Zrzur-Kontos wurde am {when} von dieser Adresse in <b>{email}</b> geändert. Wir senden ab jetzt keine Konto-E-Mails mehr hierher.",
+        "Warst du das nicht, tippe innerhalb von {hours} Stunden auf <b>Das war ich nicht</b>: Damit kommt diese Adresse zurück, alle Geräte werden abgemeldet, die Zwei-Faktor-Anmeldung wird ausgeschaltet und du bekommst einen Link für ein neues Passwort. Du kannst auch von dieser Adresse an {support} schreiben."
+      ],
+      "button": "Das war ich nicht"
+    },
+    "email-changed-again": {
+      "subject": "Deine Zrzur-E-Mail-Adresse wurde geändert",
+      "preheader": "Dein Konto verwendet jetzt eine neue E-Mail-Adresse.",
+      "heading": "Deine E-Mail-Adresse wurde geändert",
+      "body": [
+        "{hi}",
+        "die E-Mail-Adresse deines Zrzur-Kontos wurde am {when} von dieser Adresse in <b>{email}</b> geändert. Wir senden ab jetzt keine Konto-E-Mails mehr hierher.",
         "Wenn du diese Änderung nicht vorgenommen hast, schreib sofort von dieser Adresse an {support}, damit wir dein Konto sichern können."
       ],
       "button": "Support kontaktieren"
@@ -258,7 +269,17 @@
       "body": [
         "{hi}",
         "du hast die Löschung deines Zrzur-Kontos <b>@{username}</b> bestätigt. Es ist jetzt gesperrt, und am <b>{date}</b> löschen wir es samt deinen Daten endgültig.",
-        "Du hast es dir anders überlegt? Schreib vorher von dieser Adresse an {contact}, dann stellen wir dein Konto wieder her."
+        "Doch anders entschieden? Melde dich vorher an und wähle <b>Konto behalten</b>, oder schreib von dieser Adresse an {contact}."
+      ]
+    },
+    "deletion-cancelled": {
+      "subject": "Dein Zrzur-Konto wird nicht gelöscht",
+      "preheader": "Du hast dich angemeldet und dein Konto behalten.",
+      "heading": "Dein Konto bleibt",
+      "body": [
+        "{hi}",
+        "Du hast dich am {when} angemeldet und entschieden, dein Zrzur-Konto zu behalten. Die Löschung, um die du gebeten hast, ist abgebrochen, und alles ist wie vorher.",
+        "Warst du das nicht, ändere sofort dein Passwort und melde dich in den Einstellungen auf allen Geräten ab."
       ]
     },
     "deletion-done": {

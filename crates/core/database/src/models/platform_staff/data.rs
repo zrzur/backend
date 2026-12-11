@@ -44,7 +44,7 @@ pub const STAFF_DATA_COLLECTIONS: &[StaffDataCollection] = &[
         filters: &["email_normalised"],
         // the e-mail address is personal data; the verification and
         // deletion links' tokens are secrets
-        redacted: &["email", "email_normalised", "verification", "deletion", "lockout"],
+        redacted: &["email", "email_normalised", "verification", "deletion", "lockout", "email_revert"],
     },
     StaffDataCollection {
         name: "sessions",

@@ -168,6 +168,17 @@
       "body": [
         "{hi}",
         "The email address of your Zrzur account was changed from this address to <b>{email}</b> on {when}. We won't send account emails here any more.",
+        "If you didn't make this change, press <b>This wasn't me</b> within {hours} hours: it puts this address back, signs out every device, turns two-factor sign-in off and sends you a link to choose a new password. You can also write to {support} from this address."
+      ],
+      "button": "This wasn't me"
+    },
+    "email-changed-again": {
+      "subject": "Your Zrzur email address was changed",
+      "preheader": "Your account now uses a new email address.",
+      "heading": "Your email address was changed",
+      "body": [
+        "{hi}",
+        "The email address of your Zrzur account was changed from this address to <b>{email}</b> on {when}. We won't send account emails here any more.",
         "If you didn't make this change, write to {support} from this address right away so we can secure your account."
       ],
       "button": "Contact support"
@@ -258,7 +269,17 @@
       "body": [
         "{hi}",
         "You confirmed deleting your Zrzur account <b>@{username}</b>. It's locked now, and on <b>{date}</b> we'll erase it and your data for good.",
-        "Changed your mind? Write to {contact} from this address before then and we'll restore your account."
+        "Changed your mind? Sign in before then and choose <b>Keep my account</b>, or write to {contact} from this address."
+      ]
+    },
+    "deletion-cancelled": {
+      "subject": "Your Zrzur account will not be deleted",
+      "preheader": "You signed in and kept your account.",
+      "heading": "Your account is kept",
+      "body": [
+        "{hi}",
+        "You signed in on {when} and chose to keep your Zrzur account. The deletion you asked for is cancelled and everything is as before.",
+        "If this wasn't you, change your password right away and sign out of every device in Settings."
       ]
     },
     "deletion-done": {
