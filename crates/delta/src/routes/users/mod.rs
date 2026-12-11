@@ -46,6 +46,9 @@ mod scheduled_messages_tests;
 mod status_mutual_tests;
 mod remove_friend;
 mod send_friend_request;
+mod spam_requests;
+#[cfg(test)]
+mod spam_tests;
 mod unblock_user;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
@@ -113,6 +116,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         ignore::ignore,
         ignore::unignore,
         send_friend_request::send_friend_request,
+        spam_requests::spam_friend_requests,
         // Changes Zrzur asks you to agree to
         change_requests::list,
         change_requests::answer,

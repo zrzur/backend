@@ -696,6 +696,12 @@ pub enum ErrorType {
     InvitesPaused,
     /// A server you share paused DMs between members who aren't friends
     DirectMessagesPaused,
+    /// Limited access after too many message or friend requests: no new
+    /// ones until `until` (milliseconds since 1970). An automatic Trust &
+    /// Safety action the person can appeal.
+    ContactLimited {
+        until: i64,
+    },
     NotElevated,
     NotPrivileged,
     CannotGiveMissingPermissions,
@@ -754,6 +760,10 @@ pub enum ErrorType {
         max: usize,
     },
     FileTypeNotAllowed,
+    /// This file (or a picture very like it) was removed earlier for
+    /// breaking the rules, and can't be uploaded again. Checked
+    /// automatically at upload (proposal 0026).
+    MediaBlocked,
     ImageProcessingFailed,
     NoEmbedData,
 

@@ -49,7 +49,11 @@ pub async fn accept(db: &Database, channel: &mut Channel, user_id: &str) -> Resu
     }
 
     channel
-        .update(db, PartialChannel::default(), vec![FieldsChannel::RequestFor])
+        .update(
+            db,
+            PartialChannel::default(),
+            vec![FieldsChannel::RequestFor, FieldsChannel::RequestSpam],
+        )
         .await?;
     Ok(true)
 }

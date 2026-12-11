@@ -55,6 +55,9 @@ auto_derived!(
             /// conversation yet (see `util::message_requests`)
             #[serde(skip_serializing_if = "Option::is_none", default)]
             request_for: Option<String>,
+            /// The request is in the Spam folder (`util::dm_spam`)
+            #[serde(skip_serializing_if = "crate::if_false", default)]
+            request_spam: bool,
         },
         /// Group channel between 1 or more participants
         Group {
@@ -293,6 +296,8 @@ auto_derived!(
         pub forum: Option<ForumInformation>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub ticket: Option<TicketInformation>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub request_spam: Option<bool>,
     }
 
     /// Optional fields on channel object
@@ -303,6 +308,7 @@ auto_derived!(
         Voice,
         Slowmode,
         RequestFor,
+        RequestSpam,
     }
 );
 
@@ -592,6 +598,18 @@ impl Channel {
         user_b: &User,
         request_for: Option<String>,
     ) -> Result<Channel> {
+        Channel::create_dm_request(db, user_a, user_b, request_for, false).await
+    }
+
+    /// [`Channel::create_dm_with_request`]; `request_spam` puts a new
+    /// request in the recipient's Spam folder
+    pub async fn create_dm_request(
+        db: &Database,
+        user_a: &User,
+        user_b: &User,
+        request_for: Option<String>,
+        request_spam: bool,
+    ) -> Result<Channel> {
         // Try to find existing channel
         if let Ok(channel) = db.find_direct_message_channel(&user_a.id, &user_b.id).await {
             Ok(channel)
@@ -611,6 +629,7 @@ impl Channel {
                     last_message_id: None,
                     started_by: vec![],
                     stopped_by: vec![],
+                    request_spam: request_spam && request_for.is_some(),
                     request_for,
                 }
             };
@@ -1083,6 +1102,11 @@ impl Channel {
                     request_for.take();
                 }
             }
+            FieldsChannel::RequestSpam => {
+                if let Self::DirectMessage { request_spam, .. } = self {
+                    *request_spam = false;
+                }
+            }
         }
     }
 
@@ -1098,9 +1122,16 @@ impl Channel {
     pub fn apply_options(&mut self, partial: PartialChannel) {
         match self {
             Self::SavedMessages { .. } => {}
-            Self::DirectMessage { active, .. } => {
+            Self::DirectMessage {
+                active,
+                request_spam,
+                ..
+            } => {
                 if let Some(v) = partial.active {
                     *active = v;
+                }
+                if let Some(v) = partial.request_spam {
+                    *request_spam = v;
                 }
             }
             Self::Group {
@@ -1515,6 +1546,7 @@ impl IntoDocumentPath for FieldsChannel {
             FieldsChannel::Voice => "voice",
             FieldsChannel::Slowmode => "slowmode",
             FieldsChannel::RequestFor => "request_for",
+            FieldsChannel::RequestSpam => "request_spam",
         })
     }
 }

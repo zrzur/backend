@@ -124,6 +124,11 @@ pub fn host_blocked(host: &str, allow: &[String], listed: impl Fn(&str) -> bool)
     !host.is_empty() && !always_allowed(host, allow) && candidates(host).into_iter().any(listed)
 }
 
+/// Whether a text carries a link
+pub fn has_link(content: &str) -> bool {
+    !link_hosts(content).is_empty()
+}
+
 /// The hosts of the links in a text that are not always allowed, lower case
 fn hosts_to_check(content: &str, allow: &[String]) -> Vec<String> {
     let mut hosts: Vec<String> = link_hosts(content)

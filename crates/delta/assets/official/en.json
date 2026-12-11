@@ -47,6 +47,10 @@
     "title": "✅ Your appeal was accepted",
     "body": "We've reviewed your appeal and reversed the decision.\n\n**Note from the team**\n{note}"
   },
+  "appeal.overturned_message": {
+    "title": "✅ Your appeal was accepted",
+    "body": "We've reviewed your appeal and reversed the decision. A removed message can't be brought back, but you're free to post it again, and the decision no longer counts against your account.\n\n**Note from the team**\n{note}"
+  },
   "appeal.upheld": {
     "title": "📋 Your appeal was reviewed",
     "body": "We've reviewed your appeal and kept the decision.\n\n**Note from the team**\n{note}"
@@ -466,6 +470,18 @@
   "statement.basis_own": {
     "title": "",
     "body": "- Based on: a review by our team"
+  },
+  "statement.basis_own_automatic": {
+    "title": "",
+    "body": "- Based on: our own automatic checks"
+  },
+  "automatic.limit_contact.reason": {
+    "title": "",
+    "body": "Too many message or friend requests in a short time. New requests are paused for a while."
+  },
+  "automatic.limit_contact.facts": {
+    "title": "",
+    "body": "This account sent more message requests or friend requests in 24 hours than our limit allows. Sending many requests to people you don't know is how spam starts, so our systems paused new requests from this account for a while. Your friends, servers and conversations keep working. If this was a mistake, you can appeal."
   },
   "statement.rule_link": {
     "title": "",
@@ -1094,5 +1110,13 @@
   "application.cooldown": {
     "title": "",
     "body": " You can apply with this form again from **{until}**."
+  },
+  "action.limit_contact": {
+    "title": "⛔ Limited access for now",
+    "body": "Your account sent a lot of message or friend requests in a short time, so for **{duration}**, until **{until}**, you can't start conversations with or send friend requests to people who aren't your friends. Your friends, servers and conversations work as before.\n\n{statement}"
+  },
+  "reporter.what.limit_contact": {
+    "title": "",
+    "body": "limited the account's new requests for a while"
   }
 }

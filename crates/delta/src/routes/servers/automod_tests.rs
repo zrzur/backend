@@ -456,6 +456,7 @@ async fn a_preset_never_reads_direct_messages() {
         started_by: vec![],
         stopped_by: vec![],
         request_for: None,
+        request_spam: false,
     };
     setup.harness.db.insert_channel(&dm).await.unwrap();
     let (status, body) = setup.send(dm.id(), "fooslur").await;

@@ -37,6 +37,11 @@ auto_derived!(
         OfficialAutoNotice,
         /// A person scheduled a message (`/users/@me/scheduled_messages`)
         ScheduledMessage,
+        /// A new message request to someone who is not a friend
+        /// (`[features.dm_spam]`)
+        MessageRequest,
+        /// A friend request sent (`[features.dm_spam]`)
+        FriendRequest,
     }
 );
 

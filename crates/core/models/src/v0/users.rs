@@ -582,6 +582,36 @@ auto_derived!(
         /// most friends, whatever is saved.
         #[cfg_attr(feature = "serde", serde(default))]
         pub join_requests: JoinRequestPrivacy,
+        /// What the app does with pictures its on-device check flags as
+        /// sexual (proposal 0026), for each kind of conversation. Under 18
+        /// (or with no stated age) nothing is shown unblurred, whatever is
+        /// saved.
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub media_filter: MediaFilter,
+    }
+
+    /// What the app does with a picture its on-device check flags
+    #[derive(Default)]
+    pub enum MediaFilterAction {
+        /// Shown as it is
+        Show,
+        /// Blurred, shown on a tap
+        #[default]
+        Blur,
+        /// Not shown: a card says a picture was hidden
+        Hide,
+    }
+
+    /// The sensitive-media filter, for each kind of conversation. The check
+    /// runs on the person's own device; the server only keeps the choice.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub struct MediaFilter {
+        /// Direct messages and groups with friends
+        pub friends: MediaFilterAction,
+        /// Direct messages and groups with everyone else
+        pub others: MediaFilterAction,
+        /// Server channels
+        pub servers: MediaFilterAction,
     }
 
     /// Change privacy settings; fields left out stay the same
@@ -620,6 +650,9 @@ auto_derived!(
         /// Who may ask to join the game you are playing
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub join_requests: Option<JoinRequestPrivacy>,
+        /// The sensitive-media filter (Show is not taken under 18)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub media_filter: Option<MediaFilter>,
     }
 
     /// User flag reponse
@@ -660,6 +693,10 @@ auto_derived!(
     pub struct DataSendFriendRequest {
         /// Username and discriminator combo separated by #
         pub username: String,
+        /// Captcha token, when the last answer was
+        /// `VerificationRequired { requirement: "captcha" }`
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub captcha: Option<String>,
     }
 
     /// Profile changes Zrzur asks you to agree to
@@ -1054,5 +1091,37 @@ mod handle_tests {
         assert_eq!("layla", user_handle("layla", UNIQUE_DISCRIMINATOR));
         assert_eq!("omar#1151", user_handle("omar", "1151"));
         assert_eq!("omar", user_handle("omar", ""));
+    }
+}
+
+impl Default for MediaFilter {
+    fn default() -> Self {
+        MediaFilter {
+            friends: MediaFilterAction::Show,
+            others: MediaFilterAction::Blur,
+            servers: MediaFilterAction::Blur,
+        }
+    }
+}
+
+impl MediaFilter {
+    /// The filter under 18 (or with no stated age): nothing shown
+    /// unblurred, and pictures from people who aren't friends hidden
+    /// unless the person chose to blur them
+    pub fn for_young(&self) -> MediaFilter {
+        MediaFilter {
+            friends: match self.friends {
+                MediaFilterAction::Show => MediaFilterAction::Blur,
+                ref other => other.clone(),
+            },
+            others: match self.others {
+                MediaFilterAction::Show => MediaFilterAction::Hide,
+                ref other => other.clone(),
+            },
+            servers: match self.servers {
+                MediaFilterAction::Show => MediaFilterAction::Blur,
+                ref other => other.clone(),
+            },
+        }
     }
 }

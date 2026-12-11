@@ -134,6 +134,10 @@ pub struct RevoltFeatures {
     /// server
     #[serde(default)]
     pub server_event_public_links: bool,
+    /// Media safety (proposal 0026): on, files removed for breaking the rules
+    /// can't be uploaded again, and `url` (if set) is the on-device nudity
+    /// classifier clients load for the sensitive-media filter
+    pub media_safety: Feature,
     /// File server service configuration
     pub autumn: Feature,
     /// Proxy service configuration
@@ -332,6 +336,14 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             voice_recordings: config.features.voice_recordings_enabled,
             server_event_public_links: config.features.server_events_enabled
                 && config.features.server_event_public_links,
+            media_safety: Feature {
+                enabled: config.features.media_safety.enabled,
+                url: if config.features.media_safety.enabled {
+                    config.features.media_safety.client_model_url.clone()
+                } else {
+                    String::new()
+                },
+            },
             autumn: Feature {
                 enabled: !config.hosts.autumn.is_empty(),
                 url: config.hosts.autumn.clone(),

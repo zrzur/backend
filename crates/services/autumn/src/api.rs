@@ -599,13 +599,18 @@ async fn store_upload(
         .await
         .map_err(|_| create_error!(InternalError))?;
 
-    // Determine metadata for the file
-    let (contents, metadata, decode_slot) = if over_pixel_limit {
-        (file.contents, Metadata::File, decode_slot)
+    // Determine metadata for the file, and while media safety is on, the
+    // picture's fingerprint (proposal 0026)
+    let fingerprints = revolt_database::util::media_safety::enabled().await;
+    let (contents, metadata, decode_slot, fingerprint) = if over_pixel_limit {
+        (file.contents, Metadata::File, decode_slot, None)
     } else {
         tokio::task::spawn_blocking(move || {
             let metadata = generate_metadata(&file.contents, mime_type);
-            (file.contents, metadata, decode_slot)
+            let fingerprint = (fingerprints && matches!(metadata, Metadata::Image { .. }))
+                .then(|| crate::fingerprint::fingerprint(&file.contents))
+                .flatten();
+            (file.contents, metadata, decode_slot, fingerprint)
         })
         .await
         .map_err(|_| create_error!(InternalError))?
@@ -720,6 +725,16 @@ async fn store_upload(
             ]));
         }
     }
+
+    // Media safety: a file removed for breaking the rules, or a picture very
+    // like one, can't come back (nothing happens while the switch is off)
+    revolt_database::util::media_safety::check_upload(
+        db,
+        &format!("{original_hash:02x}"),
+        fingerprint,
+        uploader,
+    )
+    .await?;
 
     // Find an existing hash and use that if possible
     let tag_name: &'static str = (&tag).into();

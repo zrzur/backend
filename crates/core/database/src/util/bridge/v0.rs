@@ -259,6 +259,7 @@ impl From<crate::Channel> for Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
                 ..
             } => Channel::DirectMessage {
                 id,
@@ -266,6 +267,7 @@ impl From<crate::Channel> for Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
             },
             crate::Channel::Group {
                 id,
@@ -342,6 +344,7 @@ impl From<Channel> for crate::Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
             } => crate::Channel::DirectMessage {
                 id,
                 active,
@@ -350,6 +353,7 @@ impl From<Channel> for crate::Channel {
                 started_by: vec![],
                 stopped_by: vec![],
                 request_for,
+                request_spam,
             },
             Channel::Group {
                 id,
@@ -436,6 +440,7 @@ impl From<crate::PartialChannel> for PartialChannel {
             thread: value.thread.map(Into::into),
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
+            request_spam: value.request_spam,
         }
     }
 }
@@ -461,6 +466,7 @@ impl From<PartialChannel> for crate::PartialChannel {
             thread: value.thread.map(Into::into),
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
+            request_spam: value.request_spam,
         }
     }
 }
@@ -474,6 +480,7 @@ impl From<FieldsChannel> for crate::FieldsChannel {
             FieldsChannel::Voice => crate::FieldsChannel::Voice,
             FieldsChannel::Slowmode => crate::FieldsChannel::Slowmode,
             FieldsChannel::RequestFor => crate::FieldsChannel::RequestFor,
+            FieldsChannel::RequestSpam => crate::FieldsChannel::RequestSpam,
         }
     }
 }
@@ -487,6 +494,7 @@ impl From<crate::FieldsChannel> for FieldsChannel {
             crate::FieldsChannel::Voice => FieldsChannel::Voice,
             crate::FieldsChannel::Slowmode => FieldsChannel::Slowmode,
             crate::FieldsChannel::RequestFor => FieldsChannel::RequestFor,
+            crate::FieldsChannel::RequestSpam => FieldsChannel::RequestSpam,
         }
     }
 }
@@ -1089,6 +1097,7 @@ impl crate::Server {
             threads_disabled: self.threads_disabled,
             forums_disabled: self.forums_disabled,
             events_enabled: self.events_enabled,
+            media_filter: self.media_filter,
             tournaments: self.tournaments,
             approximate_member_count,
         }
@@ -1139,6 +1148,7 @@ impl From<Server> for crate::Server {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
         }
     }
@@ -1184,6 +1194,7 @@ impl From<crate::PartialServer> for PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
             approximate_member_count: None,
         }
@@ -1232,6 +1243,7 @@ impl From<PartialServer> for crate::PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
         }
     }

@@ -404,6 +404,7 @@ async fn press_outside_places_denied() {
         started_by: vec![],
         stopped_by: vec![],
         request_for: None,
+        request_spam: false,
     };
     s.harness.db.insert_channel(&dm).await.unwrap();
     let code = code(0);
@@ -462,6 +463,7 @@ async fn dm_accepted_only_with_allow_dms() {
         started_by: vec![],
         stopped_by: vec![],
         request_for: None,
+        request_spam: false,
     };
     s.harness.db.insert_channel(&dm).await.unwrap();
     let code = code(0);
@@ -487,6 +489,7 @@ async fn dm_accepted_only_with_allow_dms() {
         started_by: vec![],
         stopped_by: vec![],
         request_for: None,
+        request_spam: false,
     };
     s.harness.db.insert_channel(&theirs).await.unwrap();
     let pressed = s

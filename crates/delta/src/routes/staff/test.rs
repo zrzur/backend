@@ -751,6 +751,32 @@ async fn reported_message(harness: &TestHarness) -> (String, User) {
 }
 
 #[rocket::async_test]
+async fn marking_a_duplicate_in_the_console_closes_the_case() {
+    Box::pin(async {
+        use rocket::http::Method::Patch;
+        let harness = TestHarness::new().await;
+        let (first_id, _) = reported_message(&harness).await;
+        let (second_id, _) = reported_message(&harness).await;
+        let ts = member(&harness, vec![StaffRole::TrustSafety]).await;
+        let token = sign_in(&harness, &ts, -1).await;
+
+        // one step: linked, closed as a duplicate, decided by this reviewer
+        let version = harness.db.fetch_safety_case(&second_id).await.unwrap().version;
+        let (status, body) = send(&harness, &ts, &token, Patch, &format!("/staff/safety/cases/{second_id}"),
+            json!({ "duplicate_of": first_id, "version": version })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(body["status"], "Duplicate", "{body}");
+        assert_eq!(body["duplicate_of"], first_id.as_str());
+        assert!(body["closed_at"].is_number(), "{body}");
+        assert_eq!(body["resolution"]["decided_by"], ts.user.id.as_str());
+        // the case it repeats stays open for its own decision
+        let first = harness.db.fetch_safety_case(&first_id).await.unwrap();
+        assert_eq!(first.status, revolt_models::v0::SafetyStatus::Queued);
+    })
+    .await
+}
+
+#[rocket::async_test]
 async fn trust_and_safety_follows_staff_roles() {
     // one very long scenario is one very large future: on the heap, not on
     // the test thread's 2 MB stack (it overflowed once Steam's routes came)

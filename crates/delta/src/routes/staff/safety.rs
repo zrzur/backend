@@ -21,7 +21,7 @@ use revolt_models::v0::{
     DataSafetyAction, DataSafetyAppealDecision, DataSafetyCaseEdit, DataSafetyCaseStatus,
     DataSafetyNote, DataSafetyRevoke, SafetyAccountLink, SafetyAction, SafetyActionKind,
     SafetyAppeal, SafetyCase, SafetyCaseDetails, SafetyCasePage, SafetyCategory,
-    SafetyTargetKind,
+    SafetyStatus, SafetyTargetKind, safety_transition_allowed,
 };
 use revolt_result::{Error, ErrorType, Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -327,11 +327,36 @@ pub(super) async fn edit_core(
     }
     record.summary = Some(parts.join(" "));
     let perms = bridged(&staff);
+    let closes_as_duplicate = data.duplicate_of.is_some();
     audited(
         db,
         &staff,
         record,
-        on_heap(|| edit_as(db, &staff.user, &perms, id, data)),
+        on_heap(|| async move {
+            let edited = edit_as(db, &staff.user, &perms, id, data).await?;
+            // the console marks a duplicate in one step: the case closes with
+            // the one it repeats and its reporter is told (DSA Art. 16(5)),
+            // under the same code. A decided case only gains the link.
+            if closes_as_duplicate
+                && safety_transition_allowed(edited.status, SafetyStatus::Duplicate)
+            {
+                set_status_as(
+                    db,
+                    &staff.user,
+                    &perms,
+                    id,
+                    DataSafetyCaseStatus {
+                        status: SafetyStatus::Duplicate,
+                        public_note: None,
+                        note: None,
+                        version: edited.version,
+                    },
+                )
+                .await
+            } else {
+                Ok(edited)
+            }
+        }),
     )
     .await
 }

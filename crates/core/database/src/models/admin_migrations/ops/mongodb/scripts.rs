@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 121; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -137,30 +137,37 @@ const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
 /// server's tag. Revision 114, the next free one on 2026-12-10.
 const PENDING_SERVER_TAGS: i32 = 114;
 
-/// Renumbered to 115 in the integration dry run (feat/pins-scheduled-silent).
+/// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
 
 /// Private notes about other people: listed by writer, newest first, and
 /// removed by person when an account is deleted. Indexes only. Revision 114
 /// on its own branch (P7-18); renumber to the next free revision when
 /// assembled with other branches.
-/// Renumbered to 116 in the integration dry run (feat/user-notes).
+/// Renumbered to 116 in the release 26.5 assembly (feat/user-notes).
 const PENDING_USER_NOTE_INDEXES: i32 = 116;
 
 /// Server stickers (P7-07): the index of a server's stickers. 114 on its own
 /// branch, the next free revision then; the coordinator numbers it at merge.
-/// Renumbered to 117 in the integration dry run (feat/stickers).
+/// Renumbered to 117 in the release 26.5 assembly (feat/stickers).
 const PENDING_STICKER_INDEX: i32 = 117;
 
-/// Renumbered to 118 in the integration dry run (feat/leagues).
+/// Renumbered to 118 in the release 26.5 assembly (feat/leagues).
 const PENDING_LEAGUE_INDEXES: i32 = 118;
 
 /// Game invites and join requests (P7-08): indexes for expiry and for a
 /// person's waiting requests. 114 on its own branch, the next free revision
 /// then (stickers, P7-07, took 114 on theirs too); the coordinator numbers
 /// it at merge.
-/// Renumbered to 119 in the integration dry run (feat/game-invites).
+/// Renumbered to 119 in the release 26.5 assembly (feat/game-invites).
 const PENDING_GAME_INVITE_INDEXES: i32 = 119;
+
+/// Media safety (proposal 0026): indexes for the re-upload blocks and the
+/// refused uploads. Indexes only. 116 on its own branch (114 and 115 are
+/// taken by other open branches); renumber to the next free revision when
+/// assembled for a release. Safe to run twice.
+/// Renumbered to 120 in the release 26.5 assembly (test/safety-e2e).
+const PENDING_MEDIA_BLOCK_INDEXES: i32 = 120;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2900,6 +2907,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_game_invite_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_MEDIA_BLOCK_INDEXES {
+        info!("Running migration [revision {PENDING_MEDIA_BLOCK_INDEXES} / 10-12-2026]: Indexes for media safety blocks");
+        create_media_block_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3356,6 +3368,29 @@ pub async fn create_scheduled_message_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the scheduled message indexes");
+}
+
+/// Media safety blocks are looked up by SHA-256 on every upload while the
+/// switch is on, by case when an action is reversed; refused uploads are
+/// listed by person. Only indexes, no data moves. Safe to run twice.
+pub async fn create_media_block_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "media_blocks",
+        "indexes": [
+            { "key": { "sha256": 1_i32 }, "name": "sha256" },
+            { "key": { "case_id": 1_i32 }, "name": "case_id", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the media block indexes");
+    db.run_command(doc! {
+        "createIndexes": "media_block_hits",
+        "indexes": [
+            { "key": { "uploader_id": 1_i32, "at": -1_i32 }, "name": "uploader_newest" }
+        ]
+    })
+    .await
+    .expect("Failed to create the media block hit indexes");
 }
 
 /// Saved messages are listed by person, newest first. Reminders are listed

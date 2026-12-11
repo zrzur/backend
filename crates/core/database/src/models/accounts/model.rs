@@ -24,6 +24,9 @@ use revolt_models::v0;
 /// (the owner decided 14 days, Q6, 2026-11-03).
 pub const ACCOUNT_DELETION_GRACE_DAYS: i64 = 14;
 
+/// How long the old address can undo an e-mail change ("This wasn't me")
+pub const EMAIL_REVERT_HOURS: i64 = 48;
+
 /// Where people write to cancel a deletion or ask for their data by hand.
 /// One value: the deletion
 /// e-mail, the export README and the API response the app shows read it.
@@ -102,6 +105,17 @@ auto_derived_partial!(
         /// it never removes one).
         #[serde(default)]
         pub provisional: Option<ProvisionalAccount>,
+
+        /// After an e-mail change: the old address can undo it for
+        /// [EMAIL_REVERT_HOURS]. Written as null when cleared.
+        #[serde(default)]
+        pub email_revert: Option<EmailRevert>,
+
+        /// Passkeys that sign in to this account (at most
+        /// [crate::util::passkey::PASSKEY_LIMIT]). Always written, so
+        /// removing the last one clears it.
+        #[serde(default)]
+        pub passkeys: Vec<Passkey>,
     },
     "PartialAccount"
 );
@@ -184,6 +198,29 @@ auto_derived!(
             token: String,
             expiry: Timestamp,
         },
+    }
+
+    /// "This wasn't me" for an e-mail change: the address before it, and the
+    /// link's token hashed with [hash_one_time_secret]
+    pub struct EmailRevert {
+        pub old_email: String,
+        pub token: String,
+        pub expiry: Timestamp,
+    }
+
+    /// A passkey: its credential id and public key (never a secret)
+    pub struct Passkey {
+        /// Credential id, base64url
+        pub id: String,
+        /// Uncompressed P-256 public key, base64url
+        pub public_key: String,
+        /// Signature counter the device last sent
+        pub counter: u32,
+        /// The name the person gave it
+        pub name: String,
+        pub created_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub last_used_at: Option<Timestamp>,
     }
 
     /// Password reset information
@@ -577,6 +614,8 @@ impl Account {
                 age,
                 terms,
                 provisional: None,
+                email_revert: None,
+                passkeys: vec![],
             };
 
             // Send email verification
@@ -797,6 +836,69 @@ impl Account {
         }
 
         self.save_own_changes(db).await
+    }
+
+    /// After an e-mail change was confirmed: the token of a link for the old
+    /// address that undoes it. While an earlier change can still be undone,
+    /// that one is kept and there is no new link (`None`): whoever changes
+    /// the address again must not replace the owner's link.
+    pub fn offer_email_revert(&mut self, old_email: &str) -> Option<String> {
+        let now = Timestamp::now_utc();
+        if self
+            .email_revert
+            .as_ref()
+            .is_some_and(|revert| revert.expiry > now)
+        {
+            return None;
+        }
+        let token = nanoid!(32);
+        self.email_revert = Some(EmailRevert {
+            old_email: old_email.to_string(),
+            token: hash_one_time_secret(&token),
+            expiry: now
+                .checked_add(Duration::hours(EMAIL_REVERT_HOURS))
+                .unwrap(),
+        });
+        Some(token)
+    }
+
+    /// "This wasn't me": the old address takes the account back. Its
+    /// address is restored, every session ends, two-factor sign-in is
+    /// turned off (whoever changed it may have set their own) and a
+    /// password reset goes to the restored address. Refused when the link
+    /// is wrong or old, or another account uses that address by now.
+    pub async fn revert_email(&mut self, db: &Database, token: &str) -> Result<()> {
+        let Some(revert) = self.email_revert.clone() else {
+            return Err(create_error!(InvalidToken));
+        };
+        if revert.expiry <= Timestamp::now_utc() || revert.token != hash_one_time_secret(token) {
+            return Err(create_error!(InvalidToken));
+        }
+        let normalised = normalise_email(revert.old_email.clone());
+        if let Some(other) = db.fetch_account_by_normalised_email(&normalised).await? {
+            if other.id != self.id {
+                return Err(create_error!(InvalidOperation));
+            }
+        }
+
+        self.email = revert.old_email;
+        self.email_normalised = normalised;
+        self.verification = EmailVerification::Verified;
+        self.email_revert = None;
+        self.mfa = Default::default();
+        // whoever changed the address may have added a passkey of their own
+        self.passkeys.clear();
+        self.password_reset = None;
+        self.lockout = None;
+        self.save(db).await?;
+        self.delete_all_sessions(db, None).await?;
+
+        // without mail there was no link to follow; the reset is best effort
+        // the plain reset mail ("reset-existing" is about a sign-up attempt)
+        if let Err(err) = self.start_password_reset(db, false).await {
+            log::warn!("email revert of {}: no reset mail: {err:?}", self.id);
+        }
+        Ok(())
     }
 
     /// Send password reset email

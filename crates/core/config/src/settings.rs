@@ -2298,6 +2298,12 @@ pub struct Features {
     #[serde(default)]
     pub vanity: FeaturesVanity,
 
+    /// Spam folders for message and friend requests, and the automatic
+    /// limits on accounts that send many of them (proposal 0026, part 2).
+    /// Off unless enabled.
+    #[serde(default)]
+    pub dm_spam: FeaturesDmSpam,
+
     /// Zrzur Desk: staff manage the platform from a bot, each with their own
     /// grant (off unless enabled, the bot is set and a place is allowed)
     #[serde(default)]
@@ -2338,6 +2344,45 @@ pub struct Features {
     /// sites. Boxed for the same reason as `team_applications`.
     #[serde(default)]
     pub link_safety: Box<FeaturesLinkSafety>,
+    /// Media safety (proposal 0026): files Trust & Safety removed can't be
+    /// uploaded again, and clients may blur flagged pictures on the device.
+    /// Boxed for the same reason as `team_applications`.
+    #[serde(default)]
+    pub media_safety: Box<FeaturesMediaSafety>,
+}
+
+/// Media safety (proposal 0026). Off unless `enabled`: then every picture
+/// gets a perceptual fingerprint at upload, files removed on a Trust &
+/// Safety case are blocked by fingerprint, and clients learn where the
+/// on-device classifier is. Nothing here reads or sends a picture anywhere
+/// else; outside hash lists are not part of this switch.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesMediaSafety {
+    /// Fingerprints on upload, re-upload blocking, the client filter
+    #[serde(default)]
+    pub enabled: bool,
+    /// Bits two picture fingerprints may differ in and still count as the
+    /// same picture (0 to 64; 0 means only exactly the same fingerprint)
+    #[serde(default = "media_safety_distance")]
+    pub perceptual_max_distance: u32,
+    /// Address of the on-device nudity classifier (ONNX) clients load; empty:
+    /// no classifier, nothing is blurred by it
+    #[serde(default)]
+    pub client_model_url: String,
+}
+
+fn media_safety_distance() -> u32 {
+    6
+}
+
+impl Default for FeaturesMediaSafety {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            perceptual_max_distance: media_safety_distance(),
+            client_model_url: String::new(),
+        }
+    }
 }
 
 /// The word lists behind AutoMod's "Commonly flagged words" (Zrzur Shield).
@@ -2687,6 +2732,59 @@ fn saved_reminders_max_days_ahead() -> u32 {
 }
 fn saved_reminders_keep_delivered_days() -> u32 {
     30
+}
+
+/// Spam folders and automatic limits on requests (proposal 0026, part 2).
+///
+/// A new message request or friend request is marked spam when its sender
+/// looks like a mass sender (a young account, many requests in a day, a link
+/// from a young account). Marked requests wait in a Spam folder and send no
+/// notification. Over a soft limit the next request needs a captcha (only
+/// when a captcha is configured); over the hard limit the account gets
+/// limited access for `limited_hours`: an automatic Trust & Safety action,
+/// with a statement of reasons, that staff can lift and the person can
+/// appeal. A limit of 0 is no limit.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct FeaturesDmSpam {
+    pub enabled: bool,
+    /// An account younger than this many hours looks like a mass sender
+    pub young_account_hours: u64,
+    /// A link in a request's first message from an account younger than
+    /// this many days marks the request spam
+    pub link_account_days: u64,
+    /// After this many requests in 24 hours the next ones are marked spam
+    pub spam_after_daily: usize,
+    /// New message requests to people who are not friends
+    pub dm_hourly: usize,
+    pub dm_hourly_young: usize,
+    pub dm_daily: usize,
+    pub dm_daily_hard: usize,
+    /// Friend requests sent
+    pub friend_hourly: usize,
+    pub friend_daily: usize,
+    pub friend_daily_hard: usize,
+    /// How long limited access lasts
+    pub limited_hours: u64,
+}
+
+impl Default for FeaturesDmSpam {
+    fn default() -> Self {
+        FeaturesDmSpam {
+            enabled: false,
+            young_account_hours: 72,
+            link_account_days: 7,
+            spam_after_daily: 10,
+            dm_hourly: 10,
+            dm_hourly_young: 5,
+            dm_daily: 20,
+            dm_daily_hard: 50,
+            friend_hourly: 10,
+            friend_daily: 30,
+            friend_daily_hard: 60,
+            limited_hours: 24,
+        }
+    }
 }
 
 /// Who may hold a custom invite link (zrzur.cc/<name>), owner rule of

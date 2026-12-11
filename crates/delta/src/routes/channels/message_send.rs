@@ -372,6 +372,34 @@ pub async fn send_inner(
     // replying to a message request accepts it
     revolt_database::util::message_requests::accept_on_reply(db, &channel, &user).await;
 
+    // a link from a young account in a request that waits sends it to the
+    // Spam folder (`util::dm_spam`)
+    if let Channel::DirectMessage {
+        request_for: Some(recipient),
+        request_spam: false,
+        ..
+    } = &channel
+    {
+        if recipient != &user.id
+            && crate::util::dm_spam::link_marks_spam(&user, data.content.as_deref()).await
+        {
+            let mut marked = channel.clone();
+            if let Err(error) = marked
+                .update(
+                    db,
+                    revolt_database::PartialChannel {
+                        request_spam: Some(true),
+                        ..Default::default()
+                    },
+                    vec![],
+                )
+                .await
+            {
+                log::warn!("request not marked spam: {:?}", error.error_type);
+            }
+        }
+    }
+
     let message = Message::create_full(
         db,
         Some(amqp),
@@ -505,6 +533,7 @@ mod test {
             thread: None,
             forum: None,
             ticket: None,
+            request_spam: None,
         };
         locked_channel
             .update(&harness.db, partial, vec![])

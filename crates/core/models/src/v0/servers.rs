@@ -196,6 +196,13 @@ auto_derived_partial!(
             serde(skip_serializing_if = "crate::if_false", default)
         )]
         pub events_enabled: bool,
+        /// Members' apps blur pictures their on-device check flags, also
+        /// for members who chose to see them (missing = off)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub media_filter: bool,
         /// Tournament settings (absent: tournaments are off)
         #[cfg_attr(
             feature = "serde",
@@ -1272,6 +1279,9 @@ auto_derived!(
         /// Switch scheduled events on (or back off) in this server; needs
         /// Manage Server
         pub events_enabled: Option<bool>,
+        /// Blur flagged pictures for every member (or stop); needs Manage
+        /// Server
+        pub media_filter: Option<bool>,
         /// Tournament settings; replaces them all. Needs Manage Server.
         /// Turning them off cancels the tournaments that are not over.
         pub tournaments: Option<ServerTournaments>,

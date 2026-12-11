@@ -443,7 +443,7 @@ pub async fn edit(
             FieldsChannel::Slowmode => partial.slowmode.is_none(),
             FieldsChannel::DefaultPermissions => true,
             // only accepting a message request clears it
-            FieldsChannel::RequestFor => false,
+            FieldsChannel::RequestFor | FieldsChannel::RequestSpam => false,
         })
         .collect::<Vec<FieldsChannel>>();
 

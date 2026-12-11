@@ -35,7 +35,19 @@ pub async fn send_friend_request(
         return Err(create_error!(IsBot));
     }
 
-    user.add_friend(db, amqp, &mut target).await?;
+    // a new request is counted and may go to the Spam folder
+    let spam = if user.relationship_with(&target.id) == revolt_database::RelationshipStatus::None {
+        crate::util::dm_spam::new_request(
+            db,
+            &user,
+            crate::util::dm_spam::RequestKind::Friend,
+            data.captcha.as_deref(),
+        )
+        .await?
+    } else {
+        false
+    };
+    user.add_friend_marked(db, amqp, &mut target, spam).await?;
     Ok(Json(target.into(db, &user).await))
 }
 
