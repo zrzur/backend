@@ -84,6 +84,16 @@ pub fn supercharge_counts(
         SuperchargeSource::Grant => {
             billing.perks_on() && item.current_period_end.is_some_and(|end| end > now)
         }
+        // redeemed from a bought gift link: counts like a bought one, for
+        // its fixed time
+        SuperchargeSource::Gift => {
+            item.current_period_end.is_some_and(|end| end > now)
+                && if billing.available() {
+                    billing.counts(item.test)
+                } else {
+                    !item.test
+                }
+        }
         SuperchargeSource::Plus => owner_plus,
     }
 }
@@ -450,7 +460,7 @@ pub async fn process_lapsed_grants(db: &Database) -> Result<()> {
         }
     }
     for item in db.fetch_lapsed_supercharges(now).await? {
-        if item.source == SuperchargeSource::Grant {
+        if matches!(item.source, SuperchargeSource::Grant | SuperchargeSource::Gift) {
             db.delete_supercharge(&item.id).await?;
             sync_supercharge_place(db, &item).await?;
         }

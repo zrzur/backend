@@ -26,6 +26,7 @@ use rocket::{serde::json::Json, Route, State};
 use validator::Validate;
 
 mod admin;
+mod gifts;
 mod orders;
 mod promote;
 mod webhook;
@@ -42,6 +43,9 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         orders::withdraw_order,
         orders::list_orders,
         orders::billing_portal,
+        gifts::list_gifts,
+        gifts::fetch_gift,
+        gifts::redeem_gift,
         promote::promotion_status,
         promote::bot_promotion_status,
         admin::summary,

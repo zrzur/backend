@@ -573,6 +573,8 @@ pub enum ErrorType {
     TooManySupercharges {
         max: usize,
     },
+    /// This gift link was redeemed already, or refunded (P7-14)
+    GiftCodeUsed,
     /// Made too many bots this week (or, with `days` 1, today)
     TooManyBotCreations {
         max: usize,

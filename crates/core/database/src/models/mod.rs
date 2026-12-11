@@ -45,6 +45,7 @@ mod safety_reports;
 mod safety_snapshots;
 mod saved_reminders;
 mod user_notes;
+mod gift_codes;
 mod e2ee;
 mod server_bans;
 mod server_events;
@@ -110,6 +111,7 @@ pub use safety_reports::*;
 pub use safety_snapshots::*;
 pub use saved_reminders::*;
 pub use user_notes::*;
+pub use gift_codes::*;
 pub use e2ee::*;
 pub use server_bans::*;
 pub use server_events::*;
@@ -198,6 +200,7 @@ pub trait AbstractDatabase:
     + saved_reminders::AbstractSavedReminders
     + scheduled_messages::AbstractScheduledMessages
     + user_notes::AbstractUserNotes
+    + gift_codes::AbstractGiftCodes
     + e2ee::AbstractE2ee
     + desk_pending::AbstractDeskPending
 {

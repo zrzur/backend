@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 123; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 124; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -136,6 +136,10 @@ const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
 /// user's `shown_team` and `team_tag` go; the index finds the wearers of a
 /// server's tag. Revision 114, the next free one on 2026-12-10.
 const PENDING_SERVER_TAGS: i32 = 114;
+
+/// Gift links (P7-14): one code per order, a buyer's codes newest first.
+/// Indexes only. Safe to run twice.
+const PENDING_GIFT_CODE_INDEXES: i32 = 123;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
@@ -2935,6 +2939,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         seal_accounts(&db.db(), &sealer).await;
     }
 
+    if revision <= PENDING_GIFT_CODE_INDEXES {
+        info!("Running migration [revision {PENDING_GIFT_CODE_INDEXES} / 11-12-2026]: Indexes for gift links (P7-14)");
+        create_gift_code_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3467,6 +3476,20 @@ pub async fn create_saved_reminder_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the message reminder indexes");
+}
+
+/// Gift links (P7-14): one code per order (so delivering an order twice
+/// makes one code) and a buyer's codes newest first. Safe to run twice.
+pub async fn create_gift_code_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "gift_codes",
+        "indexes": [
+            { "key": { "order_id": 1_i32 }, "name": "order", "unique": true },
+            { "key": { "from": 1_i32, "created_at": -1_i32 }, "name": "buyer_newest" }
+        ]
+    })
+    .await
+    .expect("Failed to create the gift code indexes");
 }
 
 /// Private notes are listed by writer, most recently changed first, and
