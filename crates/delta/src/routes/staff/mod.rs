@@ -246,6 +246,8 @@ pub fn routes() -> Vec<Route> {
         billing::grant,
         billing::grant_feathers_route,
         billing::end_grant_route,
+        billing::price_regions,
+        billing::set_price_region,
         beta::features,
         beta::save,
         beta::members,

@@ -250,6 +250,8 @@ impl PayPalProvider {
             client_reference_id: order_id.clone(),
             order_id,
             expires_at: created + APPROVAL_SECONDS,
+            // PayPal keeps the payer's address to itself here
+            country: None,
             id,
         })
     }
@@ -294,6 +296,8 @@ impl PayPalProvider {
             client_reference_id: order_id.clone(),
             order_id,
             expires_at: created + APPROVAL_SECONDS,
+            // PayPal keeps the payer's address to itself here
+            country: None,
             id,
         })
     }

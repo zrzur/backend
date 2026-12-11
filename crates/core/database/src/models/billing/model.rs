@@ -174,6 +174,15 @@ auto_derived!(
         /// Last time the order was checked with the provider (milliseconds)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub synced_at: Option<i64>,
+        /// Prices by country (P7-06): the country the price was given for
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub country: Option<String>,
+        /// Share of the base price charged, in percent (missing: 100)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub price_percent: Option<u32>,
+        /// Country of the billing address the provider took, after payment
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub billing_country: Option<String>,
     }
 
     /// Delivery of an order
@@ -292,6 +301,9 @@ impl BillingOrder {
             revoked: false,
             dispute_status: None,
             synced_at: None,
+            country: None,
+            price_percent: None,
+            billing_country: None,
         }
     }
 }

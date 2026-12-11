@@ -1484,6 +1484,59 @@ pub struct FeaturesBilling {
     /// free)
     #[serde(default = "default_server_tag_cooldown_secs")]
     pub server_tag_cooldown_secs: u64,
+
+    /// Prices by country (P7-06): purchasing-power tiers off the base price
+    #[serde(default)]
+    pub regional: RegionalPrices,
+}
+
+/// Prices by country (P7-06). Every price in the config is the base (tier
+/// 1, the euro price); a buyer from a country in a lower tier pays that
+/// tier's share of it. Which tier a country is in comes with the code
+/// (`price_regions`) and Zrzur staff can change it in the console. The
+/// price is fixed on the order when it is made.
+#[derive(Deserialize, Debug, Clone)]
+pub struct RegionalPrices {
+    /// Off: everyone pays the base price
+    #[serde(default)]
+    pub enabled: bool,
+    /// Share of the base price per tier, in percent, tier 1 first. Each
+    /// between 20 and 100.
+    #[serde(default = "default_regional_tiers")]
+    pub tiers: Vec<u32>,
+    /// Ask the provider for the buyer's billing address, so the country a
+    /// price was given for can be checked after payment
+    #[serde(default = "default_true_grants")]
+    pub collect_billing_address: bool,
+}
+
+fn default_regional_tiers() -> Vec<u32> {
+    vec![100, 85, 70, 55, 40]
+}
+
+impl Default for RegionalPrices {
+    fn default() -> Self {
+        RegionalPrices {
+            enabled: false,
+            tiers: default_regional_tiers(),
+            collect_billing_address: true,
+        }
+    }
+}
+
+impl RegionalPrices {
+    /// Share of the base price for a tier (1-based), in percent. Anything
+    /// unknown or out of range pays the base price.
+    pub fn percent(&self, tier: u8) -> u32 {
+        if !self.enabled || tier < 1 {
+            return 100;
+        }
+        self.tiers
+            .get(tier as usize - 1)
+            .copied()
+            .filter(|percent| (20..=100).contains(percent))
+            .unwrap_or(100)
+    }
 }
 
 /// One perk's price in Wings (`[[features.billing.perks]]`)

@@ -911,6 +911,9 @@ fn provider_ref(order: &BillingOrder, reference: ProviderRef) -> Option<&str> {
 
 fn apply_changes(order: &mut BillingOrder, changes: &OrderChanges) {
     let c = changes.clone();
+    if c.billing_country.is_some() {
+        order.billing_country = c.billing_country.clone();
+    }
     if c.paid_at.is_some() {
         order.paid_at = c.paid_at;
     }
