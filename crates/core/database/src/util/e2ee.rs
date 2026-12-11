@@ -110,6 +110,7 @@ mod tests {
             started_by: vec![],
             stopped_by: vec![],
             request_for: None,
+            request_spam: false,
         }
     }
 

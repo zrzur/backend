@@ -2361,6 +2361,7 @@ mod tests {
         let feathers = OrderProduct::Supercharge {
             server: "s".into(),
             quantity: Some(4),
+            team: None,
         };
         let priced = price_of(&feathers, &b).unwrap();
         assert_eq!((priced.unit_amount, priced.quantity), (299, 4));
@@ -2388,6 +2389,7 @@ mod tests {
             let feathers = OrderProduct::Supercharge {
                 server: "s".into(),
                 quantity: Some(quantity),
+                team: None,
             };
             assert!(price_of(&feathers, &b).is_err(), "{quantity} feathers");
         }

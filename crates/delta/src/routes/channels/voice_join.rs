@@ -267,6 +267,7 @@ mod test {
             started_by: vec![],
             stopped_by: vec![],
             request_for: None,
+            request_spam: false,
         };
         let encrypted = dm(ulid::Ulid::new().to_string());
         let plain = dm(ulid::Ulid::new().to_string());
