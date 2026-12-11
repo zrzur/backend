@@ -12,6 +12,7 @@ pub mod on_heap;
 pub mod ownership_probe;
 pub mod public_commands;
 pub mod ratelimits;
+pub mod scheduled_messages;
 pub mod redis_lock;
 pub mod steam;
 pub mod steam_now_playing;

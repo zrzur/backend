@@ -36,6 +36,9 @@ mod privacy;
 pub(crate) mod profile_fields;
 #[cfg(test)]
 mod profile_tests;
+mod scheduled_messages;
+#[cfg(test)]
+mod scheduled_messages_tests;
 #[cfg(test)]
 mod status_mutual_tests;
 mod remove_friend;
@@ -62,6 +65,11 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         reminders::create,
         reminders::edit,
         reminders::delete,
+        // Scheduled messages
+        scheduled_messages::list,
+        scheduled_messages::create,
+        scheduled_messages::edit,
+        scheduled_messages::delete,
         // Your events across your servers
         crate::routes::servers::events::mine,
         // Teams you are in and invites waiting for you

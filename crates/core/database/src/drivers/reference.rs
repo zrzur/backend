@@ -62,6 +62,7 @@ database_derived!(
         pub linked_accounts: Arc<Mutex<HashMap<String, crate::LinkedAccount>>>,
         pub saved_messages: Arc<Mutex<HashMap<String, crate::SavedMessage>>>,
         pub message_reminders: Arc<Mutex<HashMap<String, crate::MessageReminder>>>,
+        pub scheduled_messages: Arc<Mutex<HashMap<String, crate::ScheduledMessage>>>,
         pub community_reviews: Arc<Mutex<Vec<CommunityReview>>>,
         pub community_favourites: Arc<Mutex<Vec<(String, String)>>>,
         pub community_uses: Arc<Mutex<std::collections::HashSet<String>>>,

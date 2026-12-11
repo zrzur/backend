@@ -35,6 +35,8 @@ auto_derived!(
         /// Someone was told about an automatic removal
         /// (`/staff/desk/notify`, per person told)
         OfficialAutoNotice,
+        /// A person scheduled a message (`/users/@me/scheduled_messages`)
+        ScheduledMessage,
     }
 );
 

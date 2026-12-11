@@ -137,6 +137,9 @@ const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
 /// server's tag. Revision 114, the next free one on 2026-12-10.
 const PENDING_SERVER_TAGS: i32 = 114;
 
+/// Renumbered to 115 in the integration dry run (feat/pins-scheduled-silent).
+const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
+
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
 pub fn session_grace_until(now: Timestamp, idle_days: u32) -> Timestamp {
@@ -2848,6 +2851,13 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_server_tag_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_SCHEDULED_MESSAGE_INDEXES {
+        info!(
+            "Running migration [revision {PENDING_SCHEDULED_MESSAGE_INDEXES} / 10-12-2026]: Indexes for scheduled messages"
+        );
+        create_scheduled_message_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3290,6 +3300,20 @@ pub async fn create_activity_block_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the activity block indexes");
+}
+
+/// Scheduled messages are listed by author, soonest first, and delta finds
+/// the waiting ones that are due. Only indexes; safe to run twice.
+pub async fn create_scheduled_message_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "scheduled_messages",
+        "indexes": [
+            { "key": { "author": 1_i32, "send_at": 1_i32 }, "name": "author_send_at" },
+            { "key": { "state": 1_i32, "send_at": 1_i32 }, "name": "state_send_at" }
+        ]
+    })
+    .await
+    .expect("Failed to create the scheduled message indexes");
 }
 
 /// Saved messages are listed by person, newest first. Reminders are listed

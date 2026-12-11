@@ -117,6 +117,7 @@ impl IntoResponse for Error {
             ErrorType::TooManyChannels { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManyServerEvents { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManyReminders { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::TooManyScheduledMessages { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManySavedMessages { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManyServerEventDrafts { .. } => StatusCode::BAD_REQUEST,
             ErrorType::ServerEventReasonRequired => StatusCode::FORBIDDEN,
