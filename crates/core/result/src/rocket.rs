@@ -121,6 +121,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::InteractionAlreadyAcknowledged => Status::Conflict,
             ErrorType::TooManyFollowups { .. } => Status::BadRequest,
             ErrorType::TooManySupercharges { .. } => Status::BadRequest,
+            ErrorType::GiftCodeUsed => Status::Conflict,
             ErrorType::TooManyBotCreations { .. } => Status::TooManyRequests,
             ErrorType::TooManyServerCreations { .. } => Status::TooManyRequests,
             ErrorType::TooManyOwnedServers { .. } => Status::BadRequest,

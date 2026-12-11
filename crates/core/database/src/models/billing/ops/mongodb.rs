@@ -131,6 +131,7 @@ impl AbstractBilling for MongoDb {
                 "source": { "$in": [
                     to_bson(&SuperchargeSource::Purchase),
                     to_bson(&SuperchargeSource::Grant),
+                    to_bson(&SuperchargeSource::Gift),
                 ] },
                 "current_period_end": { "$lte": epoch_ms(now) },
             }

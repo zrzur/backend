@@ -107,6 +107,7 @@ impl IntoResponse for Error {
             ErrorType::InteractionAlreadyAcknowledged => StatusCode::CONFLICT,
             ErrorType::TooManyFollowups { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManySupercharges { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::GiftCodeUsed => StatusCode::CONFLICT,
             ErrorType::TooManyBotCreations { .. } => StatusCode::TOO_MANY_REQUESTS,
             ErrorType::TooManyServerCreations { .. } => StatusCode::TOO_MANY_REQUESTS,
             ErrorType::TooManyOwnedServers { .. } => StatusCode::BAD_REQUEST,

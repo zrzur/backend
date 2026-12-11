@@ -180,6 +180,13 @@ async fn check(
                 return Err(create_error!(Blocked));
             }
         }
+        OrderProduct::GiftCode { note, .. } => {
+            if note.as_ref().is_some_and(|note| note.chars().count() > 200) {
+                return Err(create_error!(FailedValidation {
+                    error: "note is too long".to_string()
+                }));
+            }
+        }
         OrderProduct::Supercharge { server, team, .. } => {
             match team {
                 // a team you are in, and only a team

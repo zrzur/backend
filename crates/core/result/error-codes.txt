@@ -218,3 +218,4 @@ VanityUnavailable
 VerificationRequired
 VoiceNotAgreed
 VosoUnavailable
+GiftCodeUsed

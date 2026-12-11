@@ -2478,3 +2478,151 @@ async fn wings_leave_with_their_owner() {
         0
     );
 }
+
+// --- gift links (P7-14) ---
+
+/// Buy a gift link, pay it at the mock provider and return its code
+async fn bought_gift_code(
+    harness: &TestHarness,
+    mock: &MockStripe,
+    session: &revolt_database::Session,
+    item: Value,
+    event: &str,
+) -> (String, String) {
+    let (status, checkout) = buy(
+        harness,
+        session,
+        json!({ "type": "GiftCode", "item": item, "note": "for you" }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let session_id = session_id_of(&checkout);
+    mock.pay(&session_id);
+    webhook(harness, event, "checkout.session.completed", &session_id).await;
+    settle(harness).await;
+    // delivering again makes no second code
+    revolt_database::fulfil_order(&harness.db, &order_id).await.unwrap();
+    let (status, list) = get_json(harness, session, "/billing/gifts").await;
+    assert_eq!(status, Status::Ok, "{list}");
+    let list = list.as_array().unwrap().clone();
+    let mine: Vec<_> = list.iter().filter(|gift| gift["state"] == "Open").collect();
+    assert_eq!(mine.len(), 1, "{list:?}");
+    (mine[0]["code"].as_str().unwrap().to_string(), order_id)
+}
+
+#[rocket::async_test]
+async fn gift_link_plus_is_redeemed_once_and_refund_takes_it_back() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, buyer) = harness.new_user().await;
+    let (_, friend_session, friend) = harness.new_user().await;
+    let (_, other_session, _) = harness.new_user().await;
+
+    let (code, order_id) = bought_gift_code(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Plus", "months": 3 }),
+        "evt_gift_link",
+    )
+    .await;
+    let order = harness.db.fetch_order(&order_id).await.unwrap();
+    assert_eq!(order.amount, 1497);
+    // paying gave nobody anything yet
+    assert!(!has_plus(&harness, &buyer).await);
+    assert!(!has_plus(&harness, &friend).await);
+
+    // anyone with the link sees what it is, not who redeemed it
+    let (status, preview) = get_json(&harness, &friend_session, &format!("/billing/gifts/{code}")).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(preview["item"]["type"], "Plus");
+    assert_eq!(preview["from"], buyer.id);
+    assert_eq!(preview["note"], "for you");
+    assert!(preview["url"].as_str().unwrap().ends_with(&format!("/gift/{code}")));
+
+    let (status, redeemed) =
+        post_json(&harness, &friend_session, &format!("/billing/gifts/{code}/redeem"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{redeemed}");
+    assert_eq!(redeemed["state"], "Redeemed");
+    assert!(has_plus(&harness, &friend).await);
+    let sub = harness.db.fetch_plus_subscription(&friend.id).await.unwrap().unwrap();
+    let length = epoch_ms(sub.current_period_end) - epoch_ms(sub.started_at);
+    assert!((length - 3 * 30 * 86_400_000).abs() < 60_000);
+
+    // a link works once
+    let (status, again) =
+        post_json(&harness, &other_session, &format!("/billing/gifts/{code}/redeem"), json!({})).await;
+    assert_eq!(status, Status::Conflict, "{again}");
+    assert_eq!(again["type"], "GiftCodeUsed");
+    // someone else sees it used, but not by whom; the buyer sees whom
+    let (_, seen) = get_json(&harness, &other_session, &format!("/billing/gifts/{code}")).await;
+    assert_eq!(seen["state"], "Redeemed");
+    assert!(seen["redeemed_by"].is_null());
+    let (_, seen) = get_json(&harness, &session, &format!("/billing/gifts/{code}")).await;
+    assert_eq!(seen["redeemed_by"], friend.id);
+
+    // made-up codes are not found
+    let (status, _) = get_json(&harness, &other_session, "/billing/gifts/notacodeatall999").await;
+    assert_eq!(status, Status::NotFound);
+
+    // a refund ends the gift and the link
+    revolt_database::request_refund(&harness.db, &order_id, None, None, "staff", "refund").await.unwrap();
+    assert!(!has_plus(&harness, &friend).await);
+    let (_, seen) = get_json(&harness, &session, &format!("/billing/gifts/{code}")).await;
+    assert_eq!(seen["state"], "Revoked");
+}
+
+#[rocket::async_test]
+async fn gift_link_wings_come_unplaced_and_respect_the_maximum() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (_, friend_session, friend) = harness.new_user().await;
+
+    let (code, order_id) = bought_gift_code(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Wings", "count": 2, "months": 1 }),
+        "evt_gift_wings",
+    )
+    .await;
+    let order = harness.db.fetch_order(&order_id).await.unwrap();
+    let price = revolt_config::config().await.features.billing.supercharge_price;
+    assert_eq!(order.amount, 2 * price, "{order:?}");
+
+    let (status, body) =
+        post_json(&harness, &friend_session, &format!("/billing/gifts/{code}/redeem"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let wings = harness.db.fetch_supercharges_by_user(&friend.id).await.unwrap();
+    assert_eq!(wings.len(), 2);
+    assert!(wings.iter().all(|w| w.server_id.is_none()
+        && w.source == v0::SuperchargeSource::Gift
+        && w.current_period_end.is_some()));
+
+    // refund takes the Wings back
+    revolt_database::request_refund(&harness.db, &order_id, None, None, "staff", "refund").await.unwrap();
+    assert!(harness.db.fetch_supercharges_by_user(&friend.id).await.unwrap().is_empty());
+}
+
+#[rocket::async_test]
+async fn gift_link_items_are_checked_before_paying() {
+    let (harness, _mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    for item in [
+        json!({ "type": "Plus", "months": 2 }),
+        json!({ "type": "Wings", "count": 0, "months": 1 }),
+        json!({ "type": "Wings", "count": 999, "months": 1 }),
+        json!({ "type": "Wings", "count": 1, "months": 5 }),
+    ] {
+        let (status, body) = buy(&harness, &session, json!({ "type": "GiftCode", "item": item })).await;
+        assert_ne!(status, Status::Ok, "{item} {body}");
+    }
+    let long = "x".repeat(201);
+    let (status, _) = buy(
+        &harness,
+        &session,
+        json!({ "type": "GiftCode", "item": { "type": "Plus", "months": 1 }, "note": long }),
+    )
+    .await;
+    assert_ne!(status, Status::Ok);
+}

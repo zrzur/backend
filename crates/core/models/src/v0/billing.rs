@@ -73,6 +73,9 @@ auto_derived!(
         /// Given by Zrzur staff for a fixed time (recorded in the billing
         /// audit log), does not renew. Counts even while the store is off.
         Grant,
+        /// Redeemed from a gift link someone bought (P7-14), for a fixed
+        /// time, does not renew. Counts like a bought one.
+        Gift,
     }
 
     /// One supercharge owned by a member
@@ -546,6 +549,56 @@ auto_derived!(
             #[serde(skip_serializing_if = "Option::is_none", default)]
             days: Option<u32>,
         },
+        /// A gift link (P7-14): paid once, anyone with the link can redeem
+        /// it once, the buyer included
+        GiftCode {
+            item: GiftItem,
+            /// Note shown on the gift
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            note: Option<String>,
+        },
+    }
+
+    /// What a gift link gives
+    #[serde(tag = "type")]
+    pub enum GiftItem {
+        /// Zrzur Feather (Plus) for 1, 3 or 12 months
+        Plus { months: u32 },
+        /// Wings (feathers) for 1, 3 or 12 months; they come unplaced
+        Wings { count: u32, months: u32 },
+    }
+
+    /// Where a gift link is
+    pub enum GiftCodeState {
+        /// Waiting to be redeemed
+        Open,
+        /// Someone redeemed it
+        Redeemed,
+        /// Refunded or withdrawn: it can't be redeemed any more
+        Revoked,
+    }
+
+    /// A gift link (P7-14). Anyone who has the code sees what it gives and
+    /// who bought it; who redeemed it is shown only to the buyer and to
+    /// the one who redeemed it.
+    pub struct GiftCode {
+        /// The code, the last part of the link
+        pub code: String,
+        pub item: GiftItem,
+        /// Who bought it
+        pub from: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub note: Option<String>,
+        pub created_at: Timestamp,
+        pub state: GiftCodeState,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub redeemed_by: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub redeemed_at: Option<Timestamp>,
+        /// Bought in test mode: no money was involved
+        pub test: bool,
+        /// Full link to share, e.g. `https://zrzur.com/gift/<code>`
+        pub url: String,
     }
 
     /// Where an order is. Allowed moves are in `OrderStatus::can_move_to`.
