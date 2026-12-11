@@ -1182,6 +1182,11 @@ ticket_archive = false
 # (proposal 0023, MLS). Server channels are never encrypted. Off by default
 # until security level 1 (27.0.0) ships.
 enabled = false
+# Calls in those chats encrypted too (proposal 0029): every audio and video
+# frame is encrypted on the device with a key from the chat's MLS group, so
+# the voice server forwards what it cannot hear. Needs `enabled`. Off by
+# default; apps that cannot encrypt calls refuse to join them.
+calls = false
 
 [features.teams]
 # Teams (proposal 0008): lasting groups of players across Zrzur with a name,

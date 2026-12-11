@@ -2017,6 +2017,11 @@ pub struct FeaturesE2ee {
     /// Off: every `/e2ee` route and encrypted message answers `FeatureDisabled`
     #[serde(default)]
     pub enabled: bool,
+    /// Calls in an encrypted DM or group are end-to-end encrypted too
+    /// (proposal 0029): the join answer says `e2ee`, clients encrypt every
+    /// frame or refuse to join. Needs `enabled`. Off by default
+    #[serde(default)]
+    pub calls: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]
