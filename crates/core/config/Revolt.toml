@@ -536,9 +536,12 @@ group_size = 10
 message_embeds = 10
 message_replies = 5
 message_reactions = 20
-server_emoji = 100
-server_roles = 200
-server_channels = 200
+# Discord's largest: 250 emoji (a level 3 server), 250 roles, 500
+# channels. With the store on, emoji follow the server's level instead
+# (`features.billing.levels`, 50 free).
+server_emoji = 250
+server_roles = 250
+server_channels = 500
 
 # How many hours since creation a user is considered new
 new_user_hours = 72
