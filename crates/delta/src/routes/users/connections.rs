@@ -242,6 +242,16 @@ pub async fn list(db: &State<Database>, user: User) -> Result<Json<v0::LinkedAcc
         twitch: super::connections_oauth::connection(db, &user.id, Service::Twitch).await?,
         github: super::connections_oauth::connection(db, &user.id, Service::Github).await?,
         battlenet: super::connections_oauth::connection(db, &user.id, Service::Battlenet).await?,
+        spotify: super::connections_oauth::connection(db, &user.id, Service::Spotify).await?,
+        xbox: super::connections_oauth::connection(db, &user.id, Service::Xbox).await?,
+        playstation: super::connections_oauth::connection(db, &user.id, Service::Playstation).await?,
+        bluesky: v0::ServiceConnection {
+            available: super::connections_bluesky::available().await,
+            account: db
+                .fetch_linked_account(&user.id, "bluesky")
+                .await?
+                .map(super::connections_oauth::owner_view),
+        },
     }))
 }
 
@@ -443,7 +453,7 @@ pub async fn steam_refresh(
 #[delete("/@me/connections/steam")]
 pub async fn steam_disconnect(db: &State<Database>, user: User) -> Result<EmptyResponse> {
     no_bots(&user)?;
-    db.delete_linked_account(&user.id, SERVICE).await?;
+    crate::util::linked_roles::unlink(db, &user.id, SERVICE).await?;
     // nothing read from Steam stays on show (legal L-33): the Steam
     // activity goes at once, and with no link the reader skips them
     if revolt_database::util::activity::store(

@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 124; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 125; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -140,6 +140,9 @@ const PENDING_SERVER_TAGS: i32 = 114;
 /// Gift links (P7-14): one code per order, a buyer's codes newest first.
 /// Indexes only. Safe to run twice.
 const PENDING_GIFT_CODE_INDEXES: i32 = 123;
+/// Linked roles (P7-15): a server's linked roles, a person's claims by
+/// service. Indexes only. 124 (123 is gift links, P7-14). Safe to run twice.
+const PENDING_LINKED_ROLE_INDEXES: i32 = 124;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
@@ -2944,6 +2947,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_gift_code_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_LINKED_ROLE_INDEXES {
+        info!("Running migration [revision {PENDING_LINKED_ROLE_INDEXES} / 11-12-2026]: Indexes for linked roles (P7-15)");
+        create_linked_role_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3490,6 +3498,26 @@ pub async fn create_gift_code_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the gift code indexes");
+}
+
+/// Linked roles (P7-15): a server's linked roles, a person's claims by
+/// service (taken back on disconnect), a role's claims. Safe to run twice.
+pub async fn create_linked_role_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "linked_roles",
+        "indexes": [ { "key": { "server_id": 1_i32 }, "name": "server" } ]
+    })
+    .await
+    .expect("Failed to create the linked role index");
+    db.run_command(doc! {
+        "createIndexes": "linked_role_claims",
+        "indexes": [
+            { "key": { "user_id": 1_i32, "service": 1_i32 }, "name": "user_service" },
+            { "key": { "server_id": 1_i32, "role_id": 1_i32 }, "name": "server_role" }
+        ]
+    })
+    .await
+    .expect("Failed to create the linked role claim indexes");
 }
 
 /// Private notes are listed by writer, most recently changed first, and

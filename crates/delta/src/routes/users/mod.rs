@@ -10,6 +10,9 @@ mod block_user;
 mod change_username;
 pub(crate) mod connections;
 pub(crate) mod connections_oauth;
+mod connections_bluesky;
+#[cfg(test)]
+mod connections_bluesky_tests;
 #[cfg(test)]
 mod connections_oauth_tests;
 #[cfg(test)]
@@ -103,6 +106,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         connections_oauth::service_edit,
         connections_oauth::service_refresh,
         connections_oauth::service_disconnect,
+        connections_bluesky::bluesky_start,
+        connections_bluesky::bluesky_finish,
+        connections_bluesky::bluesky_edit,
+        connections_bluesky::bluesky_disconnect,
         // Direct Messaging
         fetch_dms::direct_messages,
         open_dm::open_dm,
