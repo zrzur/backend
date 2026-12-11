@@ -164,6 +164,33 @@ client_id = ""
 client_secret = ""
 return_origins = []
 
+# P7-15. Spotify: developer.spotify.com app (PKCE). Xbox: an Azure app
+# registration for personal Microsoft accounts with Xbox Live sign-in.
+# PlayStation: only with a Sony partner agreement, which also names
+# auth_base and api_base. Placeholders only; real values never go in git.
+[api.connections.spotify]
+client_id = ""        # e.g. "spotify-client-id-placeholder"
+client_secret = ""
+return_origins = []
+
+[api.connections.xbox]
+client_id = ""        # e.g. "00000000-0000-0000-0000-000000000000"
+client_secret = ""
+return_origins = []
+
+[api.connections.playstation]
+client_id = ""        # from the Sony partner agreement
+client_secret = ""
+return_origins = []
+auth_base = ""
+api_base = ""
+
+# Bluesky needs no developer account: handles are checked by DNS or HTTPS.
+[api.connections.bluesky]
+enabled = false
+appview_base = "https://public.api.bsky.app"
+plc_base = "https://plc.directory"
+
 [api.sessions]
 # Most sessions one account keeps. A sign-in over this closes the least
 # recently used one. Only a test stack, where parallel tests share one

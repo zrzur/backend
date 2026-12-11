@@ -69,6 +69,27 @@ client_id = "test-battlenet-client"
 client_secret = "test-battlenet-secret"
 return_origins = ["http://localhost:5173"]
 
+[api.connections.spotify]
+client_id = "test-spotify-client"
+client_secret = "test-spotify-secret"
+return_origins = ["http://localhost:5173"]
+
+[api.connections.xbox]
+client_id = "test-xbox-client"
+client_secret = "test-xbox-secret"
+return_origins = ["http://localhost:5173"]
+
+[api.connections.playstation]
+client_id = "test-playstation-client"
+client_secret = "test-playstation-secret"
+return_origins = ["http://localhost:5173"]
+
+# Bluesky needs no developer account; the tests answer DNS and HTTP in-process
+[api.connections.bluesky]
+enabled = true
+appview_base = "https://appview.test.invalid"
+plc_base = "https://plc.test.invalid"
+
 # The tests talk to a bot endpoint on 127.0.0.1
 [api.interactions]
 signing_key = "test-signing-key-of-at-least-32-bytes"

@@ -76,6 +76,8 @@ database_derived!(
         pub message_reminders: Arc<Mutex<HashMap<String, crate::MessageReminder>>>,
         pub scheduled_messages: Arc<Mutex<HashMap<String, crate::ScheduledMessage>>>,
         pub user_notes: Arc<Mutex<HashMap<String, crate::UserNote>>>,
+        pub linked_roles: Arc<Mutex<HashMap<String, crate::LinkedRole>>>,
+        pub linked_role_claims: Arc<Mutex<HashMap<String, crate::LinkedRoleClaim>>>,
         pub community_reviews: Arc<Mutex<Vec<CommunityReview>>>,
         pub community_favourites: Arc<Mutex<Vec<(String, String)>>>,
         pub community_uses: Arc<Mutex<std::collections::HashSet<String>>>,

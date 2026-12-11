@@ -17,6 +17,9 @@ pub(crate) mod tournaments;
 mod insights;
 mod invites_fetch;
 mod join_requests;
+mod linked_roles;
+#[cfg(test)]
+mod linked_roles_tests;
 mod on_join;
 mod lobby_answer;
 mod tickets;
@@ -167,6 +170,11 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         applications::withdraw,
         lobby_answer::answer,
         lobby_answer::remove,
+        linked_roles::list,
+        linked_roles::set,
+        linked_roles::remove,
+        linked_roles::claim,
+        linked_roles::unclaim,
         vanity::claim,
         vanity::eligibility,
         vanity::remove,

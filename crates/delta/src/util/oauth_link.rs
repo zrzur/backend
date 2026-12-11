@@ -1,5 +1,10 @@
-//! Linked accounts through the service's own OAuth page: Twitch, GitHub and
-//! Battle.net (authorization code flow).
+//! Linked accounts through the service's own OAuth page: Twitch, GitHub,
+//! Battle.net, Spotify, Xbox and PlayStation (authorization code flow).
+//!
+//! Spotify and Xbox (Microsoft account) have public OAuth apps anyone can
+//! register. PlayStation has none: Sony gives sign-in only to partners, so
+//! it stays off until a partner agreement gives Zrzur a client and the
+//! addresses (`auth_base`, `api_base`).
 //!
 //! The person's token is used once, inside Finish, to read who they are,
 //! then dropped (GitHub: also revoked there). Nothing that lets anyone act
@@ -18,6 +23,9 @@ pub enum Service {
     Twitch,
     Github,
     Battlenet,
+    Spotify,
+    Xbox,
+    Playstation,
 }
 
 pub const TWITCH_AUTH: &str = "https://id.twitch.tv";
@@ -25,15 +33,35 @@ pub const TWITCH_API: &str = "https://api.twitch.tv";
 pub const GITHUB_AUTH: &str = "https://github.com";
 pub const GITHUB_API: &str = "https://api.github.com";
 pub const BATTLENET_AUTH: &str = "https://oauth.battle.net";
+pub const SPOTIFY_AUTH: &str = "https://accounts.spotify.com";
+pub const SPOTIFY_API: &str = "https://api.spotify.com";
+/// Microsoft account sign-in for Xbox Live
+pub const XBOX_AUTH: &str = "https://login.live.com";
+/// Xbox Live's token services (user token, then XSTS); a mock replaces both
+pub const XBOX_USER_AUTH: &str = "https://user.auth.xboxlive.com";
+pub const XBOX_XSTS: &str = "https://xsts.auth.xboxlive.com";
+/// No public default: Sony names the addresses in a partner agreement
+pub const PLAYSTATION_AUTH: &str = "https://ca.account.sony.com/api";
+pub const PLAYSTATION_API: &str = "https://m.np.playstation.com/api";
 
 impl Service {
-    pub const ALL: [Service; 3] = [Service::Twitch, Service::Github, Service::Battlenet];
+    pub const ALL: [Service; 6] = [
+        Service::Twitch,
+        Service::Github,
+        Service::Battlenet,
+        Service::Spotify,
+        Service::Xbox,
+        Service::Playstation,
+    ];
 
     pub fn parse(name: &str) -> Option<Service> {
         match name {
             "twitch" => Some(Service::Twitch),
             "github" => Some(Service::Github),
             "battlenet" => Some(Service::Battlenet),
+            "spotify" => Some(Service::Spotify),
+            "xbox" => Some(Service::Xbox),
+            "playstation" => Some(Service::Playstation),
             _ => None,
         }
     }
@@ -44,6 +72,9 @@ impl Service {
             Service::Twitch => "twitch",
             Service::Github => "github",
             Service::Battlenet => "battlenet",
+            Service::Spotify => "spotify",
+            Service::Xbox => "xbox",
+            Service::Playstation => "playstation",
         }
     }
 
@@ -53,6 +84,9 @@ impl Service {
             Service::Twitch => connections.twitch,
             Service::Github => connections.github,
             Service::Battlenet => connections.battlenet,
+            Service::Spotify => connections.spotify,
+            Service::Xbox => connections.xbox,
+            Service::Playstation => connections.playstation,
         }
     }
 
@@ -61,12 +95,15 @@ impl Service {
             Service::Twitch => config.auth_base_or(TWITCH_AUTH),
             Service::Github => config.auth_base_or(GITHUB_AUTH),
             Service::Battlenet => config.auth_base_or(BATTLENET_AUTH),
+            Service::Spotify => config.auth_base_or(SPOTIFY_AUTH),
+            Service::Xbox => config.auth_base_or(XBOX_AUTH),
+            Service::Playstation => config.auth_base_or(PLAYSTATION_AUTH),
         }
     }
 
-    /// GitHub supports PKCE; the others rely on the client secret
+    /// GitHub and Spotify support PKCE; the others rely on the client secret
     pub fn uses_pkce(self) -> bool {
-        matches!(self, Service::Github)
+        matches!(self, Service::Github | Service::Spotify)
     }
 
     /// The service's own sign-in page. No scope beyond reading who the
@@ -83,6 +120,12 @@ impl Service {
             Service::Twitch => ("/oauth2/authorize", ""),
             Service::Github => ("/login/oauth/authorize", ""),
             Service::Battlenet => ("/authorize", "openid"),
+            // no scope: the id and display name of /v1/me need none
+            Service::Spotify => ("/authorize", ""),
+            // the one scope Xbox Live sign-in needs (gamertag and xuid)
+            Service::Xbox => ("/oauth20_authorize.srf", "XboxLive.signin"),
+            // the partner scope for reading the person's own online id
+            Service::Playstation => ("/authz/v3/oauth/authorize", "psn:s2s openid"),
         };
         let mut url = url::Url::parse(&format!("{}{path}", self.auth_base(config)))
             .expect("service sign-in address");
@@ -115,6 +158,9 @@ impl Service {
             Service::Twitch => format!("{}/oauth2/token", self.auth_base(config)),
             Service::Github => format!("{}/login/oauth/access_token", self.auth_base(config)),
             Service::Battlenet => format!("{}/token", self.auth_base(config)),
+            Service::Spotify => format!("{}/api/token", self.auth_base(config)),
+            Service::Xbox => format!("{}/oauth20_token.srf", self.auth_base(config)),
+            Service::Playstation => format!("{}/authz/v3/oauth/token", self.auth_base(config)),
         }
     }
 }
@@ -237,6 +283,36 @@ pub fn valid_battletag(tag: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// A Spotify user id: 1-64 of letters, digits, `.`, `_`, `-`
+pub fn valid_spotify_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// An Xbox gamertag: 1-15 characters (modern tags may add a #suffix),
+/// letters, digits and single spaces
+pub fn valid_gamertag(tag: &str) -> bool {
+    let (name, suffix) = tag.split_once('#').unwrap_or((tag, ""));
+    let length = name.chars().count();
+    (1..=15).contains(&length)
+        && name.chars().all(|c| c.is_alphanumeric() || c == ' ')
+        && !name.starts_with(' ')
+        && !name.ends_with(' ')
+        && !name.contains("  ")
+        && suffix.len() <= 4
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A PSN online id: 3-16 of letters, digits, `_`, `-`
+pub fn valid_psn_id(id: &str) -> bool {
+    (3..=16).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// An id made of digits only, as all three services use
 pub fn valid_numeric_id(id: &str) -> bool {
     (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
@@ -276,7 +352,8 @@ pub async fn exchange_code(
             .header("accept", "application/json");
         request = match service {
             // Battle.net takes the client by HTTP basic
-            Service::Battlenet => {
+            // Battle.net, Spotify and PlayStation take the client by HTTP basic
+            Service::Battlenet | Service::Spotify | Service::Playstation => {
                 request.basic_auth(&config.client_id, Some(&config.client_secret))
             }
             _ => {
@@ -369,6 +446,108 @@ pub fn github_identity(user: GithubUser) -> Result<Identity> {
     })
 }
 
+#[derive(Deserialize, Default)]
+pub struct SpotifyImage {
+    pub url: String,
+}
+
+#[derive(Deserialize, Default)]
+pub struct SpotifyUser {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub images: Vec<SpotifyImage>,
+}
+
+/// Turn what Spotify says into an identity, or refuse it
+pub fn spotify_identity(user: SpotifyUser) -> Result<Identity> {
+    if !valid_spotify_id(&user.id) {
+        return Err(create_error!(LinkedServiceFailed));
+    }
+    let mut display_name = clean_opt(user.display_name, 64).unwrap_or_default();
+    if display_name.is_empty() {
+        display_name = user.id.clone();
+    }
+    Ok(Identity {
+        profile_url: format!("https://open.spotify.com/user/{}", user.id),
+        external_id: user.id.clone(),
+        display_name,
+        login: user.id,
+        details: Details {
+            avatar_url: user
+                .images
+                .first()
+                .and_then(|image| image_on(&image.url, "i.scdn.co")),
+            ..Default::default()
+        },
+    })
+}
+
+/// Turn an Xbox Live gamertag and xuid into an identity, or refuse it
+pub fn xbox_identity(xuid: &str, gamertag: &str) -> Result<Identity> {
+    let gamertag = clean_text(gamertag, 20);
+    if !valid_numeric_id(xuid) || !valid_gamertag(&gamertag) {
+        return Err(create_error!(LinkedServiceFailed));
+    }
+    Ok(Identity {
+        external_id: xuid.to_string(),
+        profile_url: format!(
+            "https://www.xbox.com/play/user/{}",
+            url::form_urlencoded::byte_serialize(gamertag.as_bytes()).collect::<String>()
+        ),
+        display_name: gamertag,
+        login: String::new(),
+        details: Details::default(),
+    })
+}
+
+/// Turn a PSN account into an identity, or refuse it
+pub fn playstation_identity(account_id: &str, online_id: &str) -> Result<Identity> {
+    if !valid_numeric_id(account_id) || !valid_psn_id(online_id) {
+        return Err(create_error!(LinkedServiceFailed));
+    }
+    Ok(Identity {
+        external_id: account_id.to_string(),
+        display_name: online_id.to_string(),
+        login: online_id.to_string(),
+        // PlayStation has no public profile page to link to
+        profile_url: String::new(),
+        details: Details::default(),
+    })
+}
+
+#[derive(Deserialize)]
+struct XboxToken {
+    #[serde(rename = "Token")]
+    token: String,
+    #[serde(rename = "DisplayClaims", default)]
+    display_claims: XboxClaims,
+}
+
+#[derive(Deserialize, Default)]
+struct XboxClaims {
+    #[serde(default)]
+    xui: Vec<XboxUserClaim>,
+}
+
+#[derive(Deserialize, Default)]
+struct XboxUserClaim {
+    #[serde(default)]
+    uhs: String,
+    #[serde(default)]
+    gtg: String,
+    #[serde(default)]
+    xid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaystationMe {
+    account_id: String,
+    online_id: String,
+}
+
 #[derive(Deserialize)]
 struct BattlenetUser {
     id: u64,
@@ -458,6 +637,69 @@ pub async fn identify(service: Service, config: &ApiConnectionOAuth, token: &str
                 details: Details::default(),
             })
         }
+        Service::Spotify => {
+            let user: SpotifyUser = get_json(
+                client()
+                    .get(format!("{}/v1/me", config.api_base_or(SPOTIFY_API)))
+                    .bearer_auth(token),
+            )
+            .await?;
+            spotify_identity(user)
+        }
+        Service::Xbox => {
+            // the Microsoft token becomes an Xbox Live user token, which
+            // becomes an XSTS token that names the gamertag and xuid
+            let (user_auth, xsts) = match config.api_base.trim_end_matches('/') {
+                "" => (XBOX_USER_AUTH.to_string(), XBOX_XSTS.to_string()),
+                mock => (mock.to_string(), mock.to_string()),
+            };
+            let user: XboxToken = get_json(
+                client()
+                    .post(format!("{user_auth}/user/authenticate"))
+                    .header("x-xbl-contract-version", "1")
+                    .json(&serde_json::json!({
+                        "Properties": {
+                            "AuthMethod": "RPS",
+                            "SiteName": "user.auth.xboxlive.com",
+                            "RpsTicket": format!("d={token}"),
+                        },
+                        "RelyingParty": "http://auth.xboxlive.com",
+                        "TokenType": "JWT",
+                    })),
+            )
+            .await?;
+            let xsts: XboxToken = get_json(
+                client()
+                    .post(format!("{xsts}/xsts/authorize"))
+                    .header("x-xbl-contract-version", "1")
+                    .json(&serde_json::json!({
+                        "Properties": { "SandboxId": "RETAIL", "UserTokens": [user.token] },
+                        "RelyingParty": "http://xboxlive.com",
+                        "TokenType": "JWT",
+                    })),
+            )
+            .await?;
+            let claim = xsts
+                .display_claims
+                .xui
+                .into_iter()
+                .next()
+                .ok_or_else(|| create_error!(LinkedServiceFailed))?;
+            let _ = (&xsts.token, &claim.uhs);
+            xbox_identity(&claim.xid, &claim.gtg)
+        }
+        Service::Playstation => {
+            let me: PlaystationMe = get_json(
+                client()
+                    .get(format!(
+                        "{}/userProfile/v1/internal/users/me/profiles",
+                        config.api_base_or(PLAYSTATION_API)
+                    ))
+                    .bearer_auth(token),
+            )
+            .await?;
+            playstation_identity(&me.account_id, &me.online_id)
+        }
     }
 }
 
@@ -526,6 +768,16 @@ pub mod test_services {
                 profile_url: String::new(),
                 details: Details::default(),
             },
+            Service::Spotify => spotify_identity(SpotifyUser {
+                id: format!("listener{id}"),
+                display_name: Some(format!("Listener {id}")),
+                images: vec![SpotifyImage {
+                    url: format!("https://i.scdn.co/image/{id}"),
+                }],
+            })?,
+            Service::Xbox => xbox_identity(id, &format!("Gamer {}", &id[..id.len().min(6)]))?,
+            // an online id is 3 to 16 characters
+            Service::Playstation => playstation_identity(id, &format!("psn_{}", &id[id.len().saturating_sub(10)..]))?,
         })
     }
 }
@@ -639,6 +891,54 @@ mod tests {
         .unwrap();
         assert_eq!(id.details.avatar_url, None);
         assert_eq!(id.details.real_name, None);
+    }
+
+    #[test]
+    fn new_services_sign_in_on_their_own_pages() {
+        let spotify = Service::Spotify.authorize_url(&config(), "x", "s", Some("c"));
+        assert!(spotify.starts_with("https://accounts.spotify.com/authorize?"));
+        assert_eq!(query(&spotify)["scope"], "");
+        assert_eq!(query(&spotify)["code_challenge"], "c");
+        assert!(Service::Spotify.uses_pkce());
+        let xbox = Service::Xbox.authorize_url(&config(), "x", "s", None);
+        assert!(xbox.starts_with("https://login.live.com/oauth20_authorize.srf?"));
+        assert_eq!(query(&xbox)["scope"], "XboxLive.signin");
+        // PlayStation only behind a partner's addresses
+        let mut partner = config();
+        partner.auth_base = "https://partner.example/api".into();
+        assert!(Service::Playstation
+            .authorize_url(&partner, "x", "s", None)
+            .starts_with("https://partner.example/api/authz/v3/oauth/authorize?"));
+        for service in Service::ALL {
+            assert_eq!(Service::parse(service.id()), Some(service));
+        }
+    }
+
+    #[test]
+    fn new_service_names_are_checked() {
+        assert!(valid_spotify_id("wizzler.1"));
+        assert!(!valid_spotify_id("a/b"));
+        assert!(valid_gamertag("Major Nelson"));
+        assert!(valid_gamertag("زرزور#123"));
+        assert!(!valid_gamertag(" lead"));
+        assert!(!valid_gamertag("two  spaces"));
+        assert!(!valid_gamertag("waytoolonggamertag"));
+        assert!(valid_psn_id("maher_xs"));
+        assert!(!valid_psn_id("ab"));
+        assert!(!valid_psn_id("a b c"));
+        let spotify = spotify_identity(SpotifyUser {
+            id: "abc".into(),
+            display_name: None,
+            images: vec![SpotifyImage { url: "https://evil.example/a.jpg".into() }],
+        })
+        .unwrap();
+        assert_eq!(spotify.display_name, "abc");
+        assert_eq!(spotify.profile_url, "https://open.spotify.com/user/abc");
+        assert_eq!(spotify.details.avatar_url, None);
+        let xbox = xbox_identity("2533274800000000", "Major Nelson").unwrap();
+        assert_eq!(xbox.profile_url, "https://www.xbox.com/play/user/Major+Nelson");
+        assert!(xbox_identity("x1", "Major Nelson").is_err());
+        assert!(playstation_identity("123", "a b").is_err());
     }
 
     #[test]

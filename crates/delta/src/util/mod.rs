@@ -6,6 +6,7 @@ pub mod games;
 pub mod github;
 pub mod interaction_endpoint;
 pub mod linked_upkeep;
+pub mod linked_roles;
 pub mod oauth_link;
 pub mod signed_delivery;
 pub mod official;

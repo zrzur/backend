@@ -81,6 +81,9 @@ async fn start(harness: &TestHarness, session: &Session, service: &str) -> Strin
     let host = match service {
         "twitch" => "id.twitch.tv",
         "github" => "github.com",
+        "spotify" => "accounts.spotify.com",
+        "xbox" => "login.live.com",
+        "playstation" => "ca.account.sony.com",
         _ => "oauth.battle.net",
     };
     assert_eq!(url.host_str(), Some(host));
@@ -88,7 +91,7 @@ async fn start(harness: &TestHarness, session: &Session, service: &str) -> Strin
     assert_eq!(query["redirect_uri"], format!("{ORIGIN}/connections/{service}/return"));
     assert_eq!(query["client_id"], format!("test-{service}-client"));
     assert!(!answer.url.contains("secret"));
-    assert_eq!(query.contains_key("code_challenge"), service == "github");
+    assert_eq!(query.contains_key("code_challenge"), service == "github" || service == "spotify");
     query["state"].clone()
 }
 
@@ -703,4 +706,36 @@ async fn tabs_get_picture_bio_counts_and_game() {
     assert_eq!(renewed.kind.as_deref(), Some("affiliate"));
     assert_eq!(renewed.bio.as_deref(), Some("New bio"));
     assert!(renewed.avatar_url.unwrap().contains("/new-"));
+}
+
+/// Spotify, Xbox and PlayStation (P7-15): the same steps as the first three,
+/// through their own sign-in pages; the copy holds the name only.
+#[rocket::async_test]
+async fn spotify_xbox_and_playstation_link_and_disconnect() {
+    let harness = TestHarness::new().await;
+    let (_, session, user) = harness.new_user().await;
+    for (service, name_starts) in [("spotify", "Listener "), ("xbox", "Gamer "), ("playstation", "psn_")] {
+        let id = fresh_id();
+        let account = link(&harness, &session, service, &id).await;
+        assert_eq!(account.service, service);
+        assert!(account.display_name.starts_with(name_starts), "{}", account.display_name);
+        assert!(!account.shown, "a new link starts hidden");
+        match service {
+            "spotify" => assert_eq!(account.profile_url, format!("https://open.spotify.com/user/listener{id}")),
+            "xbox" => assert!(account.profile_url.starts_with("https://www.xbox.com/play/user/")),
+            _ => assert!(account.profile_url.is_empty()),
+        }
+        let stored = harness.db.fetch_linked_account(&user.id, service).await.unwrap().unwrap();
+        assert!(stored.repos.is_empty() && stored.expires_at.is_none());
+    }
+    let listed = list(&harness, &session).await;
+    assert!(listed.spotify.available && listed.spotify.account.is_some());
+    assert!(listed.xbox.account.is_some() && listed.playstation.account.is_some());
+    assert!(listed.bluesky.account.is_none());
+
+    for service in ["spotify", "xbox", "playstation"] {
+        let (status, _) = call(&harness, Method::Delete, &session, &format!("/users/@me/connections/{service}"), None).await;
+        assert_eq!(status, Status::NoContent);
+        assert!(harness.db.fetch_linked_account(&user.id, service).await.unwrap().is_none());
+    }
 }

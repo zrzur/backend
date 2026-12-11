@@ -472,6 +472,45 @@ pub struct ApiConnections {
     pub github: ApiConnectionOAuth,
     #[serde(default)]
     pub battlenet: ApiConnectionOAuth,
+    /// Spotify (P7-15): OAuth with PKCE, no scope
+    #[serde(default)]
+    pub spotify: ApiConnectionOAuth,
+    /// Xbox (P7-15): Microsoft account sign-in, then Xbox Live's tokens
+    #[serde(default)]
+    pub xbox: ApiConnectionOAuth,
+    /// PlayStation (P7-15): only with a Sony partner agreement, which names
+    /// `auth_base` and `api_base`; off without them
+    #[serde(default)]
+    pub playstation: ApiConnectionOAuth,
+    /// Bluesky (P7-15): handle checked by DNS or HTTPS as the AT protocol
+    /// does it; needs no developer account
+    #[serde(default)]
+    pub bluesky: ApiConnectionBluesky,
+}
+
+/// Bluesky: a person proves a handle is theirs by putting a code where the
+/// AT protocol checks handles (a DNS TXT record or a file on their domain),
+/// or, for a handle under a host (`name.bsky.social`), in their profile
+/// description.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct ApiConnectionBluesky {
+    /// Switches the Bluesky connection on
+    pub enabled: bool,
+    /// Public AppView (profiles)
+    pub appview_base: String,
+    /// PLC directory (did:plc documents)
+    pub plc_base: String,
+}
+
+impl Default for ApiConnectionBluesky {
+    fn default() -> Self {
+        ApiConnectionBluesky {
+            enabled: false,
+            appview_base: "https://public.api.bsky.app".into(),
+            plc_base: "https://plc.directory".into(),
+        }
+    }
 }
 
 /// A service a person links by signing in on its own OAuth page (Twitch,
