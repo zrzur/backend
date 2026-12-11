@@ -31,6 +31,7 @@ mod staff;
 mod support;
 mod sync;
 pub(crate) mod teams;
+pub(crate) mod leagues;
 pub(crate) mod users;
 mod webhooks;
 mod account;
@@ -86,6 +87,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/channels" => channels::routes(),
             "/servers" => servers::routes(),
             "/teams" => teams::routes(),
+            "/leagues" => leagues::routes(),
             "/team-requests" => teams::request_routes(),
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),
@@ -124,6 +126,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/channels" => channels::routes(),
             "/servers" => servers::routes(),
             "/teams" => teams::routes(),
+            "/leagues" => leagues::routes(),
             "/team-requests" => teams::request_routes(),
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),

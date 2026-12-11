@@ -3595,3 +3595,6 @@ async fn staff_cannot_refund_their_own_order() {
 
 #[path = "test_player_teams.rs"]
 mod player_teams_tests;
+
+#[path = "test_leagues.rs"]
+mod leagues_tests;

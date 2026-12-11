@@ -4783,3 +4783,223 @@ async fn a_weekly_edition_of_a_creator_who_left_has_no_roles() {
     assert_eq!(next.participant_role, None);
     assert_eq!(next.champion_role, None);
 }
+
+// ---- leagues (proposal 0030) ----
+
+/// A season straight in the database: one game, one region, open now
+async fn league_season(t: &T, game: &str, region: v0::TournamentRegion, min_entries: u32) -> String {
+    let now = Timestamp::now_utc();
+    let season = v0::LeagueSeason {
+        id: ulid::Ulid::new().to_string(),
+        name: format!("Season {game}"),
+        game: v0::LeagueGame {
+            id: game.to_string(),
+            name: game.to_string(),
+            cover: None,
+        },
+        region,
+        starts_at: now - Duration::days(1),
+        ends_at: now + Duration::days(30),
+        points: v0::LeaguePoints {
+            first: 100,
+            second: 70,
+            top4: 50,
+            top8: 30,
+            played: 10,
+        },
+        best_results: 5,
+        per_server: 2,
+        min_entries,
+        prizes: vec![v0::LeaguePrize {
+            from: 1,
+            to: 1,
+            wings: None,
+            note: Some("To be decided".into()),
+        }],
+        closed_at: None,
+        final_table: None,
+        prize_hooks: None,
+        created_by: "staff".into(),
+        created_at: now,
+        updated_at: now,
+    };
+    t.harness.db.insert_league_season(&season).await.unwrap();
+    season.id
+}
+
+/// A public Dota 2 tournament of `teams` Zrzur teams (2 players each),
+/// played out: the better seed wins. Returns the tournament and each
+/// (team, entry, captain).
+async fn league_tournament(t: &T, teams: usize, extra: Value) -> (String, Vec<(String, String, Person)>) {
+    let mut base = json!({
+        "public": true,
+        "team_size": 2,
+        "game_name": "Dota 2",
+        "game_ref": { "id": "steam:570", "source": "Steam" },
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        base[key] = value.clone();
+    }
+    let id = t.open(base).await;
+    let mut entries = vec![];
+    for _ in 0..teams {
+        let (captain, mate) = (t.person().await, t.person().await);
+        let team = zrzur_team(t, &captain, &[(&mate, v0::TeamRole::Member)]).await;
+        let (status, entry) = t
+            .register(&id, &captain, json!({ "team": team, "roster": [captain.user.id, mate.user.id] }))
+            .await;
+        assert_eq!(status, Status::Ok, "{entry}");
+        let pid = entry["_id"].as_str().unwrap().to_string();
+        let (status, body) = t
+            .call(Method::Post, &t.path(&format!("/{id}/teams/{pid}/accept")), &mate.session, None)
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        entries.push((team, pid, captain));
+    }
+    t.step(&id, "start").await;
+    t.play_out(&id).await;
+    assert_eq!(t.tournament(&id).await["status"], "Finished");
+    (id, entries)
+}
+
+async fn league_t() -> T {
+    let t = T::with(|c| {
+        c.api.games.igdb_client_id = String::new();
+        c.api.games.steam = true;
+    })
+    .await;
+    crate::util::games::forget("dota", 10, &["steam:570", "steam:730"]).await;
+    t
+}
+
+#[rocket::async_test]
+async fn a_finished_team_tournament_gives_league_points() {
+    let t = league_t().await;
+    let global = league_season(&t, "steam:570", v0::TournamentRegion::All, 4).await;
+    let other_game = league_season(&t, "steam:730", v0::TournamentRegion::All, 4).await;
+    let europe = league_season(&t, "steam:570", v0::TournamentRegion::Europe, 4).await;
+    let (id, entries) = league_tournament(&t, 4, json!({})).await;
+    let champion = t.tournament(&id).await["champion"].as_str().unwrap().to_string();
+
+    let (status, table) = t.owner_call(Method::Get, &format!("/leagues/{global}"), None).await;
+    assert_eq!(status, Status::Ok, "{table}");
+    assert_eq!(table["season"]["state"], "Active");
+    assert_eq!(table["total"], 4, "{table}");
+    let rows = table["rows"].as_array().unwrap();
+    // four entries: half points (fewer than 8)
+    let points: Vec<u64> = rows.iter().map(|r| r["points"].as_u64().unwrap()).collect();
+    assert_eq!(points, vec![50, 35, 25, 25], "{table}");
+    let ranks: Vec<u64> = rows.iter().map(|r| r["rank"].as_u64().unwrap()).collect();
+    assert_eq!(ranks, vec![1, 2, 3, 3], "semi-final losers share third");
+    let (winner_team, _, captain) = entries.iter().find(|(_, pid, _)| pid == &champion).unwrap();
+    assert_eq!(rows[0]["team"]["_id"], winner_team.as_str());
+    assert_eq!(rows[0]["titles"], 1);
+    assert_eq!(rows[0]["played"], 1);
+
+    // another game, and a region the tournament (open to all) is not in
+    for season in [&other_game, &europe] {
+        let (_, table) = t.owner_call(Method::Get, &format!("/leagues/{season}"), None).await;
+        assert_eq!(table["total"], 0, "{season}: {table}");
+    }
+
+    // the team's detail and its badge
+    let (status, detail) = t
+        .call(Method::Get, &format!("/leagues/{global}/teams/{winner_team}"), &captain.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{detail}");
+    assert_eq!(detail["row"]["rank"], 1);
+    assert_eq!(detail["results"][0]["tournament"], id.as_str());
+    assert_eq!(detail["results"][0]["placement"], 1);
+    assert_eq!(detail["results"][0]["entries"], 4);
+    assert_eq!(detail["results"][0]["counted"], true);
+    let (status, badges) = t
+        .call(Method::Get, &format!("/teams/{winner_team}/leagues"), &captain.session, None)
+        .await;
+    assert_eq!(status, Status::Ok, "{badges}");
+    assert_eq!(badges.as_array().unwrap().len(), 1, "{badges}");
+    assert_eq!(badges[0]["season"], global.as_str());
+    assert_eq!(badges[0]["rank"], 1);
+    assert_eq!(badges[0]["state"], "Active");
+}
+
+#[rocket::async_test]
+async fn small_private_or_off_season_tournaments_give_no_points() {
+    let t = league_t().await;
+    let strict = league_season(&t, "steam:570", v0::TournamentRegion::All, 5).await;
+    // four teams: below this season's five
+    league_tournament(&t, 4, json!({})).await;
+    let (_, table) = t.owner_call(Method::Get, &format!("/leagues/{strict}"), None).await;
+    assert_eq!(table["total"], 0, "{table}");
+
+    // a regional season counts its region; a private tournament never counts
+    let mena = league_season(&t, "steam:730", v0::TournamentRegion::Mena, 4).await;
+    let (_, entries) = league_tournament(
+        &t,
+        4,
+        json!({ "region": "Gulf", "game_name": "Counter-Strike 2", "game_ref": { "id": "steam:730", "source": "Steam" } }),
+    )
+    .await;
+    let (_, table) = t.owner_call(Method::Get, &format!("/leagues/{mena}"), None).await;
+    assert_eq!(table["total"], 4, "Gulf counts in MENA: {table}");
+    league_tournament(
+        &t,
+        4,
+        json!({ "public": false, "region": "Gulf", "game_name": "Counter-Strike 2", "game_ref": { "id": "steam:730", "source": "Steam" } }),
+    )
+    .await;
+    let (_, table) = t.owner_call(Method::Get, &format!("/leagues/{mena}"), None).await;
+    assert_eq!(table["total"], 4, "the private one adds nobody: {table}");
+    for row in table["rows"].as_array().unwrap() {
+        assert_eq!(row["played"], 1, "{table}");
+    }
+
+    // a disbanded team drops out of the table
+    let (team, _, captain) = &entries[0];
+    let name = t.harness.db.fetch_team(team).await.unwrap().name;
+    let (status, body) = t
+        .call(Method::Delete, &format!("/teams/{team}"), &captain.session, Some(json!({ "name": name })))
+        .await;
+    assert!(status == Status::Ok || status == Status::NoContent, "{body}");
+    let (_, table) = t.owner_call(Method::Get, &format!("/leagues/{mena}"), None).await;
+    assert_eq!(table["total"], 3, "{table}");
+}
+
+#[rocket::async_test]
+async fn a_season_past_its_end_closes_and_keeps_its_table() {
+    let t = league_t().await;
+    let season = league_season(&t, "steam:570", v0::TournamentRegion::All, 4).await;
+    let (_, entries) = league_tournament(&t, 4, json!({})).await;
+
+    // the end passes
+    let mut stored = t.harness.db.fetch_league_season(&season).await.unwrap();
+    stored.ends_at = Timestamp::now_utc() - Duration::minutes(1);
+    t.harness.db.save_league_season(&stored).await.unwrap();
+
+    let (status, table) = t.owner_call(Method::Get, &format!("/leagues/{season}"), None).await;
+    assert_eq!(status, Status::Ok, "{table}");
+    assert_eq!(table["season"]["state"], "Closed");
+    let frozen = table["season"]["final_table"].as_array().unwrap().clone();
+    assert_eq!(frozen.len(), 4);
+    let hooks = table["season"]["prize_hooks"].as_array().unwrap();
+    assert_eq!(hooks.len(), 1, "first place only: {hooks:?}");
+    assert_eq!(hooks[0]["place"], 1);
+    assert_eq!(hooks[0]["status"], "NotAwarded");
+    assert!(hooks[0]["wings"].is_null(), "no amount decided");
+
+    // a closed season ignores later tournaments
+    league_tournament(&t, 4, json!({})).await;
+    let (_, again) = t.owner_call(Method::Get, &format!("/leagues/{season}"), None).await;
+    assert_eq!(again["rows"], table["rows"]);
+
+    // badges: a closed season shows top-3 finishes only
+    let mut with_badge = 0;
+    for (team, _, captain) in &entries {
+        let (_, badges) = t.call(Method::Get, &format!("/teams/{team}/leagues"), &captain.session, None).await;
+        for badge in badges.as_array().unwrap() {
+            assert_eq!(badge["state"], "Closed");
+            assert!(badge["rank"].as_u64().unwrap() <= 3);
+            with_badge += 1;
+        }
+    }
+    assert_eq!(with_badge, 4, "ranks 1, 2, 3, 3");
+}

@@ -1329,6 +1329,7 @@ async fn record_teams(db: &Database, tournament: &Tournament) {
             return;
         }
     };
+    let all = entries.clone();
     let entries: Vec<TournamentParticipant> = entries
         .into_iter()
         .filter(|p| p.team.is_some() && p.seed.is_some())
@@ -1337,6 +1338,8 @@ async fn record_teams(db: &Database, tournament: &Tournament) {
         return;
     }
     let matches = db.fetch_tournament_matches(&tournament.id).await.unwrap_or_default();
+    // league points (proposal 0030), from the same finish
+    crate::award_league_points(db, tournament, &all, &matches).await;
     let server_name = db
         .fetch_server(&tournament.server)
         .await

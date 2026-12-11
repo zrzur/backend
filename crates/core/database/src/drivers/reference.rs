@@ -91,6 +91,8 @@ database_derived!(
             Arc<Mutex<HashMap<String, revolt_models::v0::ServerApplication>>>,
         pub server_events: Arc<Mutex<HashMap<String, ServerEvent>>>,
         pub tournaments: Arc<Mutex<HashMap<String, revolt_models::v0::Tournament>>>,
+        pub league_seasons: Arc<Mutex<HashMap<String, revolt_models::v0::LeagueSeason>>>,
+        pub league_results: Arc<Mutex<HashMap<String, revolt_models::v0::LeagueResult>>>,
         pub tournament_participants:
             Arc<Mutex<HashMap<String, revolt_models::v0::TournamentParticipant>>>,
         pub tournament_matches: Arc<Mutex<HashMap<String, revolt_models::v0::TournamentMatch>>>,
