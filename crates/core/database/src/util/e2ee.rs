@@ -36,7 +36,10 @@ pub fn check_message(channel: &Channel, data: &DataMessageSend, enabled: bool) -
         || data.poll.is_some()
         || data.masquerade.is_some()
         || data.components.as_ref().is_some_and(|blocks| !blocks.is_empty())
-        || data.interactions.is_some();
+        || data.interactions.is_some()
+        // a sticker or an invite to play would travel readable too
+        || data.sticker.is_some()
+        || data.game_invite.is_some();
     if readable {
         return Err(create_error!(InvalidOperation));
     }

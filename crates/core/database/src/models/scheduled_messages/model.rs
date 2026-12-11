@@ -96,6 +96,11 @@ impl ScheduledMessage {
             components: None,
             interaction: None,
             poll: None,
+            // a scheduled message is text only: no sticker, no invite to play,
+            // never an encrypted body
+            sticker: None,
+            game_invite: None,
+            e2ee: None,
             flags: if self.silent {
                 // flags are bit positions: SuppressNotifications is bit 1 (2)
                 Some(1 << (v0::MessageFlags::SuppressNotifications as u32))
