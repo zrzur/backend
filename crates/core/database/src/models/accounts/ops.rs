@@ -22,6 +22,9 @@ pub trait AbstractAccounts: Sync + Send {
         normalised_email: &str,
     ) -> Result<Option<Account>>;
 
+    /// The account a passkey belongs to (credential id, base64url)
+    async fn fetch_account_by_passkey(&self, credential_id: &str) -> Result<Option<Account>>;
+
     /// Find account with active pending email verification
     async fn fetch_account_with_email_verification(&self, token: &str) -> Result<Account>;
 

@@ -55,7 +55,8 @@ pub fn mail_for<'a>(db: &'a Database, user_id: &'a str, key: &'a str) -> BoxFutu
 }
 
 /// Sent after a security change on the account: `password-changed`,
-/// `mfa-on`, `mfa-off` or `recovery-codes`
+/// `mfa-on`, `mfa-off`, `passkey-added`, `passkey-removed` or
+/// `recovery-codes`
 pub fn security_notice<'a>(db: &'a Database, account: &'a Account, key: &'static str) -> BoxFuture<'a, ()> {
     Box::pin(async move {
         let app = config().await.hosts.app;

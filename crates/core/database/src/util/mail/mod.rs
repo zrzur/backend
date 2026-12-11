@@ -47,6 +47,8 @@ pub const KEYS: &[&str] = &[
     "new-sign-in",
     "mfa-on",
     "mfa-off",
+    "passkey-added",
+    "passkey-removed",
     "recovery-codes",
     "deletion-confirm",
     "deletion-scheduled",

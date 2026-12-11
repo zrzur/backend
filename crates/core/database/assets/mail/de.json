@@ -240,6 +240,28 @@
       ],
       "button": "Passwort zurücksetzen"
     },
+    "passkey-added": {
+      "subject": "Ein Passkey wurde zu deinem Zrzur-Konto hinzugefügt",
+      "preheader": "Du kannst dich jetzt damit anmelden.",
+      "heading": "Passkey hinzugefügt",
+      "body": [
+        "{hi}",
+        "zu deinem Zrzur-Konto wurde am {when} ein Passkey hinzugefügt. Mit ihm kann man sich ohne Passwort anmelden.",
+        "{@secure}"
+      ],
+      "button": "Passwort zurücksetzen"
+    },
+    "passkey-removed": {
+      "subject": "Ein Passkey wurde aus deinem Zrzur-Konto entfernt",
+      "preheader": "Mit ihm kann man sich nicht mehr anmelden.",
+      "heading": "Passkey entfernt",
+      "body": [
+        "{hi}",
+        "aus deinem Zrzur-Konto wurde am {when} ein Passkey entfernt. Mit ihm kann man sich nicht mehr anmelden.",
+        "{@secure}"
+      ],
+      "button": "Passwort zurücksetzen"
+    },
     "recovery-codes": {
       "subject": "Neue Wiederherstellungscodes für dein Zrzur-Konto",
       "preheader": "Deine alten Wiederherstellungscodes funktionieren nicht mehr.",

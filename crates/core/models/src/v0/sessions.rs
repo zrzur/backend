@@ -140,6 +140,17 @@ auto_derived!(
             #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "crate::if_false"))]
             keep_account: bool,
         },
+        /// Sign in with a passkey: the answer to a challenge from
+        /// `POST /auth/passkey/challenge`. A passkey that checks the person
+        /// (PIN, fingerprint) is both steps: no second step follows.
+        Passkey {
+            passkey: crate::v0::PasskeyAssertion,
+            /// Friendly name used for the session
+            friendly_name: Option<String>,
+            /// "Keep my account", as for `Email`
+            #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "crate::if_false"))]
+            keep_account: bool,
+        },
     }
 
     #[serde(tag = "result")]
