@@ -1183,6 +1183,7 @@ async fn ask(
                 category: None,
                 language: None,
                 featured: false,
+                public_page: false,
                 submitted_at: None,
                 acted_by: None,
                 acted_at: None,

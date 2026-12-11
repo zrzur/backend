@@ -21,6 +21,7 @@ impl AbstractDiscoverRequest for ReferenceDb {
             category: None,
             language: None,
             featured: false,
+            public_page: false,
             submitted_at: Some(crate::staff_now()),
             acted_by: None,
             acted_at: None,
