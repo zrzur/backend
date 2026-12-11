@@ -559,8 +559,8 @@ bots = 1
 # Message content length
 message_length = 2000
 
-# Number of attachments that can be included
-message_attachments = 5
+# Number of attachments that can be included (as for everyone: 10)
+message_attachments = 10
 
 # Maximum number of servers the user can create/join
 servers = 50
@@ -602,8 +602,8 @@ bots = 10
 # Message content length
 message_length = 2000
 
-# Number of attachments that can be included
-message_attachments = 5
+# Number of attachments that can be included (10, as on Discord)
+message_attachments = 10
 
 # Maximum number of servers the user can create/join
 servers = 100
@@ -639,7 +639,7 @@ effects = 2_000_000
 outgoing_friend_requests = 10
 bots = 10
 message_length = 4000
-message_attachments = 5
+message_attachments = 10
 servers = 200
 voice_quality = 16000
 video = true

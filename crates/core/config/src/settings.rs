@@ -3079,6 +3079,15 @@ mod tests {
     async fn it_works() {
         init().await;
     }
+
+    /// Ten files in one message for everyone, as on Discord (P7-18)
+    #[tokio::test]
+    async fn ten_attachments_per_message() {
+        let limits = super::config().await.features.limits;
+        assert_eq!(limits.new_user.message_attachments, 10);
+        assert_eq!(limits.default.message_attachments, 10);
+        assert_eq!(limits.roles["plus"].message_attachments, 10);
+    }
 }
 
 #[cfg(test)]
