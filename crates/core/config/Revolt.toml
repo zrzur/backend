@@ -1055,22 +1055,11 @@ plus_role = ""
 # server_tag_cooldown_secs = 3600
 
 # Perks a server buys with Wings apart from its level (proposal 0025). Not
-# set: the defaults below. An id left out keeps its default price.
+# set: the default below. The server tag is the only perk; all its badges
+# come free with it.
 # [[features.billing.perks]]
 # id = "server_tag"
-# wings = 2
-# [[features.billing.perks]]
-# id = "badges_critters"
-# wings = 2
-# [[features.billing.perks]]
-# id = "badges_pets"
-# wings = 3
-# [[features.billing.perks]]
-# id = "badges_plants"
-# wings = 3
-# [[features.billing.perks]]
-# id = "badges_flex"
-# wings = 5
+# wings = 1
 
 # Payment providers (a buyer picks one). Secrets are never written here:
 # each provider reads them from environment variables. A provider whose

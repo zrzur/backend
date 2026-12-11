@@ -66,15 +66,13 @@ pub fn clean_colour(colour: &str) -> Result<String> {
 }
 
 /// A badge allowed with these perks active (`unknown`: no such badge;
-/// `locked`: its pack is not active)
+/// `locked`: the tag is not active)
 pub fn check_badge(badge: &str, active: &[String]) -> Result<String> {
     let badge = badge.trim();
     if v0::server_tag_badges(active).contains(&badge) {
         return Ok(badge.to_string());
     }
-    let known = v0::server_perk_ids()
-        .into_iter()
-        .any(|perk| v0::server_perk_badges(perk).contains(&badge));
+    let known = v0::server_tag_all_badges().contains(&badge);
     Err(invalid("badge", if known { "locked" } else { "unknown" }))
 }
 
@@ -214,10 +212,11 @@ async fn save_perks(
 
 /// # Turn On a Perk
 ///
-/// Choose a perk to buy with the server's Wings (proposal 0025), e.g.
-/// `server_tag` or a badge pack. The Wings it uses no longer count for the
-/// level. Needs Manage Server. Errors: `NotEnoughWings { needed, free }`,
-/// `PerkRequired { perk: "server_tag" }` for a pack without the tag.
+/// Choose a perk to buy with the server's Wings (proposal 0025): today only
+/// `server_tag`, which brings every badge with it. The Wings it uses no
+/// longer count for the level. Needs Manage Server. Errors:
+/// `NotEnoughWings { needed, free }`, `NotFound` for an unknown perk,
+/// `PerkRequired { perk: "server_tag" }` for another perk without the tag.
 #[openapi(tag = "Server Information")]
 #[put("/<target>/perks/<perk>")]
 pub async fn perk_on(
@@ -260,7 +259,7 @@ pub async fn perk_on(
 /// # Turn Off a Perk
 ///
 /// Stop buying a perk with the server's Wings; they count for the level
-/// again. Turning off `server_tag` turns off the badge packs too, and the
+/// again. Turning off `server_tag` turns off every other perk too, and the
 /// tag stops showing (it is kept for when it comes back). Needs Manage
 /// Server.
 #[openapi(tag = "Server Information")]
@@ -290,7 +289,7 @@ pub async fn perk_off(
 ///
 /// Put the chosen perks in a new order (the same set): when the Wings
 /// fall, the ones first in the list stay active. `server_tag` is paid
-/// first wherever it stands, as every badge pack needs it. Needs Manage
+/// first wherever it stands, as every other perk needs it. Needs Manage
 /// Server.
 #[openapi(tag = "Server Information")]
 #[put("/<target>/perks", data = "<data>")]
@@ -363,7 +362,9 @@ mod unit {
         assert!(clean_colour("red").is_err());
         let active = vec!["server_tag".to_string()];
         assert_eq!(check_badge("shield", &active).unwrap(), "shield");
-        let locked = check_badge("cat", &active).unwrap_err();
+        // every badge comes with the tag; without it, none
+        assert_eq!(check_badge("cat", &active).unwrap(), "cat");
+        let locked = check_badge("cat", &[]).unwrap_err();
         assert!(matches!(
             locked.error_type,
             revolt_result::ErrorType::ServerTagInvalid { ref reason, .. } if reason == "locked"
