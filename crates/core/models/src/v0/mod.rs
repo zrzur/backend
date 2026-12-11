@@ -1,5 +1,6 @@
 mod accounts;
 mod activities;
+mod game_invites;
 mod applications;
 mod audit_logs;
 mod badges;
@@ -52,6 +53,7 @@ mod users;
 
 pub use accounts::*;
 pub use activities::*;
+pub use game_invites::*;
 pub use applications::*;
 pub use audit_logs::*;
 pub use badges::*;

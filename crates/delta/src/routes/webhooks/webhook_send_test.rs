@@ -54,6 +54,7 @@ pub async fn webhook_send_test(
         poll: None,
         sticker: None,
         flags: Some(1 << v0::MessageFlags::SuppressNotifications as u32),
+        game_invite: None,
     };
     let delivery = Delivery {
         allowed_mentions: Some(Default::default()),

@@ -142,6 +142,7 @@ pub fn message_from_body(
             poll: None,
             sticker: None,
             flags: silent.then_some(1 << v0::MessageFlags::SuppressNotifications as u32),
+            game_invite: None,
         },
         Delivery {
             thread_id: None,

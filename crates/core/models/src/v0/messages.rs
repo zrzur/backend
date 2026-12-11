@@ -11,7 +11,7 @@ use rocket::{FromForm, FromFormField};
 
 use iso8601_timestamp::Timestamp;
 
-use super::{Channel, ComponentBlock, DataPoll, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, File, Member, MessageSticker, MessageWebhook, User, Webhook, RE_COLOUR};
+use super::{Channel, ComponentBlock, DataPoll, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, File, Member, MessageSticker, MessageWebhook, User, Webhook, RE_COLOUR, DataGameInvite, MessageGameInvite};
 
 auto_derived_partial!(
     /// Message
@@ -86,6 +86,9 @@ auto_derived_partial!(
         /// Sticker carried by this message, as it was when sent
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub sticker: Option<MessageSticker>,
+        /// Invite to play a game (proposal 0031)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub game_invite: Option<MessageGameInvite>,
 
         /// Bitfield of message flags
         ///
@@ -529,6 +532,10 @@ auto_derived!(
         /// Id of a sticker of this channel's server to send
         #[serde(default)]
         pub sticker: Option<String>,
+
+        /// Invite to play the game you are playing (people only)
+        #[serde(default)]
+        pub game_invite: Option<DataGameInvite>,
 
         /// Bitfield of message flags
         ///

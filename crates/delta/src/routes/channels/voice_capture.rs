@@ -140,6 +140,7 @@ async fn share(
         poll: None,
         sticker: None,
         flags: None,
+        game_invite: None,
     };
     super::message_send::send_inner(
         db,

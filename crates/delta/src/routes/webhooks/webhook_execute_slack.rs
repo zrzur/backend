@@ -236,6 +236,7 @@ fn body_from_slack(payload: &Value) -> (v0::DataMessageSend, Option<String>, Opt
             poll: None,
             sticker: None,
             flags: None,
+            game_invite: None,
         },
         owned(payload, "username"),
         owned(payload, "icon_url"),

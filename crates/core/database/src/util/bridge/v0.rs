@@ -646,6 +646,7 @@ impl crate::Message {
             forwarded: self.forwarded,
             sticker: self.sticker,
             poll: self.poll.map(Into::into),
+            game_invite: self.game_invite,
         }
     }
 }
@@ -680,6 +681,7 @@ impl From<crate::PartialMessage> for PartialMessage {
             forwarded: value.forwarded,
             sticker: value.sticker,
             poll: value.poll.map(Into::into),
+            game_invite: value.game_invite,
         }
     }
 }

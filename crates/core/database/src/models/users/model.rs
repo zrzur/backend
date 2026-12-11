@@ -532,6 +532,10 @@ impl User {
             if privacy.friend_requests == v0::FriendRequestPrivacy::Everyone {
                 privacy.friend_requests = v0::FriendRequestPrivacy::Mutual;
             }
+            // only friends may ask to join their game
+            if privacy.join_requests == v0::JoinRequestPrivacy::Mutual {
+                privacy.join_requests = v0::JoinRequestPrivacy::Friends;
+            }
         }
         privacy.share_activity = Some(self.bot.is_none() && privacy.share_activity.unwrap_or(false));
         privacy.activity_friends_only = match band {
@@ -2007,6 +2011,9 @@ pub fn narrow_to_private(privacy: &mut v0::UserPrivacy) {
     }
     if privacy.mutuals == v0::PrivacyAudience::Mutual {
         privacy.mutuals = v0::PrivacyAudience::Friends;
+    }
+    if privacy.join_requests == v0::JoinRequestPrivacy::Mutual {
+        privacy.join_requests = v0::JoinRequestPrivacy::Friends;
     }
     privacy.message_requests_off = false;
     privacy.activity_friends_only = true;

@@ -155,6 +155,13 @@ const PENDING_STICKER_INDEX: i32 = 117;
 /// Renumbered to 118 in the integration dry run (feat/leagues).
 const PENDING_LEAGUE_INDEXES: i32 = 118;
 
+/// Game invites and join requests (P7-08): indexes for expiry and for a
+/// person's waiting requests. 114 on its own branch, the next free revision
+/// then (stickers, P7-07, took 114 on theirs too); the coordinator numbers
+/// it at merge.
+/// Renumbered to 119 in the integration dry run (feat/game-invites).
+const PENDING_GAME_INVITE_INDEXES: i32 = 119;
+
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
 pub fn session_grace_until(now: Timestamp, idle_days: u32) -> Timestamp {
@@ -2886,6 +2893,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
     if revision <= PENDING_LEAGUE_INDEXES {
         info!("Running migration [revision {PENDING_LEAGUE_INDEXES} / 11-12-2026]: Indexes for league seasons and results (proposal 0030)");
         create_league_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_GAME_INVITE_INDEXES {
+        info!("Running migration [revision {PENDING_GAME_INVITE_INDEXES} / 11-12-2026]: Indexes of game invites");
+        create_game_invite_indexes(&db.db()).await;
     }
 
     // Reminder to update LATEST_REVISION when adding new migrations.
@@ -6094,4 +6106,18 @@ pub async fn create_sticker_index(db: &crate::mongodb::Database) {
     })
     .await
     .expect("Failed to create the sticker index");
+}
+
+/// Indexes of game invites and join requests: the clean-up of expired ones
+/// and a person's waiting requests. Safe to run twice.
+pub async fn create_game_invite_indexes(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "game_invites",
+        "indexes": [
+            { "key": { "expires_at": 1_i32 }, "name": "expires_at" },
+            { "key": { "requester": 1_i32, "expires_at": 1_i32 }, "name": "requester", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the game invite indexes");
 }
