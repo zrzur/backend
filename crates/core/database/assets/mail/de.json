@@ -30,6 +30,7 @@
     "basis_report": "Wir sind tätig geworden, nachdem jemand dies gemeldet hat.",
     "basis_notice": "Wir sind aufgrund eines Hinweises tätig geworden, den wir erhalten haben.",
     "basis_own": "Wir haben dies bei unserer eigenen Prüfung gefunden.",
+    "basis_own_automatic": "Unsere eigenen automatischen Prüfungen haben dies gefunden.",
     "where_world": "weltweit",
     "where_in": "in {scope}",
     "applies": "Sie gilt {where}.",

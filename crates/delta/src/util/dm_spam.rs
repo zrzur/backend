@@ -51,9 +51,11 @@ pub enum RequestKind {
 }
 
 /// What a person with limited access reads, and the facts of the statement
-const LIMIT_REASON: &str =
+/// Kept in English on the action (for staff); the person reads it in their
+/// language (`official::shown_text`)
+pub const LIMIT_REASON: &str =
     "Too many message or friend requests in a short time. New requests are paused for a while.";
-const LIMIT_FACTS: &str = "This account sent more message requests or friend requests in 24 hours than our limit allows. Sending many requests to people you don't know is how spam starts, so our systems paused new requests from this account for a while. Your friends, servers and conversations keep working. If this was a mistake, you can appeal.";
+pub const LIMIT_FACTS: &str = "This account sent more message requests or friend requests in 24 hours than our limit allows. Sending many requests to people you don't know is how spam starts, so our systems paused new requests from this account for a while. Your friends, servers and conversations keep working. If this was a mistake, you can appeal.";
 
 /// Whether the feature is on
 pub async fn enabled() -> bool {
