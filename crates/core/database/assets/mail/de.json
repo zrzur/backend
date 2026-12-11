@@ -41,6 +41,7 @@
     "appeal_reviewed": "Diesen Einspruch hat ein Mensch geprüft. Wenn du in der EU bist und weiterhin nicht einverstanden bist, kannst du dich an eine zertifizierte außergerichtliche Streitbeilegungsstelle wenden, und der Weg zu den Gerichten steht dir immer offen.",
     "sign_in_again": "Du kannst dich wieder anmelden, und diese Entscheidung zählt nicht mehr gegen dein Konto. Zum Schutz deines Kontos empfehlen wir dir, dein Passwort zu ändern und in den Einstellungen eine Authenticator-App einzurichten.",
     "no_longer_counts": "Diese Entscheidung zählt nicht mehr gegen dein Konto.",
+    "message_not_restored": "Eine entfernte Nachricht lässt sich nicht wiederherstellen, aber du darfst sie erneut senden, und diese Entscheidung zählt nicht mehr gegen dein Konto.",
     "open_zrzur": "Zrzur öffnen",
     "date": "{day}. {month} {year}",
     "date_short": "{day}. {month}",

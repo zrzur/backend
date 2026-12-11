@@ -47,6 +47,10 @@
     "title": "✅ Ihrem Einspruch wurde stattgegeben",
     "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung aufgehoben.\n\n**Hinweis des Teams**\n{note}"
   },
+  "appeal.overturned_message": {
+    "title": "✅ Ihrem Einspruch wurde stattgegeben",
+    "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung aufgehoben. Eine entfernte Nachricht lässt sich nicht wiederherstellen, aber Sie dürfen sie erneut senden, und die Entscheidung zählt nicht mehr gegen Ihr Konto.\n\n**Hinweis des Teams**\n{note}"
+  },
   "appeal.upheld": {
     "title": "📋 Ihr Einspruch wurde geprüft",
     "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung beibehalten.\n\n**Hinweis des Teams**\n{note}"

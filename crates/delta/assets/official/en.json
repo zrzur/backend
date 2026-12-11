@@ -47,6 +47,10 @@
     "title": "✅ Your appeal was accepted",
     "body": "We've reviewed your appeal and reversed the decision.\n\n**Note from the team**\n{note}"
   },
+  "appeal.overturned_message": {
+    "title": "✅ Your appeal was accepted",
+    "body": "We've reviewed your appeal and reversed the decision. A removed message can't be brought back, but you're free to post it again, and the decision no longer counts against your account.\n\n**Note from the team**\n{note}"
+  },
   "appeal.upheld": {
     "title": "📋 Your appeal was reviewed",
     "body": "We've reviewed your appeal and kept the decision.\n\n**Note from the team**\n{note}"
