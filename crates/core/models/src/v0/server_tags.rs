@@ -6,67 +6,64 @@ use iso8601_timestamp::Timestamp;
 
 use super::{File, ServerAccess, TEAM_BADGES};
 
-/// Perk id of the server tag itself; every badge pack needs it first
+/// Perk id of the server tag itself, the one perk a server buys with Wings.
+/// Badges are free: with the tag on, every badge in [`server_tag_badges`]
+/// may be used (Maher, 2026-12-11: what costs us resources is paid, simple
+/// things are not). Perk ids of the old badge packs (`badges_*`) may still
+/// sit in a server's chosen list; they are unknown now and skipped.
 pub const PERK_SERVER_TAG: &str = "server_tag";
 
-/// The badge shown in place of a pack badge whose pack is not active
+/// The badge shown when a stored badge is not allowed (the tag off, or a
+/// badge the code no longer knows)
 pub const SERVER_TAG_FALLBACK_BADGE: &str = "shield";
 
-/// Badge packs by perk id, with the badge ids each one unlocks (the apps
-/// draw each one). The base badges are [`TEAM_BADGES`].
-pub const SERVER_TAG_PACKS: &[(&str, &[&str])] = &[
-    (
-        "badges_critters",
-        &["beetle", "spider", "butterfly", "snail", "bee", "ant"],
-    ),
-    (
-        "badges_pets",
-        &["cat", "dog", "rabbit", "fish", "hamster", "parrot"],
-    ),
-    (
-        "badges_plants",
-        &["rose", "cactus", "mushroom", "clover", "tulip", "tree"],
-    ),
-    (
-        "badges_flex",
-        &["medal", "ring", "sparkles", "key", "coin", "laurel"],
-    ),
+/// Server tag badges beyond the base ones ([`TEAM_BADGES`], which are also
+/// a team crest's symbols), by id. The apps draw each one and group them.
+pub const SERVER_TAG_MORE_BADGES: &[&str] = &[
+    "beetle", "spider", "butterfly", "snail", "bee", "ant", "cat", "dog", "rabbit", "fish",
+    "hamster", "parrot", "fox", "owl", "panda", "penguin", "turtle", "frog", "whale", "octopus",
+    "duck", "shark", "rose", "cactus", "mushroom", "clover", "tulip", "tree", "apple", "cherry",
+    "pizza", "donut", "coffee", "icecream", "watermelon", "burger", "cake", "medal", "ring",
+    "sparkles", "key", "coin", "laurel", "dice", "note", "headphones", "guitar", "book", "camera",
+    "palette", "balloon", "bulb", "hourglass", "bell", "feather", "planet", "comet", "rainbow",
+    "cloud", "umbrella",
 ];
 
 /// Every perk id the code knows, in catalog order
 pub fn server_perk_ids() -> Vec<&'static str> {
-    std::iter::once(PERK_SERVER_TAG)
-        .chain(SERVER_TAG_PACKS.iter().map(|(id, _)| *id))
+    vec![PERK_SERVER_TAG]
+}
+
+/// Every server tag badge: the base ones, then the rest
+pub fn server_tag_all_badges() -> Vec<&'static str> {
+    TEAM_BADGES
+        .iter()
+        .chain(SERVER_TAG_MORE_BADGES)
+        .copied()
         .collect()
 }
 
-/// The badges of one perk: the base badges for `server_tag`, a pack's own
-/// for a pack, none for anything else
-pub fn server_perk_badges(perk: &str) -> &'static [&'static str] {
+/// The badges a perk unlocks: every badge for `server_tag`, none for
+/// anything else
+pub fn server_perk_badges(perk: &str) -> Vec<&'static str> {
     if perk == PERK_SERVER_TAG {
-        return TEAM_BADGES;
+        server_tag_all_badges()
+    } else {
+        vec![]
     }
-    SERVER_TAG_PACKS
-        .iter()
-        .find(|(id, _)| *id == perk)
-        .map(|(_, badges)| *badges)
-        .unwrap_or(&[])
 }
 
-/// The badges a server tag may use with these perks active: the base
-/// badges while `server_tag` is active, plus every active pack's
+/// The badges a server tag may use with these perks active: every badge
+/// while `server_tag` is active, none otherwise
 pub fn server_tag_badges<S: AsRef<str>>(active_perks: &[S]) -> Vec<&'static str> {
-    let active = |id: &str| active_perks.iter().any(|perk| perk.as_ref() == id);
-    if !active(PERK_SERVER_TAG) {
-        return vec![];
+    if active_perks
+        .iter()
+        .any(|perk| perk.as_ref() == PERK_SERVER_TAG)
+    {
+        server_tag_all_badges()
+    } else {
+        vec![]
     }
-    let mut badges: Vec<&'static str> = TEAM_BADGES.to_vec();
-    for (id, pack) in SERVER_TAG_PACKS {
-        if active(id) {
-            badges.extend_from_slice(pack);
-        }
-    }
-    badges
 }
 
 /// The badge shown for a stored badge with these perks active: itself
@@ -80,12 +77,11 @@ pub fn server_tag_shown_badge<S: AsRef<str>>(badge: &str, active_perks: &[S]) ->
 }
 
 auto_derived!(
-    /// A server's tag, as stored: the badge is the one chosen, even while
-    /// its pack is not active (then `shield` shows)
+    /// A server's tag, as stored: the badge is the one chosen
     pub struct ServerTag {
         /// 1 to 4 characters, upper case
         pub tag: String,
-        /// Badge id: one of [`TEAM_BADGES`] or a pack's
+        /// Badge id: one of [`server_tag_all_badges`]
         pub badge: String,
         /// `#rrggbb`
         pub colour: String,
@@ -104,7 +100,7 @@ auto_derived!(
         pub server: String,
         /// The tag text
         pub tag: String,
-        /// The badge shown (`shield` while the chosen badge's pack is off)
+        /// The badge shown
         pub badge: String,
         /// `#rrggbb`
         pub colour: String,
@@ -132,7 +128,7 @@ auto_derived!(
         pub id: String,
         /// Wings it uses while active
         pub wings: u32,
-        /// The badges it unlocks
+        /// The badges it unlocks (every badge, for `server_tag`)
         pub badges: Vec<String>,
     }
 
@@ -221,29 +217,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn badges_follow_the_active_perks() {
+    fn every_badge_comes_with_the_tag() {
         let none: [&str; 0] = [];
         assert!(server_tag_badges(&none).is_empty());
-        // a pack without the tag gives nothing
+        // an old pack id gives nothing on its own
         assert!(server_tag_badges(&["badges_pets"]).is_empty());
-        let base = server_tag_badges(&["server_tag"]);
-        assert_eq!(base.len(), TEAM_BADGES.len());
-        let more = server_tag_badges(&["server_tag", "badges_pets"]);
-        assert!(more.contains(&"cat") && !more.contains(&"rose"));
-        assert_eq!(server_tag_shown_badge("cat", &["server_tag"]), "shield");
-        assert_eq!(
-            server_tag_shown_badge("cat", &["server_tag", "badges_pets"]),
-            "cat"
-        );
-        // no pack badge is a base badge or another pack's
-        let mut all: Vec<&str> = TEAM_BADGES.to_vec();
-        for (_, pack) in SERVER_TAG_PACKS {
-            all.extend_from_slice(pack);
-        }
-        let count = all.len();
-        all.sort();
-        all.dedup();
-        assert_eq!(all.len(), count);
-        assert_eq!(server_perk_ids().len(), 5);
+        let all = server_tag_badges(&["server_tag"]);
+        assert_eq!(all.len(), TEAM_BADGES.len() + SERVER_TAG_MORE_BADGES.len());
+        assert!(all.contains(&"cat") && all.contains(&"rose") && all.contains(&"fox"));
+        assert_eq!(server_tag_shown_badge("cat", &["server_tag"]), "cat");
+        assert_eq!(server_tag_shown_badge("nope", &["server_tag"]), "shield");
+        // no badge twice
+        let mut ids = all.clone();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all.len());
+        assert_eq!(server_perk_ids(), vec!["server_tag"]);
+        assert!(server_perk_badges("badges_pets").is_empty());
     }
 }

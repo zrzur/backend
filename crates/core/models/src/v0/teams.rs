@@ -14,8 +14,8 @@ use validator::Validate;
 
 use super::{File, PerkValue, User};
 
-/// The base badges, by id: a server tag's (proposal 0025, the packs are in
-/// `SERVER_TAG_PACKS`) and a team crest's symbol. This is the one list: the
+/// The base badges, by id: a server tag's (proposal 0025, the rest are in
+/// `SERVER_TAG_MORE_BADGES`) and a team crest's symbol. This is the one list: the
 /// API checks against it and the apps ship an icon for each id.
 pub const TEAM_BADGES: &[&str] = &[
     "sword", "shield", "crown", "flame", "star", "bolt", "skull", "dragon", "wolf", "falcon",

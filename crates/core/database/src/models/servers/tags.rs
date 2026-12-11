@@ -40,8 +40,8 @@ pub async fn split_server_wings(server: &Server, wings: usize) -> (Vec<String>, 
 }
 
 /// The tag as it shows with these perks active: none without a stored tag
-/// or while `server_tag` is off; the badge falls back to `shield` while its
-/// pack is off
+/// or while `server_tag` is off; the badge falls back to `shield` when the
+/// code no longer knows it
 pub fn shown_server_tag(server: &Server, active: &[String]) -> Option<v0::WornServerTag> {
     let tag = server.tag.as_ref()?;
     if !active.iter().any(|perk| perk == v0::PERK_SERVER_TAG) {
@@ -114,8 +114,8 @@ pub async fn clear_server_tag_of(db: &Database, user: &str, server: &str) -> Res
 
 /// The server's perks changed (a recount, a perk turned on or off, the
 /// store opening): every wearer's copy follows. The tag off, they lose it;
-/// a pack off or back, the badge in their copy is rewritten in place
-/// (`shield` while the pack is off), and they need not choose again.
+/// back, the badge in their copy is rewritten in place, and they need not
+/// choose again.
 pub async fn refresh_server_tag_wearers(db: &Database, server: &Server) -> Result<()> {
     let shown = server_tag_now(server).await;
     for mut user in db.fetch_users_wearing_server_tag(&server.id).await? {

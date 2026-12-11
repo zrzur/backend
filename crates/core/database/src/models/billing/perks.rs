@@ -51,7 +51,7 @@ pub async fn server_perks(server: &Server) -> v0::ServerPerks {
         .into_iter()
         .map(|price| v0::ServerPerkInfo {
             badges: v0::server_perk_badges(&price.id)
-                .iter()
+                .into_iter()
                 .map(|badge| badge.to_string())
                 .collect(),
             wings: price.wings as u32,
