@@ -176,6 +176,7 @@ impl From<crate::DiscoverRequest> for DiscoverRequest {
             category: value.category,
             language: value.language,
             featured: value.featured,
+            public_page: value.public_page,
         }
     }
 }

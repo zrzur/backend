@@ -23,3 +23,4 @@ Size of the change against that commit, before publication cleaning: 671 files c
 
 Individual files generally carry no upstream header, so this file is the record of changes.
 Git history was not carried over; this repository starts with a single initial commit.
+- 2026-12-11: Discover listings carry `public_page` (off by default, owner-only, servers only): it lets the public page of a listed server be indexed by search engines (proposal 0032).

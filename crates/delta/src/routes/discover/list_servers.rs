@@ -326,4 +326,100 @@ mod test {
         let card: v0::DiscoverServer = response.into_json().await.expect("body");
         assert_eq!(card.online_count, Some(0));
     }
+
+    /// The page search engines may index is the owner's choice: off until
+    /// they switch it on, only they can, and the public card says which
+    #[rocket::async_test]
+    async fn the_public_page_is_off_until_the_owner_switches_it_on() {
+        use rocket::http::{ContentType, Header};
+        let harness = TestHarness::new().await;
+        let (_, owner_session, owner) = harness.new_user().await;
+        let (_, other_session, other) = harness.new_user().await;
+        let (server, channels) = harness.new_server(&owner).await;
+        Member::create(&harness.db, &server, &other, Some(channels)).await.expect("member");
+        harness
+            .db
+            .update_server(
+                &server.id,
+                &PartialServer { discoverable: Some(true), ..Default::default() },
+                vec![],
+            )
+            .await
+            .expect("listed");
+        harness
+            .db
+            .insert_discover_request(revolt_database::DiscoverRequestType::Server, &server.id)
+            .await
+            .expect("filed");
+
+        let card = || async {
+            let response = harness
+                .client
+                .get(format!("/discover/servers/{}", server.id))
+                .dispatch()
+                .await;
+            assert_eq!(response.status(), Status::Ok);
+            let text = response.into_string().await.expect("body");
+            let card: v0::DiscoverServer = serde_json::from_str(&text).expect("card");
+            (card.public_page, text)
+        };
+        let set = |token: String, on: bool| {
+            harness
+                .client
+                .patch(format!("/servers/{}/discover", server.id))
+                .header(ContentType::JSON)
+                .header(Header::new("x-session-token", token))
+                .body(format!(r#"{{"public_page": {on}}}"#))
+                .dispatch()
+        };
+
+        let (on, text) = card().await;
+        assert!(!on, "off by default");
+        assert!(!text.contains("public_page"), "a card without the page carries no flag");
+
+        // a member who is not the owner can't switch it on
+        let response = set(other_session.token.clone(), true).await;
+        assert_eq!(response.status(), Status::Forbidden);
+        assert!(!card().await.0);
+
+        let response = set(owner_session.token.clone(), true).await;
+        assert_eq!(response.status(), Status::Ok);
+        let request: v0::DiscoverRequest = response.into_json().await.expect("request");
+        assert!(request.public_page);
+        assert!(card().await.0);
+
+        // other listing details leave it as it is
+        let response = harness
+            .client
+            .patch(format!("/servers/{}/discover", server.id))
+            .header(ContentType::JSON)
+            .header(Header::new("x-session-token", owner_session.token.clone()))
+            .body(r#"{"language": "ar"}"#)
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        assert!(card().await.0);
+
+        let response = set(owner_session.token.clone(), false).await;
+        assert_eq!(response.status(), Status::Ok);
+        assert!(!card().await.0);
+
+        // taken off Discover, there is no public page at all
+        set(owner_session.token.clone(), true).await;
+        harness
+            .db
+            .update_server(
+                &server.id,
+                &PartialServer { discoverable: Some(false), ..Default::default() },
+                vec![],
+            )
+            .await
+            .expect("unlisted");
+        let response = harness
+            .client
+            .get(format!("/discover/servers/{}", server.id))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::NotFound);
+    }
 }
