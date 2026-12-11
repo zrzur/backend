@@ -467,6 +467,18 @@
     "title": "",
     "body": "- Grundlage: eine Prüfung durch unser Team"
   },
+  "statement.basis_own_automatic": {
+    "title": "",
+    "body": "- Grundlage: unsere eigenen automatischen Prüfungen"
+  },
+  "automatic.limit_contact.reason": {
+    "title": "",
+    "body": "Zu viele Nachrichten- oder Freundschaftsanfragen in kurzer Zeit. Neue Anfragen sind für eine Weile pausiert."
+  },
+  "automatic.limit_contact.facts": {
+    "title": "",
+    "body": "Dieses Konto hat in 24 Stunden mehr Nachrichten- oder Freundschaftsanfragen gesendet, als unser Limit erlaubt. Viele Anfragen an Unbekannte sind oft der Anfang von Spam, deshalb haben unsere Systeme neue Anfragen von diesem Konto für eine Weile pausiert. Ihre Freunde, Server und Unterhaltungen funktionieren weiter. Wenn das ein Fehler war, können Sie Einspruch einlegen."
+  },
   "statement.rule_link": {
     "title": "",
     "body": "-# Zur Regel: {link}"
@@ -1097,7 +1109,7 @@
   },
   "action.limit_contact": {
     "title": "⛔ Vorübergehend eingeschränkter Zugang",
-    "body": "Dein Konto hat in kurzer Zeit sehr viele Nachrichten- oder Freundschaftsanfragen gesendet. Deshalb kannst du für **{duration}**, bis **{until}**, keine Unterhaltungen mit Personen beginnen, die nicht deine Freunde sind, und ihnen keine Freundschaftsanfragen senden. Deine Freunde, Server und Unterhaltungen funktionieren wie bisher.\n\n{statement}"
+    "body": "Ihr Konto hat in kurzer Zeit sehr viele Nachrichten- oder Freundschaftsanfragen gesendet. Deshalb können Sie für **{duration}**, bis **{until}**, keine Unterhaltungen mit Personen beginnen, die nicht Ihre Freunde sind, und ihnen keine Freundschaftsanfragen senden. Ihre Freunde, Server und Unterhaltungen funktionieren wie bisher.\n\n{statement}"
   },
   "reporter.what.limit_contact": {
     "title": "",

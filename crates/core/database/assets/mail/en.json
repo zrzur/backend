@@ -30,6 +30,7 @@
     "basis_report": "We acted after someone reported this.",
     "basis_notice": "We acted on a notice we received.",
     "basis_own": "We found this in our own review.",
+    "basis_own_automatic": "Our own automatic checks found this.",
     "where_world": "worldwide",
     "where_in": "in {scope}",
     "applies": "It applies {where}.",

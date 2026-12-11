@@ -91,6 +91,24 @@ fn drop_empty_labels(text: &str) -> String {
     out.trim().to_string()
 }
 
+/// Reasons and facts an automatic action keeps in English (staff read
+/// them), with the key of the words the person reads instead
+const AUTOMATIC_TEXTS: &[(&str, &str)] = &[
+    (crate::util::dm_spam::LIMIT_REASON, "automatic.limit_contact.reason"),
+    (crate::util::dm_spam::LIMIT_FACTS, "automatic.limit_contact.facts"),
+];
+
+/// A reason or facts as the person reads them: an automatic action's own
+/// words in their language, anything a person wrote as it was written
+pub fn shown_text(language: &str, stored: &str) -> String {
+    let stored = stored.trim();
+    AUTOMATIC_TEXTS
+        .iter()
+        .find(|(english, _)| english.trim() == stored)
+        .map(|(_, key)| text(language, key).body)
+        .unwrap_or_else(|| stored.to_string())
+}
+
 fn text(language: &str, key: &str) -> Text {
     TEXTS
         .get(language)
@@ -472,8 +490,9 @@ pub fn statement_text(language: &str, action: &SafetyAction, out_of_court: Optio
         action.territorial_scope.clone()
     };
     // the facts, when they say more than the reason the person is shown
-    let facts = action.facts.trim();
-    let facts = if facts.is_empty() || facts == action.public_reason.trim() {
+    let reason = shown_text(language, &action.public_reason);
+    let facts = shown_text(language, &action.facts);
+    let facts = if facts.is_empty() || facts == reason {
         String::new()
     } else {
         fill(&t("statement.facts"), &[("facts", facts.to_string())])
@@ -482,6 +501,10 @@ pub fn statement_text(language: &str, action: &SafetyAction, out_of_court: Optio
     let basis = match action.basis {
         SafetyActionBasis::Report => t("statement.basis_report"),
         SafetyActionBasis::Notice => t("statement.basis_notice"),
+        // decided by our systems, not reviewed by a person (DSA Art. 17(3)(c))
+        SafetyActionBasis::OwnInitiative if action.automated_decision => {
+            t("statement.basis_own_automatic")
+        }
         SafetyActionBasis::OwnInitiative => t("statement.basis_own"),
         SafetyActionBasis::Unknown => String::new(),
     };
@@ -528,7 +551,7 @@ pub fn statement_text(language: &str, action: &SafetyAction, out_of_court: Optio
             .join("\n")
     }
     let parts = [
-        fill(&t("statement.reason"), &[("reason", quote(&action.public_reason))]),
+        fill(&t("statement.reason"), &[("reason", quote(&reason))]),
         format!("{}\n{}", t("statement.details"), lines(&details[..])),
         if action.appealable { t("statement.appeal") } else { String::new() },
         lines(&small[..]),
@@ -651,6 +674,7 @@ pub fn about_decision(language: &str, action: &SafetyAction) -> String {
     let basis = match action.basis {
         SafetyActionBasis::Report => p("basis_report"),
         SafetyActionBasis::Notice => p("basis_notice"),
+        SafetyActionBasis::OwnInitiative if action.automated_decision => p("basis_own_automatic"),
         SafetyActionBasis::OwnInitiative => p("basis_own"),
         SafetyActionBasis::Unknown => String::new(),
     };
@@ -710,14 +734,15 @@ pub fn action_mail(
         .var("username", handle)
         .var("server", target)
         .var("bot", target)
-        .var("facts", action.facts.trim())
+        .var("facts", shown_text(language, &action.facts))
         .reference(&reference, action.created_at)
         .about(about_decision(language, action));
     // the reason links to the rules only when the rules are its ground
     mail = match action.ground {
-        SafetyGround::Terms { .. } => mail.reason("reason", action.public_reason.trim()),
+        SafetyGround::Terms { .. } => mail.reason("reason", &shown_text(language, &action.public_reason)),
         SafetyGround::Law { .. } => {
-            let reason = action.public_reason.trim().trim_end_matches('.');
+            let reason = shown_text(language, &action.public_reason);
+            let reason = reason.trim_end_matches('.');
             mail.var("reason", if reason.is_empty() { String::new() } else { format!("{reason}.") })
         }
     };
@@ -1833,6 +1858,34 @@ mod statement_tests {
 
     /// A suspension reads as the sections of the layout, every DSA Art.
     /// 17 element still in it
+    #[test]
+    fn an_automatic_limit_reads_in_the_persons_language_and_says_no_one_reviewed_it() {
+        let mut limit = action(SafetyGround::Terms { rule: "rule:Spam".into() }, Some(DAY_MS));
+        limit.kind = SafetyActionKind::LimitContact;
+        limit.public_reason = crate::util::dm_spam::LIMIT_REASON.into();
+        limit.facts = crate::util::dm_spam::LIMIT_FACTS.into();
+        limit.basis = SafetyActionBasis::OwnInitiative;
+        limit.automated_decision = true;
+        for (language, reason, basis, review) in [
+            ("en", "Too many message or friend requests", "- Based on: our own automatic checks", "a review by our team"),
+            ("de", "Zu viele Nachrichten- oder Freundschaftsanfragen", "- Grundlage: unsere eigenen automatischen Prüfungen", "eine Prüfung durch unser Team"),
+            ("ar", "طلبات رسائل أو صداقة كثيرة جدًا", "- بناءً على: فحوصاتنا الآلية الخاصة", "مراجعة أجراها فريقنا"),
+        ] {
+            let message = statement_text(language, &limit, None);
+            assert!(message.contains(reason), "{language}: {message}");
+            assert!(message.contains(basis), "{language}: {message}");
+            assert!(!message.contains(review), "{language}: {message}");
+            if language != "en" {
+                assert!(!message.contains("Too many"), "{language}: {message}");
+                assert!(!message.contains("This account sent"), "{language}: {message}");
+            }
+        }
+        // a person's own words stay as written; a reviewed action keeps its basis
+        assert_eq!(shown_text("de", "Hate speech"), "Hate speech");
+        limit.automated_decision = false;
+        assert!(statement_text("en", &limit, None).contains("- Based on: a review by our team"));
+    }
+
     #[test]
     fn a_suspension_statement_has_the_new_sections() {
         let terms = SafetyGround::Terms { rule: "rule:Harassment".into() };
