@@ -42,6 +42,7 @@
     "appeal_reviewed": "A person reviewed this appeal. If you're in the EU and still disagree, you can turn to a certified out-of-court dispute settlement body, and you can always go to court.",
     "sign_in_again": "You can sign in again, and this decision no longer counts against your account. To keep your account safe, we recommend changing your password and turning on an authenticator app in Settings.",
     "no_longer_counts": "This decision no longer counts against your account.",
+    "message_not_restored": "A removed message can't be brought back, but you're free to post it again, and this decision no longer counts against your account.",
     "open_zrzur": "Open Zrzur",
     "date": "{day} {month} {year}",
     "date_short": "{day} {month}",

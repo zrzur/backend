@@ -1018,7 +1018,16 @@ fn decision_email<'a>(db: &'a Database, user_id: &'a str, key: &'a str, action: 
         let locked_out = matches!(action.kind, SafetyActionKind::BanAccount | SafetyActionKind::SuspendAccount);
         match key {
             "appeal-accepted" => {
-                let after = mail::phrase(language, if locked_out { "sign_in_again" } else { "no_longer_counts" });
+                let after = mail::phrase(
+                    language,
+                    if locked_out {
+                        "sign_in_again"
+                    } else if action.kind == SafetyActionKind::RemoveMessage {
+                        "message_not_restored"
+                    } else {
+                        "no_longer_counts"
+                    },
+                );
                 mail = mail.var("after_appeal", after).button_url(app);
                 if !locked_out {
                     mail = mail.button_phrase("open_zrzur");
@@ -1043,8 +1052,19 @@ pub async fn reporter_answer(db: &Database, user_id: &str, reference: &str, note
     send(db, user_id, "report.answer", &[("reference", reference), ("note", note)]).await;
 }
 
+/// The message for a decided appeal. A removed message stays removed (only
+/// its files may be sent again): the person is told, so "reversed" does not
+/// promise it back.
+fn appeal_key(overturned: bool, kind: SafetyActionKind) -> &'static str {
+    match (overturned, kind) {
+        (true, SafetyActionKind::RemoveMessage) => "appeal.overturned_message",
+        (true, _) => "appeal.overturned",
+        (false, _) => "appeal.upheld",
+    }
+}
+
 pub async fn appeal_decided(db: &Database, user_id: &str, overturned: bool, note: &str, action: &SafetyAction) {
-    let key = if overturned { "appeal.overturned" } else { "appeal.upheld" };
+    let key = appeal_key(overturned, action.kind);
     send(db, user_id, key, &[("note", note)]).await;
     let mail_key = if overturned { "appeal-accepted" } else { "appeal-upheld" };
     decision_email(db, user_id, mail_key, action, note).await;
@@ -1532,6 +1552,22 @@ mod tests {
             assert!(!refused.contains("program.reason"), "{refused}");
         }
         assert_eq!(date_text(1803859200000), "2027-03-01");
+    }
+
+    /// An overturned removal says the message does not come back, in every
+    /// language and in the e-mail; other decisions keep the plain text
+    #[test]
+    fn an_overturned_removal_says_the_message_stays_removed() {
+        assert_eq!(appeal_key(true, SafetyActionKind::RemoveMessage), "appeal.overturned_message");
+        assert_eq!(appeal_key(true, SafetyActionKind::Warning), "appeal.overturned");
+        assert_eq!(appeal_key(false, SafetyActionKind::RemoveMessage), "appeal.upheld");
+        for (language, _) in LANGUAGES {
+            let text = render(language, "appeal.overturned_message", &[("note", "N".to_string())]);
+            assert!(text.contains('N') && !text.contains("{note}"), "{language}: {text}");
+            assert_ne!(text, render(language, "appeal.overturned", &[("note", "N".to_string())]), "{language}");
+            let phrase = mail::phrase(language, "message_not_restored");
+            assert!(!phrase.is_empty() && phrase != "message_not_restored", "{language}");
+        }
     }
 
     #[test]
