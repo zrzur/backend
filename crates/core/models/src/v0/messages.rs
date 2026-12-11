@@ -11,7 +11,7 @@ use rocket::{FromForm, FromFormField};
 
 use iso8601_timestamp::Timestamp;
 
-use super::{Channel, ComponentBlock, DataPoll, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, File, Member, MessageWebhook, User, Webhook, RE_COLOUR};
+use super::{Channel, ComponentBlock, DataPoll, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, File, Member, MessageSticker, MessageWebhook, User, Webhook, RE_COLOUR};
 
 auto_derived_partial!(
     /// Message
@@ -83,6 +83,9 @@ auto_derived_partial!(
         /// Poll carried by this message
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub poll: Option<Poll>,
+        /// Sticker carried by this message, as it was when sent
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub sticker: Option<MessageSticker>,
 
         /// Bitfield of message flags
         ///
@@ -523,6 +526,9 @@ auto_derived!(
         /// Poll to attach (needs Send Embeds as well as Send Messages)
         #[serde(default)]
         pub poll: Option<DataPoll>,
+        /// Id of a sticker of this channel's server to send
+        #[serde(default)]
+        pub sticker: Option<String>,
 
         /// Bitfield of message flags
         ///

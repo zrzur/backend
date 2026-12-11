@@ -145,6 +145,7 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
                 flags: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),

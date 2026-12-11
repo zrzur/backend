@@ -151,6 +151,16 @@ auto_derived!(
             sound: String,
             name: String,
         },
+        /// A sticker was added
+        StickerCreate {
+            sticker: String,
+            name: String,
+        },
+        /// A sticker was removed
+        StickerDelete {
+            sticker: String,
+            name: String,
+        },
         /// A stage was closed (everyone left the call)
         StageEnd {
             channel: String,

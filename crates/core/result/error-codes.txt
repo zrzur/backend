@@ -184,6 +184,7 @@ TooManyServerWebhooks
 TooManyServers
 TooManySounds
 TooManySpeakers
+TooManyStickers
 TooManySupercharges
 TooManyTeams
 TooManyTournaments

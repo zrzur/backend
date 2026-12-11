@@ -147,6 +147,11 @@ const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
 /// Renumbered to 116 in the integration dry run (feat/user-notes).
 const PENDING_USER_NOTE_INDEXES: i32 = 116;
 
+/// Server stickers (P7-07): the index of a server's stickers. 114 on its own
+/// branch, the next free revision then; the coordinator numbers it at merge.
+/// Renumbered to 117 in the integration dry run (feat/stickers).
+const PENDING_STICKER_INDEX: i32 = 117;
+
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
 pub fn session_grace_until(now: Timestamp, idle_days: u32) -> Timestamp {
@@ -2868,6 +2873,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
     if revision <= PENDING_USER_NOTE_INDEXES {
         info!("Running migration [revision {PENDING_USER_NOTE_INDEXES} / 10-12-2026]: Indexes for private notes about other people");
         create_user_note_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_STICKER_INDEX {
+        info!("Running migration [revision {PENDING_STICKER_INDEX} / 11-12-2026]: Index of a server's stickers");
+        create_sticker_index(&db.db()).await;
     }
 
     // Reminder to update LATEST_REVISION when adding new migrations.
@@ -6043,4 +6053,14 @@ mod account_secret_migration_tests {
         assert!(account_secret_hashes(&account).is_empty());
         assert!(account_secret_hashes(&doc! { "_id": "b", "verification": { "status": "Verified" } }).is_empty());
     }
+}
+
+/// The index of a server's stickers, oldest first. Safe to run twice.
+pub async fn create_sticker_index(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "stickers",
+        "indexes": [{ "key": { "server": 1_i32, "_id": 1_i32 }, "name": "server_id" }]
+    })
+    .await
+    .expect("Failed to create the sticker index");
 }

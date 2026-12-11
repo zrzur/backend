@@ -78,6 +78,7 @@ impl IntoResponse for Error {
             ErrorType::ImportTargetNotEmpty => StatusCode::CONFLICT,
             ErrorType::TooManyEmoji { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManySounds { .. } => StatusCode::BAD_REQUEST,
+            ErrorType::TooManyStickers { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TooManyVoiceClips { .. } => StatusCode::BAD_REQUEST,
             ErrorType::RecordingTimeUsedUp { .. } => StatusCode::BAD_REQUEST,
             ErrorType::VoiceNotAgreed => StatusCode::FORBIDDEN,

@@ -161,6 +161,14 @@ pub async fn forward(
         }
         (text, None) => text.clone(),
     };
+    // A sticker stays in its own server: the copy carries its name as text
+    let content = match (&original.sticker, content) {
+        (Some(sticker), Some(text)) if !text.trim().is_empty() => {
+            Some(format!("{text}\n\n[{}]", sticker.name))
+        }
+        (Some(sticker), _) => Some(format!("[{}]", sticker.name)),
+        (None, content) => content,
+    };
 
     let send = v0::DataMessageSend {
         nonce: None,
@@ -173,6 +181,7 @@ pub async fn forward(
         components: None,
         interaction: None,
         poll: None,
+        sticker: None,
         flags: None,
     };
 

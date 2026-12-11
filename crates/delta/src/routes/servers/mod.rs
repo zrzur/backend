@@ -53,6 +53,9 @@ pub(crate) mod server_tags;
 mod server_tags_tests;
 mod server_fetch;
 mod soundboard;
+mod stickers;
+#[cfg(test)]
+mod stickers_tests;
 #[cfg(test)]
 mod soundboard_tests;
 #[cfg(test)]
@@ -260,6 +263,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         soundboard::add_library_sound,
         soundboard::edit_sound,
         soundboard::delete_sound,
+        stickers::list_stickers,
+        stickers::create_sticker,
+        stickers::edit_sticker,
+        stickers::delete_sticker,
         roles_edit_positions::edit_role_ranks,
         audit_log_query::query,
         message_search::search_server,

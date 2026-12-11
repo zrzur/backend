@@ -30,6 +30,7 @@ fn message_data(data: &InteractionResponseData) -> DataMessageSend {
         components: data.components.clone(),
         interaction: None,
         poll: None,
+        sticker: None,
         flags: None,
     }
 }

@@ -53,6 +53,7 @@ mod server_members;
 mod servers;
 mod sessions;
 mod soundboard;
+mod stickers;
 mod voice_captures;
 mod trust_safety;
 mod user_settings;
@@ -113,6 +114,7 @@ pub use server_members::*;
 pub use servers::*;
 pub use sessions::*;
 pub use soundboard::*;
+pub use stickers::*;
 pub use voice_captures::*;
 pub use trust_safety::*;
 pub use user_settings::*;
@@ -139,6 +141,7 @@ pub trait AbstractDatabase:
     + channel_webhooks::AbstractWebhooks
     + emojis::AbstractEmojis
     + soundboard::AbstractSoundboard
+    + stickers::AbstractStickers
     + voice_captures::AbstractVoiceCaptures
     + file_hashes::AbstractAttachmentHashes
     + files::AbstractAttachments

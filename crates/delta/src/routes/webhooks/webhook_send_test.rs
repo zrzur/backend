@@ -52,6 +52,7 @@ pub async fn webhook_send_test(
         components: None,
         interaction: None,
         poll: None,
+        sticker: None,
         flags: Some(1 << v0::MessageFlags::SuppressNotifications as u32),
     };
     let delivery = Delivery {
