@@ -1,5 +1,7 @@
 use iso8601_timestamp::Timestamp;
 
+use super::{ActivityParty, JoinAudience};
+
 auto_derived!(
     /// What someone is doing right now, as the line under their name says it
     #[derive(Copy, Default, Hash)]
@@ -80,6 +82,13 @@ auto_derived!(
         /// At most two link buttons
         #[serde(skip_serializing_if = "Vec::is_empty", default)]
         pub buttons: Vec<ActivityButton>,
+        /// The group they play in, when the game said
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub party: Option<ActivityParty>,
+        /// Who may ask to join (the game can take people in and the person
+        /// allows join requests); the server checks again on every request
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub join_requests: Option<JoinAudience>,
     }
 
     /// An activity as an app or the desktop sends it (`SetActivity` on the
@@ -124,6 +133,14 @@ auto_derived!(
         /// At most two
         #[serde(skip_serializing_if = "Vec::is_empty", default)]
         pub buttons: Vec<ActivityButton>,
+        /// The group, 1 to 100 people
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub party: Option<ActivityParty>,
+        /// The game gave the desktop app a join secret (the secret itself
+        /// stays on the computer). Shown to others as `join_requests` only
+        /// when the person allows join requests.
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub joinable: bool,
     }
 );
 

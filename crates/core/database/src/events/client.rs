@@ -92,6 +92,18 @@ pub enum EventV1 {
         error: Error,
     },
 
+    /// Someone asks to join the game you are playing; only sent to you
+    GameJoinRequest(revolt_models::v0::GameJoinRequest),
+    /// Your join request was answered; only sent to you. `join` is set when
+    /// it was accepted (with the game's join secret if the host's game gave
+    /// one: hand it to the desktop app, never show or keep it).
+    GameJoinAnswer {
+        id: String,
+        accepted: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        join: Option<revolt_models::v0::GameJoin>,
+    },
+
     /// Your own privacy settings changed (from any of your sessions); only
     /// ever sent to the person themselves
     PrivacyUpdate {

@@ -36,6 +36,7 @@ database_derived!(
         pub oauth: Arc<Mutex<crate::ReferenceOAuth>>,
         pub emojis: Arc<Mutex<HashMap<String, Emoji>>>,
         pub soundboard_sounds: Arc<Mutex<HashMap<String, crate::SoundboardSound>>>,
+        pub game_invites: Arc<Mutex<HashMap<String, crate::GameInvite>>>,
         pub voice_captures: Arc<Mutex<HashMap<String, revolt_models::v0::VoiceCapture>>>,
         pub discover_requests: Arc<Mutex<HashMap<(DiscoverRequestType, String), DiscoverRequest>>>,
         pub discover_bans: Arc<Mutex<HashMap<String, DiscoverBan>>>,

@@ -161,6 +161,14 @@ pub async fn forward(
         }
         (text, None) => text.clone(),
     };
+    // An invite to play goes as the game's name only: Join (and its secret)
+    // belongs to the chat it was sent to
+    let content = match (content, &original.game_invite) {
+        (text, Some(invite)) if text.as_deref().is_none_or(|t| t.trim().is_empty()) => {
+            Some(format!("[{}]", invite.game.name))
+        }
+        (text, _) => text,
+    };
 
     let send = v0::DataMessageSend {
         nonce: None,
@@ -174,6 +182,7 @@ pub async fn forward(
         interaction: None,
         poll: None,
         flags: None,
+        game_invite: None,
     };
 
     let result = super::message_send::send_inner(

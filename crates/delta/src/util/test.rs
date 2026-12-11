@@ -308,6 +308,7 @@ impl TestHarness {
                 interaction: None,
                 poll: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&self.db, Some(user)).await),
             Some(user.clone().into(&self.db, Some(user)).await),

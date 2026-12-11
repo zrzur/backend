@@ -31,6 +31,7 @@ fn message_data(data: &InteractionResponseData) -> DataMessageSend {
         interaction: None,
         poll: None,
         flags: None,
+        game_invite: None,
     }
 }
 

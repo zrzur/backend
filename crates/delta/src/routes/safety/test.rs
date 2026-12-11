@@ -1632,6 +1632,8 @@ async fn a_reported_activity_is_kept_and_staff_can_clear_and_block_it() {
         small_image: None,
         small_text: None,
         buttons: vec![],
+        party: None,
+        join_requests: None,
     };
     assert!(activity::store(&s.author.id, ActivitySource::Rpc, Some(shown.clone()), Some("s")).await);
 

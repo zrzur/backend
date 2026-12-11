@@ -85,6 +85,9 @@ auto_derived_partial!(
         /// Poll carried by this message, with its votes
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub poll: Option<Poll>,
+        /// Invite to play a game, without its join secret
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub game_invite: Option<revolt_models::v0::MessageGameInvite>,
 
         /// Bitfield of message flags
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -454,6 +457,7 @@ impl Default for Message {
             pinned: None,
             forwarded: None,
             poll: None,
+            game_invite: None,
         }
     }
 }
@@ -565,6 +569,7 @@ impl Message {
             && (data.embeds.as_ref().is_none_or(|v| v.is_empty()))
             && (data.components.as_ref().is_none_or(|v| v.is_empty()))
             && data.poll.is_none()
+            && data.game_invite.is_none()
         {
             return Err(create_error!(EmptyMessage));
         }
@@ -619,6 +624,14 @@ impl Message {
             Some(Poll::from_data(data_poll, Timestamp::now_utc()))
         } else {
             None
+        };
+
+        let mut game_invite = match data.game_invite.clone() {
+            Some(invite) => Some(
+                Message::game_invite_to_send(db, &channel, &author, forwarded.is_some(), invite)
+                    .await?,
+            ),
+            None => None,
         };
 
         let allow_mass_mentions = allow_mentions && config.features.mass_mentions_enabled;
@@ -723,6 +736,12 @@ impl Message {
             poll,
             ..Default::default()
         };
+        if let Some(invite) = game_invite.as_mut() {
+            invite.message = Some(message_id.clone());
+            db.insert_game_invite(invite, crate::millis(Timestamp::now_utc()))
+                .await?;
+            message.game_invite = Some(invite.message_part());
+        }
         let is_forward = forwarded.is_some();
         message.forwarded = forwarded;
 
@@ -1453,6 +1472,69 @@ impl Message {
     }
 
     /// Check whether any of the given emoji IDs belong to a server other than `server_id`
+    /// The invite to play a new message may carry (proposal 0031). Only
+    /// people send one (no bot, webhook or forwarded copy), into a direct
+    /// message, a group or a server channel. The voice channel to meet in is
+    /// this chat itself (a call) or a voice channel of the same server.
+    async fn game_invite_to_send(
+        db: &Database,
+        channel: &Channel,
+        author: &MessageAuthor<'_>,
+        forwarded: bool,
+        data: v0::DataGameInvite,
+    ) -> Result<crate::GameInvite> {
+        let MessageAuthor::User(host) = author else {
+            return Err(create_error!(InvalidOperation));
+        };
+        if forwarded || host.bot.is_some() {
+            return Err(create_error!(InvalidOperation));
+        }
+        if !matches!(
+            channel,
+            Channel::DirectMessage { .. } | Channel::Group { .. } | Channel::TextChannel { .. }
+        ) {
+            return Err(create_error!(InvalidOperation));
+        }
+        let hosts = crate::util::activity::Hosts::from_config().await;
+        let game = crate::check_game(data.game, &[hosts.autumn.as_str(), hosts.january.as_str()])?;
+        let party = crate::check_party(data.party)?;
+        let secret = crate::check_secret(data.secret)?;
+        let now = Timestamp::now_utc();
+        let expires_at = crate::invite_expiry(now, data.lifetime_minutes)?;
+        let voice_channel = match data.voice_channel {
+            None => None,
+            Some(id) if id == channel.id() => {
+                if channel.voice().is_none() {
+                    return Err(create_error!(InvalidOperation));
+                }
+                Some(id)
+            }
+            Some(id) => {
+                let Some(server_id) = channel.server() else {
+                    return Err(create_error!(InvalidOperation));
+                };
+                let voice = db.fetch_channel(&id).await?;
+                if voice.server() != Some(server_id) || voice.voice().is_none() {
+                    return Err(create_error!(NotFound));
+                }
+                Some(id)
+            }
+        };
+        Ok(crate::GameInvite {
+            id: Ulid::new().to_string(),
+            kind: crate::GameInviteKind::Invite,
+            host: host.id.clone(),
+            channel: Some(channel.id().to_string()),
+            message: None,
+            requester: None,
+            game,
+            party,
+            voice_channel,
+            secret,
+            expires_at,
+        })
+    }
+
     async fn any_foreign_emoji(
         db: &Database,
         server_id: &str,

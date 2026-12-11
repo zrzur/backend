@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 114; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -132,6 +132,11 @@ const PENDING_TOURNAMENT_CROND_INDEXES: i32 = 112;
 /// flag of open support tickets. Indexes, and one flag on open tickets. Revision 109 on its own branch; renumbered to
 /// 113, the next free revision, when assembled for 26.4.0.
 const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
+/// Game invites and join requests (P7-08): indexes for expiry and for a
+/// person's waiting requests. 114 on its own branch, the next free revision
+/// then (stickers, P7-07, took 114 on theirs too); the coordinator numbers
+/// it at merge.
+const PENDING_GAME_INVITE_INDEXES: i32 = 114;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2836,6 +2841,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         info!("Running migration [revision {PENDING_ADMIN_SCALE_INDEXES} / 06-12-2026]: Indexes for the admin panel at scale, and the waiting flag of open support tickets");
         create_admin_scale_indexes(&db.db()).await;
         fill_support_ticket_waiting(&db.db()).await;
+    }
+
+    if revision <= PENDING_GAME_INVITE_INDEXES {
+        info!("Running migration [revision {PENDING_GAME_INVITE_INDEXES} / 11-12-2026]: Indexes of game invites");
+        create_game_invite_indexes(&db.db()).await;
     }
 
     // Reminder to update LATEST_REVISION when adding new migrations.
@@ -5925,4 +5935,18 @@ mod account_secret_migration_tests {
         assert!(account_secret_hashes(&account).is_empty());
         assert!(account_secret_hashes(&doc! { "_id": "b", "verification": { "status": "Verified" } }).is_empty());
     }
+}
+
+/// Indexes of game invites and join requests: the clean-up of expired ones
+/// and a person's waiting requests. Safe to run twice.
+pub async fn create_game_invite_indexes(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "game_invites",
+        "indexes": [
+            { "key": { "expires_at": 1_i32 }, "name": "expires_at" },
+            { "key": { "requester": 1_i32, "expires_at": 1_i32 }, "name": "requester", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the game invite indexes");
 }

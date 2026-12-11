@@ -462,6 +462,7 @@ pub async fn webhook_execute_github(
         interaction: None,
         poll: None,
         flags: None,
+        game_invite: None,
     };
     let delivery = Delivery {
         thread_id,

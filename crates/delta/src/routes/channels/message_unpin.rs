@@ -146,6 +146,7 @@ mod test {
                 interaction: None,
                 poll: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),

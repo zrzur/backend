@@ -282,7 +282,29 @@ pub fn check(
         small_image: picture(input.small_image, "small_image", hosts)?,
         small_text: text(input.small_text, "small_text", TEXT_MAX)?,
         buttons,
+        party: crate::check_party(input.party)?,
+        // set by `set_from_session` from the person's privacy
+        join_requests: None,
     })
+}
+
+/// Who may ask to join, as an activity shows it: only when the game can
+/// take people in (`joinable`), the person allows join requests, and never
+/// wider than who may see the activity at all
+pub fn join_hint(
+    joinable: bool,
+    privacy: &v0::UserPrivacy,
+    friends_only: bool,
+) -> Option<v0::JoinAudience> {
+    if !joinable {
+        return None;
+    }
+    match privacy.join_requests {
+        v0::JoinRequestPrivacy::Nobody => None,
+        v0::JoinRequestPrivacy::Friends => Some(v0::JoinAudience::Friends),
+        v0::JoinRequestPrivacy::Mutual if friends_only => Some(v0::JoinAudience::Friends),
+        v0::JoinRequestPrivacy::Mutual => Some(v0::JoinAudience::Mutual),
+    }
 }
 
 /// Whether a platform-wide block stops this activity (legal RP-07): its app
@@ -748,7 +770,10 @@ pub async fn set_from_session(
     let activity = match input {
         Some(input) => {
             let hosts = Hosts::from_config().await;
-            let activity = check(input, source, Timestamp::now_utc(), &hosts)?;
+            let joinable = input.joinable;
+            let mut activity = check(input, source, Timestamp::now_utc(), &hosts)?;
+            activity.join_requests =
+                join_hint(joinable, &user.effective_privacy(db).await, friends_only);
             check_words(db, &activity).await?;
             check_blocks(db, &activity).await?;
             check_button_links(&activity).await?;
@@ -1210,6 +1235,8 @@ mod tests {
             small_image: None,
             small_text: None,
             buttons: vec![],
+            party: None,
+            join_requests: None,
         };
         let mut all = vec![
             make(ActivitySource::Steam),

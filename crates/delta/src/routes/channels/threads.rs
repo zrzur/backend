@@ -178,6 +178,7 @@ pub async fn create_thread(
                 poll: None,
                 flags: None,
                 components: data.components,
+                game_invite: None,
             }),
             IdempotencyKey::unchecked_from_string(ulid::Ulid::new().to_string()),
             true,

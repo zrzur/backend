@@ -4,7 +4,7 @@ use iso8601_timestamp::Timestamp;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use super::{File, ProfileConnection, ProfileGames, ShownTeam, TeamTag, UserActivity};
+use super::{File, JoinRequestPrivacy, ProfileConnection, ProfileGames, ShownTeam, TeamTag, UserActivity};
 
 #[cfg(feature = "validator")]
 use validator::Validate;
@@ -578,6 +578,11 @@ auto_derived!(
         /// choice; the saved choices stay and are back when it is off.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
         pub private_account: bool,
+        /// Who may ask to join the game you are playing. Off until chosen;
+        /// under 18 (or with no stated age) and with a private account at
+        /// most friends, whatever is saved.
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub join_requests: JoinRequestPrivacy,
     }
 
     /// Change privacy settings; fields left out stay the same
@@ -613,6 +618,9 @@ auto_derived!(
         /// Turn the private account on or off
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub private_account: Option<bool>,
+        /// Who may ask to join the game you are playing
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub join_requests: Option<JoinRequestPrivacy>,
     }
 
     /// User flag reponse

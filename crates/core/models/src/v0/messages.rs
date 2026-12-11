@@ -11,7 +11,7 @@ use rocket::{FromForm, FromFormField};
 
 use iso8601_timestamp::Timestamp;
 
-use super::{Channel, ComponentBlock, DataPoll, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, File, Member, MessageWebhook, User, Webhook, RE_COLOUR};
+use super::{Channel, ComponentBlock, DataGameInvite, DataPoll, MessageGameInvite, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, File, Member, MessageWebhook, User, Webhook, RE_COLOUR};
 
 auto_derived_partial!(
     /// Message
@@ -83,6 +83,9 @@ auto_derived_partial!(
         /// Poll carried by this message
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub poll: Option<Poll>,
+        /// Invite to play a game (proposal 0031)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub game_invite: Option<MessageGameInvite>,
 
         /// Bitfield of message flags
         ///
@@ -523,6 +526,10 @@ auto_derived!(
         /// Poll to attach (needs Send Embeds as well as Send Messages)
         #[serde(default)]
         pub poll: Option<DataPoll>,
+
+        /// Invite to play the game you are playing (people only)
+        #[serde(default)]
+        pub game_invite: Option<DataGameInvite>,
 
         /// Bitfield of message flags
         ///

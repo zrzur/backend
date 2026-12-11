@@ -180,6 +180,8 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("discover", _, _) => ("discover", None),
                 // the game catalogue calls out to IGDB or Steam on a miss
                 ("games", _, _) => ("games", None),
+                // invites to play and Ask to Join (proposal 0031)
+                ("game-invites", _, _) => ("game_invites", None),
                 // Creators submitting or revising designs
                 ("community", Some("decorations" | "nameplates" | "frames"), Method::Post) => ("community_submit", None),
                 ("community", Some("items"), Method::Patch) => ("community_submit", None),
@@ -269,6 +271,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             // Public browsing, also from the standalone Discover website
             "discover" => 40,
             "games" => 20,
+            "game_invites" => 10,
             // Gallery browsing, uploads and reports
             "community" => 30,
             "community_submit" => 5,
