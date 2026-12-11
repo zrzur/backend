@@ -23,3 +23,4 @@ Size of the change against that commit, before publication cleaning: 671 files c
 
 Individual files generally carry no upstream header, so this file is the record of changes.
 Git history was not carried over; this repository starts with a single initial commit.
+- 2026-12-10: DM spam (proposal 0026, off unless `[features.dm_spam]` is enabled): message and friend requests from likely mass senders go to a Spam folder without a push; past a soft limit a captcha is asked, past the hard daily limit new requests pause for 24 hours as an automatic, appealable Trust & Safety action (`LimitContact`) with a statement of reasons.

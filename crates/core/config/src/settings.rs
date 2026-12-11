@@ -2106,6 +2106,12 @@ pub struct Features {
     #[serde(default)]
     pub vanity: FeaturesVanity,
 
+    /// Spam folders for message and friend requests, and the automatic
+    /// limits on accounts that send many of them (proposal 0026, part 2).
+    /// Off unless enabled.
+    #[serde(default)]
+    pub dm_spam: FeaturesDmSpam,
+
     /// Zrzur Desk: staff manage the platform from a bot, each with their own
     /// grant (off unless enabled, the bot is set and a place is allowed)
     #[serde(default)]
@@ -2453,6 +2459,59 @@ fn saved_reminders_max_days_ahead() -> u32 {
 }
 fn saved_reminders_keep_delivered_days() -> u32 {
     30
+}
+
+/// Spam folders and automatic limits on requests (proposal 0026, part 2).
+///
+/// A new message request or friend request is marked spam when its sender
+/// looks like a mass sender (a young account, many requests in a day, a link
+/// from a young account). Marked requests wait in a Spam folder and send no
+/// notification. Over a soft limit the next request needs a captcha (only
+/// when a captcha is configured); over the hard limit the account gets
+/// limited access for `limited_hours`: an automatic Trust & Safety action,
+/// with a statement of reasons, that staff can lift and the person can
+/// appeal. A limit of 0 is no limit.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct FeaturesDmSpam {
+    pub enabled: bool,
+    /// An account younger than this many hours looks like a mass sender
+    pub young_account_hours: u64,
+    /// A link in a request's first message from an account younger than
+    /// this many days marks the request spam
+    pub link_account_days: u64,
+    /// After this many requests in 24 hours the next ones are marked spam
+    pub spam_after_daily: usize,
+    /// New message requests to people who are not friends
+    pub dm_hourly: usize,
+    pub dm_hourly_young: usize,
+    pub dm_daily: usize,
+    pub dm_daily_hard: usize,
+    /// Friend requests sent
+    pub friend_hourly: usize,
+    pub friend_daily: usize,
+    pub friend_daily_hard: usize,
+    /// How long limited access lasts
+    pub limited_hours: u64,
+}
+
+impl Default for FeaturesDmSpam {
+    fn default() -> Self {
+        FeaturesDmSpam {
+            enabled: false,
+            young_account_hours: 72,
+            link_account_days: 7,
+            spam_after_daily: 10,
+            dm_hourly: 10,
+            dm_hourly_young: 5,
+            dm_daily: 20,
+            dm_daily_hard: 50,
+            friend_hourly: 10,
+            friend_daily: 30,
+            friend_daily_hard: 60,
+            limited_hours: 24,
+        }
+    }
 }
 
 /// Who may hold a custom invite link (zrzur.cc/<name>), owner rule of

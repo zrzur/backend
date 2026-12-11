@@ -43,6 +43,13 @@ auto_derived!(
                 serde(skip_serializing_if = "Option::is_none", default)
             )]
             request_for: Option<String>,
+            /// The request went to the Spam folder: its sender looked like a
+            /// mass sender (cleared with the request)
+            #[cfg_attr(
+                feature = "serde",
+                serde(skip_serializing_if = "crate::if_false", default)
+            )]
+            request_spam: bool,
         },
         /// Group channel between 1 or more participants
         Group {
@@ -505,6 +512,8 @@ auto_derived!(
         pub forum: Option<ForumInformation>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub ticket: Option<TicketInformation>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub request_spam: Option<bool>,
     }
 
     /// Optional fields on channel object
@@ -516,6 +525,8 @@ auto_derived!(
         Slowmode,
         /// A direct message's request was accepted
         RequestFor,
+        /// A direct message request left the Spam folder
+        RequestSpam,
     }
 
     /// New webhook information

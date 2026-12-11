@@ -134,8 +134,11 @@ async fn enforce(
         | SafetyActionKind::BlockActivityPicture => {
             on_heap(move || clear_activity(db, actor, case, owner, kind, activity_value, now)).await
         }
-        // recorded by the creator routes, never taken on a case
-        SafetyActionKind::SuspendCreator => Err(create_error!(InvalidOperation)),
+        // recorded by the creator routes / taken automatically
+        // (`util::dm_spam`), never taken on a case
+        SafetyActionKind::SuspendCreator | SafetyActionKind::LimitContact => {
+            Err(create_error!(InvalidOperation))
+        }
         SafetyActionKind::Warning => {
             let owner = owner.ok_or_else(|| create_error!(InvalidOperation))?;
             on_heap(|| check_subject(db, actor, &owner)).await?;
@@ -554,10 +557,12 @@ async fn reverse(db: &Database, actor: &User, action: &SafetyAction) -> Result<(
                 revolt_database::util::activity::unblock_case(db, case_id).await?;
             }
         }
+        // limited access ends with the revocation itself
         SafetyActionKind::Warning
         | SafetyActionKind::RemoveMessage
         | SafetyActionKind::ClearActivity
-        | SafetyActionKind::RemoveDiscoverListing => {}
+        | SafetyActionKind::RemoveDiscoverListing
+        | SafetyActionKind::LimitContact => {}
     }
     Ok(())
 }

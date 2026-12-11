@@ -175,6 +175,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::AutoModBlocked { .. } => Status::Forbidden,
             ErrorType::BlockedLink { .. } => Status::BadRequest,
             ErrorType::DirectMessagesPaused => Status::Forbidden,
+            ErrorType::ContactLimited { .. } => Status::Forbidden,
             ErrorType::BotNeedsVerification => Status::Forbidden,
             ErrorType::BotNotVerified => Status::Forbidden,
             ErrorType::BotNotInServer => Status::BadRequest,

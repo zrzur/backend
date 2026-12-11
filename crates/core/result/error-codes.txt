@@ -44,6 +44,7 @@ CommentaryRoomFull
 CommunityDailyLimit
 CommunityItemConflict
 CompromisedPassword
+ContactLimited
 ContactSupport
 DatabaseError
 DirectMessagesPaused

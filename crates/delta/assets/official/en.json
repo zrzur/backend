@@ -1094,5 +1094,13 @@
   "application.cooldown": {
     "title": "",
     "body": " You can apply with this form again from **{until}**."
+  },
+  "action.limit_contact": {
+    "title": "⛔ Limited access for now",
+    "body": "Your account sent a lot of message or friend requests in a short time, so for **{duration}**, until **{until}**, you can't start conversations with or send friend requests to people who aren't your friends. Your friends, servers and conversations work as before.\n\n{statement}"
+  },
+  "reporter.what.limit_contact": {
+    "title": "",
+    "body": "limited the account's new requests for a while"
   }
 }

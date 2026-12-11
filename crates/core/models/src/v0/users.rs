@@ -653,6 +653,10 @@ auto_derived!(
     pub struct DataSendFriendRequest {
         /// Username and discriminator combo separated by #
         pub username: String,
+        /// Captcha token, when the last answer was
+        /// `VerificationRequired { requirement: "captcha" }`
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub captcha: Option<String>,
     }
 
     /// Profile changes Zrzur asks you to agree to

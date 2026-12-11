@@ -38,6 +38,7 @@ fn set_cached_relationship(me: &mut User, other: &str, status: &v0::Relationship
         relations.push(Relationship {
             id: other.to_string(),
             status,
+            spam: false,
         });
     }
 }

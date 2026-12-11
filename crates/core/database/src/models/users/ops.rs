@@ -83,6 +83,10 @@ pub trait AbstractUsers: Sync + Send {
     /// Remove relationship with another user
     async fn pull_relationship(&self, user_id: &str, target_id: &str) -> Result<()>;
 
+    /// Put the incoming friend request from `target_id` in `user_id`'s
+    /// Spam folder (no effect if there is no such request)
+    async fn mark_friend_request_spam(&self, user_id: &str, target_id: &str) -> Result<()>;
+
     /// Add someone to the people this user ignores (no-op if already there)
     async fn add_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()>;
 

@@ -161,6 +161,7 @@ impl IntoResponse for Error {
             ErrorType::AutoModBlocked { .. } => StatusCode::FORBIDDEN,
             ErrorType::BlockedLink { .. } => StatusCode::BAD_REQUEST,
             ErrorType::DirectMessagesPaused => StatusCode::FORBIDDEN,
+            ErrorType::ContactLimited { .. } => StatusCode::FORBIDDEN,
             ErrorType::BotNeedsVerification => StatusCode::FORBIDDEN,
             ErrorType::BotNotVerified => StatusCode::FORBIDDEN,
             ErrorType::BotNotInServer => StatusCode::BAD_REQUEST,

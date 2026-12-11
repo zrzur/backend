@@ -356,6 +356,7 @@ fn action_key(action: &SafetyAction) -> &'static str {
         SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
         | SafetyActionKind::BlockActivityPicture => "action.activity",
+        SafetyActionKind::LimitContact => "action.limit_contact",
     }
 }
 
@@ -603,7 +604,8 @@ fn mail_key(kind: SafetyActionKind) -> Option<&'static str> {
         SafetyActionKind::SuspendCreator
         | SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
-        | SafetyActionKind::BlockActivityPicture => None,
+        | SafetyActionKind::BlockActivityPicture
+        | SafetyActionKind::LimitContact => None,
     }
 }
 
@@ -635,6 +637,7 @@ fn what_phrase(language: &str, kind: SafetyActionKind) -> String {
         SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
         | SafetyActionKind::BlockActivityPicture => "what_activity",
+        SafetyActionKind::LimitContact => "what_limit_contact",
     };
     mail::phrase(language, key)
 }
@@ -835,6 +838,7 @@ fn what_key(action: &SafetyAction) -> &'static str {
         SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
         | SafetyActionKind::BlockActivityPicture => "reporter.what.activity",
+        SafetyActionKind::LimitContact => "reporter.what.limit_contact",
     }
 }
 
