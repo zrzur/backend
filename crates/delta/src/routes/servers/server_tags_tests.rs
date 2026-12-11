@@ -1,6 +1,6 @@
 //! Server tags and server perks (proposal 0025) through the API: turning a
 //! perk on with Wings, the level counting only the Wings left, editing the
-//! tag, wearing it, what takes it off, badge packs, the server's card and
+//! tag, wearing it, what takes it off, the badges, the server's card and
 //! joining from it, and the order of the perks. The store is open in test
 //! mode unless a test says otherwise; Wings are given by staff (grants).
 
@@ -218,12 +218,12 @@ async fn wear(harness: &TestHarness, session: &Session, server: &str) -> (Status
     .await
 }
 
-/// A server with 2 Wings, the tag perk on and the tag `ZZ` set; its id, the
+/// A server with 1 Wing, the tag perk on and the tag `ZZ` set; its id, the
 /// owner and the owner's Wings
 async fn tagged_server(harness: &TestHarness) -> (String, Session, User, Vec<String>) {
     let (_, owner_s, owner) = harness.new_user().await;
     let server = own_server(harness, &owner).await;
-    let wings = give_wings(harness, &owner_s, &owner, &server, 2).await;
+    let wings = give_wings(harness, &owner_s, &owner, &server, 1).await;
     let (status, body) = perk_on(harness, &owner_s, &server, "server_tag").await;
     assert_eq!(status, Status::Ok, "{body}");
     let (status, body) = set_tag(harness, &owner_s, &server, "zz", "shield", "#112233").await;
@@ -234,7 +234,7 @@ async fn tagged_server(harness: &TestHarness) -> (String, Session, User, Vec<Str
 // ----- turning perks on ---------------------------------------------------------
 
 #[rocket::async_test]
-async fn the_tag_perk_needs_two_free_wings() {
+async fn the_tag_perk_needs_one_free_wing() {
     let harness = store_open().await;
     let (_, owner_s, owner) = harness.new_user().await;
     let server = own_server(&harness, &owner).await;
@@ -247,7 +247,7 @@ async fn the_tag_perk_needs_two_free_wings() {
     );
     assert_eq!(
         (body["needed"].as_u64(), body["free"].as_u64()),
-        (Some(2), Some(0))
+        (Some(1), Some(0))
     );
 
     // an unknown perk does not exist; a member cannot turn one on
@@ -263,32 +263,23 @@ async fn the_tag_perk_needs_two_free_wings() {
 
     give_wings(&harness, &owner_s, &owner, &server, 1).await;
     let (status, body) = perk_on(&harness, &owner_s, &server, "server_tag").await;
-    assert_eq!(status, Status::Forbidden, "{body}");
-    assert_eq!(
-        (body["needed"].as_u64(), body["free"].as_u64()),
-        (Some(2), Some(1)),
-        "{body}"
-    );
-
-    give_wings(&harness, &owner_s, &owner, &server, 1).await;
-    let (status, body) = perk_on(&harness, &owner_s, &server, "server_tag").await;
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(body["chosen"], json!(["server_tag"]));
     assert_eq!(body["active"], json!(["server_tag"]));
-    assert_eq!(body["wings"], json!({ "count": 2, "used": 2, "free": 0 }));
+    assert_eq!(body["wings"], json!({ "count": 1, "used": 1, "free": 0 }));
     assert_eq!(body["level"], 0, "{body}");
     let catalog = body["catalog"].as_array().unwrap();
-    assert_eq!(catalog.len(), 5);
+    assert_eq!(catalog.len(), 1);
     assert_eq!(
         (catalog[0]["id"].as_str(), catalog[0]["wings"].as_u64()),
-        (Some("server_tag"), Some(2))
+        (Some("server_tag"), Some(1))
     );
+    // every badge comes with the tag, free
     assert_eq!(
         catalog[0]["badges"].as_array().unwrap().len(),
-        v0::TEAM_BADGES.len()
+        v0::server_tag_all_badges().len()
     );
-    assert_eq!(catalog[2]["id"], "badges_pets");
-    assert!(catalog[2]["badges"]
+    assert!(catalog[0]["badges"]
         .as_array()
         .unwrap()
         .contains(&json!("cat")));
@@ -312,7 +303,7 @@ async fn the_level_counts_only_the_wings_the_perks_leave() {
     let harness = store_open().await;
     let (_, owner_s, owner) = harness.new_user().await;
     let server = own_server(&harness, &owner).await;
-    give_wings(&harness, &owner_s, &owner, &server, 3).await;
+    give_wings(&harness, &owner_s, &owner, &server, 2).await;
     let level = |server: String| {
         let db = harness.db.clone();
         async move {
@@ -324,18 +315,18 @@ async fn the_level_counts_only_the_wings_the_perks_leave() {
                 .level
         }
     };
-    assert_eq!(level(server.clone()).await, 1, "3 Wings: level 1");
+    assert_eq!(level(server.clone()).await, 1, "2 Wings: level 1");
 
     let (status, body) = perk_on(&harness, &owner_s, &server, "server_tag").await;
     assert_eq!(status, Status::Ok, "{body}");
     // 1 Wing left: no level
     assert_eq!(level(server.clone()).await, 0);
-    assert_eq!(body["wings"], json!({ "count": 3, "used": 2, "free": 1 }));
+    assert_eq!(body["wings"], json!({ "count": 2, "used": 1, "free": 1 }));
     assert_eq!(body["level"], 0);
     let (_, info) = get(&harness, &owner_s, &format!("/billing/servers/{server}")).await;
     assert_eq!(
         (info["count"].as_u64(), info["level"].as_u64()),
-        (Some(3), Some(0)),
+        (Some(2), Some(0)),
         "{info}"
     );
 
@@ -352,7 +343,7 @@ async fn the_level_counts_only_the_wings_the_perks_leave() {
     .await;
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(body["chosen"], json!([]));
-    assert_eq!(body["wings"], json!({ "count": 4, "used": 0, "free": 4 }));
+    assert_eq!(body["wings"], json!({ "count": 3, "used": 0, "free": 3 }));
     assert_eq!(level(server.clone()).await, 1);
 }
 
@@ -363,15 +354,9 @@ async fn with_the_store_closed_every_perk_is_free() {
     let harness = TestHarness::new().await;
     let (_, owner_s, owner) = harness.new_user().await;
     let server = own_server(&harness, &owner).await;
-    let (status, body) = perk_on(&harness, &owner_s, &server, "badges_pets").await;
-    assert_eq!(
-        (status, error_type(&body)),
-        (Status::Forbidden, "PerkRequired"),
-        "{body}"
-    );
     let (status, body) = perk_on(&harness, &owner_s, &server, "server_tag").await;
     assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!(body["active"].as_array().unwrap().len(), 5, "{body}");
+    assert_eq!(body["active"], json!(["server_tag"]), "{body}");
     let (status, body) = set_tag(&harness, &owner_s, &server, "Z", "laurel", "#abcdef").await;
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(body["tag"]["badge"], "laurel");
@@ -413,7 +398,6 @@ async fn the_tag_is_edited_by_managers_with_the_perk_and_checked() {
         ("A B", "shield", "#112233", "tag", "characters"),
         ("😀", "shield", "#112233", "tag", "characters"),
         ("adm", "shield", "#112233", "tag", "reserved"),
-        ("ZZ", "cat", "#112233", "badge", "locked"),
         ("ZZ", "unicorn", "#112233", "badge", "unknown"),
         ("ZZ", "shield", "red", "colour", "characters"),
     ] {
@@ -606,7 +590,7 @@ async fn the_perk_lapsing_takes_the_tag_off_and_keeps_it_stored() {
     wear(&harness, &member_s, &server).await;
     assert!(worn(&harness, &member).await.is_some());
 
-    // one Wing taken back: 1 left, the tag is no longer paid for
+    // its one Wing taken back: the tag is no longer paid for
     unplace(&harness, &owner_s, &wings[..1]).await;
     assert!(worn(&harness, &member).await.is_none());
     let stored = harness.db.fetch_server(&server).await.unwrap();
@@ -638,136 +622,67 @@ async fn the_perk_lapsing_takes_the_tag_off_and_keeps_it_stored() {
     assert!(worn(&harness, &member).await.is_none());
 }
 
-// ----- badge packs -----------------------------------------------------------------
+// ----- badges -------------------------------------------------------------------
 
+/// Badges are free: the tag on, any badge may be chosen; the old badge
+/// pack perks are gone
 #[rocket::async_test]
-async fn a_pack_needs_the_tag_and_its_badge_falls_back_when_it_lapses() {
+async fn every_badge_comes_free_with_the_tag() {
     let harness = store_open().await;
     let (_, owner_s, owner) = harness.new_user().await;
     let server = own_server(&harness, &owner).await;
-    let wings = give_wings(&harness, &owner_s, &owner, &server, 5).await;
+    give_wings(&harness, &owner_s, &owner, &server, 1).await;
 
+    // an old badge pack is no perk any more
     let (status, body) = perk_on(&harness, &owner_s, &server, "badges_pets").await;
     assert_eq!(
         (status, error_type(&body)),
-        (Status::Forbidden, "PerkRequired"),
+        (Status::NotFound, "NotFound"),
         "{body}"
     );
-    assert_eq!(body["perk"], "server_tag");
+    let (status, body) = perk_on(&harness, &owner_s, &server, "server_tag").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["wings"], json!({ "count": 1, "used": 1, "free": 0 }));
 
-    perk_on(&harness, &owner_s, &server, "server_tag").await;
-    // a pack badge before its pack is on
-    let (status, body) = set_tag(&harness, &owner_s, &server, "PET", "cat", "#112233").await;
+    for (i, badge) in ["cat", "rose", "laurel", "fox", "planet"].iter().enumerate() {
+        if i > 0 {
+            age_tag(&harness, &server).await;
+        }
+        let (status, body) = set_tag(&harness, &owner_s, &server, "PET", badge, "#112233").await;
+        assert_eq!(status, Status::Ok, "{badge}: {body}");
+        assert_eq!(body["tag"]["badge"], *badge);
+    }
+    age_tag(&harness, &server).await;
+    let (status, body) = set_tag(&harness, &owner_s, &server, "PET", "nope", "#112233").await;
     assert_eq!(
         (status, body["reason"].as_str()),
-        (Status::BadRequest, Some("locked")),
+        (Status::BadRequest, Some("unknown")),
         "{body}"
     );
 
-    let (status, body) = perk_on(&harness, &owner_s, &server, "badges_pets").await;
-    assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!(body["active"], json!(["server_tag", "badges_pets"]));
-    assert_eq!(body["wings"], json!({ "count": 5, "used": 5, "free": 0 }));
-    let (status, body) = set_tag(&harness, &owner_s, &server, "PET", "cat", "#112233").await;
-    assert_eq!(status, Status::Ok, "{body}");
-
-    // another pack costs more than is free
-    let (status, body) = perk_on(&harness, &owner_s, &server, "badges_critters").await;
-    assert_eq!(
-        (status, error_type(&body)),
-        (Status::Forbidden, "NotEnoughWings"),
-        "{body}"
-    );
-    assert_eq!(
-        (body["needed"].as_u64(), body["free"].as_u64()),
-        (Some(2), Some(0))
-    );
-
-    let (member_s, member) = member_of(&harness, &server).await;
+    let (member_s, _) = member_of(&harness, &server).await;
     let (_, me) = wear(&harness, &member_s, &server).await;
-    assert_eq!(me["server_tag"]["badge"], "cat", "{me}");
-
-    // a Wing less: the pack lapses, the wearer keeps the tag with a shield
-    unplace(&harness, &owner_s, &wings[..1]).await;
-    let copy = worn(&harness, &member).await.expect("still worn");
-    assert_eq!((copy.tag.as_str(), copy.badge.as_str()), ("PET", "shield"));
-    assert_eq!(
-        harness
-            .db
-            .fetch_server(&server)
-            .await
-            .unwrap()
-            .tag
-            .unwrap()
-            .badge,
-        "cat"
-    );
-    // the card shows the shield too
-    let (_, card) = get(&harness, &member_s, &format!("/servers/{server}/profile")).await;
-    assert_eq!(card["tag"]["badge"], "shield", "{card}");
-
-    // back with the Wing: the cat is back in place, nobody chose again
-    give_wings(&harness, &owner_s, &owner, &server, 1).await;
-    assert_eq!(worn(&harness, &member).await.unwrap().badge, "cat");
-
-    // turning the tag off turns the packs off too
-    let (_, body) = delete(
-        &harness,
-        &owner_s,
-        &format!("/servers/{server}/perks/server_tag"),
-    )
-    .await;
-    assert_eq!(body["chosen"], json!([]), "{body}");
-    assert!(worn(&harness, &member).await.is_none());
+    assert_eq!(me["server_tag"]["badge"], "planet", "{me}");
 }
 
 #[rocket::async_test]
-async fn the_order_of_the_perks_decides_which_stays() {
+async fn the_perks_are_ordered_as_the_same_set() {
     let harness = store_open().await;
     let (_, owner_s, owner) = harness.new_user().await;
     let server = own_server(&harness, &owner).await;
-    let wings = give_wings(&harness, &owner_s, &owner, &server, 7).await;
-    for perk in ["server_tag", "badges_pets", "badges_critters"] {
-        let (status, body) = perk_on(&harness, &owner_s, &server, perk).await;
-        assert_eq!(status, Status::Ok, "{perk}: {body}");
-    }
+    give_wings(&harness, &owner_s, &owner, &server, 2).await;
+    perk_on(&harness, &owner_s, &server, "server_tag").await;
 
-    // 5 Wings: the tag (2) and the pets (3), first in the list
-    unplace(&harness, &owner_s, &wings[..2]).await;
-    let (_, perks) = get(&harness, &owner_s, &format!("/servers/{server}/perks")).await;
-    assert_eq!(
-        perks["active"],
-        json!(["server_tag", "badges_pets"]),
-        "{perks}"
-    );
-    assert_eq!(
-        perks["chosen"],
-        json!(["server_tag", "badges_pets", "badges_critters"])
-    );
-
-    // reordered: the critters (2) come first and the pets (3) no longer fit
     let path = format!("/servers/{server}/perks");
-    let order = json!({ "order": ["server_tag", "badges_critters", "badges_pets"] });
+    let order = json!({ "order": ["server_tag"] });
     let (status, body) = put(&harness, &owner_s, &path, Some(order.clone())).await;
     assert_eq!(status, Status::Ok, "{body}");
-    assert_eq!(
-        body["active"],
-        json!(["server_tag", "badges_critters"]),
-        "{body}"
-    );
-    assert_eq!(body["wings"], json!({ "count": 5, "used": 4, "free": 1 }));
-    assert_eq!(body["level"], 0);
+    assert_eq!(body["active"], json!(["server_tag"]), "{body}");
 
-    // only the same set
     for order in [
-        json!(["server_tag", "badges_critters"]),
-        json!([
-            "server_tag",
-            "badges_critters",
-            "badges_pets",
-            "badges_flex"
-        ]),
-        json!(["server_tag", "badges_critters", "badges_critters"]),
+        json!([]),
+        json!(["server_tag", "badges_pets"]),
+        json!(["server_tag", "server_tag"]),
     ] {
         let (status, body) = put(&harness, &owner_s, &path, Some(json!({ "order": order }))).await;
         assert_eq!(

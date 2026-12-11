@@ -368,7 +368,7 @@ pub enum ErrorType {
         reason: String,
     },
     /// The server needs this perk turned on and paid for with Wings first
-    /// (`server_tag`, `badges_critters`, ...)
+    /// (`server_tag`)
     PerkRequired {
         perk: String,
     },
