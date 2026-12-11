@@ -156,7 +156,9 @@ fn everyone_becomes_the_default_permissions() {
         assert!(has(rights, permission), "{permission}");
     }
     assert!(!has(rights, P::InviteOthers));
-    assert_eq!(imported.report.unmatched_permissions, ["USE_SOUNDBOARD"]);
+    // the soundboard has its own right here now
+    assert!(has(rights, P::UseSoundboard));
+    assert!(imported.report.unmatched_permissions.is_empty());
 }
 
 /// Every documented Discord bit either maps to rights an import may hold,
@@ -233,8 +235,13 @@ fn the_named_pairs_of_the_mapping_table() {
     assert_eq!(one(38), P::SendMessageInThreads as u64);
     assert_eq!(one(40), P::TimeoutMembers as u64);
     assert_eq!(one(52), P::BypassSlowmode as u64);
+    assert_eq!(one(33), P::ManageEvents as u64);
+    assert_eq!(one(42), P::UseSoundboard as u64);
+    assert_eq!(one(49), P::CreatePolls as u64);
     // pinning must not become deleting
     assert_eq!(one(51), 0);
+    // creating one's own events must not become managing everyone's
+    assert_eq!(one(44), 0);
 }
 
 #[test]
@@ -595,4 +602,91 @@ fn a_changed_layout_is_refused() {
     let mut wide = good.clone();
     wide.categories = vec![StructureCategory::default(); MAX_CATEGORIES + 1];
     assert!(check_structure(&wide, LIMITS).is_err());
+}
+
+/// The saved sample (`fixtures/discord_template_sample.json`): a whole
+/// template as Discord's public template address answers it, made up for
+/// the tests. Read with no network, it becomes exactly this layout.
+#[test]
+fn the_saved_sample_template() {
+    let text = include_str!("../../fixtures/discord_template_sample.json");
+    let imported = read_template(text, LIMITS).expect("the sample reads");
+    let layout = &imported.structure;
+    let report = &imported.report;
+    assert_eq!(imported.name, "Falcon Arena | ساحة الصقور");
+    assert_eq!(layout.description.as_deref(), Some("Tournaments, voice nights and clips."));
+
+    // roles: highest first, the bot's role left out, the administrator held back
+    let roles: Vec<(&str, &str)> =
+        layout.roles.iter().map(|role| (role.key.as_str(), role.name.as_str())).collect();
+    assert_eq!(roles, [("r4", "Admins"), ("r3", "Moderators"), ("r2", "Event Team"), ("r1", "Members")]);
+    assert_eq!(layout.roles[0].allow, 0);
+    assert_eq!(report.held_back, ["Admins"]);
+    let moderators = [
+        P::KickMembers, P::BanMembers, P::ManageMessages, P::MuteMembers, P::DeafenMembers,
+        P::MoveMembers, P::ManageNicknames, P::TimeoutMembers, P::ViewAuditLogs,
+    ]
+    .into_iter()
+    .fold(0, |all, right| all | right as u64);
+    assert_eq!(layout.roles[1].allow, moderators);
+    assert!(layout.roles[1].hoist);
+    assert_eq!(layout.roles[1].colour.as_deref(), Some("#e74c3c"));
+    assert_eq!(layout.roles[2].allow, P::ManageEvents as u64);
+    let everyone = [
+        P::InviteOthers, P::React, P::ViewChannel, P::SendMessage, P::CreateForumPosts,
+        P::SendEmbeds, P::UploadFiles, P::ReadMessageHistory, P::Connect, P::Listen, P::Speak,
+        P::ChangeNickname, P::ChangeAvatar, P::UseSoundboard, P::CreatePolls,
+    ]
+    .into_iter()
+    .fold(0, |all, right| all | right as u64);
+    assert_eq!(layout.default_permissions, Some(everyone));
+
+    // channels: text before voice in each category, the stage left out
+    assert!(layout.channels.is_empty());
+    let tree: Vec<(&str, Vec<&str>)> = layout
+        .categories
+        .iter()
+        .map(|category| {
+            (category.title.as_str(), category.channels.iter().map(|room| room.name.as_str()).collect())
+        })
+        .collect();
+    assert_eq!(
+        tree,
+        [
+            ("Start here", vec!["welcome", "announcements", "القوانين"]),
+            ("Community", vec!["general", "clips", "Lounge", "Squad"]),
+            ("Staff", vec!["mod-chat"]),
+        ]
+    );
+    let start = &layout.categories[0];
+    assert_eq!(start.default_permissions, Some(Override { allow: 0, deny: P::SendMessage as u64 | P::CreateForumPosts as u64 }));
+    assert!(!start.channels[0].synced, "welcome is open, unlike its category");
+    assert!(start.channels[1].announcement && start.channels[1].synced);
+    assert!(start.channels[2].synced);
+    let community = &layout.categories[1];
+    assert!(matches!(community.channels[1].channel_type, LegacyServerChannelType::Forum));
+    assert_eq!(community.channels[0].slowmode, Some(5));
+    assert_eq!(community.channels[2].max_users, None);
+    assert_eq!(community.channels[3].max_users, Some(5));
+    let staff = &layout.categories[2];
+    assert_eq!(staff.default_permissions, Some(HIDDEN));
+    assert_eq!(staff.role_permissions.keys().collect::<Vec<_>>(), ["r3"], "the bot's role is not in the layout");
+    assert!(staff.channels[0].nsfw && staff.channels[0].synced);
+    assert_eq!(layout.system_channel.as_deref(), Some("c11"));
+
+    assert_eq!((report.categories, report.channels, report.roles), (3, 8, 4));
+    assert_eq!(report.skipped_channels, ["Stage"]);
+    assert_eq!(report.member_overrides, 1);
+    assert_eq!(report.private_channels, 1);
+    assert_eq!(report.mature_channels, 1);
+    assert_eq!(report.unmatched_permissions, ["CREATE_EVENTS"]);
+    assert!(report.shortened.is_empty());
+    assert_eq!((report.over_limit_channels, report.over_limit_roles), (0, 0));
+    assert_eq!(check_structure(layout, LIMITS), Ok(()));
+
+    // nothing about the maker, the source server or the bot survives
+    let kept = format!("{} {}", serde_json::to_string(layout).unwrap(), serde_json::to_string(report).unwrap());
+    for secret in ["sample-maker", "Sample Maker", "100000000000000001", "200000000000000002", "300000000000000003", "SampleTpl0001"] {
+        assert!(!kept.contains(secret), "{secret} survived");
+    }
 }

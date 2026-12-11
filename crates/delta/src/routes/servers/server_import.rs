@@ -289,9 +289,10 @@ mod test {
         (server, channels)
     }
 
-    /// Off is the shipped state: both routes are closed
+    /// On is the shipped state; switched off, both routes are closed
     #[rocket::async_test]
     async fn closed_while_the_feature_is_off() {
+        revolt_config::overwrite_config(|config| config.features.server_import.enabled = false).await;
         let harness = TestHarness::new().await;
         let (_, session, user) = harness.new_user().await;
         let body = json!({ "text": template().to_string() });

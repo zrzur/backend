@@ -4381,10 +4381,13 @@ mod release_integrity_tests {
 
     /// New features ship off, and the address is Discord's documented one
     #[test]
-    fn shipped_server_import_is_off() {
+    fn shipped_server_import_is_on() {
         let s = shipped();
-        assert!(!s.features.server_import.enabled);
-        assert!(!s.features.server_import.link_fetch);
+        assert!(s.features.server_import.enabled);
+        assert!(s.features.server_import.link_fetch);
+        // a configuration that leaves the section out keeps it off
+        let unset = FeaturesServerImport::default();
+        assert!(!unset.enabled && !unset.link_fetch);
         assert_eq!(
             s.features.server_import.template_endpoint,
             "https://discord.com/api/v10/guilds/templates/"
