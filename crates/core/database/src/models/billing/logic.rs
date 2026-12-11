@@ -423,6 +423,7 @@ pub async fn process_lapsed_billing(db: &Database) -> Result<()> {
                 &item.user_id,
                 v0::OrderProduct::Supercharge {
                     server: item.server_id.clone().unwrap_or_default(),
+                    team: item.team_id.clone(),
                     quantity: None,
                 },
                 billing.supercharge_price,

@@ -849,6 +849,52 @@ async fn client_cannot_choose_price_or_touch_other_orders() {
 }
 
 #[rocket::async_test]
+async fn a_feather_bought_for_a_team_goes_to_the_team() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let (server, _) = harness.new_server(&user).await;
+    Member::create(&harness.db, &server, &user, None).await.unwrap();
+    let (status, team) = post_json(
+        &harness,
+        &session,
+        "/teams",
+        json!({ "name": "Wing Squad", "tag": "WSQ", "server": server.id }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{team}");
+    let team_id = team["_id"].as_str().unwrap().to_string();
+
+    // a stranger cannot buy for it, nor name a server and a team at once
+    let (_, stranger, _) = harness.new_user().await;
+    let (status, _) =
+        buy(&harness, &stranger, json!({ "type": "Supercharge", "team": team_id })).await;
+    assert_eq!(status, Status::NotFound);
+    let (status, _) = buy(
+        &harness,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "team": team_id }),
+    )
+    .await;
+    assert_ne!(status, Status::Ok);
+
+    let (status, checkout) =
+        buy(&harness, &session, json!({ "type": "Supercharge", "team": team_id })).await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let session_id = session_id_of(&checkout);
+    mock.pay(&session_id);
+    webhook(&harness, "evt_team_wing", "checkout.session.completed", &session_id).await;
+    settle(&harness).await;
+
+    let feathers = harness.db.fetch_supercharges_by_order(&order_id).await.unwrap();
+    assert_eq!(feathers.len(), 1);
+    assert_eq!(feathers[0].team_id.as_deref(), Some(team_id.as_str()));
+    assert!(feathers[0].server_id.is_none());
+    let team_now = harness.db.fetch_team(&team_id).await.unwrap();
+    assert_eq!(team_now.wings.unwrap().count, 1);
+}
+
+#[rocket::async_test]
 async fn feathers_quantity_renewal_and_failed_renewal() {
     let (harness, mock) = sandbox(|_| {}).await;
     let (_, session, user) = harness.new_user().await;
