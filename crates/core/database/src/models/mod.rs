@@ -35,6 +35,7 @@ mod email_log;
 mod team_applications;
 mod team_volunteers;
 mod teams;
+mod leagues;
 mod plugins;
 mod scheduled_messages;
 mod policy_changes;
@@ -96,6 +97,7 @@ pub use email_log::*;
 pub use team_applications::*;
 pub use team_volunteers::*;
 pub use teams::*;
+pub use leagues::*;
 pub use plugins::*;
 pub use scheduled_messages::*;
 pub use policy_changes::*;
@@ -183,6 +185,7 @@ pub trait AbstractDatabase:
     + team_applications::AbstractTeamApplications
     + team_volunteers::AbstractTeamVolunteers
     + teams::AbstractTeams
+    + leagues::AbstractLeagues
     + linked_accounts::AbstractLinkedAccounts
     + saved_reminders::AbstractSavedReminders
     + scheduled_messages::AbstractScheduledMessages

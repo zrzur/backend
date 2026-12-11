@@ -141,6 +141,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::ServerEventOverCapacity { .. } => Status::Conflict,
             ErrorType::PlusRequired { .. } => Status::Forbidden,
             ErrorType::TeamsDisabled => Status::Forbidden,
+            ErrorType::LeaguesDisabled => Status::Forbidden,
             ErrorType::TeamInvalid { .. } => Status::BadRequest,
             ErrorType::TeamNameTaken => Status::Conflict,
             ErrorType::TeamConflict { .. } => Status::Conflict,

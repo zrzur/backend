@@ -127,6 +127,7 @@ impl IntoResponse for Error {
             ErrorType::ServerEventOverCapacity { .. } => StatusCode::CONFLICT,
             ErrorType::PlusRequired { .. } => StatusCode::FORBIDDEN,
             ErrorType::TeamsDisabled => StatusCode::FORBIDDEN,
+            ErrorType::LeaguesDisabled => StatusCode::FORBIDDEN,
             ErrorType::TeamInvalid { .. } => StatusCode::BAD_REQUEST,
             ErrorType::TeamNameTaken => StatusCode::CONFLICT,
             ErrorType::TeamConflict { .. } => StatusCode::CONFLICT,

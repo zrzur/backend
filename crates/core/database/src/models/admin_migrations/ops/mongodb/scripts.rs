@@ -152,6 +152,9 @@ const PENDING_USER_NOTE_INDEXES: i32 = 116;
 /// Renumbered to 117 in the integration dry run (feat/stickers).
 const PENDING_STICKER_INDEX: i32 = 117;
 
+/// Renumbered to 118 in the integration dry run (feat/leagues).
+const PENDING_LEAGUE_INDEXES: i32 = 118;
+
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
 pub fn session_grace_until(now: Timestamp, idle_days: u32) -> Timestamp {
@@ -2880,6 +2883,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_sticker_index(&db.db()).await;
     }
 
+    if revision <= PENDING_LEAGUE_INDEXES {
+        info!("Running migration [revision {PENDING_LEAGUE_INDEXES} / 11-12-2026]: Indexes for league seasons and results (proposal 0030)");
+        create_league_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3546,6 +3554,29 @@ pub async fn create_tournament_indexes(db: &crate::mongodb::Database) {
 }
 
 /// Tournaments: what crond looks for on every pass
+/// League seasons by game and region, and results by season and by team
+/// (proposal 0030)
+pub async fn create_league_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "league_seasons",
+            doc! { "key": { "game.id": 1_i32, "region": 1_i32, "starts_at": -1_i32 }, "name": "game_region_starts" },
+        ),
+        (
+            "league_results",
+            doc! { "key": { "season": 1_i32, "team": 1_i32 }, "name": "season_team" },
+        ),
+        (
+            "league_results",
+            doc! { "key": { "team": 1_i32 }, "name": "team" },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
 pub async fn create_tournament_crond_indexes(db: &crate::mongodb::Database) {
     for (collection, index) in [
         (

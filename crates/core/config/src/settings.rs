@@ -2032,6 +2032,83 @@ pub struct FeaturesTeams {
     pub levels: Vec<TeamLevel>,
 }
 
+/// Leagues (proposal 0030): seasons where teams earn ranking points from
+/// their places in finished public tournaments. These are the defaults of a
+/// new season; staff may change them per season before it starts.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesLeagues {
+    /// Off: every league route answers `LeaguesDisabled`, no points are given
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_league_first")]
+    pub points_first: u32,
+    #[serde(default = "default_league_second")]
+    pub points_second: u32,
+    #[serde(default = "default_league_top4")]
+    pub points_top4: u32,
+    #[serde(default = "default_league_top8")]
+    pub points_top8: u32,
+    #[serde(default = "default_league_played")]
+    pub points_played: u32,
+    /// How many of a team's best results count
+    #[serde(default = "default_league_best_results")]
+    pub best_results: u32,
+    /// How many counted results may come from one server
+    #[serde(default = "default_league_per_server")]
+    pub per_server: u32,
+    /// Team entries a tournament needs to count
+    #[serde(default = "default_league_min_entries")]
+    pub min_entries: u32,
+    /// Below this many team entries a tournament gives half points
+    #[serde(default = "default_league_full_points_entries")]
+    pub full_points_entries: u32,
+}
+
+fn default_league_first() -> u32 {
+    100
+}
+fn default_league_second() -> u32 {
+    70
+}
+fn default_league_top4() -> u32 {
+    50
+}
+fn default_league_top8() -> u32 {
+    30
+}
+fn default_league_played() -> u32 {
+    10
+}
+fn default_league_best_results() -> u32 {
+    5
+}
+fn default_league_per_server() -> u32 {
+    2
+}
+fn default_league_min_entries() -> u32 {
+    4
+}
+fn default_league_full_points_entries() -> u32 {
+    8
+}
+
+impl Default for FeaturesLeagues {
+    fn default() -> Self {
+        FeaturesLeagues {
+            enabled: true,
+            points_first: default_league_first(),
+            points_second: default_league_second(),
+            points_top4: default_league_top4(),
+            points_top8: default_league_top8(),
+            points_played: default_league_played(),
+            best_results: default_league_best_results(),
+            per_server: default_league_per_server(),
+            min_entries: default_league_min_entries(),
+            full_points_entries: default_league_full_points_entries(),
+        }
+    }
+}
+
 /// One team level (proposal 0008): its Wings threshold, if it differs from
 /// the server one, and the limits it raises
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -2176,6 +2253,10 @@ pub struct Features {
     /// to names. Their paid side is the captain's Plus.
     #[serde(default)]
     pub teams: FeaturesTeams,
+
+    /// Leagues (proposal 0030): seasons and rankings of teams
+    #[serde(default)]
+    pub leagues: FeaturesLeagues,
 
     #[serde(default)]
     pub advanced: FeaturesAdvanced,

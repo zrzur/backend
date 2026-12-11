@@ -1216,6 +1216,23 @@ ticket_custom_messages = false
 ticket_bot = false
 ticket_archive = false
 
+[features.leagues]
+# Leagues (proposal 0030): a season for one game in one region; teams earn
+# ranking points from their places in finished public tournaments. Staff
+# open seasons; these are a new season's defaults. Prizes are not paid.
+enabled = true
+points_first = 100
+points_second = 70
+points_top4 = 50
+points_top8 = 30
+points_played = 10
+# the best results that count, and at most this many from one server
+best_results = 5
+per_server = 2
+# team entries a tournament needs to count, and below how many it gives half
+min_entries = 4
+full_points_entries = 8
+
 [features.teams]
 # Teams (proposal 0008): lasting groups of players across Zrzur with a name,
 # a tag beside their members' names, a captain, a team chat and a record.

@@ -400,6 +400,8 @@ pub enum ErrorType {
     },
     /// Teams are switched off on this instance
     TeamsDisabled,
+    /// Leagues are switched off on this instance (proposal 0030)
+    LeaguesDisabled,
     /// A field of a team request was refused. `reason` is one of `length`,
     /// `characters`, `filtered`, `reserved`, `too_many`, `unknown`
     TeamInvalid {

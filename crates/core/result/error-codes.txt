@@ -155,6 +155,7 @@ TeamLogoTooLarge
 TeamNameTaken
 TeamRoleRequired
 TeamsDisabled
+LeaguesDisabled
 ThreadsDisabled
 TooManyAttachments
 TooManyBotCreations

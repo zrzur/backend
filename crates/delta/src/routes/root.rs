@@ -96,6 +96,9 @@ pub struct RevoltFeatures {
     pub applications: bool,
     /// Whether servers can run tournaments
     pub tournaments: bool,
+    /// Whether leagues (seasons and rankings of teams, proposal 0030) are on
+    #[serde(default)]
+    pub leagues: bool,
     /// Whether an invite link can make an account that enters the server at
     /// once (`POST /auth/account/join`)
     pub join_by_link: bool,
@@ -302,6 +305,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             teams: config.features.teams.enabled,
             applications: config.features.applications,
             tournaments: config.features.tournaments.enabled,
+            leagues: config.features.leagues.enabled && config.features.teams.enabled,
             join_by_link: config.features.join_by_link_enabled
                 && !config.api.smtp.host.is_empty(),
             bot_dms: config.features.bot_dms_enabled,
