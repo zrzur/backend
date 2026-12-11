@@ -228,6 +228,7 @@ impl AbstractUsers for ReferenceDb {
             let relation = Relationship {
                 id: target_id.to_string(),
                 status: relationship.clone(),
+                spam: false,
             };
 
             if let Some(relations) = &mut user.relations {
@@ -252,6 +253,19 @@ impl AbstractUsers for ReferenceDb {
             relations.retain(|relation| relation.id != target_id);
         }
 
+        Ok(())
+    }
+
+    async fn mark_friend_request_spam(&self, user_id: &str, target_id: &str) -> Result<()> {
+        let mut users = self.users.lock().await;
+        let user = users
+            .get_mut(user_id)
+            .ok_or_else(|| create_error!(NotFound))?;
+        if let Some(relation) = user.relations.iter_mut().flatten().find(|relation| {
+            relation.id == target_id && relation.status == RelationshipStatus::Incoming
+        }) {
+            relation.spam = true;
+        }
         Ok(())
     }
 

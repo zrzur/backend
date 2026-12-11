@@ -167,6 +167,10 @@ auto_derived!(
         #[serde(rename = "_id")]
         pub id: String,
         pub status: RelationshipStatus,
+        /// An incoming friend request in the Spam folder (`util::dm_spam`
+        /// in delta); any change of status clears it
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub spam: bool,
     }
 
     /// Presence status
@@ -1119,6 +1123,7 @@ impl User {
             let relation = Relationship {
                 id: user_b.id.to_string(),
                 status,
+                spam: false,
             };
 
             if let Some(relations) = &mut self.relations {
@@ -1209,6 +1214,18 @@ impl User {
         amqp: &AMQP,
         target: &mut User,
     ) -> Result<()> {
+        self.add_friend_marked(db, amqp, target, false).await
+    }
+
+    /// [`User::add_friend`]; a new request with `spam` goes to the other
+    /// person's Spam folder, without a notification
+    pub async fn add_friend_marked(
+        &mut self,
+        db: &Database,
+        amqp: &AMQP,
+        target: &mut User,
+        spam: bool,
+    ) -> Result<()> {
         // official accounts take no friends
         if target.official || self.official {
             return Err(create_error!(OfficialAccount));
@@ -1267,7 +1284,9 @@ impl User {
                     }));
                 }
 
-                _ = amqp.friend_request_received(target, self).await;
+                if !spam {
+                    _ = amqp.friend_request_received(target, self).await;
+                }
 
                 // Send the friend request
                 self.apply_relationship(
@@ -1276,7 +1295,19 @@ impl User {
                     RelationshipStatus::Outgoing,
                     RelationshipStatus::Incoming,
                 )
-                .await
+                .await?;
+                if spam {
+                    db.mark_friend_request_spam(&target.id, &self.id).await?;
+                    if let Some(relation) = target
+                        .relations
+                        .iter_mut()
+                        .flatten()
+                        .find(|relation| relation.id == self.id)
+                    {
+                        relation.spam = true;
+                    }
+                }
+                Ok(())
             }
         }
     }

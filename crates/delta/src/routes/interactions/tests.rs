@@ -138,6 +138,7 @@ async fn people_picked_are_shown_from_the_bots_view() {
     let friend = |id: &str| Relationship {
         id: id.to_string(),
         status: RelationshipStatus::Friend,
+        spam: false,
     };
     s.harness
         .db

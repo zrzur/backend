@@ -1021,6 +1021,28 @@ enabled = false
 perceptual_max_distance = 6
 # ONNX model served from Zrzur's own CDN; empty: no on-device classifier
 client_model_url = ""
+[features.dm_spam]
+# Spam folders for message and friend requests, and automatic limits on
+# accounts that send many (proposal 0026). Off unless enabled. A request is
+# marked spam when its sender's account is younger than young_account_hours,
+# sent more than spam_after_daily requests in 24 hours, or (first message of
+# a message request) sends a link while younger than link_account_days.
+# Over the hourly or daily limit the next request needs a captcha (when one
+# is configured); over the hard daily limit the account gets limited access
+# (no new message or friend requests) for limited_hours, as an automatic
+# Trust & Safety action the person can appeal. 0 is no limit.
+enabled = false
+young_account_hours = 72
+link_account_days = 7
+spam_after_daily = 10
+dm_hourly = 10
+dm_hourly_young = 5
+dm_daily = 20
+dm_daily_hard = 50
+friend_hourly = 10
+friend_daily = 30
+friend_daily_hard = 60
+limited_hours = 24
 
 [features.vanity]
 # Custom invite links (zrzur.cc/<name>). Official and partner servers may

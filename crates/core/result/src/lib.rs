@@ -657,6 +657,12 @@ pub enum ErrorType {
     InvitesPaused,
     /// A server you share paused DMs between members who aren't friends
     DirectMessagesPaused,
+    /// Limited access after too many message or friend requests: no new
+    /// ones until `until` (milliseconds since 1970). An automatic Trust &
+    /// Safety action the person can appeal.
+    ContactLimited {
+        until: i64,
+    },
     NotElevated,
     NotPrivileged,
     CannotGiveMissingPermissions,

@@ -408,6 +408,24 @@ impl AbstractUsers for MongoDb {
             .map_err(|_| create_database_error!("update_one", COL))
     }
 
+    async fn mark_friend_request_spam(&self, user_id: &str, target_id: &str) -> Result<()> {
+        self.col::<User>(COL)
+            .update_one(
+                doc! {
+                    "_id": user_id,
+                    "relations": {
+                        "$elemMatch": { "_id": target_id, "status": "Incoming" }
+                    }
+                },
+                doc! {
+                    "$set": { "relations.$.spam": true }
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", COL))
+    }
+
     async fn add_ignored_user(&self, user_id: &str, target_id: &str) -> Result<()> {
         self.col::<User>(COL)
             .update_one(

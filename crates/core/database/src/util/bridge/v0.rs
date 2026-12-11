@@ -258,6 +258,7 @@ impl From<crate::Channel> for Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
                 ..
             } => Channel::DirectMessage {
                 id,
@@ -265,6 +266,7 @@ impl From<crate::Channel> for Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
             },
             crate::Channel::Group {
                 id,
@@ -341,6 +343,7 @@ impl From<Channel> for crate::Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
             } => crate::Channel::DirectMessage {
                 id,
                 active,
@@ -349,6 +352,7 @@ impl From<Channel> for crate::Channel {
                 started_by: vec![],
                 stopped_by: vec![],
                 request_for,
+                request_spam,
             },
             Channel::Group {
                 id,
@@ -435,6 +439,7 @@ impl From<crate::PartialChannel> for PartialChannel {
             thread: value.thread.map(Into::into),
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
+            request_spam: value.request_spam,
         }
     }
 }
@@ -460,6 +465,7 @@ impl From<PartialChannel> for crate::PartialChannel {
             thread: value.thread.map(Into::into),
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
+            request_spam: value.request_spam,
         }
     }
 }
@@ -473,6 +479,7 @@ impl From<FieldsChannel> for crate::FieldsChannel {
             FieldsChannel::Voice => crate::FieldsChannel::Voice,
             FieldsChannel::Slowmode => crate::FieldsChannel::Slowmode,
             FieldsChannel::RequestFor => crate::FieldsChannel::RequestFor,
+            FieldsChannel::RequestSpam => crate::FieldsChannel::RequestSpam,
         }
     }
 }
@@ -486,6 +493,7 @@ impl From<crate::FieldsChannel> for FieldsChannel {
             crate::FieldsChannel::Voice => FieldsChannel::Voice,
             crate::FieldsChannel::Slowmode => FieldsChannel::Slowmode,
             crate::FieldsChannel::RequestFor => FieldsChannel::RequestFor,
+            crate::FieldsChannel::RequestSpam => FieldsChannel::RequestSpam,
         }
     }
 }

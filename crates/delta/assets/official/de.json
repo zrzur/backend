@@ -1094,5 +1094,13 @@
   "application.cooldown": {
     "title": "",
     "body": " Mit diesem Formular kannst du dich ab **{until}** wieder bewerben."
+  },
+  "action.limit_contact": {
+    "title": "⛔ Vorübergehend eingeschränkter Zugang",
+    "body": "Dein Konto hat in kurzer Zeit sehr viele Nachrichten- oder Freundschaftsanfragen gesendet. Deshalb kannst du für **{duration}**, bis **{until}**, keine Unterhaltungen mit Personen beginnen, die nicht deine Freunde sind, und ihnen keine Freundschaftsanfragen senden. Deine Freunde, Server und Unterhaltungen funktionieren wie bisher.\n\n{statement}"
+  },
+  "reporter.what.limit_contact": {
+    "title": "",
+    "body": "die neuen Anfragen des Kontos für eine Weile eingeschränkt"
   }
 }

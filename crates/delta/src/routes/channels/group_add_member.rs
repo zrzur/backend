@@ -38,6 +38,10 @@ pub async fn add_member(
             // The member's privacy settings decide who may add them
             let member = member_id.as_user(db).await?;
             member.can_be_added_to_group_by(&user)?;
+            // limited access: nobody new who is not a friend
+            if !user.is_friends_with(&member.id) {
+                crate::util::dm_spam::assert_not_limited(db, &user).await?;
+            }
 
             channel
                 .add_user_to_group(db, amqp, &member, &user.id)
