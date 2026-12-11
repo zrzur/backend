@@ -133,6 +133,7 @@ impl<'r> Responder<'r, 'static> for Error {
             ErrorType::TooManyReminders { .. } => Status::BadRequest,
             ErrorType::TooManyScheduledMessages { .. } => Status::BadRequest,
             ErrorType::TooManySavedMessages { .. } => Status::BadRequest,
+            ErrorType::TooManyUserNotes { .. } => Status::BadRequest,
             ErrorType::TooManyServerEventDrafts { .. } => Status::BadRequest,
             ErrorType::ServerEventReasonRequired => Status::Forbidden,
             ErrorType::ServerEventFull => Status::Conflict,
