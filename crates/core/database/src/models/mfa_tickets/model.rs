@@ -72,23 +72,39 @@ impl MFATicket {
 
     /// Populate an MFA ticket with valid MFA codes
     pub async fn populate(&mut self, mfa: &MultiFactorAuthentication) {
-        self.set_issued_totp_code(mfa.totp_token.generate_code().ok().as_deref());
+        self.set_issued_totp_code(mfa.totp_token.generate_code().ok().as_deref()).await;
     }
 
-    /// Remember the TOTP code of the moment the ticket is made, as a hash
-    pub fn set_issued_totp_code(&mut self, code: Option<&str>) {
-        self.last_totp_code = code.map(|code| Self::totp_code_hash(&self.account_id, code));
+    /// Remember the TOTP code of the moment the ticket is made, as a keyed
+    /// digest (0024): a plain hash of six digits is reversed in a moment.
+    /// Without the server's keys nothing is remembered (the code the secret
+    /// accepts still works).
+    pub async fn set_issued_totp_code(&mut self, code: Option<&str>) {
+        let Ok(sealer) = crate::util::sealed::sealer().await else {
+            self.last_totp_code = None;
+            return;
+        };
+        self.last_totp_code = code.map(|code| Self::totp_code_hash(&sealer, &self.account_id, code));
     }
 
     /// Whether `code` (normalised) is the TOTP code the ticket was made with
-    pub fn issued_with_totp_code(&self, code: &str) -> bool {
-        self.last_totp_code.as_deref().is_some_and(|stored| {
-            crate::same_token_hash(stored, &Self::totp_code_hash(&self.account_id, code))
-        })
+    pub async fn issued_with_totp_code(&self, code: &str) -> bool {
+        let Some(stored) = self.last_totp_code.as_deref() else {
+            return false;
+        };
+        let Ok(sealer) = crate::util::sealed::sealer().await else {
+            return false;
+        };
+        crate::same_token_hash(stored, &Self::totp_code_hash(&sealer, &self.account_id, code))
     }
 
-    fn totp_code_hash(account_id: &str, code: &str) -> String {
-        crate::hash_token(&format!("{account_id}:{}", normalise_totp_code(code)))
+    fn totp_code_hash(sealer: &crate::util::sealed::Sealer, account_id: &str, code: &str) -> String {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let digest = sealer.pepper(
+            "mfa ticket totp",
+            format!("{account_id}:{}", normalise_totp_code(code)).as_bytes(),
+        );
+        format!("zrp1.{}", URL_SAFE_NO_PAD.encode(digest.as_slice()))
     }
 
     /// Save model

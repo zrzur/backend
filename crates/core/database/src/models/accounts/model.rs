@@ -579,7 +579,7 @@ impl Account {
             // the address has an account: the password is hashed all the
             // same (the time it takes) and a mail that cannot go out is not
             // an error here (review 2026-12-06, lower 10)
-            let _ = hash_password(plaintext_password);
+            let _ = hash_password(plaintext_password).await;
 
             // Resend account verification or send password reset
             let sent = if let EmailVerification::Pending { .. } = &account.verification {
@@ -594,7 +594,7 @@ impl Account {
             Ok(account)
         } else {
             // Hash the user's password
-            let password = hash_password(plaintext_password)?;
+            let password = hash_password(plaintext_password).await?;
 
             // Create a new account
             let mut account = Account {
@@ -977,19 +977,25 @@ impl Account {
         let _ = argon2::verify_encoded(&DUMMY_HASH, plaintext_password.as_bytes());
     }
 
-    /// Verify a user's password is correct
-    pub fn verify_password(&self, plaintext_password: &str) -> Result<()> {
-        argon2::verify_encoded(&self.password, plaintext_password.as_bytes())
-            .map(|v| {
-                if v {
-                    Ok(())
-                } else {
-                    Err(create_error!(InvalidCredentials))
-                }
-            })
-            // To prevent user enumeration, we should ignore
-            // the error and pretend the password is wrong.
-            .map_err(|_| create_error!(InvalidCredentials))?
+    /// Verify a user's password is correct. A malformed hash counts as a
+    /// wrong password (no user enumeration).
+    pub async fn verify_password(&self, plaintext_password: &str) -> Result<()> {
+        let sealer = crate::util::sealed::sealer().await?;
+        if crate::util::password::verify_password_with(&sealer, &self.password, plaintext_password) {
+            Ok(())
+        } else {
+            Err(create_error!(InvalidCredentials))
+        }
+    }
+
+    /// After a right password: a hash from before the pepper is made again
+    /// with it (0024). Saved by the caller's next save, or here.
+    pub async fn upgrade_password_hash(&mut self, db: &Database, plaintext_password: &str) -> Result<()> {
+        if crate::util::password::needs_rehash(&self.password) {
+            self.password = hash_password(plaintext_password.to_string()).await?;
+            db.save_account_own_changes(self).await?;
+        }
+        Ok(())
     }
 
     /// Validate an MFA response
@@ -1004,7 +1010,7 @@ impl Account {
         match response {
             v0::MFAResponse::Password { password } => {
                 if allowed_methods.contains(&MFAMethod::Password) {
-                    self.verify_password(&password)
+                    self.verify_password(&password).await
                 } else {
                     Err(create_error!(DisallowedMFAMethod))
                 }
@@ -1034,9 +1040,10 @@ impl Account {
                         // The code of the moment the ticket was made, or one
                         // the secret accepts now; either works once for the
                         // account, across tickets and sign-ins
-                        let known = ticket
-                            .as_ref()
-                            .is_some_and(|ticket| ticket.issued_with_totp_code(&totp_code));
+                        let known = match ticket.as_ref() {
+                            Some(ticket) => ticket.issued_with_totp_code(&totp_code).await,
+                            None => false,
+                        };
                         if (known || self.mfa.totp_token.accepts_code(&totp_code))
                             && claim_totp_code(&self.id, &totp_code).await
                         {
@@ -1110,6 +1117,9 @@ impl Account {
         exclude_session_id: Option<String>,
     ) -> Result<()> {
         db.delete_all_sessions(&self.id, exclude_session_id.clone())
+            .await?;
+        // their end-to-end encryption devices go with them (proposal 0023)
+        db.delete_e2ee_devices_of(&self.id, exclude_session_id.as_deref())
             .await?;
         db.revoke_all_oauth_tokens(&self.id).await?;
 

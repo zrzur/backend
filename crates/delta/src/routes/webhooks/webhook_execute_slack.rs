@@ -235,6 +235,7 @@ fn body_from_slack(payload: &Value) -> (v0::DataMessageSend, Option<String>, Opt
             interaction: None,
             poll: None,
             sticker: None,
+            e2ee: None,
             flags: None,
             game_invite: None,
         },

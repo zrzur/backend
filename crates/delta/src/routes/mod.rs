@@ -16,6 +16,7 @@ mod discover;
 mod game_invites;
 mod games;
 mod discover_review;
+mod e2ee;
 mod team_desk;
 pub(crate) mod interactions;
 mod invites;
@@ -114,6 +115,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/push" => push::routes(),
             "/support" => support::routes(),
             "/sync" => sync::routes(),
+            "/e2ee" => e2ee::routes(),
             "/webhooks" => webhooks::routes(),
             "/connections" => connections::routes()
         };
@@ -155,6 +157,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/push" => push::routes(),
             "/support" => support::routes(),
             "/sync" => sync::routes(),
+            "/e2ee" => e2ee::routes(),
             "/connections" => connections::routes()
         };
     }
@@ -264,7 +267,8 @@ fn custom_openapi_spec() -> OpenApi {
             "name": "Miscellaneous",
             "tags": [
               "Sync",
-              "Web Push"
+              "Web Push",
+              "End-to-end Encryption"
             ]
           }
         ]),
@@ -441,6 +445,13 @@ fn custom_openapi_spec() -> OpenApi {
                 name: "Web Push".to_owned(),
                 description: Some(
                     "Subscribe to and receive Zrzur push notifications while offline".to_owned(),
+                ),
+                ..Default::default()
+            },
+            Tag {
+                name: "End-to-end Encryption".to_owned(),
+                description: Some(
+                    "Deliver locked keys, MLS commits and Welcomes for encrypted direct messages and groups; the server cannot read them".to_owned(),
                 ),
                 ..Default::default()
             },

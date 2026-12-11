@@ -146,6 +146,7 @@ mod test {
                 interaction: None,
                 poll: None,
                 sticker: None,
+                e2ee: None,
                 flags: None,
                 game_invite: None,
             },

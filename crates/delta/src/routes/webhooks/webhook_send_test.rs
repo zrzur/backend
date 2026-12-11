@@ -53,6 +53,7 @@ pub async fn webhook_send_test(
         interaction: None,
         poll: None,
         sticker: None,
+        e2ee: None,
         flags: Some(1 << v0::MessageFlags::SuppressNotifications as u32),
         game_invite: None,
     };

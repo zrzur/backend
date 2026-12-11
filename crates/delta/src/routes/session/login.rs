@@ -88,11 +88,13 @@ pub async fn login(
 
             // Verify the password is correct. Nothing else about the
             // account is told before this passes (enumeration).
-            if let Err(err) = account.verify_password(&password) {
+            if let Err(err) = account.verify_password(&password).await {
                 count_login_failure(&email_normalised, &client.0, captcha_enabled).await;
                 return Err(err);
             }
             clear_login_failures(&email_normalised).await;
+            // a hash from before the pepper is replaced now (0024)
+            account.upgrade_password_hash(db, &password).await?;
 
             // Make sure the account has been verified
             if let EmailVerification::Pending { .. } = account.verification {
@@ -552,7 +554,7 @@ mod tests {
         account.save(&harness.db).await.unwrap();
 
         let mut ticket = MFATicket::new(account.id.to_string(), true);
-        ticket.set_issued_totp_code(Some("token from earlier"));
+        ticket.set_issued_totp_code(Some("token from earlier")).await;
         ticket.save(&harness.db).await.unwrap();
 
         let res = harness
@@ -1340,7 +1342,7 @@ mod tests {
         let mut tickets = vec![];
         for _ in 0..2 {
             let mut ticket = MFATicket::new(account.id.to_string(), false);
-            ticket.set_issued_totp_code(Some(&code));
+            ticket.set_issued_totp_code(Some(&code)).await;
             ticket.save(&harness.db).await.unwrap();
             tickets.push(ticket.token);
         }

@@ -1,0 +1,219 @@
+use std::collections::HashSet;
+
+use revolt_database::{
+    util::e2ee::{assert_enabled, check_blob, now_millis},
+    util::permissions::DatabasePermissionQuery,
+    util::validation::validation_failed,
+    Channel, Database, E2eeKeyPackage, Session, User, E2EE_MAX_BLOB_BYTES, E2EE_MAX_KEY_PACKAGES,
+    E2EE_MAX_STATE_BYTES,
+};
+use revolt_models::v0;
+use revolt_permissions::{calculate_user_permissions, UserPermission};
+use revolt_result::{create_error, Result};
+use rocket_empty::EmptyResponse;
+use rocket::{serde::json::Json, State};
+use ulid::Ulid;
+use validator::Validate;
+
+/// # Fetch Device State
+///
+/// This session's locked MLS state and its version (0 and no state when
+/// nothing was saved yet).
+#[openapi(tag = "End-to-end Encryption")]
+#[get("/devices/@me/state")]
+pub async fn fetch_state(db: &State<Database>, session: Session) -> Result<Json<v0::E2eeState>> {
+    assert_enabled().await?;
+    Ok(Json(match db.fetch_e2ee_device(&session.id).await? {
+        Some(device) if device.user == session.user_id => v0::E2eeState {
+            state: device.state,
+            version: device.version,
+        },
+        _ => v0::E2eeState {
+            state: None,
+            version: 0,
+        },
+    }))
+}
+
+/// # Save Device State
+///
+/// Save this session's locked MLS state. `if_version` is the version the
+/// save builds on (0 the first time); when another tab saved first the save
+/// is refused with `E2eeConflict`: fetch, merge and try again.
+#[openapi(tag = "End-to-end Encryption")]
+#[put("/devices/@me/state", data = "<data>")]
+pub async fn save_state(
+    db: &State<Database>,
+    session: Session,
+    data: Json<v0::DataE2eeState>,
+) -> Result<Json<v0::E2eeState>> {
+    assert_enabled().await?;
+    let data = data.into_inner();
+    check_blob(&data.state, E2EE_MAX_STATE_BYTES)?;
+
+    let version = db
+        .save_e2ee_device_state(&session.id, &session.user_id, &data.state, data.if_version, now_millis())
+        .await?
+        .ok_or_else(|| create_error!(E2eeConflict))?;
+
+    Ok(Json(v0::E2eeState {
+        state: None,
+        version,
+    }))
+}
+
+/// # Delete Own Device
+///
+/// Remove this session's device: its locked state, its waiting KeyPackages
+/// and Welcomes. Used after starting encryption again with new keys (the
+/// old ones lost): the session then saves a first state again
+/// (`if_version` 0) and joins its chats as a new device.
+#[openapi(tag = "End-to-end Encryption")]
+#[delete("/devices/@me")]
+pub async fn delete_own_device(db: &State<Database>, session: Session) -> Result<EmptyResponse> {
+    assert_enabled().await?;
+    db.delete_e2ee_device(&session.id).await?;
+    Ok(EmptyResponse)
+}
+
+/// # Upload KeyPackages
+///
+/// Keep KeyPackages of this session on the server, so others can add it to
+/// a chat. At most 100 wait at a time. The session must have saved its
+/// state first.
+#[openapi(tag = "End-to-end Encryption")]
+#[post("/devices/@me/key_packages", data = "<data>")]
+pub async fn upload_key_packages(
+    db: &State<Database>,
+    session: Session,
+    data: Json<v0::DataE2eeKeyPackages>,
+) -> Result<Json<v0::E2eeKeyPackageCount>> {
+    assert_enabled().await?;
+    let data = data.into_inner();
+
+    match db.fetch_e2ee_device(&session.id).await? {
+        Some(device) if device.user == session.user_id => {}
+        _ => return Err(create_error!(InvalidOperation)),
+    }
+
+    if data.key_packages.is_empty() {
+        return Err(create_error!(InvalidOperation));
+    }
+    for package in &data.key_packages {
+        check_blob(package, E2EE_MAX_BLOB_BYTES)?;
+    }
+
+    let waiting = db.count_e2ee_key_packages(&session.id).await?;
+    if waiting + data.key_packages.len() > E2EE_MAX_KEY_PACKAGES {
+        return Err(create_error!(InvalidOperation));
+    }
+
+    let now = now_millis();
+    let packages: Vec<E2eeKeyPackage> = data
+        .key_packages
+        .into_iter()
+        .map(|data| E2eeKeyPackage {
+            id: Ulid::new().to_string(),
+            device: session.id.clone(),
+            user: session.user_id.clone(),
+            data,
+            created_at: now,
+        })
+        .collect();
+    db.insert_e2ee_key_packages(&packages).await?;
+
+    Ok(Json(v0::E2eeKeyPackageCount {
+        count: waiting + packages.len(),
+    }))
+}
+
+/// Whether `user` may add `target`'s devices to an encrypted chat: the
+/// same person, someone they may message (the rules of `open_dm`), or
+/// someone they already share a direct message or group with
+async fn may_claim(db: &Database, user: &User, target: &User) -> Result<bool> {
+    if user.id == target.id {
+        return Ok(true);
+    }
+
+    let mut query = DatabasePermissionQuery::new(db, user).user(target);
+    if calculate_user_permissions(&mut query)
+        .await
+        .has_user_permission(UserPermission::SendMessage)
+    {
+        return Ok(true);
+    }
+
+    if db.find_direct_message_channel(&user.id, &target.id).await.is_ok() {
+        return Ok(true);
+    }
+
+    let mut groups = db.find_group_message_channels(&user.id).await?;
+    while let Some(chunk) = groups.next_n(100).await? {
+        let shared = chunk.iter().any(|channel| {
+            matches!(channel, Channel::Group { recipients, .. } if recipients.contains(&target.id))
+        });
+        if shared {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+/// # Claim KeyPackages
+///
+/// Take one KeyPackage of every device of each person, to add them to an
+/// encrypted chat. Each KeyPackage is handed out once. A device with none
+/// left is missing from the answer. Your own session and the devices in
+/// `have` are never claimed. `devices` lists every device these people have
+/// now, so the caller can remove a member that was signed out. With
+/// `dry_run` nothing is claimed: only `devices` is filled.
+#[openapi(tag = "End-to-end Encryption")]
+#[post("/key_packages/claim", data = "<data>")]
+pub async fn claim_key_packages(
+    db: &State<Database>,
+    session: Session,
+    data: Json<v0::DataE2eeClaim>,
+) -> Result<Json<v0::E2eeClaimed>> {
+    assert_enabled().await?;
+    let data = data.into_inner();
+    data.validate().map_err(|error| validation_failed(&error))?;
+
+    let user = db.fetch_user(&session.user_id).await?;
+    let have: HashSet<String> = data.have.into_iter().collect();
+    let mut seen = HashSet::new();
+    let mut key_packages = vec![];
+    let mut devices = vec![];
+
+    for id in data.users {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let target = db
+            .fetch_user(&id)
+            .await
+            .map_err(|_| create_error!(NotFound))?;
+        if !may_claim(db, &user, &target).await? {
+            return Err(create_error!(NotFound));
+        }
+
+        for device in db.fetch_e2ee_devices_of(&target.id).await? {
+            devices.push(v0::E2eeDeviceRef {
+                user: device.user.clone(),
+                device: device.id.clone(),
+            });
+            if data.dry_run || device.id == session.id || have.contains(&device.id) {
+                continue;
+            }
+            if let Some(package) = db.claim_e2ee_key_package(&device.id).await? {
+                key_packages.push(v0::E2eeClaimedKeyPackage {
+                    user: package.user,
+                    device: package.device,
+                    data: package.data,
+                });
+            }
+        }
+    }
+
+    Ok(Json(v0::E2eeClaimed { key_packages, devices }))
+}

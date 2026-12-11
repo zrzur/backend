@@ -79,6 +79,7 @@ async fn edit_message(
         content: data.content,
         embeds,
         components: data.components,
+        e2ee: None,
     };
 
     edit.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;

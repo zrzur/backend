@@ -91,6 +91,9 @@ auto_derived_partial!(
         /// Invite to play a game, without its join secret
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub game_invite: Option<revolt_models::v0::MessageGameInvite>,
+        /// End-to-end encrypted body (proposal 0023); `content` is empty then
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub e2ee: Option<revolt_models::v0::MessageE2ee>,
 
         /// Bitfield of message flags
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -462,6 +465,7 @@ impl Default for Message {
             poll: None,
             sticker: None,
             game_invite: None,
+            e2ee: None,
         }
     }
 }
@@ -575,6 +579,7 @@ impl Message {
             && data.poll.is_none()
             && data.sticker.is_none()
             && data.game_invite.is_none()
+            && data.e2ee.is_none()
         {
             return Err(create_error!(EmptyMessage));
         }
@@ -1087,7 +1092,13 @@ impl Message {
         }
 
         // Set content
-        message.content = data.content;
+        message.content = data.content.filter(|_| data.e2ee.is_none());
+        // or the encrypted body (checked by `util::e2ee::check_message`)
+        message.e2ee = data.e2ee.map(|e2ee| revolt_models::v0::MessageE2ee {
+            epoch: e2ee.epoch,
+            device: e2ee.device,
+            data: e2ee.data,
+        });
 
         // Pass-through nonce value for clients
         message.nonce = Some(idempotency.into_key());
@@ -1761,6 +1772,10 @@ impl Message {
         Message::remove_files(db, std::slice::from_ref(self)).await?;
 
         db.delete_message(&self.id).await?;
+        if self.e2ee.is_some() {
+            // nobody's history archive keeps a deleted message
+            db.delete_e2ee_archive_of_messages(std::slice::from_ref(&self.id)).await?;
+        }
 
         if let Ok(mut channel) = db.fetch_channel(&self.channel).await {
             match &channel {
@@ -1820,8 +1835,10 @@ impl Message {
         // their files go as with a single delete, forwarded copies included
         Message::remove_files(db, &valid).await?;
 
+        let encrypted: Vec<String> = valid.iter().filter(|msg| msg.e2ee.is_some()).map(|msg| msg.id.clone()).collect();
         let valid_ids = valid.into_iter().map(|msg| msg.id).collect::<Vec<String>>();
         db.delete_messages(channel, &valid_ids).await?;
+        db.delete_e2ee_archive_of_messages(&encrypted).await?;
         let count = valid_ids.len();
         EventV1::BulkMessageDelete {
             channel: channel.to_string(),

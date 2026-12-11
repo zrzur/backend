@@ -89,6 +89,10 @@ auto_derived_partial!(
         /// Invite to play a game (proposal 0031)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub game_invite: Option<MessageGameInvite>,
+        /// End-to-end encrypted body (direct messages and groups, proposal
+        /// 0023): when set, `content` is empty and only members can read it
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub e2ee: Option<MessageE2ee>,
 
         /// Bitfield of message flags
         ///
@@ -100,6 +104,34 @@ auto_derived_partial!(
         pub flags: u32,
     },
     "PartialMessage"
+);
+
+auto_derived!(
+    /// An end-to-end encrypted message body: MLS ciphertext the server
+    /// cannot read (proposal 0023)
+    pub struct MessageE2ee {
+        /// MLS epoch of the group when it was sent
+        pub epoch: u64,
+        /// Session (device) that sent it
+        pub device: String,
+        /// Base64 (standard, padded) of the MLS ciphertext
+        pub data: String,
+    }
+);
+
+auto_derived!(
+    /// Encrypted body of a message to send (proposal 0023)
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataMessageE2ee {
+        /// MLS epoch of the group the ciphertext was made in
+        pub epoch: u64,
+        /// Session (device) sending it: one of the sender's own sessions
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub device: String,
+        /// Base64 of the MLS ciphertext; at most 64 KiB once decoded
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 87384)))]
+        pub data: String,
+    }
 );
 
 auto_derived!(
@@ -496,6 +528,7 @@ auto_derived!(
     }
 
     /// Message to send
+    #[derive(Default)]
     #[cfg_attr(feature = "validator", derive(Validate))]
     pub struct DataMessageSend {
         /// Unique token to prevent duplicate message sending
@@ -536,6 +569,11 @@ auto_derived!(
         /// Invite to play the game you are playing (people only)
         #[serde(default)]
         pub game_invite: Option<DataGameInvite>,
+        /// End-to-end encrypted body instead of `content` (direct messages
+        /// and groups only, with `features.e2ee` on)
+        #[serde(default)]
+        #[cfg_attr(feature = "validator", validate)]
+        pub e2ee: Option<DataMessageE2ee>,
 
         /// Bitfield of message flags
         ///
@@ -631,6 +669,10 @@ auto_derived!(
         pub embeds: Option<Vec<SendableEmbed>>,
         /// Replace the components (bots only); an empty list removes them
         pub components: Option<Vec<ComponentBlock>>,
+        /// New encrypted body of an encrypted message (proposal 0023)
+        #[serde(default)]
+        #[cfg_attr(feature = "validator", validate)]
+        pub e2ee: Option<DataMessageE2ee>,
     }
 
     /// Options for bulk deleting messages
@@ -987,13 +1029,19 @@ impl PushNotification {
             format!("{}/assets/logo.png", config.hosts.app)
         };
 
-        let image = msg.attachments.as_ref().and_then(|attachments| {
+        // an encrypted message (proposal 0023): no text and no picture
+        // leave the server; the app shows "New message" in its language
+        let encrypted = msg.e2ee.is_some();
+
+        let image = msg.attachments.as_ref().filter(|_| !encrypted).and_then(|attachments| {
             attachments
                 .first()
                 .map(|v| format!("{}/attachments/{}", config.hosts.autumn, v.id))
         });
 
-        let body = if let Some(ref sys) = msg.system {
+        let body = if encrypted {
+            String::new()
+        } else if let Some(ref sys) = msg.system {
             sys.clone().into()
         } else if let Some(text) = msg.preview_text() {
             text

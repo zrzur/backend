@@ -706,6 +706,14 @@ auto_derived!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub video: Option<bool>,
+        /// The call is end-to-end encrypted (proposal 0029): an encrypted
+        /// DM or group. The client encrypts every frame with the chat's call
+        /// key, or does not join; never a plain call instead.
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub e2ee: Option<bool>,
     }
 
     /// Voice state for a channel

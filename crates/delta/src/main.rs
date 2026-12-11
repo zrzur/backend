@@ -37,6 +37,10 @@ pub async fn web() -> Rocket<Build> {
 
     // Ensure environment variables are present
     config.preflight_checks();
+    // encryption at rest (0024) needs usable keys before anything is read
+    if let Err(problem) = revolt_database::util::sealed::from_config(&config.crypto) {
+        panic!("refusing to start: the [crypto] settings are not usable: {problem}");
+    }
     // ZRZUR_DELTA_PORT that is no port falls back to 14702: say so
     if let Ok(port) = std::env::var("ZRZUR_DELTA_PORT") {
         if port.parse::<u16>().is_err() {
