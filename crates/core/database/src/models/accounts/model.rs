@@ -865,6 +865,7 @@ impl Account {
             let mail = mail_for(db, &self.id, "email-change")
                 .await
                 .var("email", new_email.clone())
+                .var("hours", EMAIL_REVERT_HOURS.to_string())
                 .button_url(format!("{}/login/verify/{}", config.hosts.app, token))
                 .token(&token);
             send_required(new_email.clone(), mail).await?;

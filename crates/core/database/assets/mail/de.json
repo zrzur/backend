@@ -159,7 +159,8 @@
       "body": [
         "{hi}",
         "du möchtest die E-Mail-Adresse deines Zrzur-Kontos in <b>{email}</b> ändern. Bestätige sie, um die Änderung abzuschließen. Bis dahin behält dein Konto seine bisherige Adresse.",
-        "Dieser Link ist 7 Tage lang gültig."
+        "Dieser Link ist 7 Tage lang gültig.",
+        "Deine alte Adresse kann die Änderung noch {hours} Stunden lang rückgängig machen. Falls sie vielleicht nicht mehr nur dir gehört, schalte vorher die Zwei-Faktor-Anmeldung ein: Dann bleibt das Konto in jedem Fall geschützt."
       ],
       "button": "Neue Adresse bestätigen",
       "after": "Wenn du das nicht angefragt hast, ignoriere diese E-Mail und ändere dein Passwort."
