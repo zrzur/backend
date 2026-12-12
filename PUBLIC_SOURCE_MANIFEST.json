@@ -57,6 +57,12 @@
       "category": "product-source-or-build-manifest"
     },
     {
+      "path": ".gitleaksignore",
+      "sha256": "218e8f4dcd1b08da9c0f771ed7903cc95ec2c700f4188b269c92b97f7867514f",
+      "bytes": 279,
+      "category": "product-source-or-build-manifest"
+    },
+    {
       "path": ".mise/config.toml",
       "sha256": "fdd11bb9483d04c63803994dd5f94b02cbd5e504a3cc9bf0b41d7dfd78ef213a",
       "bytes": 784,
