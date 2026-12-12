@@ -16,8 +16,22 @@ mod resume;
 mod typing;
 mod websocket;
 
-#[tokio::main]
-async fn main() {
+/// Stack for each worker thread. Handling some events (a channel created in a
+/// server the socket is subscribed to) goes deep enough to overflow tokio's
+/// default 2 MiB in a debug build, which aborts the whole gateway for every
+/// user. 8 MiB leaves room in debug and a wide margin in release.
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .build()
+        .expect("Failed to build the Tokio runtime")
+        .block_on(run());
+}
+
+async fn run() {
     // Configure requirements for Bonfire.
     revolt_config::configure!(events);
     database::connect().await;
