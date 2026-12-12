@@ -1,5 +1,5 @@
 use crate::{
-    AbstractAccounts, Account, DataExport, ExportSource, MongoDb, DATA_EXPORT_CHUNK_BYTES,
+    AbstractAccounts, Account, AccountToken, DataExport, ExportSource, MongoDb, DATA_EXPORT_CHUNK_BYTES,
     DATA_EXPORT_MAX_FILES, DATA_EXPORT_MAX_MESSAGES,
 };
 use bson::Document;
@@ -106,7 +106,11 @@ impl AbstractAccounts for MongoDb {
     }
 
     async fn fetch_account_by_passkey(&self, credential_id: &str) -> Result<Option<Account>> {
-        query!(self, find_one, COL, doc! { "passkeys.id": credential_id })
+        // open the sealed fields like every other fetch: the address is
+        // needed for the sign-in notice (0024)
+        let document: Option<Document> =
+            query!(self, find_one, COL, doc! { "passkeys.id": credential_id })?;
+        open_account(document).await
     }
 
     /// Find account with active pending email verification
@@ -234,6 +238,23 @@ impl AbstractAccounts for MongoDb {
             .update_one(
                 doc! { "_id": id, "mfa.recovery_codes": code_hash },
                 doc! { "$pull": { "mfa.recovery_codes": code_hash } },
+            )
+            .await
+            .map(|result| result.modified_count > 0)
+            .map_err(|_| create_database_error!("update_one", COL))
+    }
+
+    async fn take_account_token(
+        &self,
+        id: &str,
+        kind: AccountToken,
+        token_hash: &str,
+    ) -> Result<bool> {
+        let field = format!("{}.token", kind.field());
+        self.col::<Account>(COL)
+            .update_one(
+                doc! { "_id": id, &field: token_hash },
+                doc! { "$set": { &field: crate::TAKEN_TOKEN } },
             )
             .await
             .map(|result| result.modified_count > 0)

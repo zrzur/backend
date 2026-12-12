@@ -83,11 +83,7 @@ pub async fn send_inner(
         if forwarded.is_some() {
             return Err(create_error!(InvalidOperation));
         }
-        let session = db
-            .fetch_session(&e2ee.device)
-            .await
-            .map_err(|_| create_error!(InvalidOperation))?;
-        if session.user_id != user.id {
+        if !revolt_database::util::e2ee::senders_device(db, &user.id, &e2ee.device).await? {
             return Err(create_error!(InvalidOperation));
         }
     } else if matches!(channel, Channel::DirectMessage { .. } | Channel::Group { .. })

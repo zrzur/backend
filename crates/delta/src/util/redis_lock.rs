@@ -48,6 +48,17 @@ pub async fn take(key: String, seconds: u64) -> Result<Held> {
     }))
 }
 
+/// As [`take`], but refuse when Redis can't be reached: for money, where
+/// a lost race (two orders past one limit) is worse than a refused request
+pub async fn take_strict(key: String, seconds: u64) -> Result<Held> {
+    let held = take(key, seconds).await?;
+    if held.0.is_none() {
+        log::warn!("billing: no Redis for the order lock; refused");
+        return Err(create_error!(InternalError));
+    }
+    Ok(held)
+}
+
 /// Give the lock back (best effort: it ends with its timeout anyway)
 pub async fn release(held: Held) {
     let Some(key) = held.0 else {

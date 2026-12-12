@@ -20,7 +20,12 @@ impl<'r> FromRequest<'r> for RequestCountry {
     type Error = ();
 
     async fn from_request(req: &'r Request<'_>) -> Outcome<Self, Self::Error> {
-        let trusted = config().await.api.security.trust_cloudflare;
+        // as for the client address: only through our own proxy (a test
+        // client has no peer)
+        let trusted = config().await.api.security.trust_cloudflare
+            && req
+                .remote()
+                .is_none_or(|peer| revolt_database::util::ip::is_our_proxy(peer.ip()));
         Outcome::Success(RequestCountry(
             req.headers()
                 .get_one("CF-IPCountry")
@@ -40,7 +45,8 @@ impl OpenApiFromRequest<'_> for RequestCountry {
     }
 }
 
-/// The billing country of a person's last paid order, if a provider took one
+/// The billing country of a person's last paid order that was not given
+/// back or disputed, if a provider took one
 pub async fn billing_country(db: &Database, user_id: &str) -> Option<String> {
     db.search_orders(
         &OrderSearch {
@@ -52,7 +58,10 @@ pub async fn billing_country(db: &Database, user_id: &str) -> Option<String> {
     .await
     .ok()?
     .into_iter()
-    .filter(|order| order.paid_at.is_some() && order.status != OrderStatus::Created)
+    .filter(|order| {
+        order.paid_at.is_some()
+            && matches!(order.status, OrderStatus::Paid | OrderStatus::PartiallyRefunded)
+    })
     .max_by_key(|order| order.paid_at)
     .and_then(|order| order.billing_country)
 }

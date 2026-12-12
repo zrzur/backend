@@ -135,7 +135,7 @@
       "heading": "Reset your password",
       "body": [
         "{hi}",
-        "We received a request to reset the password for your Zrzur account. Use the button below to choose a new one. The link works once, for 24 hours."
+        "We received a request to reset the password for your Zrzur account. Use the button below to choose a new one. The link works once, for one hour."
       ],
       "button": "Choose a new password",
       "after": "If you didn't ask for this, you can ignore this email. Your password stays the same."
@@ -147,7 +147,7 @@
       "body": [
         "{hi}",
         "Someone just tried to create a Zrzur account with this email address, but it already belongs to an account. No new account was created.",
-        "If it was you and you've forgotten your password, you can choose a new one. The link works once, for 24 hours."
+        "If it was you and you've forgotten your password, you can choose a new one. The link works once, for one hour."
       ],
       "button": "Choose a new password",
       "after": "If it wasn't you, you don't need to do anything. Your account is unchanged."
@@ -159,7 +159,8 @@
       "body": [
         "{hi}",
         "You asked to change the email address of your Zrzur account to <b>{email}</b>. Confirm it to finish the change. Until then, your account keeps its current address.",
-        "This link works for 7 days."
+        "This link works for 7 days.",
+        "Your old address can still undo the change for {hours} hours. If it may no longer be yours alone, turn on two-factor sign-in first: then the account stays protected either way."
       ],
       "button": "Confirm new address",
       "after": "If you didn't ask for this, ignore this email and change your password."
@@ -171,7 +172,7 @@
       "body": [
         "{hi}",
         "The email address of your Zrzur account was changed from this address to <b>{email}</b> on {when}. We won't send account emails here any more.",
-        "If you didn't make this change, press <b>This wasn't me</b> within {hours} hours: it puts this address back, signs out every device, turns two-factor sign-in off and sends you a link to choose a new password. You can also write to {support} from this address."
+        "If you didn't make this change, press <b>This wasn't me</b> within {hours} hours: it puts this address back, signs out every device, stops the current password, removes any two-factor sign-in or passkey added since the change and sends you a link to choose a new password. You can also write to {support} from this address."
       ],
       "button": "This wasn't me"
     },

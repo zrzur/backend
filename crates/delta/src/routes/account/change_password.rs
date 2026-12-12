@@ -39,6 +39,8 @@ pub async fn change_password(
 
     // Hash and replace password
     account.password = hash_password(data.password).await?;
+    // a reset link sent before this change no longer sets a password
+    account.password_reset = None;
 
     // Commit to database
     account.save_own_changes(db).await?;

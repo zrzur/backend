@@ -1,5 +1,5 @@
 use crate::{
-    AbstractAccounts, Account, DataExport, DataExportStatus, DeletionInfo, EmailVerification,
+    AbstractAccounts, Account, AccountToken, DataExport, DataExportStatus, DeletionInfo, EmailVerification,
     ExportSource, Lockout, ReferenceDb, DATA_EXPORT_CHUNK_BYTES,
 };
 use iso8601_timestamp::{Duration, Timestamp};
@@ -178,6 +178,34 @@ impl AbstractAccounts for ReferenceDb {
         let before = account.mfa.recovery_codes.len();
         account.mfa.recovery_codes.retain(|code| code != code_hash);
         Ok(account.mfa.recovery_codes.len() < before)
+    }
+
+    async fn take_account_token(
+        &self,
+        id: &str,
+        kind: AccountToken,
+        token_hash: &str,
+    ) -> Result<bool> {
+        let mut accounts = self.accounts.lock().await;
+        let Some(account) = accounts.get_mut(id) else {
+            return Ok(false);
+        };
+        let slot = match kind {
+            AccountToken::PasswordReset => account.password_reset.as_mut().map(|r| &mut r.token),
+            AccountToken::Verification => match &mut account.verification {
+                EmailVerification::Pending { token, .. }
+                | EmailVerification::Moving { token, .. } => Some(token),
+                _ => None,
+            },
+            AccountToken::EmailRevert => account.email_revert.as_mut().map(|r| &mut r.token),
+        };
+        Ok(match slot {
+            Some(token) if token == token_hash => {
+                *token = crate::TAKEN_TOKEN.to_string();
+                true
+            }
+            _ => false,
+        })
     }
 
     async fn user_has_content(&self, user_id: &str) -> Result<bool> {

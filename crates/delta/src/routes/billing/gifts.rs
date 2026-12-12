@@ -54,6 +54,11 @@ pub async fn fetch_gift(db: &State<Database>, user: User, code: &str) -> Result<
 #[openapi(tag = "Billing")]
 #[post("/gifts/<code>/redeem")]
 pub async fn redeem_gift(db: &State<Database>, user: User, code: &str) -> Result<Json<v0::GiftCode>> {
-    let gift = redeem_gift_code(db, &user, code).await?;
+    // under the buyer's order lock, as an order: two Wings links redeemed
+    // at once must not pass the Wings limit together
+    let lock = crate::util::redis_lock::take_strict(format!("billing-order:{}", user.id), 10).await?;
+    let redeemed = redeem_gift_code(db, &user, code).await;
+    crate::util::redis_lock::release(lock).await;
+    let gift = redeemed?;
     Ok(Json(gift.into_model(&user.id, &config().await.hosts.app)))
 }

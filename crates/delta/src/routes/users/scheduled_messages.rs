@@ -63,7 +63,21 @@ async fn require_can_send(db: &Database, user: &User, channel: &Channel) -> Resu
     let permissions = calculate_channel_permissions(&mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)?;
-    revolt_database::util::age::assert_can_view_channel(db, user, channel).await
+    revolt_database::util::age::assert_can_view_channel(db, user, channel).await?;
+    refuse_encrypted(db, user, channel).await
+}
+
+/// A scheduled message is stored readable until it is sent: never for a chat
+/// that is encrypted (as a send refuses readable text there, `E2eeRequired`)
+async fn refuse_encrypted(db: &Database, user: &User, channel: &Channel) -> Result<()> {
+    if matches!(channel, Channel::DirectMessage { .. } | Channel::Group { .. })
+        && user.bot.is_none()
+        && config().await.features.e2ee.enabled
+        && db.fetch_e2ee_epoch(channel.id()).await? > 0
+    {
+        return Err(create_error!(E2eeRequired));
+    }
+    Ok(())
 }
 
 /// # Fetch Scheduled Messages
@@ -178,6 +192,11 @@ pub async fn edit(
     }
     if let Some(content) = &data.content {
         require_length(&user, content).await?;
+        // the chat may have become encrypted since it was scheduled
+        let channel = Reference::from_unchecked(&current.channel)
+            .as_channel(db)
+            .await?;
+        refuse_encrypted(db, &user, &channel).await?;
     }
     // making a failed one wait again counts as a new one against the limit,
     // and its time must still be ahead

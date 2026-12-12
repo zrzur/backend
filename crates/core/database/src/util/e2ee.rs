@@ -176,3 +176,12 @@ mod tests {
         assert!(check_message(&dm(), &encrypted(&most), true).is_ok());
     }
 }
+
+/// Whether `device`, named as the sender of an encrypted message, is one of
+/// this person's devices (or, from older apps, one of their sessions)
+pub async fn senders_device(db: &crate::Database, user_id: &str, device: &str) -> Result<bool> {
+    if let Some(found) = db.fetch_e2ee_device(device).await? {
+        return Ok(found.user == user_id);
+    }
+    Ok(db.fetch_session(device).await.is_ok_and(|session| session.user_id == user_id))
+}

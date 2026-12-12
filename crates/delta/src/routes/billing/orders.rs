@@ -309,7 +309,14 @@ async fn place_order(
 ) -> Result<Option<(Priced, BillingOrder)>> {
     // prices by country (P7-06): fixed on the order now, charged as is
     let (country, percent) = share;
-    let priced = revolt_database::at_share(check(db, user, &product, billing).await?, percent);
+    let priced = check(db, user, &product, billing).await?;
+    // gifts and Discover places: always the base price
+    let percent = if revolt_database::regional_share_applies(&priced.product_id) {
+        percent
+    } else {
+        100
+    };
+    let priced = revolt_database::at_share(priced, percent);
     let mut order = BillingOrder::new(
         id.to_string(),
         user.id.clone(),
@@ -435,7 +442,7 @@ pub async fn create_order(
 
     // one order at a time per buyer from the check to the insert: two
     // parallel orders can't both pass a limit the other would reach
-    let lock = crate::util::redis_lock::take(format!("billing-order:{}", user.id), 10).await?;
+    let lock = crate::util::redis_lock::take_strict(format!("billing-order:{}", user.id), 10).await?;
     let simulated = provider.is_none();
     let share = crate::util::request_country::buyer_share(db, &user.id, &country).await;
     let made = place_order(db, &user, data.product, &billing, &id, provider_name, simulated, share).await;

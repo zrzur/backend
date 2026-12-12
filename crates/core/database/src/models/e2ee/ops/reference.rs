@@ -36,6 +36,7 @@ impl AbstractE2ee for ReferenceDb {
     async fn save_e2ee_device_state(
         &self,
         id: &str,
+        session_id: &str,
         user_id: &str,
         state: &str,
         if_version: u64,
@@ -49,6 +50,7 @@ impl AbstractE2ee for ReferenceDb {
                     E2eeDevice {
                         id: id.to_string(),
                         user: user_id.to_string(),
+                        session: (id != session_id).then(|| session_id.to_string()),
                         state: Some(state.to_string()),
                         version: 1,
                         created_at: now,
@@ -72,21 +74,6 @@ impl AbstractE2ee for ReferenceDb {
         Ok(())
     }
 
-    async fn delete_e2ee_devices_of(&self, user_id: &str, except: Option<&str>) -> Result<()> {
-        let ids: Vec<String> = self
-            .e2ee_devices
-            .lock()
-            .await
-            .values()
-            .filter(|device| device.user == user_id && Some(device.id.as_str()) != except)
-            .map(|device| device.id.clone())
-            .collect();
-        for id in ids {
-            self.delete_e2ee_device(&id).await?;
-        }
-        Ok(())
-    }
-
     async fn delete_e2ee_bundle(&self, user_id: &str) -> Result<()> {
         self.e2ee_bundles.lock().await.remove(user_id);
         Ok(())
@@ -106,7 +93,7 @@ impl AbstractE2ee for ReferenceDb {
             .lock()
             .await
             .values()
-            .filter(|package| package.device == device)
+            .filter(|package| package.device == device && !package.last_resort)
             .count())
     }
 
@@ -114,10 +101,35 @@ impl AbstractE2ee for ReferenceDb {
         let mut store = self.e2ee_key_packages.lock().await;
         let oldest = store
             .values()
-            .filter(|package| package.device == device)
+            .filter(|package| package.device == device && !package.last_resort)
             .min_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)))
             .map(|package| package.id.clone());
-        Ok(oldest.and_then(|id| store.remove(&id)))
+        if let Some(id) = oldest {
+            return Ok(store.remove(&id));
+        }
+        // none left: the last-resort one, which stays
+        Ok(store
+            .values()
+            .find(|package| package.device == device && package.last_resort)
+            .cloned())
+    }
+
+    async fn save_e2ee_last_resort(&self, package: &E2eeKeyPackage) -> Result<()> {
+        let mut store = self.e2ee_key_packages.lock().await;
+        store.retain(|_, kept| !(kept.device == package.device && kept.last_resort));
+        let mut package = package.clone();
+        package.last_resort = true;
+        store.insert(package.id.clone(), package);
+        Ok(())
+    }
+
+    async fn has_e2ee_last_resort(&self, device: &str) -> Result<bool> {
+        Ok(self
+            .e2ee_key_packages
+            .lock()
+            .await
+            .values()
+            .any(|package| package.device == device && package.last_resort))
     }
 
     async fn fetch_e2ee_epoch(&self, channel: &str) -> Result<u64> {

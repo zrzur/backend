@@ -135,7 +135,7 @@
       "heading": "Passwort zurücksetzen",
       "body": [
         "{hi}",
-        "wir haben eine Anfrage erhalten, das Passwort deines Zrzur-Kontos zurückzusetzen. Über den Button unten kannst du ein neues wählen. Der Link funktioniert einmal, 24 Stunden lang."
+        "wir haben eine Anfrage erhalten, das Passwort deines Zrzur-Kontos zurückzusetzen. Über den Button unten kannst du ein neues wählen. Der Link funktioniert einmal, eine Stunde lang."
       ],
       "button": "Neues Passwort wählen",
       "after": "Wenn du das nicht angefragt hast, kannst du diese E-Mail ignorieren. Dein Passwort bleibt unverändert."
@@ -147,7 +147,7 @@
       "body": [
         "{hi}",
         "gerade hat jemand versucht, mit dieser E-Mail-Adresse ein Zrzur-Konto zu erstellen. Sie gehört aber bereits zu einem Konto, deshalb wurde kein neues Konto erstellt.",
-        "Wenn du das warst und dein Passwort vergessen hast, kannst du ein neues wählen. Der Link funktioniert einmal, 24 Stunden lang."
+        "Wenn du das warst und dein Passwort vergessen hast, kannst du ein neues wählen. Der Link funktioniert einmal, eine Stunde lang."
       ],
       "button": "Neues Passwort wählen",
       "after": "Wenn du das nicht warst, musst du nichts tun. Dein Konto ist unverändert."
@@ -159,7 +159,8 @@
       "body": [
         "{hi}",
         "du möchtest die E-Mail-Adresse deines Zrzur-Kontos in <b>{email}</b> ändern. Bestätige sie, um die Änderung abzuschließen. Bis dahin behält dein Konto seine bisherige Adresse.",
-        "Dieser Link ist 7 Tage lang gültig."
+        "Dieser Link ist 7 Tage lang gültig.",
+        "Deine alte Adresse kann die Änderung noch {hours} Stunden lang rückgängig machen. Falls sie vielleicht nicht mehr nur dir gehört, schalte vorher die Zwei-Faktor-Anmeldung ein: Dann bleibt das Konto in jedem Fall geschützt."
       ],
       "button": "Neue Adresse bestätigen",
       "after": "Wenn du das nicht angefragt hast, ignoriere diese E-Mail und ändere dein Passwort."
@@ -171,7 +172,7 @@
       "body": [
         "{hi}",
         "die E-Mail-Adresse deines Zrzur-Kontos wurde am {when} von dieser Adresse in <b>{email}</b> geändert. Wir senden ab jetzt keine Konto-E-Mails mehr hierher.",
-        "Warst du das nicht, tippe innerhalb von {hours} Stunden auf <b>Das war ich nicht</b>: Damit kommt diese Adresse zurück, alle Geräte werden abgemeldet, die Zwei-Faktor-Anmeldung wird ausgeschaltet und du bekommst einen Link für ein neues Passwort. Du kannst auch von dieser Adresse an {support} schreiben."
+        "Warst du das nicht, tippe innerhalb von {hours} Stunden auf <b>Das war ich nicht</b>: Damit kommt diese Adresse zurück, alle Geräte werden abgemeldet, das bisherige Passwort gilt nicht mehr, eine seit der Änderung hinzugefügte Zwei-Faktor-Anmeldung oder ein Passkey wird entfernt und du bekommst einen Link für ein neues Passwort. Du kannst auch von dieser Adresse an {support} schreiben."
       ],
       "button": "Das war ich nicht"
     },

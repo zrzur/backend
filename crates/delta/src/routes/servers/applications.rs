@@ -330,6 +330,9 @@ struct Changed {
     questions: bool,
     /// Roles given on accept that were not given before
     new_roles: Vec<String>,
+    /// Whether the reviewer roles changed: reviewers give the roles on
+    /// accept, so choosing them is giving roles too
+    new_reviewers: bool,
 }
 
 /// A form as a manager sends it: texts trimmed, the questions a valid form
@@ -405,6 +408,13 @@ async fn check_form(seen: &Seen, form: &mut ApplicationForm, changed: Changed) -
     }
 
     check_role_list(&seen.server, "reviewer_roles", &mut form.reviewer_roles, MAX_ROLE_LIST)?;
+    if changed.new_reviewers && !form.roles_on_accept.is_empty() && !seen.assign {
+        // otherwise Manage Server alone could name its own role a reviewer
+        // and hand out the roles on accept
+        return Err(create_error!(MissingPermission {
+            permission: ChannelPermission::AssignRoles.to_string()
+        }));
+    }
     let requirements = &mut form.requirements;
     if requirements.min_account_age_days > MAX_DAYS {
         return Err(invalid("requirements.min_account_age_days", "out_of_range"));
@@ -713,12 +723,14 @@ pub async fn form_create(
         created_at: now,
         updated_at: now,
     };
+    let new_reviewers = !form.reviewer_roles.is_empty();
     check_form(
         &seen,
         &mut form,
         Changed {
             questions: true,
             new_roles,
+            new_reviewers,
         },
     )
     .await?;
@@ -791,7 +803,8 @@ pub async fn form_edit(
         .roles_any
         .retain(|id| seen.server.roles.contains_key(id));
 
-    check_form(&seen, &mut form, Changed { questions, new_roles }).await?;
+    let new_reviewers = form.reviewer_roles != before.reviewer_roles;
+    check_form(&seen, &mut form, Changed { questions, new_roles, new_reviewers }).await?;
     form.updated_at = Timestamp::now_utc();
     db.update_application_form(&form).await?;
 
@@ -1383,6 +1396,19 @@ pub async fn accept(
         .cloned()
         .collect();
     if !to_give.is_empty() && !seen.owner {
+        // Manage Server alone does not give roles: a reviewer does it either
+        // with Assign Roles or as one of the form's reviewer roles (chosen by
+        // someone who had Assign Roles)
+        let reviewer_roles = seen.reviewer_roles(&form);
+        let listed = seen
+            .member
+            .as_ref()
+            .is_some_and(|member| member.roles.iter().any(|role| reviewer_roles.contains(role)));
+        if !seen.assign && !listed {
+            return Err(create_error!(MissingPermission {
+                permission: ChannelPermission::AssignRoles.to_string()
+            }));
+        }
         if application.user == seen.server.owner || member.get_ranking(&seen.server) <= seen.rank {
             return Err(create_error!(NotElevated));
         }

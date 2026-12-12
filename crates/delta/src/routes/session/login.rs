@@ -299,7 +299,8 @@ async fn passkey_sign_in(db: &Database, assertion: v0::PasskeyAssertion) -> Resu
             return Err(refused());
         }
     }
-    account.save(db).await?;
+    // not `disabled` or `deletion`: a ban made while this ran must stay
+    account.save_own_changes(db).await?;
 
     // as after a password: an unconfirmed e-mail cannot sign in
     if let EmailVerification::Pending { .. } = account.verification {

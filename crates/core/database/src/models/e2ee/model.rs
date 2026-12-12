@@ -30,10 +30,14 @@ auto_derived!(
 
     /// A device: one signed-in session taking part in encrypted chats
     pub struct E2eeDevice {
-        /// Session id
+        /// Device id: a random id the device chose (`D` and 26 characters),
+        /// or the session id for devices made before those
         #[serde(rename = "_id")]
         pub id: String,
         pub user: String,
+        /// The session that is this device; none when `id` is the session id
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub session: Option<String>,
         /// The device's MLS state, locked under the bundle key
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub state: Option<String>,
@@ -51,6 +55,11 @@ auto_derived!(
         pub user: String,
         pub data: String,
         pub created_at: i64,
+        /// The device's last-resort KeyPackage: handed out only when no
+        /// other is left, and never deleted by a claim (MLS allows it to be
+        /// used more than once)
+        #[serde(default)]
+        pub last_resort: bool,
     }
 
     /// The MLS epoch of a chat's group
@@ -116,3 +125,20 @@ pub const E2EE_MAX_WRAPS: usize = 20;
 pub const E2EE_MAX_ARCHIVE_BYTES: usize = 96 * 1024;
 /// How long commits are kept for catching up: 30 days
 pub const E2EE_COMMIT_RETENTION_MILLIS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+impl E2eeDevice {
+    /// The session that is this device
+    pub fn session_id(&self) -> &str {
+        self.session.as_deref().unwrap_or(&self.id)
+    }
+}
+
+/// Whether `id` is a device id a device may choose: `D` and 26 characters
+/// of Crockford base32 (never a session id, which has 26)
+pub fn valid_e2ee_device_id(id: &str) -> bool {
+    id.len() == 27
+        && id.starts_with('D')
+        && id[1..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'H' | b'J' | b'K' | b'M' | b'N' | b'P'..=b'T' | b'V'..=b'Z'))
+}
