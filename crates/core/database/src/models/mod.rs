@@ -13,6 +13,7 @@ mod channels;
 mod community_items;
 mod platform_words;
 mod activity_blocks;
+mod media_blocks;
 mod desk_pending;
 mod discover_requests;
 mod emojis;
@@ -35,12 +36,19 @@ mod email_log;
 mod team_applications;
 mod team_volunteers;
 mod teams;
+mod leagues;
 mod plugins;
+mod scheduled_messages;
 mod policy_changes;
 mod ratelimit_events;
 mod safety_reports;
 mod safety_snapshots;
 mod saved_reminders;
+mod user_notes;
+mod price_regions;
+mod gift_codes;
+mod linked_roles;
+mod e2ee;
 mod server_bans;
 mod server_events;
 mod tournaments;
@@ -51,6 +59,9 @@ mod server_members;
 mod servers;
 mod sessions;
 mod soundboard;
+mod stickers;
+mod user_stickers;
+mod game_invites;
 mod voice_captures;
 mod trust_safety;
 mod user_settings;
@@ -71,6 +82,7 @@ pub use channels::*;
 pub use community_items::*;
 pub use platform_words::*;
 pub use activity_blocks::*;
+pub use media_blocks::*;
 pub use desk_pending::*;
 pub use discover_requests::*;
 pub use emojis::*;
@@ -93,12 +105,19 @@ pub use email_log::*;
 pub use team_applications::*;
 pub use team_volunteers::*;
 pub use teams::*;
+pub use leagues::*;
 pub use plugins::*;
+pub use scheduled_messages::*;
 pub use policy_changes::*;
 pub use ratelimit_events::*;
 pub use safety_reports::*;
 pub use safety_snapshots::*;
 pub use saved_reminders::*;
+pub use user_notes::*;
+pub use price_regions::*;
+pub use gift_codes::*;
+pub use linked_roles::*;
+pub use e2ee::*;
 pub use server_bans::*;
 pub use server_events::*;
 pub use tournaments::*;
@@ -109,6 +128,9 @@ pub use server_members::*;
 pub use servers::*;
 pub use sessions::*;
 pub use soundboard::*;
+pub use stickers::*;
+pub use user_stickers::*;
+pub use game_invites::*;
 pub use voice_captures::*;
 pub use trust_safety::*;
 pub use user_settings::*;
@@ -135,6 +157,9 @@ pub trait AbstractDatabase:
     + channel_webhooks::AbstractWebhooks
     + emojis::AbstractEmojis
     + soundboard::AbstractSoundboard
+    + stickers::AbstractStickers
+    + user_stickers::AbstractUserStickers
+    + game_invites::AbstractGameInvites
     + voice_captures::AbstractVoiceCaptures
     + file_hashes::AbstractAttachmentHashes
     + files::AbstractAttachments
@@ -161,6 +186,7 @@ pub trait AbstractDatabase:
     + community_items::AbstractCommunityItems
     + platform_words::AbstractPlatformWords
     + activity_blocks::AbstractActivityBlocks
+    + media_blocks::AbstractMediaBlocks
     + plugins::AbstractPlugins
     + billing::AbstractBilling
     + trust_safety::AbstractTrustSafety
@@ -176,8 +202,15 @@ pub trait AbstractDatabase:
     + team_applications::AbstractTeamApplications
     + team_volunteers::AbstractTeamVolunteers
     + teams::AbstractTeams
+    + leagues::AbstractLeagues
     + linked_accounts::AbstractLinkedAccounts
     + saved_reminders::AbstractSavedReminders
+    + scheduled_messages::AbstractScheduledMessages
+    + user_notes::AbstractUserNotes
+    + price_regions::AbstractPriceRegions
+    + gift_codes::AbstractGiftCodes
+    + linked_roles::AbstractLinkedRoles
+    + e2ee::AbstractE2ee
     + desk_pending::AbstractDeskPending
 {
 }

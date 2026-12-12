@@ -281,8 +281,17 @@ pub enum ErrorType {
     TooManyReminders {
         max: usize,
     },
+    /// This person has this many scheduled messages waiting already, or
+    /// scheduled this many today
+    TooManyScheduledMessages {
+        max: usize,
+    },
     /// This person has this many messages saved already
     TooManySavedMessages {
+        max: usize,
+    },
+    /// This person keeps this many notes about other people already
+    TooManyUserNotes {
         max: usize,
     },
     /// A server has this many draft events already
@@ -391,6 +400,8 @@ pub enum ErrorType {
     },
     /// Teams are switched off on this instance
     TeamsDisabled,
+    /// Leagues are switched off on this instance (proposal 0030)
+    LeaguesDisabled,
     /// A field of a team request was refused. `reason` is one of `length`,
     /// `characters`, `filtered`, `reserved`, `too_many`, `unknown`
     TeamInvalid {
@@ -495,6 +506,10 @@ pub enum ErrorType {
     TooManySounds {
         max: usize,
     },
+    /// This server has as many stickers as it may have
+    TooManyStickers {
+        max: usize,
+    },
     /// This library sound is on the server's soundboard already
     SoundAlreadyAdded,
     /// The sound library is not ready on this server yet; try again in a minute
@@ -529,6 +544,12 @@ pub enum ErrorType {
     },
     /// Someone else changed the Trust & Safety case first
     SafetyCaseConflict,
+    /// End-to-end encryption (proposal 0023): another commit or another
+    /// tab got there first; fetch what changed and try again
+    E2eeConflict,
+    /// End-to-end encryption (proposal 0023): this chat is encrypted, so a
+    /// readable message cannot be sent in it
+    E2eeRequired,
     // ? Developer platform errors
     UnknownApplication,
     ApplicationNotInstalled,
@@ -552,6 +573,8 @@ pub enum ErrorType {
     TooManySupercharges {
         max: usize,
     },
+    /// This gift link was redeemed already, or refunded (P7-14)
+    GiftCodeUsed,
     /// Made too many bots this week (or, with `days` 1, today)
     TooManyBotCreations {
         max: usize,
@@ -681,6 +704,12 @@ pub enum ErrorType {
     InvitesPaused,
     /// A server you share paused DMs between members who aren't friends
     DirectMessagesPaused,
+    /// Limited access after too many message or friend requests: no new
+    /// ones until `until` (milliseconds since 1970). An automatic Trust &
+    /// Safety action the person can appeal.
+    ContactLimited {
+        until: i64,
+    },
     NotElevated,
     NotPrivileged,
     CannotGiveMissingPermissions,
@@ -739,6 +768,10 @@ pub enum ErrorType {
         max: usize,
     },
     FileTypeNotAllowed,
+    /// This file (or a picture very like it) was removed earlier for
+    /// breaking the rules, and can't be uploaded again. Checked
+    /// automatically at upload (proposal 0026).
+    MediaBlocked,
     ImageProcessingFailed,
     NoEmbedData,
 

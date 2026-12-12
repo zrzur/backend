@@ -66,6 +66,7 @@ impl AbstractDiscoverRequest for MongoDb {
                 category: None,
                 language: None,
                 featured: false,
+                public_page: false,
                 submitted_at: Some(submitted_at),
                 acted_by: None,
                 acted_at: None,

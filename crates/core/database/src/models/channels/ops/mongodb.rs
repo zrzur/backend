@@ -5,7 +5,7 @@ use crate::{
 };
 use bson::{Bson, Document};
 use futures::StreamExt;
-use mongodb::options::{FindOptions, ReadConcern};
+use mongodb::options::FindOptions;
 use revolt_permissions::OverrideField;
 use revolt_result::Result;
 
@@ -154,11 +154,10 @@ impl AbstractChannels for MongoDb {
             .await
             .map_err(|_| create_database_error!("start_session", COL))?;
 
-        session
-            .start_transaction()
-            .read_concern(ReadConcern::snapshot())
-            .await
-            .map_err(|_| create_database_error!("start_transaction", COL))?;
+        // a plain session cursor, no snapshot transaction: a standalone
+        // MongoDB (our production) refuses transactions. Callers only read
+        // or make changes that are safe to repeat, so a document changed
+        // while the cursor runs does no harm (K20, fix A)
 
         let cursor = self
             .col(COL)

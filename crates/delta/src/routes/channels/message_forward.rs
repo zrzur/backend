@@ -161,6 +161,22 @@ pub async fn forward(
         }
         (text, None) => text.clone(),
     };
+    // A sticker stays in its own server: the copy carries its name as text
+    let content = match (&original.sticker, content) {
+        (Some(sticker), Some(text)) if !text.trim().is_empty() => {
+            Some(format!("{text}\n\n[{}]", sticker.name))
+        }
+        (Some(sticker), _) => Some(format!("[{}]", sticker.name)),
+        (None, content) => content,
+    };
+    // An invite to play goes as the game's name only: Join (and its secret)
+    // belongs to the chat it was sent to
+    let content = match (content, &original.game_invite) {
+        (text, Some(invite)) if text.as_deref().is_none_or(|t| t.trim().is_empty()) => {
+            Some(format!("[{}]", invite.game.name))
+        }
+        (text, _) => text,
+    };
 
     let send = v0::DataMessageSend {
         nonce: None,
@@ -173,7 +189,10 @@ pub async fn forward(
         components: None,
         interaction: None,
         poll: None,
+        sticker: None,
+        e2ee: None,
         flags: None,
+        game_invite: None,
     };
 
     let result = super::message_send::send_inner(

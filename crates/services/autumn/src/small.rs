@@ -45,6 +45,7 @@ pub fn small_bounds(tag: &str) -> [u32; 2] {
         "emojis" => [64, 64],
         "decorations" => [192, 192],
         "effects" => [128, 228],
+        "stickers" => [160, 160],
         // a tag added later gets a safe size instead of a panic
         _ => [256, 256],
     }

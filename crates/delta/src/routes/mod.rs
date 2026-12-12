@@ -13,8 +13,10 @@ pub(crate) mod channels;
 mod customisation;
 mod community;
 mod discover;
+mod game_invites;
 mod games;
 mod discover_review;
+mod e2ee;
 mod team_desk;
 pub(crate) mod interactions;
 mod invites;
@@ -31,11 +33,13 @@ mod staff;
 mod support;
 mod sync;
 pub(crate) mod teams;
+pub(crate) mod leagues;
 pub(crate) mod users;
 mod webhooks;
 mod account;
 mod session;
 mod mfa;
+mod passkey;
 mod openapi_security;
 mod openapi_tidy;
 
@@ -86,11 +90,13 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/channels" => channels::routes(),
             "/servers" => servers::routes(),
             "/teams" => teams::routes(),
+            "/leagues" => leagues::routes(),
             "/team-requests" => teams::request_routes(),
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),
             "/discover" => discover::routes(),
             "/games" => games::routes(),
+            "/game-invites" => game_invites::routes(),
             "/community" => community::routes(),
             "/plugins" => plugins::routes(),
             "/admin" => community::admin_routes(),
@@ -103,11 +109,13 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/auth/account" => account::routes(),
             "/auth/session" => session::routes(),
             "/auth/mfa" => mfa::routes(),
+            "/auth/passkey" => passkey::routes(),
             "/onboard" => onboard::routes(),
             "/policy" => policy::routes(),
             "/push" => push::routes(),
             "/support" => support::routes(),
             "/sync" => sync::routes(),
+            "/e2ee" => e2ee::routes(),
             "/webhooks" => webhooks::routes(),
             "/connections" => connections::routes()
         };
@@ -124,11 +132,13 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/channels" => channels::routes(),
             "/servers" => servers::routes(),
             "/teams" => teams::routes(),
+            "/leagues" => leagues::routes(),
             "/team-requests" => teams::request_routes(),
             "/soundboard" => soundboard_library::routes(),
             "/invites" => invites::routes(),
             "/discover" => discover::routes(),
             "/games" => games::routes(),
+            "/game-invites" => game_invites::routes(),
             "/community" => community::routes(),
             "/plugins" => plugins::routes(),
             "/admin" => community::admin_routes(),
@@ -141,11 +151,13 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/auth/account" => account::routes(),
             "/auth/session" => session::routes(),
             "/auth/mfa" => mfa::routes(),
+            "/auth/passkey" => passkey::routes(),
             "/onboard" => onboard::routes(),
             "/policy" => policy::routes(),
             "/push" => push::routes(),
             "/support" => support::routes(),
             "/sync" => sync::routes(),
+            "/e2ee" => e2ee::routes(),
             "/connections" => connections::routes()
         };
     }
@@ -255,7 +267,8 @@ fn custom_openapi_spec() -> OpenApi {
             "name": "Miscellaneous",
             "tags": [
               "Sync",
-              "Web Push"
+              "Web Push",
+              "End-to-end Encryption"
             ]
           }
         ]),
@@ -432,6 +445,13 @@ fn custom_openapi_spec() -> OpenApi {
                 name: "Web Push".to_owned(),
                 description: Some(
                     "Subscribe to and receive Zrzur push notifications while offline".to_owned(),
+                ),
+                ..Default::default()
+            },
+            Tag {
+                name: "End-to-end Encryption".to_owned(),
+                description: Some(
+                    "Deliver locked keys, MLS commits and Welcomes for encrypted direct messages and groups; the server cannot read them".to_owned(),
                 ),
                 ..Default::default()
             },

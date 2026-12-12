@@ -66,7 +66,7 @@ from_address = "noreply@example.com"
 
 [api.smtp.expiry]
 expire_verification = 604800  # 3600 * 24 * 7
-expire_password_reset = 86400  # 3600 * 24
+expire_password_reset = 3600  # one hour: a reset link is used at once
 expire_account_deletion = 86400  # 3600 * 24
 
 [api.security]
@@ -163,6 +163,33 @@ return_origins = []
 client_id = ""
 client_secret = ""
 return_origins = []
+
+# P7-15. Spotify: developer.spotify.com app (PKCE). Xbox: an Azure app
+# registration for personal Microsoft accounts with Xbox Live sign-in.
+# PlayStation: only with a Sony partner agreement, which also names
+# auth_base and api_base. Placeholders only; real values never go in git.
+[api.connections.spotify]
+client_id = ""        # e.g. "spotify-client-id-placeholder"
+client_secret = ""
+return_origins = []
+
+[api.connections.xbox]
+client_id = ""        # e.g. "00000000-0000-0000-0000-000000000000"
+client_secret = ""
+return_origins = []
+
+[api.connections.playstation]
+client_id = ""        # from the Sony partner agreement
+client_secret = ""
+return_origins = []
+auth_base = ""
+api_base = ""
+
+# Bluesky needs no developer account: handles are checked by DNS or HTTPS.
+[api.connections.bluesky]
+enabled = false
+appview_base = "https://public.api.bsky.app"
+plc_base = "https://plc.directory"
 
 [api.sessions]
 # Most sessions one account keeps. A sign-in over this closes the least
@@ -328,6 +355,22 @@ proxy_key = ""
 # Turn on after every client in use sends tickets. Needs proxy_key.
 require_proxy_ticket = false
 
+[crypto]
+# Encryption at rest (proposal 0024): e-mail addresses and two-factor secrets
+# are stored sealed, looked up through a keyed index, and passwords are
+# peppered before Argon2id. The keys never live in the database.
+# EXAMPLE ONLY, not for production. A release run with these values refuses to start.
+# Generate each with `openssl rand -base64 32`; keep them in a secret file
+# (Revolt.overrides.toml readable only by the API) or environment variables
+# (REVOLT__CRYPTO__INDEX_KEY, REVOLT__CRYPTO__PEPPER).
+# WARNING: data sealed with a key cannot be read without it, and a changed
+# index_key or pepper stops every login. Back them up; never rotate index_key
+# or pepper on a server with accounts. To rotate a sealing key, put a new one
+# first and keep the old one after it (the first seals, every one opens).
+keys = [{ id = "example", key = "cEGnfRPmYNQs5VpsZ64p4UPAsLIiPeLCrkarmagtrDk=" }]
+index_key = "GzVimizG5J/58/QFMa4UUB6tAqpPgparCS0wr9iI2s0="
+pepper = "ZR/C4XVzwhFLIczfPQbDlb0PmFVzqwZuZ7w5jMmQTn8="
+
 [files]
 # Encryption key for stored files
 # Generate your own key using `openssl rand -base64 32`
@@ -384,6 +427,7 @@ banners = [1920, 1920]
 emojis = [128, 128]
 decorations = [512, 512]
 effects = [256, 456]
+stickers = [320, 320]
 
 [files.s3]
 # Configuration for S3
@@ -492,9 +536,12 @@ group_size = 10
 message_embeds = 10
 message_replies = 5
 message_reactions = 20
-server_emoji = 100
-server_roles = 200
-server_channels = 200
+# Discord's largest: 250 emoji (a level 3 server), 250 roles, 500
+# channels. With the store on, emoji follow the server's level instead
+# (`features.billing.levels`, 50 free).
+server_emoji = 250
+server_roles = 250
+server_channels = 500
 
 # How many hours since creation a user is considered new
 new_user_hours = 72
@@ -559,8 +606,8 @@ bots = 1
 # Message content length
 message_length = 2000
 
-# Number of attachments that can be included
-message_attachments = 5
+# Number of attachments that can be included (as for everyone: 10)
+message_attachments = 10
 
 # Maximum number of servers the user can create/join
 servers = 50
@@ -587,6 +634,7 @@ icons = 2_500_000
 banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
+stickers = 512_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -602,8 +650,8 @@ bots = 10
 # Message content length
 message_length = 2000
 
-# Number of attachments that can be included
-message_attachments = 5
+# Number of attachments that can be included (10, as on Discord)
+message_attachments = 10
 
 # Maximum number of servers the user can create/join
 servers = 100
@@ -629,6 +677,7 @@ icons = 2_500_000
 banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
+stickers = 512_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -639,7 +688,7 @@ effects = 2_000_000
 outgoing_friend_requests = 10
 bots = 10
 message_length = 4000
-message_attachments = 5
+message_attachments = 10
 servers = 200
 voice_quality = 16000
 video = true
@@ -655,6 +704,7 @@ icons = 2_500_000
 banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
+stickers = 512_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -722,6 +772,18 @@ max_days_ahead = 366
 # A delivered reminder stays listed this long, then crond removes it
 keep_delivered_days = 30
 
+[features.scheduled_messages]
+# "Schedule message": write now, delta sends it at the chosen time through the
+# normal send path (permissions, blocks, AutoMod, slowmode checked again then).
+# Off, the routes answer FeatureDisabled and waiting messages are not sent.
+enabled = true
+# Messages one person may have waiting at the same time
+max_pending = 20
+# How far ahead a message may be scheduled
+max_days_ahead = 30
+# Messages one person may schedule in a day
+per_day = 100
+
 [features.community]
 # Community designs: only creators granted by staff can upload, and their
 # designs are published straight away (reviewers can still suspend them).
@@ -762,11 +824,13 @@ enabled = false
 # "Copy a server setup": builds a server from the layout in a Discord server
 # template (channels, categories, roles; never messages or members).
 # Off, the routes answer FeatureDisabled and the app shows no way in.
-enabled = false
+# On since P7-05 (the one-click move from Discord).
+enabled = true
 # Reading a template by its link makes this server call Discord's public
-# template address, once per read. Off, people paste the template's text
-# instead. Turn this off if Discord refuses the calls; pasting keeps working.
-link_fetch = false
+# template address (no account, no token), once per read. Off, people paste
+# the template's text instead. Turn this off if Discord refuses the calls;
+# pasting keeps working.
+link_fetch = true
 template_endpoint = "https://discord.com/api/v10/guilds/templates/"
 reads_per_hour = 5
 
@@ -1010,6 +1074,40 @@ allow = [
     "wikipedia.org",
 ]
 
+[features.media_safety]
+# Proposal 0026. Off: nothing below happens. On: every picture uploaded gets a
+# perceptual fingerprint (a 64-bit difference hash, kept with the file), the
+# files of a message Trust & Safety removes are blocked from being uploaded
+# again (same bytes, or a picture within `perceptual_max_distance` bits), and
+# clients are told where the on-device nudity classifier is. No outside hash
+# list is used: see the proposal and the legal check first.
+enabled = false
+perceptual_max_distance = 6
+# ONNX model served from Zrzur's own CDN; empty: no on-device classifier
+client_model_url = ""
+[features.dm_spam]
+# Spam folders for message and friend requests, and automatic limits on
+# accounts that send many (proposal 0026). Off unless enabled. A request is
+# marked spam when its sender's account is younger than young_account_hours,
+# sent more than spam_after_daily requests in 24 hours, or (first message of
+# a message request) sends a link while younger than link_account_days.
+# Over the hourly or daily limit the next request needs a captcha (when one
+# is configured); over the hard daily limit the account gets limited access
+# (no new message or friend requests) for limited_hours, as an automatic
+# Trust & Safety action the person can appeal. 0 is no limit.
+enabled = false
+young_account_hours = 72
+link_account_days = 7
+spam_after_daily = 10
+dm_hourly = 10
+dm_hourly_young = 5
+dm_daily = 20
+dm_daily_hard = 50
+friend_hourly = 10
+friend_daily = 30
+friend_daily_hard = 60
+limited_hours = 24
+
 [features.vanity]
 # Custom invite links (zrzur.cc/<name>). Official and partner servers may
 # always hold one. Any other server needs min_members members and must be
@@ -1056,7 +1154,8 @@ plus_role = ""
 
 # Perks a server buys with Wings apart from its level (proposal 0025). Not
 # set: the default below. The server tag is the only perk; all its badges
-# come free with it.
+# come free with it. It is free by default for now (wings = 0); set a
+# price here to charge for it:
 # [[features.billing.perks]]
 # id = "server_tag"
 # wings = 1
@@ -1187,6 +1286,33 @@ ticket_custom_messages = false
 ticket_bot = false
 ticket_archive = false
 
+[features.leagues]
+# Leagues (proposal 0030): a season for one game in one region; teams earn
+# ranking points from their places in finished public tournaments. Staff
+# open seasons; these are a new season's defaults. Prizes are not paid.
+enabled = true
+points_first = 100
+points_second = 70
+points_top4 = 50
+points_top8 = 30
+points_played = 10
+# the best results that count, and at most this many from one server
+best_results = 5
+per_server = 2
+# team entries a tournament needs to count, and below how many it gives half
+min_entries = 4
+full_points_entries = 8
+[features.e2ee]
+# End-to-end encryption of direct messages, private groups and their calls
+# (proposal 0023, MLS). Server channels are never encrypted. Off by default
+# until security level 1 (27.0.0) ships.
+enabled = false
+# Calls in those chats encrypted too (proposal 0029): every audio and video
+# frame is encrypted on the device with a key from the chat's MLS group, so
+# the voice server forwards what it cannot hear. Needs `enabled`. Off by
+# default; apps that cannot encrypt calls refuse to join them.
+calls = false
+
 [features.teams]
 # Teams (proposal 0008): lasting groups of players across Zrzur with a name,
 # a tag beside their members' names, a captain, a team chat and a record.
@@ -1239,6 +1365,19 @@ team_animated_logo = true
 # as large as any icon upload (`file_upload_size_limit.icons`)
 team_logo_size = 2_500_000
 team_featured = true
+
+[features.billing.regional]
+# Prices by country (P7-06). Off: everyone pays the prices above. On: a
+# buyer from a country in a lower purchasing-power tier pays that tier's
+# share of each price (tier 1 is the base). Which tier a country is in
+# comes with the code; staff change it in the console (Billing, Prices by
+# country). The country is the billing country of the buyer's last paid
+# order, else CF-IPCountry when `api.security.trust_cloudflare` is on,
+# else tier 1. Payment methods are the provider's own dynamic choice for
+# the buyer's country (Stripe: set them in the Dashboard).
+enabled = false
+tiers = [100, 85, 70, 55, 40]
+collect_billing_address = true
 
 [features.billing.discover]
 # Paid placement on Discover (only while billing is available)

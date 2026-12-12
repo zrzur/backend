@@ -313,6 +313,11 @@ auto_derived!(
         BlockActivityApp,
         /// A picture address may no longer show in activities (`activity_value`)
         BlockActivityPicture,
+        /// Limited access: no new message requests, friend requests or group
+        /// invitations to people who are not friends until it expires. Taken
+        /// automatically after too many requests (proposal 0026); does not
+        /// count against standing.
+        LimitContact,
     }
 
     /// A reversal of an action

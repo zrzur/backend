@@ -55,7 +55,8 @@ pub fn mail_for<'a>(db: &'a Database, user_id: &'a str, key: &'a str) -> BoxFutu
 }
 
 /// Sent after a security change on the account: `password-changed`,
-/// `mfa-on`, `mfa-off` or `recovery-codes`
+/// `mfa-on`, `mfa-off`, `passkey-added`, `passkey-removed` or
+/// `recovery-codes`
 pub fn security_notice<'a>(db: &'a Database, account: &'a Account, key: &'static str) -> BoxFuture<'a, ()> {
     Box::pin(async move {
         let app = config().await.hosts.app;
@@ -76,14 +77,35 @@ pub fn welcome<'a>(db: &'a Database, account: &'a Account) -> BoxFuture<'a, ()> 
 }
 
 /// To the address the account had before its email move completed
-pub fn email_changed<'a>(db: &'a Database, account: &'a Account, old_email: String) -> BoxFuture<'a, ()> {
+///
+/// With `revert_token` it carries "This wasn't me", which undoes the change;
+/// without (an earlier change can still be undone) it points to support.
+pub fn email_changed<'a>(
+    db: &'a Database,
+    account: &'a Account,
+    old_email: String,
+    revert_token: Option<String>,
+) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-        let mail = mail_for(db, &account.id, "email-changed").await;
+        let key = if revert_token.is_some() {
+            "email-changed"
+        } else {
+            "email-changed-again"
+        };
+        let mail = mail_for(db, &account.id, key).await;
         let when = date_time(mail.language(), now_ms());
         let mail = mail
             .var("email", mask_email(&account.email))
             .var("when", when)
-            .button_url(format!("mailto:{}", super::contact_email()));
+            .var("hours", crate::EMAIL_REVERT_HOURS.to_string());
+        let mail = match revert_token {
+            Some(token) => {
+                let app = config().await.hosts.app;
+                mail.button_url(format!("{app}/login/revert-email/{}/{token}", account.id))
+                    .token(&token)
+            }
+            None => mail.button_url(format!("mailto:{}", super::contact_email())),
+        };
         send_soon(old_email, mail).await;
     })
 }
@@ -115,6 +137,16 @@ pub fn deletion_scheduled<'a>(db: &'a Database, account: &'a Account) -> BoxFutu
             .var("date", date(language, at))
             .var("date_short", date_short(language, at))
             .var("contact", crate::ACCOUNT_CONTACT_EMAIL);
+        send_soon(account.email.clone(), mail).await;
+    })
+}
+
+/// The person signed in during the grace period and kept their account
+pub fn deletion_cancelled<'a>(db: &'a Database, account: &'a Account) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let mail = mail_for(db, &account.id, "deletion-cancelled").await;
+        let when = date_time(mail.language(), now_ms());
+        let mail = mail.var("when", when);
         send_soon(account.email.clone(), mail).await;
     })
 }

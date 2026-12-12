@@ -35,10 +35,12 @@ pub async fn change_password(
     assert_safe(&data.password).await?;
 
     // Ensure given password is correct
-    account.verify_password(&data.current_password)?;
+    account.verify_password(&data.current_password).await?;
 
     // Hash and replace password
-    account.password = hash_password(data.password)?;
+    account.password = hash_password(data.password).await?;
+    // a reset link sent before this change no longer sets a password
+    account.password_reset = None;
 
     // Commit to database
     account.save_own_changes(db).await?;
@@ -202,7 +204,7 @@ mod tests {
         account.save(&harness.db).await.unwrap();
 
         let mut ticket = MFATicket::new(account.id.to_string(), true);
-        ticket.set_issued_totp_code(Some("token from earlier"));
+        ticket.set_issued_totp_code(Some("token from earlier")).await;
         ticket.save(&harness.db).await.unwrap();
 
         let res = harness

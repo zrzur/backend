@@ -7,7 +7,7 @@ use revolt_database::{
         claim_channel_node, raise_if_in_voice, set_call_notification_recipients,
         voice_room_limit, UserVoiceChannel, VoiceClient, VOICE_ROOM_MAX_USERS,
     },
-    Database, User,
+    Channel, Database, User,
 };
 use revolt_models::v0;
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
@@ -15,6 +15,20 @@ use revolt_result::{create_error, Result};
 use validator::Validate;
 
 use rocket::{serde::json::Json, State};
+
+/// An end-to-end encrypted chat's call (proposal 0029): the instance
+/// offers encrypted calls and this DM or group has an MLS group. Clients
+/// then encrypt every frame or refuse to join; they never fall back to plain.
+pub async fn call_is_encrypted(db: &Database, channel: &Channel) -> Result<bool> {
+    let config = config().await;
+    if !config.features.e2ee.enabled || !config.features.e2ee.calls {
+        return Ok(false);
+    }
+    if !matches!(channel, Channel::DirectMessage { .. } | Channel::Group { .. }) {
+        return Ok(false);
+    }
+    Ok(db.fetch_e2ee_epoch(channel.id()).await? > 0)
+}
 
 /// # Join Call
 ///
@@ -174,6 +188,8 @@ pub async fn call(
         raise_if_in_voice(&user, &user_voice_channel).await?;
     }
 
+    let e2ee = call_is_encrypted(db, &channel).await?;
+
     let token = voice_client
         .create_token(&node, db, &user, current_permissions, &channel)
         .await?;
@@ -198,6 +214,7 @@ pub async fn call(
         screen_quality: commentary.screen_quality,
         screen_max_bitrate: commentary.screen_max_bitrate,
         video: commentary.video,
+        e2ee: e2ee.then_some(true),
     }))
 }
 
@@ -220,6 +237,86 @@ mod test {
     use revolt_models::v0;
     use revolt_permissions::{ChannelPermission, OverrideField};
     use rocket::http::{ContentType, Header, Status};
+
+    /// A DM with an MLS group, a DM without one, and a server channel with a
+    /// group by mistake; `enabled` and `calls` as given (0029)
+    async fn encrypted_call_setup(
+        enabled: Option<bool>,
+        calls: Option<bool>,
+    ) -> (TestHarness, Channel, Channel, Channel) {
+        use revolt_database::E2eeCommit;
+        if enabled.is_some() || calls.is_some() {
+            revolt_config::overwrite_config(move |config| {
+                if let Some(enabled) = enabled {
+                    config.features.e2ee.enabled = enabled;
+                }
+                if let Some(calls) = calls {
+                    config.features.e2ee.calls = calls;
+                }
+            })
+            .await;
+        }
+        let harness = TestHarness::new().await;
+        let (_, _, a) = harness.new_user().await;
+        let (_, _, b) = harness.new_user().await;
+        let dm = |id: String| Channel::DirectMessage {
+            id,
+            active: true,
+            recipients: vec![a.id.clone(), b.id.clone()],
+            last_message_id: None,
+            started_by: vec![],
+            stopped_by: vec![],
+            request_for: None,
+            request_spam: false,
+        };
+        let encrypted = dm(ulid::Ulid::new().to_string());
+        let plain = dm(ulid::Ulid::new().to_string());
+        harness.db.insert_channel(&encrypted).await.unwrap();
+        harness.db.insert_channel(&plain).await.unwrap();
+        let (_, mut channels) = harness.new_server(&a).await;
+        let server_channel = channels.remove(0);
+        for channel in [encrypted.id(), server_channel.id()] {
+            let commit = E2eeCommit {
+                id: ulid::Ulid::new().to_string(),
+                channel: channel.to_string(),
+                epoch: 0,
+                device: "device".into(),
+                data: "AA==".into(),
+                created_at: 0,
+            };
+            assert!(harness.db.accept_e2ee_commit(&commit, None).await.unwrap());
+        }
+        (harness, encrypted, plain, server_channel)
+    }
+
+    #[rocket::async_test]
+    async fn encrypted_calls_are_off_by_default() {
+        let (harness, encrypted, _, _) = encrypted_call_setup(None, None).await;
+        assert!(!super::call_is_encrypted(&harness.db, &encrypted).await.unwrap());
+    }
+
+    #[rocket::async_test]
+    async fn encrypted_messages_alone_do_not_encrypt_calls() {
+        let (harness, encrypted, _, _) = encrypted_call_setup(Some(true), None).await;
+        assert!(!super::call_is_encrypted(&harness.db, &encrypted).await.unwrap());
+    }
+
+    #[rocket::async_test]
+    async fn calls_need_encryption_switched_on() {
+        let (harness, encrypted, _, _) = encrypted_call_setup(Some(false), Some(true)).await;
+        assert!(!super::call_is_encrypted(&harness.db, &encrypted).await.unwrap());
+    }
+
+    #[rocket::async_test]
+    async fn only_an_encrypted_dm_or_group_has_an_encrypted_call() {
+        let (harness, encrypted, plain, server_channel) =
+            encrypted_call_setup(Some(true), Some(true)).await;
+        assert!(super::call_is_encrypted(&harness.db, &encrypted).await.unwrap());
+        // nobody encrypted this DM yet (no MLS group): a plain call
+        assert!(!super::call_is_encrypted(&harness.db, &plain).await.unwrap());
+        // a server channel never is, even with a group by mistake
+        assert!(!super::call_is_encrypted(&harness.db, &server_channel).await.unwrap());
+    }
 
     async fn voice_channel(harness: &TestHarness, server: &mut Server) -> Channel {
         limited_voice_channel(harness, server, None).await

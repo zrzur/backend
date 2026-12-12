@@ -33,6 +33,10 @@ auto_derived!(
         /// Whether moderators feature this listing
         #[serde(default, skip_serializing_if = "crate::if_false")]
         pub featured: bool,
+        /// The owner lets search engines index the server's public page
+        /// (servers only; off unless the owner switches it on)
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub public_page: bool,
         /// When the owner filed (or filed again) this request, in
         /// milliseconds since the epoch. Missing on requests filed before
         /// this was recorded.

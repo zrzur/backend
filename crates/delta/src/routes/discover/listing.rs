@@ -81,6 +81,16 @@ pub fn apply_listing(
         };
     }
 
+    if let Some(public_page) = data.public_page {
+        // a bot has no public page of its own to index
+        if public_page && request.request_type == DiscoverRequestType::Bot {
+            return Err(create_error!(FailedValidation {
+                error: "only a server has a public page".to_string()
+            }));
+        }
+        request.public_page = public_page;
+    }
+
     Ok(())
 }
 
@@ -258,6 +268,7 @@ pub async fn server_card(
         featured: request.is_some_and(|r| r.featured),
         boost: None,
         promoted: false,
+        public_page: request.is_some_and(|r| r.public_page),
     }
 }
 
@@ -594,6 +605,7 @@ mod ranking_test {
             featured: false,
             boost: None,
             promoted: false,
+            public_page: false,
         }
     }
 

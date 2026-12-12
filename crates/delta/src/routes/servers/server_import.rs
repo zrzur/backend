@@ -289,9 +289,10 @@ mod test {
         (server, channels)
     }
 
-    /// Off is the shipped state: both routes are closed
+    /// On is the shipped state; switched off, both routes are closed
     #[rocket::async_test]
     async fn closed_while_the_feature_is_off() {
+        revolt_config::overwrite_config(|config| config.features.server_import.enabled = false).await;
         let harness = TestHarness::new().await;
         let (_, session, user) = harness.new_user().await;
         let body = json!({ "text": template().to_string() });
@@ -639,7 +640,8 @@ mod test {
             Box::new(|s| s["system_channel"] = json!("c404")),
             Box::new(|s| {
                 let room = s["categories"][0]["channels"][0].clone();
-                s["channels"] = Value::Array((0..300).map(|i| { let mut r = room.clone(); r["key"] = json!(format!("x{i}")); r["synced"] = json!(false); r }).collect());
+                // one past the limit (500 channels since feat/server-limits)
+                s["channels"] = Value::Array((0..501).map(|i| { let mut r = room.clone(); r["key"] = json!(format!("x{i}")); r["synced"] = json!(false); r }).collect());
             }),
         ];
         for (index, change) in changes.iter().enumerate() {

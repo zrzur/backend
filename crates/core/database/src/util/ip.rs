@@ -3,7 +3,9 @@
 //! A forwarding header is only a claim by whoever sent it. It is believed in
 //! two cases only: `CF-Connecting-IP` when the server is configured to sit
 //! behind Cloudflare (`api.security.trust_cloudflare`, where the origin takes
-//! requests from Cloudflare alone and Cloudflare sets the header itself), and
+//! requests from Cloudflare alone and Cloudflare sets the header itself) and
+//! the connection comes from our own proxy (a header sent straight to the
+//! API from the internet counts for nothing, even then), and
 //! the last `X-Forwarded-For` entry (the one our own reverse proxy wrote)
 //! when the connection comes from a private or loopback address, which is
 //! where a reverse proxy in front of the API runs. Everything else is
@@ -38,7 +40,9 @@ pub fn choose_client_address(
 ) -> String {
     let parse = |value: &str| value.trim().parse::<IpAddr>().ok();
 
-    if trust_cloudflare {
+    // Cloudflare's header passes through our proxy; a test client has no
+    // peer at all
+    if trust_cloudflare && peer.is_none_or(is_our_proxy) {
         if let Some(address) = cloudflare.and_then(parse) {
             return address.to_string();
         }
@@ -136,7 +140,8 @@ mod tests {
         // a client on the open internet picks its own header
         assert_eq!(choose(ip("203.0.113.9"), None, &["198.51.100.1"], false), "203.0.113.9");
         assert_eq!(choose(ip("203.0.113.9"), Some("198.51.100.1"), &["198.51.100.2"], false), "203.0.113.9");
-        assert_eq!(choose(ip("203.0.113.9"), Some("198.51.100.1"), &[], true), "198.51.100.1");
+        // even behind Cloudflare: straight to the API, not through our proxy
+        assert_eq!(choose(ip("203.0.113.9"), Some("198.51.100.1"), &[], true), "203.0.113.9");
     }
 
     #[test]

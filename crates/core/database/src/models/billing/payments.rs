@@ -18,8 +18,8 @@
 use iso8601_timestamp::{Duration, Timestamp};
 use revolt_config::{config, FeaturesBilling};
 use revolt_models::v0::{
-    self, CatalogProduct, OrderKind, OrderProduct, OrderStatus, PlusSource, ProductBilling,
-    SubscriptionStatus, SuperchargeSource,
+    self, CatalogProduct, GiftItem, OrderKind, OrderProduct, OrderStatus, PlusSource,
+    ProductBilling, SubscriptionStatus, SuperchargeSource,
 };
 use revolt_result::{create_error, Result};
 use ulid::Ulid;
@@ -281,6 +281,7 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
                 name: "Zrzur Feathers".to_string(),
             }
         }
+        OrderProduct::GiftCode { item, .. } => gift_price(item, billing)?,
         OrderProduct::DiscoverBoost { kind, .. } | OrderProduct::BotBoost { kind, .. } => {
             boost(kind)?
         }
@@ -290,6 +291,66 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
     };
     priced.amount()?;
     Ok(priced)
+}
+
+/// Prices by country (P7-06): the same product at a share of the base
+/// price, in percent. 100 changes nothing.
+pub fn at_share(mut priced: Priced, percent: u32) -> Priced {
+    if percent < 100 && regional_share_applies(&priced.product_id) {
+        priced.unit_amount = crate::scaled(priced.unit_amount, percent);
+    }
+    priced
+}
+
+/// Prices by country apply only to what the buyer uses themselves: Plus
+/// and Feathers. Gifts can be passed on and Discover places are seen
+/// everywhere, so they always cost the base price (else bought in the
+/// cheapest country and resold).
+pub fn regional_share_applies(product_id: &str) -> bool {
+    matches!(product_id, "plus" | "plus.year" | "feather")
+}
+
+/// Price of a gift link: the same as buying it for yourself, months times
+/// the monthly price (and times the Wings' count)
+pub fn gift_price(item: &GiftItem, billing: &FeaturesBilling) -> Result<Priced> {
+    match item {
+        GiftItem::Plus { months } => {
+            if !GIFT_MONTHS.contains(months) {
+                return Err(create_error!(InvalidOperation));
+            }
+            Ok(Priced {
+                product_id: "gift.plus".to_string(),
+                unit_amount: billing.plus_price,
+                quantity: *months,
+                monthly: false,
+                name: format!("Zrzur Feather gift link ({months} months)"),
+            })
+        }
+        GiftItem::Wings { count, months } => {
+            if !GIFT_MONTHS.contains(months) {
+                return Err(create_error!(InvalidOperation));
+            }
+            if *count == 0 || *count as usize > billing.max_supercharges_per_user {
+                return Err(create_error!(FailedValidation {
+                    error: "count".to_string()
+                }));
+            }
+            Ok(Priced {
+                product_id: "gift.wings".to_string(),
+                unit_amount: billing.supercharge_price,
+                quantity: count * months,
+                monthly: false,
+                name: format!("Zrzur Wings gift link ({count} for {months} months)"),
+            })
+        }
+    }
+}
+
+/// How long a gift lasts once redeemed (milliseconds)
+pub fn gift_period_ms(item: &GiftItem) -> i64 {
+    match item {
+        GiftItem::Plus { months } | GiftItem::Wings { months, .. } => MONTH_MS * *months as i64,
+    }
 }
 
 /// Who receives what an order buys
@@ -353,7 +414,8 @@ pub async fn open_checkout(
     }
     let config = config().await;
     let customer_id = ensure_customer(db, provider, &order.user_id).await?;
-    let priced = price_of(&order.product, billing)?;
+    let percent = order.price_percent.unwrap_or(100);
+    let priced = at_share(price_of(&order.product, billing)?, percent);
     // the order was priced when made; never charge anything else
     if priced.amount()? != order.amount || priced.quantity != order.quantity {
         return Err(create_error!(InvalidOperation));
@@ -369,7 +431,9 @@ pub async fn open_checkout(
         OrderProduct::Supercharge { .. } => settings.map(|entry| entry.supercharge_price_id.clone()),
         _ => None,
     }
-    .filter(|id| !id.is_empty());
+    .filter(|id| !id.is_empty())
+    // a provider price is the base price: a country's share goes inline
+    .filter(|_| percent >= 100);
 
     let session = provider
         .create_checkout(&CheckoutRequest {
@@ -391,6 +455,7 @@ pub async fn open_checkout(
             success_url,
             cancel_url,
             expires_at,
+            collect_address: billing.regional.enabled && billing.regional.collect_billing_address,
         })
         .await?;
 
@@ -560,11 +625,13 @@ pub async fn verify_checkout(
                     provider_payment_id: session.payment_intent.clone(),
                     provider_subscription_id: session.subscription.clone(),
                     provider_invoice_id: session.invoice.clone(),
+                    billing_country: session.country.clone(),
                     ..Default::default()
                 },
             )
             .await?;
         if moved {
+            regional_check(db, &order, session.country.as_deref()).await;
             audit(
                 db,
                 SYSTEM_ACTOR,
@@ -582,6 +649,34 @@ pub async fn verify_checkout(
         log::warn!("billing: delivering {} failed: {error:?}", order.id);
     }
     Ok(CheckoutOutcome::Paid)
+}
+
+/// Prices by country (P7-06): a price given for one country but paid with
+/// a billing address in a dearer one is kept (the money is in), and staff
+/// see it as an issue to look at
+async fn regional_check(db: &Database, order: &BillingOrder, billing_country: Option<&str>) {
+    let percent = order.price_percent.unwrap_or(100);
+    let Some(country) = billing_country.and_then(crate::country_code) else {
+        return;
+    };
+    if percent >= 100 {
+        return;
+    }
+    let regional = config().await.features.billing.regional;
+    let due = regional.percent(crate::tier_of(db, &country).await);
+    if due > percent {
+        save_issue(
+            db,
+            "regional_price_country",
+            Some(order),
+            format!(
+                "priced at {percent}% for {} but paid with a billing address in {country} ({due}%)",
+                order.country.as_deref().unwrap_or("?")
+            ),
+            false,
+        )
+        .await;
+    }
 }
 
 /// Store receipt and invoice links of a paid order (best effort)
@@ -807,6 +902,31 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
             )
             .await?;
             sync_user_plus(db, to).await
+        }
+        OrderProduct::GiftCode { item, note } => {
+            // the code is made once per order; what it gives is given when
+            // someone redeems it
+            if db.fetch_gift_code_by_order(&order.id).await?.is_some() {
+                return Ok(());
+            }
+            let note = note
+                .as_ref()
+                .map(|note| note.trim().to_string())
+                .filter(|note| !note.is_empty());
+            db.insert_gift_code(&crate::GiftCode {
+                id: crate::new_gift_code(),
+                order_id: order.id.clone(),
+                from: order.user_id.clone(),
+                item: item.clone(),
+                note,
+                created_at: now_ms(),
+                redeemed_by: None,
+                redeemed_at: None,
+                revoked: false,
+                test: order.test,
+            })
+            .await
+            .map(|_| ())
         }
         OrderProduct::Supercharge {
             server,
@@ -1107,6 +1227,15 @@ async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool
                 crate::sync_supercharge_place(db, &item).await?;
             }
         }
+        OrderProduct::GiftCode { item, .. } => {
+            // nobody can redeem it any more; what was redeemed is taken back
+            let Some(code) = db.revoke_gift_code_of_order(&order.id).await? else {
+                return Ok(());
+            };
+            if let Some(to) = &code.redeemed_by {
+                take_back_gift(db, order, item, to).await?;
+            }
+        }
         OrderProduct::DiscoverBoost { .. }
         | OrderProduct::DiscoverPromoted { .. }
         | OrderProduct::BotBoost { .. }
@@ -1121,6 +1250,146 @@ async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool
     }
 
     Ok(())
+}
+
+/// Take back what a redeemed gift link gave `to` (the order was refunded):
+/// its Plus time, or its Wings
+async fn take_back_gift(db: &Database, order: &BillingOrder, item: &GiftItem, to: &str) -> Result<()> {
+    let now = Timestamp::now_utc();
+    match item {
+        GiftItem::Plus { .. } => {
+            if let Some(sub) = db.fetch_plus_subscription(to).await? {
+                if sub.order_id.as_deref() == Some(order.id.as_str())
+                    && sub.applied_orders.len() <= 1
+                    && sub.provider_subscription_id.is_none()
+                {
+                    db.end_plus_subscription(&sub).await?;
+                } else if db
+                    .remove_plus_time(&sub.id, &order.id, gift_period_ms(item))
+                    .await?
+                {
+                    if let Some(after) = db.fetch_plus_subscription(to).await? {
+                        if after.current_period_end <= now && after.provider_subscription_id.is_none()
+                        {
+                            db.end_plus_subscription(&after).await?;
+                        }
+                    }
+                }
+            }
+            sync_user_plus(db, to).await
+        }
+        GiftItem::Wings { .. } => {
+            for item in db.fetch_supercharges_by_order(&order.id).await? {
+                db.delete_supercharge(&item.id).await?;
+                crate::sync_supercharge_place(db, &item).await?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Redeem a gift link for `user`: Feather time on top of what they have,
+/// or Wings that come unplaced. The code is taken in one step first, so two
+/// people (or two tabs) can't both redeem it; if what it gives can't be
+/// given, the code is given back.
+pub async fn redeem_gift_code(db: &Database, user: &crate::User, code: &str) -> Result<crate::GiftCode> {
+    let billing = config().await.features.billing;
+    if !billing.perks_on() {
+        return Err(create_error!(FeatureDisabled {
+            feature: "billing".to_string()
+        }));
+    }
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    if !crate::looks_like_gift_code(code) {
+        return Err(create_error!(NotFound));
+    }
+    let gift = db
+        .fetch_gift_code(code)
+        .await?
+        .ok_or_else(|| create_error!(NotFound))?;
+    if gift.revoked || gift.redeemed_by.is_some() {
+        return Err(create_error!(GiftCodeUsed));
+    }
+    // sandbox gifts only work where sandbox purchases count
+    if !billing.counts(gift.test) {
+        return Err(create_error!(InvalidOperation));
+    }
+    if let GiftItem::Wings { count, .. } = &gift.item {
+        let held = db.fetch_supercharges_by_user(&user.id).await?.len();
+        if held + *count as usize > billing.max_supercharges_per_user {
+            return Err(create_error!(TooManySupercharges {
+                max: billing.max_supercharges_per_user
+            }));
+        }
+    }
+    let now = now_ms();
+    if !db.claim_gift_code(code, &user.id, now).await? {
+        return Err(create_error!(GiftCodeUsed));
+    }
+    let given = give_gift(db, &gift, &user.id).await;
+    if let Err(error) = given {
+        db.release_gift_code(code, &user.id).await?;
+        return Err(error);
+    }
+    audit(
+        db,
+        &user.id,
+        "gift.redeemed",
+        Some(&gift.order_id),
+        Some(&user.id),
+        Some(format!("from {}", gift.from)),
+    )
+    .await;
+    Ok(crate::GiftCode {
+        redeemed_by: Some(user.id.clone()),
+        redeemed_at: Some(now),
+        ..gift
+    })
+}
+
+/// Give what a gift link holds; keyed by its order, so giving it twice
+/// changes nothing
+async fn give_gift(db: &Database, gift: &crate::GiftCode, to: &str) -> Result<()> {
+    match &gift.item {
+        GiftItem::Plus { .. } => {
+            add_plus_for_order(
+                db,
+                to,
+                &gift.order_id,
+                gift_period_ms(&gift.item),
+                PlusSource::Gift {
+                    from: gift.from.clone(),
+                    note: gift.note.clone(),
+                },
+                gift.test,
+            )
+            .await?;
+            sync_user_plus(db, to).await
+        }
+        GiftItem::Wings { count, .. } => {
+            let now = Timestamp::now_utc();
+            let ends = now + Duration::milliseconds(gift_period_ms(&gift.item));
+            for n in 0..*count {
+                db.ensure_supercharge(&Supercharge {
+                    id: format!("{}:{n}", gift.order_id),
+                    user_id: to.to_string(),
+                    server_id: None,
+                    team_id: None,
+                    source: SuperchargeSource::Gift,
+                    created_at: now,
+                    current_period_end: Some(ends),
+                    cancel_at_period_end: false,
+                    test: gift.test,
+                    order_id: Some(gift.order_id.clone()),
+                    provider_subscription_id: None,
+                })
+                .await?;
+            }
+            Ok(())
+        }
+    }
 }
 
 // --- subscriptions ---
@@ -1528,6 +1797,7 @@ pub fn service_period_ms(product: &OrderProduct, billing: &FeaturesBilling) -> i
     match product {
         OrderProduct::Plus | OrderProduct::Supercharge { .. } => MONTH_MS,
         OrderProduct::PlusGift { months, .. } => MONTH_MS * (*months).max(1) as i64,
+        OrderProduct::GiftCode { item, .. } => gift_period_ms(item),
         OrderProduct::PlusYear => YEAR_MS,
         _ => promotion_days_of(product, billing).max(1) as i64 * DAY_MS,
     }
@@ -2361,6 +2631,7 @@ mod tests {
         let feathers = OrderProduct::Supercharge {
             server: "s".into(),
             quantity: Some(4),
+            team: None,
         };
         let priced = price_of(&feathers, &b).unwrap();
         assert_eq!((priced.unit_amount, priced.quantity), (299, 4));
@@ -2388,6 +2659,7 @@ mod tests {
             let feathers = OrderProduct::Supercharge {
                 server: "s".into(),
                 quantity: Some(quantity),
+                team: None,
             };
             assert!(price_of(&feathers, &b).is_err(), "{quantity} feathers");
         }
@@ -2531,6 +2803,7 @@ mod tests {
             client_reference_id: Some("u1-key".into()),
             order_id: Some("u1-key".into()),
             expires_at: 0,
+            country: None,
         }
     }
 

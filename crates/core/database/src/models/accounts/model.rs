@@ -24,6 +24,49 @@ use revolt_models::v0;
 /// (the owner decided 14 days, Q6, 2026-11-03).
 pub const ACCOUNT_DELETION_GRACE_DAYS: i64 = 14;
 
+/// How long the old address can undo an e-mail change ("This wasn't me")
+pub const EMAIL_REVERT_HOURS: i64 = 48;
+
+/// What a used one-time link token is replaced with: never the hash of any
+/// token, so the link cannot be followed again
+pub const TAKEN_TOKEN: &str = "taken";
+
+/// The one-time link tokens an account can hold
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountToken {
+    /// `password_reset.token`
+    PasswordReset,
+    /// `verification.token` (a new account, or a move to a new address)
+    Verification,
+    /// `email_revert.token` ("This wasn't me")
+    EmailRevert,
+}
+
+impl AccountToken {
+    /// The stored field that holds the token
+    pub fn field(self) -> &'static str {
+        match self {
+            AccountToken::PasswordReset => "password_reset",
+            AccountToken::Verification => "verification",
+            AccountToken::EmailRevert => "email_revert",
+        }
+    }
+}
+
+/// A fingerprint of the two-factor setup (TOTP secret and recovery codes),
+/// so "This wasn't me" can tell the owner's own setup from one added after
+/// the address changed, without storing a second copy of the secret
+pub fn mfa_fingerprint(mfa: &MultiFactorAuthentication) -> String {
+    let totp = match &mfa.totp_token {
+        Totp::Enabled { secret } => format!("on:{secret}"),
+        _ => "off".to_string(),
+    };
+    crate::hash_one_time_secret(&format!(
+        "mfa\u{1f}{totp}\u{1f}{}",
+        mfa.recovery_codes.join(",")
+    ))
+}
+
 /// Where people write to cancel a deletion or ask for their data by hand.
 /// One value: the deletion
 /// e-mail, the export README and the API response the app shows read it.
@@ -102,6 +145,17 @@ auto_derived_partial!(
         /// it never removes one).
         #[serde(default)]
         pub provisional: Option<ProvisionalAccount>,
+
+        /// After an e-mail change: the old address can undo it for
+        /// [EMAIL_REVERT_HOURS]. Written as null when cleared.
+        #[serde(default)]
+        pub email_revert: Option<EmailRevert>,
+
+        /// Passkeys that sign in to this account (at most
+        /// [crate::util::passkey::PASSKEY_LIMIT]). Always written, so
+        /// removing the last one clears it.
+        #[serde(default)]
+        pub passkeys: Vec<Passkey>,
     },
     "PartialAccount"
 );
@@ -184,6 +238,37 @@ auto_derived!(
             token: String,
             expiry: Timestamp,
         },
+    }
+
+    /// "This wasn't me" for an e-mail change: the address before it, and the
+    /// link's token hashed with [hash_one_time_secret]
+    pub struct EmailRevert {
+        pub old_email: String,
+        pub token: String,
+        pub expiry: Timestamp,
+        /// [mfa_fingerprint] when the change was confirmed: a revert keeps
+        /// two-factor sign-in only if it is still that setup
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub mfa_before: Option<String>,
+        /// Ids of the passkeys the account had when the change was confirmed:
+        /// a revert keeps these and removes any added since
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub passkeys_before: Option<Vec<String>>,
+    }
+
+    /// A passkey: its credential id and public key (never a secret)
+    pub struct Passkey {
+        /// Credential id, base64url
+        pub id: String,
+        /// Uncompressed P-256 public key, base64url
+        pub public_key: String,
+        /// Signature counter the device last sent
+        pub counter: u32,
+        /// The name the person gave it
+        pub name: String,
+        pub created_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub last_used_at: Option<Timestamp>,
     }
 
     /// Password reset information
@@ -542,7 +627,7 @@ impl Account {
             // the address has an account: the password is hashed all the
             // same (the time it takes) and a mail that cannot go out is not
             // an error here (review 2026-12-06, lower 10)
-            let _ = hash_password(plaintext_password);
+            let _ = hash_password(plaintext_password).await;
 
             // Resend account verification or send password reset
             let sent = if let EmailVerification::Pending { .. } = &account.verification {
@@ -557,7 +642,7 @@ impl Account {
             Ok(account)
         } else {
             // Hash the user's password
-            let password = hash_password(plaintext_password)?;
+            let password = hash_password(plaintext_password).await?;
 
             // Create a new account
             let mut account = Account {
@@ -577,6 +662,8 @@ impl Account {
                 age,
                 terms,
                 provisional: None,
+                email_revert: None,
+                passkeys: vec![],
             };
 
             // Send email verification
@@ -778,6 +865,7 @@ impl Account {
             let mail = mail_for(db, &self.id, "email-change")
                 .await
                 .var("email", new_email.clone())
+                .var("hours", EMAIL_REVERT_HOURS.to_string())
                 .button_url(format!("{}/login/verify/{}", config.hosts.app, token))
                 .token(&token);
             send_required(new_email.clone(), mail).await?;
@@ -797,6 +885,90 @@ impl Account {
         }
 
         self.save_own_changes(db).await
+    }
+
+    /// After an e-mail change was confirmed: the token of a link for the old
+    /// address that undoes it. While an earlier change can still be undone,
+    /// that one is kept and there is no new link (`None`): whoever changes
+    /// the address again must not replace the owner's link.
+    pub fn offer_email_revert(&mut self, old_email: &str) -> Option<String> {
+        let now = Timestamp::now_utc();
+        if self
+            .email_revert
+            .as_ref()
+            .is_some_and(|revert| revert.expiry > now)
+        {
+            return None;
+        }
+        let token = nanoid!(32);
+        self.email_revert = Some(EmailRevert {
+            old_email: old_email.to_string(),
+            token: hash_one_time_secret(&token),
+            expiry: now
+                .checked_add(Duration::hours(EMAIL_REVERT_HOURS))
+                .unwrap(),
+            mfa_before: Some(mfa_fingerprint(&self.mfa)),
+            passkeys_before: Some(self.passkeys.iter().map(|p| p.id.clone()).collect()),
+        });
+        Some(token)
+    }
+
+    /// "This wasn't me": the old address takes the account back. Its
+    /// address is restored, every session ends, the password stops working
+    /// and a password reset goes to the restored address. Two-factor sign-in
+    /// and passkeys the account had before the change stay (the old mailbox
+    /// alone must never be enough to take an account that had them); what
+    /// was added after the change is removed (whoever changed it may have set
+    /// their own). Refused when the link is wrong or old, already used, or
+    /// another account uses that address by now.
+    pub async fn revert_email(&mut self, db: &Database, token: &str) -> Result<()> {
+        let Some(revert) = self.email_revert.clone() else {
+            return Err(create_error!(InvalidToken));
+        };
+        if revert.expiry <= Timestamp::now_utc() || revert.token != hash_one_time_secret(token) {
+            return Err(create_error!(InvalidToken));
+        }
+        let normalised = normalise_email(revert.old_email.clone());
+        if let Some(other) = db.fetch_account_by_normalised_email(&normalised).await? {
+            if other.id != self.id {
+                return Err(create_error!(InvalidOperation));
+            }
+        }
+        // one use, even for two requests at once
+        if !db
+            .take_account_token(&self.id, AccountToken::EmailRevert, &revert.token)
+            .await?
+        {
+            return Err(create_error!(InvalidToken));
+        }
+
+        self.email = revert.old_email;
+        self.email_normalised = normalised;
+        self.verification = EmailVerification::Verified;
+        self.email_revert = None;
+        // keep the owner's own two-factor setup; drop one set up since (a
+        // link from before this check has no record: drop it, as before)
+        if revert.mfa_before.as_deref() != Some(mfa_fingerprint(&self.mfa).as_str()) {
+            self.mfa = Default::default();
+        }
+        match &revert.passkeys_before {
+            Some(before) => self.passkeys.retain(|passkey| before.contains(&passkey.id)),
+            None => self.passkeys.clear(),
+        }
+        // whoever changed the address knew the password: it stops working,
+        // only the reset link sent below sets a new one
+        self.password = hash_password(nanoid!(64)).await?;
+        self.password_reset = None;
+        self.lockout = None;
+        self.save(db).await?;
+        self.delete_all_sessions(db, None).await?;
+
+        // without mail there was no link to follow; the reset is best effort
+        // the plain reset mail ("reset-existing" is about a sign-up attempt)
+        if let Err(err) = self.start_password_reset(db, false).await {
+            log::warn!("email revert of {}: no reset mail: {err:?}", self.id);
+        }
+        Ok(())
     }
 
     /// Send password reset email
@@ -853,7 +1025,7 @@ impl Account {
                 token: hash_one_time_secret(&token),
                 expiry: Timestamp::now_utc()
                     .checked_add(Duration::seconds(
-                        config.api.smtp.expiry.expire_password_reset,
+                        config.api.smtp.expiry.expire_account_deletion,
                     ))
                     .unwrap(),
             });
@@ -875,19 +1047,25 @@ impl Account {
         let _ = argon2::verify_encoded(&DUMMY_HASH, plaintext_password.as_bytes());
     }
 
-    /// Verify a user's password is correct
-    pub fn verify_password(&self, plaintext_password: &str) -> Result<()> {
-        argon2::verify_encoded(&self.password, plaintext_password.as_bytes())
-            .map(|v| {
-                if v {
-                    Ok(())
-                } else {
-                    Err(create_error!(InvalidCredentials))
-                }
-            })
-            // To prevent user enumeration, we should ignore
-            // the error and pretend the password is wrong.
-            .map_err(|_| create_error!(InvalidCredentials))?
+    /// Verify a user's password is correct. A malformed hash counts as a
+    /// wrong password (no user enumeration).
+    pub async fn verify_password(&self, plaintext_password: &str) -> Result<()> {
+        let sealer = crate::util::sealed::sealer().await?;
+        if crate::util::password::verify_password_with(&sealer, &self.password, plaintext_password) {
+            Ok(())
+        } else {
+            Err(create_error!(InvalidCredentials))
+        }
+    }
+
+    /// After a right password: a hash from before the pepper is made again
+    /// with it (0024). Saved by the caller's next save, or here.
+    pub async fn upgrade_password_hash(&mut self, db: &Database, plaintext_password: &str) -> Result<()> {
+        if crate::util::password::needs_rehash(&self.password) {
+            self.password = hash_password(plaintext_password.to_string()).await?;
+            db.save_account_own_changes(self).await?;
+        }
+        Ok(())
     }
 
     /// Validate an MFA response
@@ -902,7 +1080,7 @@ impl Account {
         match response {
             v0::MFAResponse::Password { password } => {
                 if allowed_methods.contains(&MFAMethod::Password) {
-                    self.verify_password(&password)
+                    self.verify_password(&password).await
                 } else {
                     Err(create_error!(DisallowedMFAMethod))
                 }
@@ -932,9 +1110,10 @@ impl Account {
                         // The code of the moment the ticket was made, or one
                         // the secret accepts now; either works once for the
                         // account, across tickets and sign-ins
-                        let known = ticket
-                            .as_ref()
-                            .is_some_and(|ticket| ticket.issued_with_totp_code(&totp_code));
+                        let known = match ticket.as_ref() {
+                            Some(ticket) => ticket.issued_with_totp_code(&totp_code).await,
+                            None => false,
+                        };
                         if (known || self.mfa.totp_token.accepts_code(&totp_code))
                             && claim_totp_code(&self.id, &totp_code).await
                         {
@@ -1009,6 +1188,9 @@ impl Account {
     ) -> Result<()> {
         db.delete_all_sessions(&self.id, exclude_session_id.clone())
             .await?;
+        // their end-to-end encryption devices go with them (proposal 0023)
+        db.delete_e2ee_devices_of(&self.id, exclude_session_id.as_deref())
+            .await?;
         db.revoke_all_oauth_tokens(&self.id).await?;
 
         // Create and push event
@@ -1075,6 +1257,9 @@ impl Account {
         // their private saved list and their reminders
         db.delete_saved_messages_of(&self.id).await?;
         db.delete_reminders_of(&self.id).await?;
+        db.delete_scheduled_messages_of(&self.id).await?;
+        // their private notes about others, and others' notes about them
+        db.delete_user_notes_of(&self.id).await?;
         // badge program applications, their evidence and reviews (legal BV-09)
         crate::erase_applications_of(db, &self.id).await?;
         // clips and episodes they saved or whose voice is in them
@@ -1133,6 +1318,8 @@ impl Account {
         db.delete_linked_accounts(&self.id).await?;
         db.delete_saved_messages_of(&self.id).await?;
         db.delete_reminders_of(&self.id).await?;
+        db.delete_scheduled_messages_of(&self.id).await?;
+        db.delete_user_notes_of(&self.id).await?;
         crate::erase_voice_captures_of(db, &self.id).await?;
         db.remove_account(&self.id).await?;
         if let Err(error) = db.delete_staff_sessions_for_user(&self.id).await {

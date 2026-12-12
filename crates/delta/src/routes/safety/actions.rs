@@ -134,8 +134,11 @@ async fn enforce(
         | SafetyActionKind::BlockActivityPicture => {
             on_heap(move || clear_activity(db, actor, case, owner, kind, activity_value, now)).await
         }
-        // recorded by the creator routes, never taken on a case
-        SafetyActionKind::SuspendCreator => Err(create_error!(InvalidOperation)),
+        // recorded by the creator routes / taken automatically
+        // (`util::dm_spam`), never taken on a case
+        SafetyActionKind::SuspendCreator | SafetyActionKind::LimitContact => {
+            Err(create_error!(InvalidOperation))
+        }
         SafetyActionKind::Warning => {
             let owner = owner.ok_or_else(|| create_error!(InvalidOperation))?;
             on_heap(|| check_subject(db, actor, &owner)).await?;
@@ -222,6 +225,16 @@ async fn remove_message(
                 files.push(file);
             }
         }
+        // media safety: these files can't be uploaded again while the action
+        // stands (nothing happens while the switch is off)
+        revolt_database::util::media_safety::block_removed_files(
+            db,
+            &files,
+            &case.id,
+            &format!("{:?}", case.category),
+            &actor.id,
+        )
+        .await?;
         revolt_database::File::remove_with_copies(db, &files).await?;
         message.delete(db).await?;
     }
@@ -554,10 +567,17 @@ async fn reverse(db: &Database, actor: &User, action: &SafetyAction) -> Result<(
                 revolt_database::util::activity::unblock_case(db, case_id).await?;
             }
         }
+        // the message stays removed; its files may be uploaded again
+        SafetyActionKind::RemoveMessage => {
+            if let Some(case_id) = &action.case_id {
+                revolt_database::util::media_safety::unblock_case(db, case_id).await?;
+            }
+        }
+        // limited access ends with the revocation itself
         SafetyActionKind::Warning
-        | SafetyActionKind::RemoveMessage
         | SafetyActionKind::ClearActivity
-        | SafetyActionKind::RemoveDiscoverListing => {}
+        | SafetyActionKind::RemoveDiscoverListing
+        | SafetyActionKind::LimitContact => {}
     }
     Ok(())
 }

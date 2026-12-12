@@ -237,7 +237,7 @@ async fn handle(
             };
             if let Some(account) = db.fetch_linked_account_by_external("twitch", &user_id).await? {
                 twitch::unsubscribe(config, &account.subscriptions).await;
-                db.delete_linked_account(&account.user_id, "twitch").await?;
+                crate::util::linked_roles::unlink(db, &account.user_id, "twitch").await?;
             }
             Ok(())
         }

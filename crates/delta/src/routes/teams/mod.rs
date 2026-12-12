@@ -50,6 +50,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         requests::list,
         requests::accept,
         requests::refuse,
+        crate::routes::leagues::team_badges,
     ]
 }
 

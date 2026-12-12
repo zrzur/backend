@@ -239,7 +239,7 @@ pub async fn perk_on(
     }
 
     let billing = config().await.features.billing;
-    if billing.available() {
+    if billing.perks_on() {
         let count = revolt_database::counted_supercharges(db, &server.id)
             .await?
             .len();

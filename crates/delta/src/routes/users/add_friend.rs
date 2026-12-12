@@ -7,14 +7,17 @@ use rocket::State;
 
 /// # Accept Friend Request
 ///
-/// Accept another user's friend request.
+/// Accept another user's friend request (or send one). `captcha` is the
+/// captcha token when the last answer was
+/// `VerificationRequired { requirement: "captcha" }`.
 #[openapi(tag = "Relationships")]
-#[put("/<target>/friend")]
+#[put("/<target>/friend?<captcha>")]
 pub async fn add(
     db: &State<Database>,
     amqp: &State<AMQP>,
     mut user: User,
     target: Reference<'_>,
+    captcha: Option<String>,
 ) -> Result<Json<v0::User>> {
     let mut target = target.as_user(db).await?;
 
@@ -22,6 +25,19 @@ pub async fn add(
         return Err(create_error!(IsBot));
     }
 
-    user.add_friend(db, amqp, &mut target).await?;
+    // a new request is counted and may go to the Spam folder; accepting
+    // one never counts
+    let spam = if user.relationship_with(&target.id) == revolt_database::RelationshipStatus::None {
+        crate::util::dm_spam::new_request(
+            db,
+            &user,
+            crate::util::dm_spam::RequestKind::Friend,
+            captcha.as_deref(),
+        )
+        .await?
+    } else {
+        false
+    };
+    user.add_friend_marked(db, amqp, &mut target, spam).await?;
     Ok(Json(target.into(db, &user).await))
 }

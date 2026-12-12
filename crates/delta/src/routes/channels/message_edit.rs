@@ -46,6 +46,35 @@ pub async fn edit(
         return Err(create_error!(CannotEditMessage));
     }
 
+    // End-to-end encrypted (proposal 0023): an encrypted message gets only a
+    // new ciphertext, and a readable one never becomes encrypted
+    if message.e2ee.is_some() || edit.e2ee.is_some() {
+        let (Some(_), Some(new)) = (&message.e2ee, &edit.e2ee) else {
+            return Err(create_error!(CannotEditMessage));
+        };
+        if edit.content.is_some() || edit.embeds.is_some() || edit.components.is_some() {
+            return Err(create_error!(InvalidOperation));
+        }
+        revolt_database::util::e2ee::check_blob(&new.data, revolt_database::util::e2ee::MAX_CIPHERTEXT)?;
+        if !revolt_database::util::e2ee::senders_device(db, &user.id, &new.device).await? {
+            return Err(create_error!(InvalidOperation));
+        }
+        message.edited = Some(Timestamp::now_utc());
+        let partial = PartialMessage {
+            edited: message.edited,
+            e2ee: Some(v0::MessageE2ee {
+                epoch: new.epoch,
+                device: new.device.clone(),
+                data: new.data.clone(),
+            }),
+            ..Default::default()
+        };
+        message.update(db, partial, vec![]).await?;
+        // the archived text of the old version is stale now
+        db.delete_e2ee_archive_of_messages(std::slice::from_ref(&message.id)).await?;
+        return Ok(Json(message.into_model(None, None)));
+    }
+
     message.edited = Some(Timestamp::now_utc());
     let mut partial = PartialMessage {
         edited: message.edited,

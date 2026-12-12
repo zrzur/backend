@@ -34,6 +34,8 @@ pub(crate) fn weight(kind: SafetyActionKind) -> (u32, Option<i64>) {
         | SafetyActionKind::SuspendCreator => (2, Some(180 * DAY)),
         SafetyActionKind::SuspendAccount => (3, Some(365 * DAY)),
         SafetyActionKind::BanAccount => (4, None),
+        // an automatic limit on requests: shown, never a strike
+        SafetyActionKind::LimitContact => (0, Some(30 * DAY)),
     }
 }
 

@@ -27,7 +27,7 @@ mod message_query;
 mod message_request_accept;
 mod message_react;
 pub(crate) mod message_search;
-mod message_send;
+pub(crate) mod message_send;
 mod message_unpin;
 mod message_unreact;
 mod permissions_set;
@@ -86,6 +86,9 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         channel_edit::edit,
         invite_create::create_invite,
         message_send::message_send,
+        super::e2ee::groups::send_commit,
+        super::e2ee::groups::fetch_commits,
+        super::e2ee::groups::fetch_group_info,
         message_forward::forward,
         message_request_accept::accept_request,
         message_query::query,

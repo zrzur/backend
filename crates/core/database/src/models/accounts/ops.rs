@@ -1,7 +1,7 @@
 use iso8601_timestamp::Timestamp;
 use revolt_result::Result;
 
-use crate::{Account, DataExport, ExportSource};
+use crate::{Account, AccountToken, DataExport, ExportSource};
 
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -21,6 +21,9 @@ pub trait AbstractAccounts: Sync + Send {
         &self,
         normalised_email: &str,
     ) -> Result<Option<Account>>;
+
+    /// The account a passkey belongs to (credential id, base64url)
+    async fn fetch_account_by_passkey(&self, credential_id: &str) -> Result<Option<Account>>;
 
     /// Find account with active pending email verification
     async fn fetch_account_with_email_verification(&self, token: &str) -> Result<Account>;
@@ -57,6 +60,17 @@ pub trait AbstractAccounts: Sync + Send {
     /// account if it is still there: whether this call removed it, so two
     /// requests at once can never both use the same code
     async fn take_recovery_code(&self, id: &str, code_hash: &str) -> Result<bool>;
+
+    /// Use up a one-time link token (password reset, e-mail verification or
+    /// "this wasn't me") if it is still the stored one (`token_hash`, exactly
+    /// as stored): whether this call took it, so two requests at once can
+    /// never both use the same link
+    async fn take_account_token(
+        &self,
+        id: &str,
+        kind: AccountToken,
+        token_hash: &str,
+    ) -> Result<bool>;
 
     /// Whether the person owns a server or a bot or has sent a message
     /// (stops at the first hit)

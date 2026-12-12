@@ -44,6 +44,7 @@ CommentaryRoomFull
 CommunityDailyLimit
 CommunityItemConflict
 CompromisedPassword
+ContactLimited
 ContactSupport
 DatabaseError
 DirectMessagesPaused
@@ -100,6 +101,7 @@ LinkedSignInFailed
 LiveKitUnavailable
 LockedOut
 MasqueradeNameTaken
+MediaBlocked
 MfaRequired
 MissingHeaders
 MissingIntent
@@ -138,6 +140,8 @@ RecordingTimeUsedUp
 RenderFail
 RulesNotAccepted
 SafetyCaseConflict
+E2eeConflict
+E2eeRequired
 ServerEventFull
 ServerEventInvalid
 ServerEventOverCapacity
@@ -155,6 +159,7 @@ TeamLogoTooLarge
 TeamNameTaken
 TeamRoleRequired
 TeamsDisabled
+LeaguesDisabled
 ThreadsDisabled
 TooManyAttachments
 TooManyBotCreations
@@ -176,6 +181,7 @@ TooManyReplies
 TooManyReports
 TooManyRoles
 TooManySavedMessages
+TooManyScheduledMessages
 TooManyServerCreations
 TooManyServerEventDrafts
 TooManyServerEvents
@@ -183,6 +189,7 @@ TooManyServerWebhooks
 TooManyServers
 TooManySounds
 TooManySpeakers
+TooManyStickers
 TooManySupercharges
 TooManyTeams
 TooManyTournaments
@@ -211,3 +218,5 @@ VanityUnavailable
 VerificationRequired
 VoiceNotAgreed
 VosoUnavailable
+GiftCodeUsed
+TooManyUserNotes

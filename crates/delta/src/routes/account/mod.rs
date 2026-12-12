@@ -14,6 +14,7 @@ pub mod disable_account;
 pub mod fetch_account;
 pub mod password_reset;
 pub mod resend_verification;
+pub mod revert_email;
 pub mod send_password_reset;
 pub mod verify_email;
 
@@ -34,6 +35,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         data_export::download_data_export,
         verify_email::verify_email,
         verify_email::verify_email_info,
+        revert_email::revert_email,
         password_reset::password_reset,
         send_password_reset::send_password_reset,
         change_request::fetch,

@@ -597,7 +597,7 @@ async fn too_many_or_too_big_files_get_a_clear_answer() {
     let scene = scene(&harness).await;
     let (id, token) = webhook(&harness, &scene, "Deploys").await;
 
-    let names: Vec<String> = (0..6).map(|n| format!("files[{n}]")).collect();
+    let names: Vec<String> = (0..11).map(|n| format!("files[{n}]")).collect();
     let parts: Vec<(&str, Option<&str>, &[u8])> =
         names.iter().map(|name| (name.as_str(), Some("a.png"), b"x" as &[u8])).collect();
     let reply = send_form(&harness, &id, &token, &parts).await;

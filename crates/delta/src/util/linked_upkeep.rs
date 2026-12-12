@@ -56,7 +56,7 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
     // Battle.net: the 30 days are over
     for account in db.fetch_linked_accounts_of_service("battlenet").await? {
         if account.expires_at.map_or(true, |at| now >= at) {
-            db.delete_linked_account(&account.user_id, "battlenet").await?;
+            crate::util::linked_roles::unlink(db, &account.user_id, "battlenet").await?;
         }
     }
 
@@ -131,7 +131,7 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
                         }
                         None => {
                             twitch::unsubscribe(&config, &account.subscriptions).await;
-                            db.delete_linked_account(&account.user_id, "twitch").await?;
+                            crate::util::linked_roles::unlink(db, &account.user_id, "twitch").await?;
                         }
                     }
                 }

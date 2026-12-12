@@ -315,6 +315,14 @@ pub async fn create_database(db: &MongoDb) {
             },
             {
                 "key": {
+                    "email_index": 1
+                },
+                "name": "email_index",
+                "unique": true,
+                "sparse": true
+            },
+            {
+                "key": {
                     "email_normalised": 1
                 },
                 "name": "email_normalised",
@@ -426,10 +434,18 @@ pub async fn create_database(db: &MongoDb) {
     super::scripts::create_status_mutual_indexes(&db).await;
     super::scripts::create_server_insight_indexes(&db).await;
     super::scripts::create_soundboard(&db).await;
+    super::scripts::create_sticker_index(&db).await;
+    super::scripts::create_user_sticker_index(&db).await;
+    super::scripts::create_game_invite_indexes(&db).await;
     super::scripts::create_data_export_indexes(&db).await;
     super::scripts::create_webhook_indexes(&db).await;
     super::scripts::create_linked_account_indexes(&db).await;
     super::scripts::create_saved_reminder_indexes(&db).await;
+    super::scripts::create_scheduled_message_indexes(&db).await;
+    super::scripts::create_user_note_indexes(&db).await;
+    super::scripts::create_gift_code_indexes(&db).await;
+    super::scripts::create_linked_role_indexes(&db).await;
+    super::scripts::create_e2ee_indexes(&db).await;
     super::scripts::create_team_volunteer_indexes(&db).await;
     super::scripts::create_activity_block_indexes(&db).await;
     super::scripts::create_badge_gate_indexes(&db).await;
@@ -445,6 +461,7 @@ pub async fn create_database(db: &MongoDb) {
     super::scripts::create_application_indexes(&db).await;
     super::scripts::create_tournament_indexes(&db).await;
     super::scripts::create_tournament_crond_indexes(&db).await;
+    super::scripts::create_league_indexes(&db).await;
     super::scripts::create_admin_scale_indexes(&db).await;
     super::scripts::create_server_tag_indexes(&db).await;
     super::scripts::seed_platform_words(&db).await;

@@ -85,6 +85,15 @@ auto_derived_partial!(
         /// Poll carried by this message, with its votes
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub poll: Option<Poll>,
+        /// Sticker carried by this message, as it was when sent
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub sticker: Option<revolt_models::v0::MessageSticker>,
+        /// Invite to play a game, without its join secret
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub game_invite: Option<revolt_models::v0::MessageGameInvite>,
+        /// End-to-end encrypted body (proposal 0023); `content` is empty then
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub e2ee: Option<revolt_models::v0::MessageE2ee>,
 
         /// Bitfield of message flags
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -454,6 +463,9 @@ impl Default for Message {
             pinned: None,
             forwarded: None,
             poll: None,
+            sticker: None,
+            game_invite: None,
+            e2ee: None,
         }
     }
 }
@@ -565,6 +577,9 @@ impl Message {
             && (data.embeds.as_ref().is_none_or(|v| v.is_empty()))
             && (data.components.as_ref().is_none_or(|v| v.is_empty()))
             && data.poll.is_none()
+            && data.sticker.is_none()
+            && data.game_invite.is_none()
+            && data.e2ee.is_none()
         {
             return Err(create_error!(EmptyMessage));
         }
@@ -619,6 +634,22 @@ impl Message {
             Some(Poll::from_data(data_poll, Timestamp::now_utc()))
         } else {
             None
+        };
+
+        let sticker = match &data.sticker {
+            Some(sticker_id) => Some(
+                Message::sticker_to_send(db, &channel, &author, forwarded.is_some(), sticker_id)
+                    .await?,
+            ),
+            None => None,
+        };
+
+        let mut game_invite = match data.game_invite.clone() {
+            Some(invite) => Some(
+                Message::game_invite_to_send(db, &channel, &author, forwarded.is_some(), invite)
+                    .await?,
+            ),
+            None => None,
         };
 
         let allow_mass_mentions = allow_mentions && config.features.mass_mentions_enabled;
@@ -721,8 +752,15 @@ impl Message {
             components: data.components.filter(|components| !components.is_empty()),
             interaction: data.interaction,
             poll,
+            sticker,
             ..Default::default()
         };
+        if let Some(invite) = game_invite.as_mut() {
+            invite.message = Some(message_id.clone());
+            db.insert_game_invite(invite, crate::millis(Timestamp::now_utc()))
+                .await?;
+            message.game_invite = Some(invite.message_part());
+        }
         let is_forward = forwarded.is_some();
         message.forwarded = forwarded;
 
@@ -1054,7 +1092,13 @@ impl Message {
         }
 
         // Set content
-        message.content = data.content;
+        message.content = data.content.filter(|_| data.e2ee.is_none());
+        // or the encrypted body (checked by `util::e2ee::check_message`)
+        message.e2ee = data.e2ee.map(|e2ee| revolt_models::v0::MessageE2ee {
+            epoch: e2ee.epoch,
+            device: e2ee.device,
+            data: e2ee.data,
+        });
 
         // Pass-through nonce value for clients
         message.nonce = Some(idempotency.into_key());
@@ -1452,7 +1496,124 @@ impl Message {
         Ok(())
     }
 
+    /// The sticker a new message may carry. Only people and bots under their
+    /// own account send one (a webhook or a forwarded copy never).
+    ///
+    /// A server's sticker only in that server's channels; any other is
+    /// answered as not found, so a sticker of a server you are not in stays
+    /// unknown. A sticker of your own (owner, 2026-12-12) in any chat: direct
+    /// messages, groups, and a server's channels where you may use emoji from
+    /// elsewhere (Use External Emojis). Someone else's own sticker is not
+    /// found.
+    async fn sticker_to_send(
+        db: &Database,
+        channel: &Channel,
+        author: &MessageAuthor<'_>,
+        forwarded: bool,
+        sticker_id: &str,
+    ) -> Result<v0::MessageSticker> {
+        let MessageAuthor::User(sender) = author else {
+            return Err(create_error!(InvalidOperation));
+        };
+        if forwarded {
+            return Err(create_error!(InvalidOperation));
+        }
+
+        if let Some(server_id) = channel.server() {
+            if let Ok(sticker) = db.fetch_sticker(sticker_id).await {
+                if sticker.server != server_id {
+                    return Err(create_error!(NotFound));
+                }
+                return Ok(v0::MessageSticker {
+                    id: sticker.id,
+                    name: sticker.name,
+                    animated: sticker.animated,
+                });
+            }
+        }
+
+        let own = db.fetch_user_sticker(sticker_id).await?;
+        if own.owner != sender.id {
+            return Err(create_error!(NotFound));
+        }
+        if channel.server().is_some() {
+            let owned_user: User = (*sender).to_owned().into();
+            let mut query = DatabasePermissionQuery::new(db, &owned_user).channel(channel);
+            calculate_channel_permissions(&mut query)
+                .await
+                .throw_if_lacking_channel_permission(ChannelPermission::UseExternalEmojis)?;
+        }
+        Ok(v0::MessageSticker {
+            id: own.id,
+            name: own.name,
+            animated: own.animated,
+        })
+    }
+
     /// Check whether any of the given emoji IDs belong to a server other than `server_id`
+    /// The invite to play a new message may carry (proposal 0031). Only
+    /// people send one (no bot, webhook or forwarded copy), into a direct
+    /// message, a group or a server channel. The voice channel to meet in is
+    /// this chat itself (a call) or a voice channel of the same server.
+    async fn game_invite_to_send(
+        db: &Database,
+        channel: &Channel,
+        author: &MessageAuthor<'_>,
+        forwarded: bool,
+        data: v0::DataGameInvite,
+    ) -> Result<crate::GameInvite> {
+        let MessageAuthor::User(host) = author else {
+            return Err(create_error!(InvalidOperation));
+        };
+        if forwarded || host.bot.is_some() {
+            return Err(create_error!(InvalidOperation));
+        }
+        if !matches!(
+            channel,
+            Channel::DirectMessage { .. } | Channel::Group { .. } | Channel::TextChannel { .. }
+        ) {
+            return Err(create_error!(InvalidOperation));
+        }
+        let hosts = crate::util::activity::Hosts::from_config().await;
+        let game = crate::check_game(data.game, &[hosts.autumn.as_str(), hosts.january.as_str()])?;
+        let party = crate::check_party(data.party)?;
+        let secret = crate::check_secret(data.secret)?;
+        let now = Timestamp::now_utc();
+        let expires_at = crate::invite_expiry(now, data.lifetime_minutes)?;
+        let voice_channel = match data.voice_channel {
+            None => None,
+            Some(id) if id == channel.id() => {
+                if channel.voice().is_none() {
+                    return Err(create_error!(InvalidOperation));
+                }
+                Some(id)
+            }
+            Some(id) => {
+                let Some(server_id) = channel.server() else {
+                    return Err(create_error!(InvalidOperation));
+                };
+                let voice = db.fetch_channel(&id).await?;
+                if voice.server() != Some(server_id) || voice.voice().is_none() {
+                    return Err(create_error!(NotFound));
+                }
+                Some(id)
+            }
+        };
+        Ok(crate::GameInvite {
+            id: Ulid::new().to_string(),
+            kind: crate::GameInviteKind::Invite,
+            host: host.id.clone(),
+            channel: Some(channel.id().to_string()),
+            message: None,
+            requester: None,
+            game,
+            party,
+            voice_channel,
+            secret,
+            expires_at,
+        })
+    }
+
     async fn any_foreign_emoji(
         db: &Database,
         server_id: &str,
@@ -1636,6 +1797,10 @@ impl Message {
         Message::remove_files(db, std::slice::from_ref(self)).await?;
 
         db.delete_message(&self.id).await?;
+        if self.e2ee.is_some() {
+            // nobody's history archive keeps a deleted message
+            db.delete_e2ee_archive_of_messages(std::slice::from_ref(&self.id)).await?;
+        }
 
         if let Ok(mut channel) = db.fetch_channel(&self.channel).await {
             match &channel {
@@ -1695,8 +1860,10 @@ impl Message {
         // their files go as with a single delete, forwarded copies included
         Message::remove_files(db, &valid).await?;
 
+        let encrypted: Vec<String> = valid.iter().filter(|msg| msg.e2ee.is_some()).map(|msg| msg.id.clone()).collect();
         let valid_ids = valid.into_iter().map(|msg| msg.id).collect::<Vec<String>>();
         db.delete_messages(channel, &valid_ids).await?;
+        db.delete_e2ee_archive_of_messages(&encrypted).await?;
         let count = valid_ids.len();
         EventV1::BulkMessageDelete {
             channel: channel.to_string(),

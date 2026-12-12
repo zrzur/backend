@@ -117,6 +117,54 @@ auto_derived!(
         pub github: ServiceConnection,
         #[cfg_attr(feature = "serde", serde(default))]
         pub battlenet: ServiceConnection,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub spotify: ServiceConnection,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub xbox: ServiceConnection,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub playstation: ServiceConnection,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub bluesky: ServiceConnection,
+    }
+
+    /// Start proving a Bluesky handle is yours (P7-15)
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataBlueskyStart {
+        /// The handle, e.g. `maher.example` or `maher.bsky.social`
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 253)))]
+        pub handle: String,
+    }
+
+    /// Where to put the code that proves a Bluesky handle is yours. Any one
+    /// of the three places works; the code is good for an hour.
+    pub struct BlueskyChallenge {
+        /// The handle, as it will be checked
+        pub handle: String,
+        /// The code to put up
+        pub code: String,
+        /// A DNS TXT record with this name and the code as its value
+        pub dns_name: String,
+        /// Or a file at this address whose text is the code
+        pub file_url: String,
+        /// Or the code anywhere in the profile description on Bluesky (for
+        /// handles under a host such as `bsky.social`)
+        pub profile: bool,
+    }
+
+    /// A server role that members may take when they have linked a
+    /// service (linked roles, P7-15)
+    pub struct LinkedRole {
+        pub role: String,
+        /// `steam`, `twitch`, `github`, `battlenet`, `spotify`, `xbox`,
+        /// `playstation` or `bluesky`
+        pub service: String,
+    }
+
+    /// Make a role a linked role
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataSetLinkedRole {
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 32)))]
+        pub service: String,
     }
 
     /// Start linking Steam

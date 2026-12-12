@@ -312,6 +312,11 @@ impl Session {
     pub async fn delete(self, db: &Database) -> Result<()> {
         // Delete from database
         db.delete_session(&self.id).await?;
+        // its end-to-end encryption device goes with it (proposal 0023):
+        // nobody can claim its KeyPackages or send it Welcomes any more
+        if let Some(device) = db.fetch_e2ee_device_of_session(&self.user_id, &self.id).await? {
+            db.delete_e2ee_device(&device.id).await?;
+        }
 
         // Create and push event
         EventV1::DeleteSession {

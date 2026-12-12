@@ -1,6 +1,6 @@
-# Zrzur 26 — release 26.4.1
+# Zrzur 26 — release 26.5.0
 
-This repository is one component of Zrzur. The shared product version is **26.4.1**, the official release for everyone, on **main** (tag `v26.4.1`). The previous official release is 26.4.0 (tag `v26.4.0`). Original dependency, SDK and protocol versions remain compatibility identifiers.
+This repository is one component of Zrzur. The shared product version is **26.5.0**, the official release for everyone, on **main** (tag `v26.5.0`). The previous official release is 26.4.1 (tag `v26.4.1`). Original dependency, SDK and protocol versions remain compatibility identifiers.
 
 | Component | Source |
 |---|---|
@@ -13,11 +13,12 @@ This repository is one component of Zrzur. The shared product version is **26.4.
 
 Upstream licences, copyright notices and attribution are retained (see NOTICE). Git history was not carried over: this repository starts with a single initial commit.
 
-## Known limits of 26.4.1
+## Known limits of 26.5.0
 
-- The first start runs database migrations 108 to 113 (Create polls, teams, server applications, tournaments, tournament lists, admin panel indexes). Deploy the backend before the web app, or Create poll is missing on existing servers.
-- Teams, server applications and tournaments are new and can be switched off for the whole instance in the root config (`[features.teams]`, `features.applications`, `[features.tournaments]`); each server switches applications and tournaments on in its own settings.
-- Desktop apps are not code-signed yet: Windows SmartScreen and macOS Gatekeeper ask before the first start. Downloads and checksums are on zrzur.com/download and GitHub Releases.
-- Voice clips and recorded rooms are built but switched off on zrzur.com. Team applications and volunteer care run only where the server settings switch them on (`[features.team_applications]`, `[features.team_applications.volunteers]`).
-- The Linux app needs the system NSS libraries (`libnss3`).
+- End-to-end encryption covers direct messages and groups, not server channels. Encrypted calls were tested in Chrome only. The safety code that two people can compare is computed but not shown yet. Files and stickers are not sent inside encrypted chats.
+- Several 26.5 features are switched on per server in `Revolt.toml`: end-to-end encryption, polls, forwarding, saved messages and reminders, events, webhooks, the sensitive-media filter and spam folders, and activity (needed by invites to play). zrzur.com switches them on with this release.
+- Desktop apps are not code-signed yet: Windows SmartScreen and macOS Gatekeeper ask before the first start. The game overlay runs on Windows only. The Linux app has no voice or video; use the browser there.
+- In-app tabs and split view are off until switched on in Settings › Advanced.
+- Zrzur Plus, Wings, gift links and local prices are built, but the store is closed: nothing can be bought.
+- Voice clips and recorded rooms are built but switched off on zrzur.com.
 - Do not publish development configuration or reuse demo credentials in production.

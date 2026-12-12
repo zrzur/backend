@@ -9,13 +9,14 @@ use revolt_result::{create_error, Result};
 
 use crate::{Database, FieldsUser, PartialUser, Server, User};
 
-/// The perks active on a server right now, in their chosen order. With the
-/// store closed every perk is active, free, once the server chose
-/// `server_tag` (the same rule as `server_limits`); otherwise the ones its
-/// Wings pay for, as the last recount found them.
+/// The perks active on a server right now, in their chosen order: the ones
+/// its Wings pay for, as the last recount found them. The tag costs its
+/// Wing even with the store closed while Wings count (staff grants, Maher
+/// 2026-12-12); only where no Wings count at all is every perk free once
+/// the server chose `server_tag`.
 pub async fn server_active_perks(server: &Server) -> Vec<String> {
     let billing = config().await.features.billing;
-    if !billing.available() {
+    if !billing.perks_on() {
         return billing.perks_store_closed(&server.perks);
     }
     server
@@ -32,7 +33,7 @@ pub async fn server_active_perks(server: &Server) -> Vec<String> {
 /// closed, every perk with no Wings (see [`server_active_perks`])
 pub async fn split_server_wings(server: &Server, wings: usize) -> (Vec<String>, usize) {
     let billing = config().await.features.billing;
-    if billing.available() {
+    if billing.perks_on() {
         billing.split_perks(&server.perks, wings)
     } else {
         (billing.perks_store_closed(&server.perks), 0)

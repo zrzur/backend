@@ -169,8 +169,9 @@ fn client() -> &'static Client {
 pub async fn fetch_website_file(domain: &str, path: &str) -> Vec<String> {
     #[cfg(test)]
     return {
-        let _ = path;
-        test_answer(&format!("web:{domain}")).unwrap_or_default()
+        test_answer(&format!("web:{domain}{path}"))
+            .or_else(|| test_answer(&format!("web:{domain}")))
+            .unwrap_or_default()
     };
     #[cfg(not(test))]
     return fetch_file(domain, path).await;
@@ -203,7 +204,7 @@ pub fn set_test_answer(key: &str, values: Vec<String>) {
 }
 
 #[cfg(test)]
-fn test_answer(key: &str) -> Option<Vec<String>> {
+pub(crate) fn test_answer(key: &str) -> Option<Vec<String>> {
     TEST_ANSWERS.lock().unwrap().as_ref().and_then(|answers| answers.get(key).cloned())
 }
 

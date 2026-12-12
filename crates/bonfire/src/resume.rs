@@ -416,6 +416,8 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         VoiceCaptureUpdate { id, .. } => Scope::Channel(id),
         SoundboardPlay { channel_id, .. } => Scope::Channel(channel_id),
         SoundboardSoundCreate(sound) | SoundboardSoundUpdate(sound) => Scope::Server(&sound.server),
+        StickerCreate(sticker) | StickerUpdate(sticker) => Scope::Server(&sticker.server),
+        StickerDelete { server, .. } => Scope::Server(server),
         VoiceChannelMove { from, to, .. } => Scope::Channels(from, to),
         EphemeralMessageCreate { message } | EphemeralMessageUpdate { message } => {
             Scope::Channel(&message.channel_id)

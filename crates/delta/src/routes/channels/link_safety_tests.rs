@@ -89,6 +89,7 @@ async fn a_known_scam_link_is_refused_in_servers_and_direct_messages() {
         started_by: vec![],
         stopped_by: vec![],
         request_for: None,
+        request_spam: false,
     };
     harness.db.insert_channel(&dm).await.unwrap();
     assert!(refused(&send(&harness, &member, dm.id(), json!({ "content": "https://101nitro.com" })).await));

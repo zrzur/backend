@@ -66,6 +66,9 @@ auto_derived!(
         /// Whether moderators feature this listing
         #[serde(default)]
         pub featured: bool,
+        /// The owner lets search engines index the server's public page
+        #[serde(default, skip_serializing_if = "crate::if_false")]
+        pub public_page: bool,
     }
 
     pub struct DiscoverBan {
@@ -91,6 +94,9 @@ auto_derived!(
         /// ISO 639-1 language code
         #[serde(default)]
         pub language: Option<String>,
+        /// Let search engines index the server's public page (servers only)
+        #[serde(default)]
+        pub public_page: Option<bool>,
     }
 
     /// Discover listing query
@@ -168,6 +174,10 @@ auto_derived!(
         /// In the paid top row
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub promoted: bool,
+        /// The owner lets search engines index its public page; without it
+        /// the page says `noindex` and stays out of the sitemap
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub public_page: bool,
     }
 
     /// Bot listed on Discover

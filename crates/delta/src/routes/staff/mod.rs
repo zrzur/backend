@@ -32,6 +32,7 @@ mod panel;
 mod people;
 mod platform;
 mod player_teams;
+mod leagues;
 mod policies;
 mod ranks;
 mod review;
@@ -245,6 +246,8 @@ pub fn routes() -> Vec<Route> {
         billing::grant,
         billing::grant_feathers_route,
         billing::end_grant_route,
+        billing::price_regions,
+        billing::set_price_region,
         beta::features,
         beta::save,
         beta::members,
@@ -271,6 +274,10 @@ pub fn routes() -> Vec<Route> {
         player_teams::list,
         player_teams::fetch,
         player_teams::act,
+        leagues::create,
+        leagues::edit,
+        leagues::close,
+        leagues::delete,
     ];
     // Zrzur Desk, called only by the configured bot (`/staff/desk/...`)
     all.extend(desk::routes());

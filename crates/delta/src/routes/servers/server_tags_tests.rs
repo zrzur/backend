@@ -347,13 +347,21 @@ async fn the_level_counts_only_the_wings_the_perks_leave() {
     assert_eq!(level(server.clone()).await, 1);
 }
 
-/// The store closed (self-hosted or billing off): every perk is active and
-/// free once the tag is chosen, and every badge is allowed
+/// The store closed but Feathers given by staff counting (grants, the
+/// default): the tag still costs its Feather (Maher, 2026-12-12); once it
+/// is paid every badge comes with it
 #[rocket::async_test]
-async fn with_the_store_closed_every_perk_is_free() {
+async fn with_the_store_closed_the_tag_still_costs_a_feather() {
     let harness = TestHarness::new().await;
     let (_, owner_s, owner) = harness.new_user().await;
     let server = own_server(&harness, &owner).await;
+    let (status, body) = perk_on(&harness, &owner_s, &server, "server_tag").await;
+    assert_eq!(
+        (status, error_type(&body)),
+        (Status::Forbidden, "NotEnoughWings"),
+        "{body}"
+    );
+    give_wings(&harness, &owner_s, &owner, &server, 1).await;
     let (status, body) = perk_on(&harness, &owner_s, &server, "server_tag").await;
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(body["active"], json!(["server_tag"]), "{body}");

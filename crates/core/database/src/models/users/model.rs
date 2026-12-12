@@ -160,6 +160,10 @@ auto_derived!(
         #[serde(rename = "_id")]
         pub id: String,
         pub status: RelationshipStatus,
+        /// An incoming friend request in the Spam folder (`util::dm_spam`
+        /// in delta); any change of status clears it
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub spam: bool,
     }
 
     /// Presence status
@@ -532,6 +536,12 @@ impl User {
             if privacy.friend_requests == v0::FriendRequestPrivacy::Everyone {
                 privacy.friend_requests = v0::FriendRequestPrivacy::Mutual;
             }
+            // only friends may ask to join their game
+            if privacy.join_requests == v0::JoinRequestPrivacy::Mutual {
+                privacy.join_requests = v0::JoinRequestPrivacy::Friends;
+            }
+            // flagged pictures are never shown unblurred (proposal 0026)
+            privacy.media_filter = privacy.media_filter.for_young();
         }
         privacy.share_activity = Some(self.bot.is_none() && privacy.share_activity.unwrap_or(false));
         privacy.activity_friends_only = match band {
@@ -1109,6 +1119,7 @@ impl User {
             let relation = Relationship {
                 id: user_b.id.to_string(),
                 status,
+                spam: false,
             };
 
             if let Some(relations) = &mut self.relations {
@@ -1199,6 +1210,18 @@ impl User {
         amqp: &AMQP,
         target: &mut User,
     ) -> Result<()> {
+        self.add_friend_marked(db, amqp, target, false).await
+    }
+
+    /// [`User::add_friend`]; a new request with `spam` goes to the other
+    /// person's Spam folder, without a notification
+    pub async fn add_friend_marked(
+        &mut self,
+        db: &Database,
+        amqp: &AMQP,
+        target: &mut User,
+        spam: bool,
+    ) -> Result<()> {
         // official accounts take no friends
         if target.official || self.official {
             return Err(create_error!(OfficialAccount));
@@ -1257,7 +1280,9 @@ impl User {
                     }));
                 }
 
-                _ = amqp.friend_request_received(target, self).await;
+                if !spam {
+                    _ = amqp.friend_request_received(target, self).await;
+                }
 
                 // Send the friend request
                 self.apply_relationship(
@@ -1266,7 +1291,19 @@ impl User {
                     RelationshipStatus::Outgoing,
                     RelationshipStatus::Incoming,
                 )
-                .await
+                .await?;
+                if spam {
+                    db.mark_friend_request_spam(&target.id, &self.id).await?;
+                    if let Some(relation) = target
+                        .relations
+                        .iter_mut()
+                        .flatten()
+                        .find(|relation| relation.id == self.id)
+                    {
+                        relation.spam = true;
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -1876,6 +1913,9 @@ impl User {
         db.delete_team_identity(&self.id).await?;
         db.delete_team_members_of(&self.id).await?;
         db.delete_team_activity_of(&self.id).await?;
+        // Own stickers leave the list (their files stay with the messages
+        // that carried them)
+        db.delete_user_stickers_of(&self.id).await?;
         // Player teams (proposal 0008): out of every team; a team they
         // captained goes to its next member, or ends with nobody left
         crate::leave_all_teams(db, self).await?;
@@ -1939,12 +1979,23 @@ impl User {
         let mut generator = db.find_group_message_channels(&self.id).await?;
 
         while let Some(groups) = generator.next_n(100).await? {
-            let ids = groups
+            let ids: Vec<String> = groups
                 .into_iter()
                 .map(|channel| channel.id().to_string())
                 .collect();
 
-            db.remove_user_from_groups(ids, &self.id).await?;
+            db.remove_user_from_groups(ids.clone(), &self.id).await?;
+
+            // the other members see the leave and take this person's
+            // devices out of the group's end-to-end encryption (0023)
+            for id in ids {
+                EventV1::ChannelGroupLeave {
+                    id: id.clone(),
+                    user: self.id.clone(),
+                }
+                .p(id)
+                .await;
+            }
         }
 
         Ok(())
@@ -1964,6 +2015,10 @@ impl User {
         }
 
         self.remove_from_all_groups(db).await?;
+        // end-to-end encryption: the locked bundle and every device go
+        db.delete_e2ee_devices_of(&self.id, None).await?;
+        db.delete_e2ee_bundle(&self.id).await?;
+        db.delete_e2ee_archive_of(&self.id).await?;
         // Plus ends and supercharges come off their servers
         crate::end_billing_for_user(db, &self.id).await?;
         // each server they were in counts a leave (insights), and its
@@ -2007,6 +2062,9 @@ pub fn narrow_to_private(privacy: &mut v0::UserPrivacy) {
     }
     if privacy.mutuals == v0::PrivacyAudience::Mutual {
         privacy.mutuals = v0::PrivacyAudience::Friends;
+    }
+    if privacy.join_requests == v0::JoinRequestPrivacy::Mutual {
+        privacy.join_requests = v0::JoinRequestPrivacy::Friends;
     }
     privacy.message_requests_off = false;
     privacy.activity_friends_only = true;

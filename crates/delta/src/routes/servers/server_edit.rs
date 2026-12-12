@@ -55,6 +55,7 @@ pub async fn edit(
         && data.threads_disabled.is_none()
         && data.forums_disabled.is_none()
         && data.events_enabled.is_none()
+        && data.media_filter.is_none()
         && data.tournaments.is_none()
         && data.default_notifications.is_none()
         && data.tag.is_none()
@@ -80,6 +81,7 @@ pub async fn edit(
         || data.threads_disabled.is_some()
         || data.forums_disabled.is_some()
         || data.events_enabled.is_some()
+        || data.media_filter.is_some()
         || data.tournaments.is_some()
         || data.default_notifications.is_some()
         || data.access.is_some()
@@ -141,6 +143,7 @@ pub async fn edit(
         threads_disabled,
         forums_disabled,
         events_enabled,
+        media_filter,
         tournaments,
         default_notifications,
         access: new_access,
@@ -177,6 +180,7 @@ pub async fn edit(
         threads_disabled,
         forums_disabled,
         events_enabled,
+        media_filter,
         tournaments,
         default_notifications,
         ..Default::default()

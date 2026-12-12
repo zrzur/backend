@@ -73,6 +73,9 @@ auto_derived!(
         /// Given by Zrzur staff for a fixed time (recorded in the billing
         /// audit log), does not renew. Counts even while the store is off.
         Grant,
+        /// Redeemed from a gift link someone bought (P7-14), for a fixed
+        /// time, does not renew. Counts like a bought one.
+        Gift,
     }
 
     /// One supercharge owned by a member
@@ -277,6 +280,19 @@ auto_derived!(
         pub plus_yearly_price: u32,
         /// Monthly supercharge price in minor units
         pub supercharge_price: u32,
+        /// Monthly prices for gifts (Plus, Wings), in minor units: always
+        /// the base price, as gifts can be passed on
+        #[serde(default)]
+        pub gift_plus_price: u32,
+        #[serde(default)]
+        pub gift_supercharge_price: u32,
+        /// Prices by country (P7-06): the country these prices are for,
+        /// when they are not the base prices
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub country: Option<String>,
+        /// Share of the base price in these prices, in percent
+        #[cfg_attr(feature = "serde", serde(default = "hundred"))]
+        pub price_percent: u32,
         /// Supercharges included with Plus
         pub plus_free_supercharges: u32,
         /// Emoji slots of a server with no supercharges
@@ -546,6 +562,56 @@ auto_derived!(
             #[serde(skip_serializing_if = "Option::is_none", default)]
             days: Option<u32>,
         },
+        /// A gift link (P7-14): paid once, anyone with the link can redeem
+        /// it once, the buyer included
+        GiftCode {
+            item: GiftItem,
+            /// Note shown on the gift
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            note: Option<String>,
+        },
+    }
+
+    /// What a gift link gives
+    #[serde(tag = "type")]
+    pub enum GiftItem {
+        /// Zrzur Feather (Plus) for 1, 3 or 12 months
+        Plus { months: u32 },
+        /// Wings (feathers) for 1, 3 or 12 months; they come unplaced
+        Wings { count: u32, months: u32 },
+    }
+
+    /// Where a gift link is
+    pub enum GiftCodeState {
+        /// Waiting to be redeemed
+        Open,
+        /// Someone redeemed it
+        Redeemed,
+        /// Refunded or withdrawn: it can't be redeemed any more
+        Revoked,
+    }
+
+    /// A gift link (P7-14). Anyone who has the code sees what it gives and
+    /// who bought it; who redeemed it is shown only to the buyer and to
+    /// the one who redeemed it.
+    pub struct GiftCode {
+        /// The code, the last part of the link
+        pub code: String,
+        pub item: GiftItem,
+        /// Who bought it
+        pub from: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub note: Option<String>,
+        pub created_at: Timestamp,
+        pub state: GiftCodeState,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub redeemed_by: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub redeemed_at: Option<Timestamp>,
+        /// Bought in test mode: no money was involved
+        pub test: bool,
+        /// Full link to share, e.g. `https://zrzur.com/gift/<code>`
+        pub url: String,
     }
 
     /// Where an order is. Allowed moves are in `OrderStatus::can_move_to`.
@@ -754,6 +820,39 @@ auto_derived!(
         pub revoke: Option<bool>,
     }
 
+    /// Prices by country (P7-06) in the staff console
+    pub struct PriceRegions {
+        /// Prices by country are on (`features.billing.regional`)
+        pub enabled: bool,
+        /// Share of the base price per tier, tier 1 first, in percent
+        pub tiers: Vec<u32>,
+        /// Countries not in tier 1, and every country staff moved
+        pub countries: Vec<PriceRegionView>,
+    }
+
+    /// One country's tier
+    pub struct PriceRegionView {
+        /// ISO 3166-1 alpha-2
+        pub country: String,
+        pub tier: u8,
+        /// Share of the base price, in percent (100 while off)
+        pub percent: u32,
+        /// The tier that comes with the code
+        pub built_in_tier: u8,
+        /// Staff moved it
+        pub changed: bool,
+    }
+
+    /// Move a country to another tier (staff only, kept in the audit log)
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    pub struct DataPriceRegion {
+        /// 1 to 5; left out: back to the tier that comes with the code
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub tier: Option<u8>,
+        #[cfg_attr(feature = "validator", validate(length(min = 3, max = 500)))]
+        pub reason: String,
+    }
+
     /// Give Plus to someone without payment (staff only, needs an MFA
     /// ticket, kept in the audit log)
     #[cfg_attr(feature = "validator", derive(Validate))]
@@ -946,4 +1045,9 @@ mod tests {
         );
         assert!(OrderStatus::sources_of(Created).is_empty());
     }
+}
+
+#[cfg(feature = "serde")]
+fn hundred() -> u32 {
+    100
 }

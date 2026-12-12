@@ -30,6 +30,7 @@
     "basis_report": "We acted after someone reported this.",
     "basis_notice": "We acted on a notice we received.",
     "basis_own": "We found this in our own review.",
+    "basis_own_automatic": "Our own automatic checks found this.",
     "where_world": "worldwide",
     "where_in": "in {scope}",
     "applies": "It applies {where}.",
@@ -41,6 +42,7 @@
     "appeal_reviewed": "A person reviewed this appeal. If you're in the EU and still disagree, you can turn to a certified out-of-court dispute settlement body, and you can always go to court.",
     "sign_in_again": "You can sign in again, and this decision no longer counts against your account. To keep your account safe, we recommend changing your password and turning on an authenticator app in Settings.",
     "no_longer_counts": "This decision no longer counts against your account.",
+    "message_not_restored": "A removed message can't be brought back, but you're free to post it again, and this decision no longer counts against your account.",
     "open_zrzur": "Open Zrzur",
     "date": "{day} {month} {year}",
     "date_short": "{day} {month}",
@@ -70,6 +72,7 @@
     "what_remove_discover": "removed the Discover listing",
     "what_design": "took the design down",
     "what_activity": "took the activity off the profile",
+    "what_limit_contact": "limited the account's new requests for a while",
     "your_bot": "your bot",
     "your_server": "your server",
     "item_feather": "Zrzur Feather, monthly",
@@ -132,7 +135,7 @@
       "heading": "Reset your password",
       "body": [
         "{hi}",
-        "We received a request to reset the password for your Zrzur account. Use the button below to choose a new one. The link works once, for 24 hours."
+        "We received a request to reset the password for your Zrzur account. Use the button below to choose a new one. The link works once, for one hour."
       ],
       "button": "Choose a new password",
       "after": "If you didn't ask for this, you can ignore this email. Your password stays the same."
@@ -144,7 +147,7 @@
       "body": [
         "{hi}",
         "Someone just tried to create a Zrzur account with this email address, but it already belongs to an account. No new account was created.",
-        "If it was you and you've forgotten your password, you can choose a new one. The link works once, for 24 hours."
+        "If it was you and you've forgotten your password, you can choose a new one. The link works once, for one hour."
       ],
       "button": "Choose a new password",
       "after": "If it wasn't you, you don't need to do anything. Your account is unchanged."
@@ -156,12 +159,24 @@
       "body": [
         "{hi}",
         "You asked to change the email address of your Zrzur account to <b>{email}</b>. Confirm it to finish the change. Until then, your account keeps its current address.",
-        "This link works for 7 days."
+        "This link works for 7 days.",
+        "Your old address can still undo the change for {hours} hours. If it may no longer be yours alone, turn on two-factor sign-in first: then the account stays protected either way."
       ],
       "button": "Confirm new address",
       "after": "If you didn't ask for this, ignore this email and change your password."
     },
     "email-changed": {
+      "subject": "Your Zrzur email address was changed",
+      "preheader": "Your account now uses a new email address.",
+      "heading": "Your email address was changed",
+      "body": [
+        "{hi}",
+        "The email address of your Zrzur account was changed from this address to <b>{email}</b> on {when}. We won't send account emails here any more.",
+        "If you didn't make this change, press <b>This wasn't me</b> within {hours} hours: it puts this address back, signs out every device, stops the current password, removes any two-factor sign-in or passkey added since the change and sends you a link to choose a new password. You can also write to {support} from this address."
+      ],
+      "button": "This wasn't me"
+    },
+    "email-changed-again": {
       "subject": "Your Zrzur email address was changed",
       "preheader": "Your account now uses a new email address.",
       "heading": "Your email address was changed",
@@ -229,6 +244,28 @@
       ],
       "button": "Reset password"
     },
+    "passkey-added": {
+      "subject": "A passkey was added to your Zrzur account",
+      "preheader": "You can now sign in with it.",
+      "heading": "A passkey was added",
+      "body": [
+        "{hi}",
+        "A passkey was added to your Zrzur account on {when}. It can sign in without your password.",
+        "{@secure}"
+      ],
+      "button": "Reset password"
+    },
+    "passkey-removed": {
+      "subject": "A passkey was removed from your Zrzur account",
+      "preheader": "It can no longer sign in.",
+      "heading": "A passkey was removed",
+      "body": [
+        "{hi}",
+        "A passkey was removed from your Zrzur account on {when}. It can no longer sign in.",
+        "{@secure}"
+      ],
+      "button": "Reset password"
+    },
     "recovery-codes": {
       "subject": "New recovery codes for your Zrzur account",
       "preheader": "Your old recovery codes no longer work.",
@@ -258,7 +295,17 @@
       "body": [
         "{hi}",
         "You confirmed deleting your Zrzur account <b>@{username}</b>. It's locked now, and on <b>{date}</b> we'll erase it and your data for good.",
-        "Changed your mind? Write to {contact} from this address before then and we'll restore your account."
+        "Changed your mind? Sign in before then and choose <b>Keep my account</b>, or write to {contact} from this address."
+      ]
+    },
+    "deletion-cancelled": {
+      "subject": "Your Zrzur account will not be deleted",
+      "preheader": "You signed in and kept your account.",
+      "heading": "Your account is kept",
+      "body": [
+        "{hi}",
+        "You signed in on {when} and chose to keep your Zrzur account. The deletion you asked for is cancelled and everything is as before.",
+        "If this wasn't you, change your password right away and sign out of every device in Settings."
       ]
     },
     "deletion-done": {

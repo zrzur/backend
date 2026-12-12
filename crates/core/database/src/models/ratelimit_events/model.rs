@@ -35,6 +35,13 @@ auto_derived!(
         /// Someone was told about an automatic removal
         /// (`/staff/desk/notify`, per person told)
         OfficialAutoNotice,
+        /// A person scheduled a message (`/users/@me/scheduled_messages`)
+        ScheduledMessage,
+        /// A new message request to someone who is not a friend
+        /// (`[features.dm_spam]`)
+        MessageRequest,
+        /// A friend request sent (`[features.dm_spam]`)
+        FriendRequest,
     }
 );
 

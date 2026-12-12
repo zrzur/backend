@@ -219,7 +219,7 @@ pub async fn connection(db: &Database, user_id: &str, service: Service) -> Resul
         .as_ref()
         .is_some_and(|a| a.expires_at.is_some_and(|at| now_ms() >= at))
     {
-        db.delete_linked_account(user_id, service.id()).await?;
+        crate::util::linked_roles::unlink(db, user_id, service.id()).await?;
         account = None;
     }
     Ok(v0::ServiceConnection {
@@ -416,6 +416,7 @@ pub async fn service_finish(
         Service::Battlenet => {
             account.expires_at = Some(now + BATTLENET_TTL_MS);
         }
+        Service::Spotify | Service::Xbox | Service::Playstation => {}
     }
 
     db.save_linked_account(&account).await?;
@@ -522,7 +523,7 @@ pub async fn service_refresh(
     // the login can change, and an old one can go to someone else: ask
     // GitHub who this id is now
     let Some(identity) = github::user_of(&config, &account.external_id).await? else {
-        db.delete_linked_account(&user.id, service.id()).await?;
+        crate::util::linked_roles::unlink(db, &user.id, service.id()).await?;
         return Err(create_error!(NotFound));
     };
     let login = identity.login.clone();
@@ -555,7 +556,7 @@ pub async fn service_disconnect(
         if service == Service::Twitch && !account.subscriptions.is_empty() {
             twitch::unsubscribe(&service.config().await, &account.subscriptions).await;
         }
-        db.delete_linked_account(&user.id, service.id()).await?;
+        crate::util::linked_roles::unlink(db, &user.id, service.id()).await?;
     }
     Ok(EmptyResponse)
 }

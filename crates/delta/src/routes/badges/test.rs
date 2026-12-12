@@ -1232,6 +1232,8 @@ mod automatic_badges {
                 age: None,
                 terms: None,
                 provisional: None,
+                email_revert: None,
+                passkeys: vec![],
             })
             .await
             .unwrap();

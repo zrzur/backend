@@ -20,13 +20,18 @@ use rocket::{serde::json::Json, State};
 /// settings don't let you start a conversation with them.
 ///
 /// A new conversation with someone who is not your friend is a message
-/// request for them (`request_for`) until they accept it or reply.
+/// request for them (`request_for`) until they accept it or reply. With
+/// `[features.dm_spam]` on, a request from a likely mass sender goes to
+/// their Spam folder (`request_spam`); too many new requests ask for a
+/// captcha (`VerificationRequired { requirement: "captcha" }`, then pass the
+/// token as `captcha`) and then limit the account (`ContactLimited`).
 #[openapi(tag = "Direct Messaging")]
-#[get("/<target>/dm")]
+#[get("/<target>/dm?<captcha>")]
 pub async fn open_dm(
     db: &State<Database>,
     user: User,
     target: Reference<'_>,
+    captcha: Option<String>,
 ) -> Result<Json<v0::Channel>> {
     // not before the e-mail of an account made from an invite link is confirmed
     revolt_database::Account::assert_confirmed(db, &user.id).await?;
@@ -83,7 +88,23 @@ pub async fn open_dm(
     // a new conversation with someone who isn't a friend is a message
     // request for them (an existing one is returned as it is)
     let request_for = revolt_database::util::message_requests::request_for(db, &user, &target).await;
-    Channel::create_dm_with_request(db, &user, &target, request_for)
+    if request_for.is_none() {
+        return Channel::create_dm_with_request(db, &user, &target, None)
+            .await
+            .map(Into::into)
+            .map(Json);
+    }
+    if let Ok(channel) = db.find_direct_message_channel(&user.id, &target.id).await {
+        return Ok(Json(channel.into()));
+    }
+    let spam = crate::util::dm_spam::new_request(
+        db,
+        &user,
+        crate::util::dm_spam::RequestKind::Message,
+        captcha.as_deref(),
+    )
+    .await?;
+    Channel::create_dm_request(db, &user, &target, request_for, spam)
         .await
         .map(Into::into)
         .map(Json)

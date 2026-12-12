@@ -231,6 +231,8 @@ pub enum Tag {
     effects,
     /// Soundboard sounds (short audio clips)
     sounds,
+    /// Server stickers (still or animated pictures, at most 320 px a side)
+    stickers,
 }
 
 /// Request body for upload
@@ -272,6 +274,7 @@ struct UploadQuery {
 /// | decorations | 2.5 MB | 40 MP or 10,000px | PNG / APNG / GIF / WebP |
 /// | effects | 2 MB | 1024px | Animated, one play, transparent PNG / GIF / WebP |
 /// | sounds | 512 KB, 5.2 s | - | MP3 / OGG / WAV audio |
+/// | stickers | 512 KB | 320px, 240 frames, 10 s | PNG / APNG / GIF / WebP |
 ///
 /// `decorations` and `effects` also take a WebM of up to 8 MB. It is turned
 /// into an animated WebP here and checked as one; the WebM is never stored.
@@ -398,6 +401,7 @@ fn size_limit_for(limits: &std::collections::HashMap<String, usize>, tag: &Tag) 
     match limits.get(name) {
         Some(limit) => *limit,
         None if matches!(tag, Tag::sounds) => SOUND_SIZE_LIMIT,
+        None if matches!(tag, Tag::stickers) => crate::stickers::sticker_size_limit(None),
         None => panic!("size limit"),
     }
 }
@@ -525,6 +529,24 @@ async fn store_upload(
         buf = strip_hidden_data(&buf).ok_or_else(|| create_error!(FileTypeNotAllowed))?;
     }
 
+    // Stickers: checked like designs (size, frames, flashing) and stripped of
+    // hidden data the same way, before the hash
+    let mut sticker_frames = None;
+    if matches!(tag, Tag::stickers) {
+        let (clean, info) = crate::stickers::prepare_sticker(&buf, size_limit).map_err(|refusal| {
+            use crate::stickers::StickerRefusal;
+            match refusal {
+                StickerRefusal::TooLarge => create_error!(FileTooLarge { max: size_limit }),
+                StickerRefusal::NotAPicture => create_error!(FileTypeNotAllowed),
+                other => revolt_result::failed_validation(vec![
+                    revolt_result::ValidationProblem::new("file", other.code()),
+                ]),
+            }
+        })?;
+        buf = clean;
+        sticker_frames = Some(info.frames);
+    }
+
     // Generate sha256 hash
     let original_hash = {
         let mut hasher = sha2::Sha256::new();
@@ -533,7 +555,7 @@ async fn store_upload(
     };
 
     // Generate an ID for this file (sorted by time for emojis and sounds)
-    let id = if matches!(tag, Tag::emojis | Tag::sounds) {
+    let id = if matches!(tag, Tag::emojis | Tag::sounds | Tag::stickers) {
         ulid::Ulid::new().to_string()
     } else {
         nanoid::nanoid!(42)
@@ -577,13 +599,18 @@ async fn store_upload(
         .await
         .map_err(|_| create_error!(InternalError))?;
 
-    // Determine metadata for the file
-    let (contents, metadata, decode_slot) = if over_pixel_limit {
-        (file.contents, Metadata::File, decode_slot)
+    // Determine metadata for the file, and while media safety is on, the
+    // picture's fingerprint (proposal 0026)
+    let fingerprints = revolt_database::util::media_safety::enabled().await;
+    let (contents, metadata, decode_slot, fingerprint) = if over_pixel_limit {
+        (file.contents, Metadata::File, decode_slot, None)
     } else {
         tokio::task::spawn_blocking(move || {
             let metadata = generate_metadata(&file.contents, mime_type);
-            (file.contents, metadata, decode_slot)
+            let fingerprint = (fingerprints && matches!(metadata, Metadata::Image { .. }))
+                .then(|| crate::fingerprint::fingerprint(&file.contents))
+                .flatten();
+            (file.contents, metadata, decode_slot, fingerprint)
         })
         .await
         .map_err(|_| create_error!(InternalError))?
@@ -612,6 +639,21 @@ async fn store_upload(
         }
     } else {
         metadata
+    };
+
+    // Stickers: only formats that can be animated, and the frames counted
+    // above say whether it moves
+    if matches!(tag, Tag::stickers) && !crate::stickers::is_sticker_type(mime_type) {
+        return Err(create_error!(FileTypeNotAllowed));
+    }
+    let metadata = match (sticker_frames, metadata) {
+        (Some(frames), Metadata::Image { width, height, thumbhash, .. }) => Metadata::Image {
+            width,
+            height,
+            thumbhash,
+            animated: Some(frames > 1),
+        },
+        (_, metadata) => metadata,
     };
 
     // Block non-images for non-attachment uploads
@@ -684,6 +726,16 @@ async fn store_upload(
         }
     }
 
+    // Media safety: a file removed for breaking the rules, or a picture very
+    // like one, can't come back (nothing happens while the switch is off)
+    revolt_database::util::media_safety::check_upload(
+        db,
+        &format!("{original_hash:02x}"),
+        fingerprint,
+        uploader,
+    )
+    .await?;
+
     // Find an existing hash and use that if possible
     let tag_name: &'static str = (&tag).into();
     if crate::hash_store::reuse(
@@ -701,7 +753,7 @@ async fn store_upload(
 
     // Strip metadata. Designs are not re-encoded: that would flatten animated
     // PNGs (APNG) into a single frame. Their hidden data left above.
-    let (buf, metadata) = if matches!(tag, Tag::decorations | Tag::effects)
+    let (buf, metadata) = if matches!(tag, Tag::decorations | Tag::effects | Tag::stickers)
         && mime_type.starts_with("image/")
     {
         drop(decode_slot);

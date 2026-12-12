@@ -92,10 +92,21 @@ pub struct RevoltFeatures {
     /// every team route answers `TeamsDisabled` and clients hide Teams
     #[serde(default)]
     pub teams: bool,
+    /// Whether direct messages and groups can be end-to-end encrypted
+    /// (`/e2ee`, encrypted messages). Off: clients send plain messages
+    #[serde(default)]
+    pub e2ee: bool,
+    /// Whether calls in end-to-end encrypted chats are encrypted too
+    /// (proposal 0029); the join answer says so for each call (`e2ee`)
+    #[serde(default)]
+    pub e2ee_calls: bool,
     /// Whether servers can open application forms
     pub applications: bool,
     /// Whether servers can run tournaments
     pub tournaments: bool,
+    /// Whether leagues (seasons and rankings of teams, proposal 0030) are on
+    #[serde(default)]
+    pub leagues: bool,
     /// Whether an invite link can make an account that enters the server at
     /// once (`POST /auth/account/join`)
     pub join_by_link: bool,
@@ -131,6 +142,10 @@ pub struct RevoltFeatures {
     /// server
     #[serde(default)]
     pub server_event_public_links: bool,
+    /// Media safety (proposal 0026): on, files removed for breaking the rules
+    /// can't be uploaded again, and `url` (if set) is the on-device nudity
+    /// classifier clients load for the sensitive-media filter
+    pub media_safety: Feature,
     /// File server service configuration
     pub autumn: Feature,
     /// Proxy service configuration
@@ -300,8 +315,11 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             polls: config.features.polls_enabled,
             server_events: config.features.server_events_enabled,
             teams: config.features.teams.enabled,
+            e2ee: config.features.e2ee.enabled,
+            e2ee_calls: config.features.e2ee.enabled && config.features.e2ee.calls,
             applications: config.features.applications,
             tournaments: config.features.tournaments.enabled,
+            leagues: config.features.leagues.enabled && config.features.teams.enabled,
             join_by_link: config.features.join_by_link_enabled
                 && !config.api.smtp.host.is_empty(),
             bot_dms: config.features.bot_dms_enabled,
@@ -328,6 +346,14 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             voice_recordings: config.features.voice_recordings_enabled,
             server_event_public_links: config.features.server_events_enabled
                 && config.features.server_event_public_links,
+            media_safety: Feature {
+                enabled: config.features.media_safety.enabled,
+                url: if config.features.media_safety.enabled {
+                    config.features.media_safety.client_model_url.clone()
+                } else {
+                    String::new()
+                },
+            },
             autumn: Feature {
                 enabled: !config.hosts.autumn.is_empty(),
                 url: config.hosts.autumn.clone(),

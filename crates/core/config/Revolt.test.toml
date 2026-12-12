@@ -69,6 +69,27 @@ client_id = "test-battlenet-client"
 client_secret = "test-battlenet-secret"
 return_origins = ["http://localhost:5173"]
 
+[api.connections.spotify]
+client_id = "test-spotify-client"
+client_secret = "test-spotify-secret"
+return_origins = ["http://localhost:5173"]
+
+[api.connections.xbox]
+client_id = "test-xbox-client"
+client_secret = "test-xbox-secret"
+return_origins = ["http://localhost:5173"]
+
+[api.connections.playstation]
+client_id = "test-playstation-client"
+client_secret = "test-playstation-secret"
+return_origins = ["http://localhost:5173"]
+
+# Bluesky needs no developer account; the tests answer DNS and HTTP in-process
+[api.connections.bluesky]
+enabled = true
+appview_base = "https://appview.test.invalid"
+plc_base = "https://plc.test.invalid"
+
 # The tests talk to a bot endpoint on 127.0.0.1
 [api.interactions]
 signing_key = "test-signing-key-of-at-least-32-bytes"
@@ -160,6 +181,12 @@ bots = 1000
 [features.billing]
 # the billing tests were written with US dollar amounts
 currency = "USD"
+
+# the tag is free by default for now (Maher, 2026-12-12); the perk tests
+# check the paid tag, so it costs one Wing here
+[[features.billing.perks]]
+id = "server_tag"
+wings = 1
 
 # Teams: the tests check the free caps against Wings given by staff, so a
 # closed store does not hand every team level 3 here

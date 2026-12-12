@@ -1,7 +1,7 @@
 //! Verify an account
 //! POST /verify/<code>
 use rocket::{serde::json::Json, State};
-use revolt_database::{Database, EmailVerification, MFATicket, util::{email::normalise_email, mail, password::{assert_safe, hash_password}}};
+use revolt_database::{AccountToken, Database, EmailVerification, MFATicket, util::{email::normalise_email, mail, password::{assert_safe, hash_password}}};
 use revolt_result::{create_error, Result};
 use revolt_models::v0;
 
@@ -40,6 +40,22 @@ pub async fn verify_email(
         .fetch_account_with_email_verification(&code)
         .await?;
 
+    // one use, even for two requests at once (each could mint a sign-in
+    // ticket); a new account that must still choose its password keeps the
+    // link until it does (taken below, once the password is accepted)
+    let token_hash = revolt_database::hash_one_time_secret(&code);
+    let password_pending = account
+        .provisional
+        .as_ref()
+        .is_some_and(|provisional| provisional.password_unset);
+    if !password_pending
+        && !db
+            .take_account_token(&account.id, AccountToken::Verification, &token_hash)
+            .await?
+    {
+        return Err(create_error!(InvalidToken));
+    }
+
     // Whoever made a provisional account from an invite link already holds
     // a session for it, without having proven they own this e-mail address
     let was_provisional = account.provisional.is_some();
@@ -57,12 +73,19 @@ pub async fn verify_email(
             }));
         };
         assert_safe(&password).await?;
-        account.password = hash_password(password)?;
+        if !db
+            .take_account_token(&account.id, AccountToken::Verification, &token_hash)
+            .await?
+        {
+            return Err(create_error!(InvalidToken));
+        }
+        account.password = hash_password(password).await?;
     }
     account.provisional = None;
 
     // Update account email
     let mut old_email = None;
+    let mut revert_token = None;
     let response = if let EmailVerification::Moving { new_email, .. } = &account.verification {
         old_email = Some(account.email.clone());
         account.email = new_email.clone();
@@ -78,19 +101,27 @@ pub async fn verify_email(
     // Mark as verified
     account.verification = EmailVerification::Verified;
 
+    // the old address can undo the change for a while ("This wasn't me")
+    if let Some(old_email) = &old_email {
+        revert_token = account.offer_email_revert(old_email);
+    }
+
     // The real owner of the e-mail address takes the account over: end
     // every session made before it was confirmed
     if was_provisional {
         account.delete_all_sessions(db, None).await?;
     }
 
-    // Save to database
-    account.save(db).await?;
+    // Save to database (not `disabled` or `deletion`: a ban or deletion
+    // started while this ran must not be undone)
+    account.save_own_changes(db).await?;
 
     // the old address hears that it no longer is the account's; a new
     // account is welcomed
     match old_email {
-        Some(old_email) => mail::account::email_changed(db, &account, old_email).await,
+        Some(old_email) => {
+            mail::account::email_changed(db, &account, old_email, revert_token).await
+        }
         None => mail::account::welcome(db, &account).await,
     }
     Ok(Json(response))

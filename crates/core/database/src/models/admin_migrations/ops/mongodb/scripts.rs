@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 115; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 126; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -136,6 +136,57 @@ const PENDING_ADMIN_SCALE_INDEXES: i32 = 113;
 /// user's `shown_team` and `team_tag` go; the index finds the wearers of a
 /// server's tag. Revision 114, the next free one on 2026-12-10.
 const PENDING_SERVER_TAGS: i32 = 114;
+
+/// Gift links (P7-14): one code per order, a buyer's codes newest first.
+/// Indexes only. Safe to run twice.
+const PENDING_GIFT_CODE_INDEXES: i32 = 123;
+/// Linked roles (P7-15): a server's linked roles, a person's claims by
+/// service. Indexes only. 124 (123 is gift links, P7-14). Safe to run twice.
+const PENDING_LINKED_ROLE_INDEXES: i32 = 124;
+/// Own stickers (owner, 2026-12-12): the index of a person's stickers.
+const PENDING_USER_STICKER_INDEX: i32 = 125;
+
+/// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
+const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
+
+/// Private notes about other people: listed by writer, newest first, and
+/// removed by person when an account is deleted. Indexes only. Revision 114
+/// on its own branch (P7-18); renumber to the next free revision when
+/// assembled with other branches.
+/// Renumbered to 116 in the release 26.5 assembly (feat/user-notes).
+const PENDING_USER_NOTE_INDEXES: i32 = 116;
+
+/// Server stickers (P7-07): the index of a server's stickers. 114 on its own
+/// branch, the next free revision then; the coordinator numbers it at merge.
+/// Renumbered to 117 in the release 26.5 assembly (feat/stickers).
+const PENDING_STICKER_INDEX: i32 = 117;
+
+/// Renumbered to 118 in the release 26.5 assembly (feat/leagues).
+const PENDING_LEAGUE_INDEXES: i32 = 118;
+
+/// Game invites and join requests (P7-08): indexes for expiry and for a
+/// person's waiting requests. 114 on its own branch, the next free revision
+/// then (stickers, P7-07, took 114 on theirs too); the coordinator numbers
+/// it at merge.
+/// Renumbered to 119 in the release 26.5 assembly (feat/game-invites).
+const PENDING_GAME_INVITE_INDEXES: i32 = 119;
+
+/// Media safety (proposal 0026): indexes for the re-upload blocks and the
+/// refused uploads. Indexes only. 116 on its own branch (114 and 115 are
+/// taken by other open branches); renumber to the next free revision when
+/// assembled for a release. Safe to run twice.
+/// Renumbered to 120 in the release 26.5 assembly (test/safety-e2e).
+const PENDING_MEDIA_BLOCK_INDEXES: i32 = 120;
+
+/// Encryption at rest, level 1 (0024): every account's address and TOTP
+/// secret sealed, `email_index` filled, and a unique index on it. Revision
+/// 115: 114 is the E2EE indexes (0023), which ship with it in 27.0.0.
+/// Renumbered to 122 in the release 26.5 assembly (after the E2EE indexes, 121).
+const PENDING_SEAL_ACCOUNTS: i32 = 122;
+
+/// Indexes of the end-to-end encryption delivery service (proposal 0023).
+/// Only indexes, no data moves. Renumbered to 121 in the release 26.5 assembly.
+const PENDING_E2EE_INDEXES: i32 = 121;
 
 /// The earliest day a session from before expiry can expire. At least 30
 /// days out, also with expiry switched off (0), for the day it is switched on.
@@ -2848,6 +2899,66 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_server_tag_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_SCHEDULED_MESSAGE_INDEXES {
+        info!(
+            "Running migration [revision {PENDING_SCHEDULED_MESSAGE_INDEXES} / 10-12-2026]: Indexes for scheduled messages"
+        );
+        create_scheduled_message_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_USER_NOTE_INDEXES {
+        info!("Running migration [revision {PENDING_USER_NOTE_INDEXES} / 10-12-2026]: Indexes for private notes about other people");
+        create_user_note_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_STICKER_INDEX {
+        info!("Running migration [revision {PENDING_STICKER_INDEX} / 11-12-2026]: Index of a server's stickers");
+        create_sticker_index(&db.db()).await;
+    }
+
+    if revision <= PENDING_LEAGUE_INDEXES {
+        info!("Running migration [revision {PENDING_LEAGUE_INDEXES} / 11-12-2026]: Indexes for league seasons and results (proposal 0030)");
+        create_league_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_GAME_INVITE_INDEXES {
+        info!("Running migration [revision {PENDING_GAME_INVITE_INDEXES} / 11-12-2026]: Indexes of game invites");
+        create_game_invite_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_MEDIA_BLOCK_INDEXES {
+        info!("Running migration [revision {PENDING_MEDIA_BLOCK_INDEXES} / 10-12-2026]: Indexes for media safety blocks");
+        create_media_block_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_E2EE_INDEXES {
+        info!("Running migration [revision {PENDING_E2EE_INDEXES} / 10-12-2026]: Indexes for end-to-end encryption of direct messages and groups");
+        create_e2ee_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_SEAL_ACCOUNTS {
+        info!("Running migration [revision {PENDING_SEAL_ACCOUNTS} / 10-12-2026]: Seal the e-mail addresses and TOTP secrets of accounts, index addresses by a keyed hash");
+        let sealer = crate::util::sealed::sealer()
+            .await
+            .expect("the [crypto] settings must be usable before accounts are sealed");
+        seal_accounts(&db.db(), &sealer).await;
+    }
+
+    if revision <= PENDING_GIFT_CODE_INDEXES {
+        info!("Running migration [revision {PENDING_GIFT_CODE_INDEXES} / 11-12-2026]: Indexes for gift links (P7-14)");
+        create_gift_code_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_LINKED_ROLE_INDEXES {
+        info!("Running migration [revision {PENDING_LINKED_ROLE_INDEXES} / 11-12-2026]: Indexes for linked roles (P7-15)");
+        create_linked_role_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_USER_STICKER_INDEX {
+        info!("Running migration [revision {PENDING_USER_STICKER_INDEX} / 12-12-2026]: Index of a person's own stickers");
+        create_user_sticker_index(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -3292,6 +3403,72 @@ pub async fn create_activity_block_indexes(db: &mongodb::Database) {
     .expect("Failed to create the activity block indexes");
 }
 
+/// Scheduled messages are listed by author, soonest first, and delta finds
+/// the waiting ones that are due. Only indexes; safe to run twice.
+pub async fn create_scheduled_message_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "scheduled_messages",
+        "indexes": [
+            { "key": { "author": 1_i32, "send_at": 1_i32 }, "name": "author_send_at" },
+            { "key": { "state": 1_i32, "send_at": 1_i32 }, "name": "state_send_at" }
+        ]
+    })
+    .await
+    .expect("Failed to create the scheduled message indexes");
+}
+
+/// Media safety blocks are looked up by SHA-256 on every upload while the
+/// switch is on, by case when an action is reversed; refused uploads are
+/// listed by person. Only indexes, no data moves. Safe to run twice.
+pub async fn create_media_block_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "media_blocks",
+        "indexes": [
+            { "key": { "sha256": 1_i32 }, "name": "sha256" },
+            { "key": { "case_id": 1_i32 }, "name": "case_id", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the media block indexes");
+    db.run_command(doc! {
+        "createIndexes": "media_block_hits",
+        "indexes": [
+            { "key": { "uploader_id": 1_i32, "at": -1_i32 }, "name": "uploader_newest" }
+        ]
+    })
+    .await
+    .expect("Failed to create the media block hit indexes");
+}
+
+/// End-to-end encryption (proposal 0023): devices by person, KeyPackages
+/// claimed oldest first per device, one commit per chat and epoch (the
+/// unique index is what makes two commits for one epoch meet), commits by
+/// age (pruned after 30 days), Welcomes by device and chat, archive entries
+/// by person, message and chat. Safe to run twice: creating an index that exists is a no-op.
+pub async fn create_e2ee_indexes(db: &mongodb::Database) {
+    for (collection, index) in [
+        ("e2ee_devices", doc! { "key": { "user": 1_i32 }, "name": "user" }),
+        (
+            "e2ee_key_packages",
+            doc! { "key": { "device": 1_i32, "created_at": 1_i32 }, "name": "device_oldest" },
+        ),
+        (
+            "e2ee_commits",
+            doc! { "key": { "channel": 1_i32, "epoch": 1_i32 }, "name": "channel_epoch", "unique": true },
+        ),
+        ("e2ee_welcomes", doc! { "key": { "device": 1_i32, "created_at": 1_i32 }, "name": "device_oldest" }),
+        ("e2ee_welcomes", doc! { "key": { "channel": 1_i32 }, "name": "channel" }),
+        ("e2ee_commits", doc! { "key": { "created_at": 1_i32 }, "name": "created_at" }),
+        ("e2ee_archive", doc! { "key": { "user": 1_i32 }, "name": "user" }),
+        ("e2ee_archive", doc! { "key": { "message": 1_i32 }, "name": "message" }),
+        ("e2ee_archive", doc! { "key": { "channel": 1_i32 }, "name": "channel" }),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .expect("Failed to create an end-to-end encryption index");
+    }
+}
+
 /// Saved messages are listed by person, newest first. Reminders are listed
 /// by person, and crond finds the waiting ones that are due. Only indexes,
 /// no data moves. Safe to run twice: creating an index that exists is a
@@ -3314,6 +3491,55 @@ pub async fn create_saved_reminder_indexes(db: &mongodb::Database) {
     })
     .await
     .expect("Failed to create the message reminder indexes");
+}
+
+/// Gift links (P7-14): one code per order (so delivering an order twice
+/// makes one code) and a buyer's codes newest first. Safe to run twice.
+pub async fn create_gift_code_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "gift_codes",
+        "indexes": [
+            { "key": { "order_id": 1_i32 }, "name": "order", "unique": true },
+            { "key": { "from": 1_i32, "created_at": -1_i32 }, "name": "buyer_newest" }
+        ]
+    })
+    .await
+    .expect("Failed to create the gift code indexes");
+}
+
+/// Linked roles (P7-15): a server's linked roles, a person's claims by
+/// service (taken back on disconnect), a role's claims. Safe to run twice.
+pub async fn create_linked_role_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "linked_roles",
+        "indexes": [ { "key": { "server_id": 1_i32 }, "name": "server" } ]
+    })
+    .await
+    .expect("Failed to create the linked role index");
+    db.run_command(doc! {
+        "createIndexes": "linked_role_claims",
+        "indexes": [
+            { "key": { "user_id": 1_i32, "service": 1_i32 }, "name": "user_service" },
+            { "key": { "server_id": 1_i32, "role_id": 1_i32 }, "name": "server_role" }
+        ]
+    })
+    .await
+    .expect("Failed to create the linked role claim indexes");
+}
+
+/// Private notes are listed by writer, most recently changed first, and
+/// removed by the person they are about when that account is deleted. Only
+/// indexes, no data moves. Safe to run twice.
+pub async fn create_user_note_indexes(db: &mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "user_notes",
+        "indexes": [
+            { "key": { "user_id": 1_i32, "updated_at": -1_i32 }, "name": "user_newest" },
+            { "key": { "target_id": 1_i32 }, "name": "target" }
+        ]
+    })
+    .await
+    .expect("Failed to create the user note indexes");
 }
 
 /// Indexes for answers to events: the attendee list of one answer (paged by
@@ -3485,6 +3711,29 @@ pub async fn create_tournament_indexes(db: &crate::mongodb::Database) {
 }
 
 /// Tournaments: what crond looks for on every pass
+/// League seasons by game and region, and results by season and by team
+/// (proposal 0030)
+pub async fn create_league_indexes(db: &crate::mongodb::Database) {
+    for (collection, index) in [
+        (
+            "league_seasons",
+            doc! { "key": { "game.id": 1_i32, "region": 1_i32, "starts_at": -1_i32 }, "name": "game_region_starts" },
+        ),
+        (
+            "league_results",
+            doc! { "key": { "season": 1_i32, "team": 1_i32 }, "name": "season_team" },
+        ),
+        (
+            "league_results",
+            doc! { "key": { "team": 1_i32 }, "name": "team" },
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": [index] })
+            .await
+            .unwrap_or_else(|error| panic!("Failed to create an index on {collection}: {error}"));
+    }
+}
+
 pub async fn create_tournament_crond_indexes(db: &crate::mongodb::Database) {
     for (collection, index) in [
         (
@@ -3943,6 +4192,66 @@ pub fn account_secret_hashes(account: &Document) -> Document {
         }
     }
     set
+}
+
+/// Seals what is still plain in accounts (0024): addresses, the normalised
+/// address and the TOTP secret; fills `email_index`; values sealed with an
+/// older key are sealed again. Safe to stop and run again: what is done is
+/// skipped. Logs counts, never values. Returns (sealed, failed).
+pub async fn seal_accounts(db: &mongodb::Database, sealer: &crate::util::sealed::Sealer) -> (u64, u64) {
+    use crate::models::accounts::at_rest::{needs_sealing, reseal_account_document, EMAIL_INDEX};
+    let accounts = db.collection::<Document>("accounts");
+    let mut cursor = accounts
+        .find(doc! {})
+        .projection(doc! {
+            "email": 1_i32,
+            "email_normalised": 1_i32,
+            EMAIL_INDEX: 1_i32,
+            "mfa.totp_token": 1_i32,
+        })
+        .await
+        .expect("Failed to read accounts");
+    let (mut sealed, mut failed) = (0_u64, 0_u64);
+    while let Some(Ok(mut account)) = cursor.next().await {
+        if !needs_sealing(sealer, &account) {
+            continue;
+        }
+        let Ok(id) = account.get_str("_id").map(str::to_string) else {
+            continue;
+        };
+        if reseal_account_document(sealer, &mut account).is_err() {
+            failed += 1;
+            continue;
+        }
+        let mut set = Document::new();
+        for field in ["email", "email_normalised", EMAIL_INDEX] {
+            if let Some(value) = account.get(field) {
+                set.insert(field, value.clone());
+            }
+        }
+        if let Ok(secret) = account
+            .get_document("mfa")
+            .and_then(|mfa| mfa.get_document("totp_token"))
+            .and_then(|totp| totp.get_str("secret"))
+        {
+            set.insert("mfa.totp_token.secret", secret);
+        }
+        accounts
+            .update_one(doc! { "_id": &id }, doc! { "$set": set })
+            .await
+            .expect("Failed to seal an account");
+        sealed += 1;
+    }
+    // sparse: an account written by an older server during the change has
+    // none until it is sealed; unique: one account per address
+    db.run_command(doc! {
+        "createIndexes": "accounts",
+        "indexes": [{ "key": { EMAIL_INDEX: 1_i32 }, "name": EMAIL_INDEX, "unique": true, "sparse": true }]
+    })
+    .await
+    .expect("Failed to create the email_index index");
+    info!("Sealed {sealed} accounts ({failed} could not be opened with these keys)");
+    (sealed, failed)
 }
 
 /// Hashes the recovery codes and pending link tokens still stored in plain
@@ -4618,6 +4927,67 @@ mod community_migration_tests {
 mod statement_migration_tests {
     use crate::mongodb::bson::{doc, Document};
 
+    /// MongoDB only (0024): plain accounts are sealed, a run stopped half
+    /// way and started again finishes the rest, a second run changes
+    /// nothing, and no address or secret is left in the raw documents
+    #[tokio::test]
+    async fn accounts_are_sealed_and_a_stopped_run_resumes_on_mongodb() {
+        use crate::models::accounts::at_rest::{email_index, open_account_document, EMAIL_INDEX};
+        let db = crate::DatabaseInfo::Test(format!("seal_accounts_{}", ulid::Ulid::new()))
+            .connect()
+            .await
+            .expect("Database connection failed.");
+        let crate::Database::MongoDb(mongo) = &db else {
+            return;
+        };
+        let sealer = crate::util::sealed::Sealer::new(&[("t1".to_string(), vec![7; 32])], &[8; 32], &[9; 32]).unwrap();
+        let accounts = mongo.db().collection::<Document>("accounts");
+        let plain = |n: usize| {
+            doc! {
+                "_id": format!("01SEAL{n:020}"),
+                "email": format!("Synthetic.Person{n}@example.test"),
+                "email_normalised": format!("syntheticperson{n}@example.test"),
+                "password": "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaA",
+                "mfa": { "totp_token": { "status": "Enabled", "secret": format!("JBSWY3DPEHPK3P{n:02}") } },
+            }
+        };
+        let total = 40;
+        accounts.insert_many((0..total).map(plain)).await.unwrap();
+
+        // a run that stopped half way: the first 20 sealed by hand
+        for n in 0..20 {
+            let mut one = plain(n);
+            crate::models::accounts::at_rest::seal_account_document(&sealer, &mut one).unwrap();
+            accounts.replace_one(doc! { "_id": one.get_str("_id").unwrap() }, one.clone()).await.unwrap();
+        }
+        assert_eq!(super::seal_accounts(&mongo.db(), &sealer).await, (20, 0));
+        assert_eq!(super::seal_accounts(&mongo.db(), &sealer).await, (0, 0), "nothing left");
+
+        let mut cursor = accounts.find(doc! {}).await.unwrap();
+        let mut seen = 0;
+        use futures::StreamExt;
+        while let Some(Ok(mut stored)) = cursor.next().await {
+            let raw = format!("{stored:?}");
+            assert!(!raw.contains("example.test") && !raw.contains("JBSWY3DP"), "{raw}");
+            let n: usize = stored.get_str("_id").unwrap()[6..].parse().unwrap();
+            assert_eq!(
+                stored.get_str(EMAIL_INDEX).unwrap(),
+                email_index(&sealer, &format!("syntheticperson{n}@example.test"))
+            );
+            open_account_document(&sealer, &mut stored).unwrap();
+            assert_eq!(stored, plain(n));
+            seen += 1;
+        }
+        assert_eq!(seen, total);
+
+        // one account per address, through the index
+        let mut twin = plain(1);
+        crate::models::accounts::at_rest::seal_account_document(&sealer, &mut twin).unwrap();
+        twin.insert("_id", "01SEALTWIN");
+        assert!(accounts.insert_one(twin).await.is_err(), "the unique index refuses a second account");
+        mongo.db().drop().await.ok();
+    }
+
     /// MongoDB only: the team volunteer indexes can be made twice
     #[tokio::test]
     async fn team_volunteer_indexes_run_twice_on_mongodb() {
@@ -5000,6 +5370,29 @@ mod statement_migration_tests {
                 .unwrap();
             assert_eq!(names.len(), wanted, "{collection}: {names:?}");
         }
+        db.drop_database().await;
+    }
+
+    /// MongoDB only: the user note indexes can be made twice
+    #[tokio::test]
+    async fn user_note_indexes_run_twice_on_mongodb() {
+        let db = crate::DatabaseInfo::Test("user_note_indexes".to_string())
+            .connect()
+            .await
+            .expect("Database connection failed.");
+        let crate::Database::MongoDb(mongo) = &db else {
+            return;
+        };
+        for _ in 0..2 {
+            super::create_user_note_indexes(&mongo.db()).await;
+        }
+        let names = mongo
+            .db()
+            .collection::<Document>("user_notes")
+            .list_index_names()
+            .await
+            .unwrap();
+        assert_eq!(names.len(), 3, "{names:?}");
         db.drop_database().await;
     }
 
@@ -5969,4 +6362,38 @@ mod account_secret_migration_tests {
         assert!(account_secret_hashes(&account).is_empty());
         assert!(account_secret_hashes(&doc! { "_id": "b", "verification": { "status": "Verified" } }).is_empty());
     }
+}
+
+/// The index of a person's own stickers, oldest first. Safe to run twice.
+pub async fn create_user_sticker_index(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "user_stickers",
+        "indexes": [{ "key": { "owner": 1_i32, "_id": 1_i32 }, "name": "owner_id" }]
+    })
+    .await
+    .expect("Failed to create the user sticker index");
+}
+
+/// The index of a server's stickers, oldest first. Safe to run twice.
+pub async fn create_sticker_index(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "stickers",
+        "indexes": [{ "key": { "server": 1_i32, "_id": 1_i32 }, "name": "server_id" }]
+    })
+    .await
+    .expect("Failed to create the sticker index");
+}
+
+/// Indexes of game invites and join requests: the clean-up of expired ones
+/// and a person's waiting requests. Safe to run twice.
+pub async fn create_game_invite_indexes(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "game_invites",
+        "indexes": [
+            { "key": { "expires_at": 1_i32 }, "name": "expires_at" },
+            { "key": { "requester": 1_i32, "expires_at": 1_i32 }, "name": "requester", "sparse": true }
+        ]
+    })
+    .await
+    .expect("Failed to create the game invite indexes");
 }

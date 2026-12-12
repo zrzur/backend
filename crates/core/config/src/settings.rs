@@ -472,6 +472,45 @@ pub struct ApiConnections {
     pub github: ApiConnectionOAuth,
     #[serde(default)]
     pub battlenet: ApiConnectionOAuth,
+    /// Spotify (P7-15): OAuth with PKCE, no scope
+    #[serde(default)]
+    pub spotify: ApiConnectionOAuth,
+    /// Xbox (P7-15): Microsoft account sign-in, then Xbox Live's tokens
+    #[serde(default)]
+    pub xbox: ApiConnectionOAuth,
+    /// PlayStation (P7-15): only with a Sony partner agreement, which names
+    /// `auth_base` and `api_base`; off without them
+    #[serde(default)]
+    pub playstation: ApiConnectionOAuth,
+    /// Bluesky (P7-15): handle checked by DNS or HTTPS as the AT protocol
+    /// does it; needs no developer account
+    #[serde(default)]
+    pub bluesky: ApiConnectionBluesky,
+}
+
+/// Bluesky: a person proves a handle is theirs by putting a code where the
+/// AT protocol checks handles (a DNS TXT record or a file on their domain),
+/// or, for a handle under a host (`name.bsky.social`), in their profile
+/// description.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct ApiConnectionBluesky {
+    /// Switches the Bluesky connection on
+    pub enabled: bool,
+    /// Public AppView (profiles)
+    pub appview_base: String,
+    /// PLC directory (did:plc documents)
+    pub plc_base: String,
+}
+
+impl Default for ApiConnectionBluesky {
+    fn default() -> Self {
+        ApiConnectionBluesky {
+            enabled: false,
+            appview_base: "https://public.api.bsky.app".into(),
+            plc_base: "https://plc.directory".into(),
+        }
+    }
 }
 
 /// A service a person links by signing in on its own OAuth page (Twitch,
@@ -670,6 +709,32 @@ pub struct FilesS3 {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub default_bucket: String,
+}
+
+/// A sealing key: `key` is base64 of at least 32 random bytes
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+pub struct CryptoKey {
+    pub id: String,
+    pub key: String,
+}
+
+/// Encryption at rest (proposal 0024). Never printed: the configuration is
+/// logged at start, so `Debug` shows key ids only.
+#[derive(Deserialize, Clone)]
+pub struct Crypto {
+    /// The first key seals; every key opens (rotation)
+    pub keys: Vec<CryptoKey>,
+    /// Keyed index for lookups (login by e-mail)
+    pub index_key: String,
+    /// Mixed into passwords before Argon2id
+    pub pepper: String,
+}
+
+impl std::fmt::Debug for Crypto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ids: Vec<&str> = self.keys.iter().map(|key| key.id.as_str()).collect();
+        f.debug_struct("Crypto").field("key_ids", &ids).finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -1419,6 +1484,59 @@ pub struct FeaturesBilling {
     /// free)
     #[serde(default = "default_server_tag_cooldown_secs")]
     pub server_tag_cooldown_secs: u64,
+
+    /// Prices by country (P7-06): purchasing-power tiers off the base price
+    #[serde(default)]
+    pub regional: RegionalPrices,
+}
+
+/// Prices by country (P7-06). Every price in the config is the base (tier
+/// 1, the euro price); a buyer from a country in a lower tier pays that
+/// tier's share of it. Which tier a country is in comes with the code
+/// (`price_regions`) and Zrzur staff can change it in the console. The
+/// price is fixed on the order when it is made.
+#[derive(Deserialize, Debug, Clone)]
+pub struct RegionalPrices {
+    /// Off: everyone pays the base price
+    #[serde(default)]
+    pub enabled: bool,
+    /// Share of the base price per tier, in percent, tier 1 first. Each
+    /// between 20 and 100.
+    #[serde(default = "default_regional_tiers")]
+    pub tiers: Vec<u32>,
+    /// Ask the provider for the buyer's billing address, so the country a
+    /// price was given for can be checked after payment
+    #[serde(default = "default_true_grants")]
+    pub collect_billing_address: bool,
+}
+
+fn default_regional_tiers() -> Vec<u32> {
+    vec![100, 85, 70, 55, 40]
+}
+
+impl Default for RegionalPrices {
+    fn default() -> Self {
+        RegionalPrices {
+            enabled: false,
+            tiers: default_regional_tiers(),
+            collect_billing_address: true,
+        }
+    }
+}
+
+impl RegionalPrices {
+    /// Share of the base price for a tier (1-based), in percent. Anything
+    /// unknown or out of range pays the base price.
+    pub fn percent(&self, tier: u8) -> u32 {
+        if !self.enabled || tier < 1 {
+            return 100;
+        }
+        self.tiers
+            .get(tier as usize - 1)
+            .copied()
+            .filter(|percent| (20..=100).contains(percent))
+            .unwrap_or(100)
+    }
 }
 
 /// One perk's price in Wings (`[[features.billing.perks]]`)
@@ -1431,11 +1549,13 @@ pub struct PerkPrice {
 }
 
 /// The server perks and their prices when the config names none: only the
-/// server tag, at one Wing (Maher, 2026-12-11: two was too much). Its badges are free (there are no badge packs any more); a
-/// perk id the config or a server's choice still names that is not here
-/// is ignored.
+/// server tag, **free for now** (Maher, 2026-12-12: free first, paid
+/// later; it was one Wing). To charge for it, set its price in the config
+/// (`[[features.billing.perks]] id = "server_tag"`, `wings = 1`). Its
+/// badges are free (there are no badge packs any more); a perk id the
+/// config or a server's choice still names that is not here is ignored.
 pub fn default_server_perks() -> Vec<PerkPrice> {
-    [("server_tag", 1)]
+    [("server_tag", 0)]
         .into_iter()
         .map(|(id, wings)| PerkPrice {
             id: id.to_string(),
@@ -2028,6 +2148,83 @@ pub struct FeaturesTeams {
     pub levels: Vec<TeamLevel>,
 }
 
+/// Leagues (proposal 0030): seasons where teams earn ranking points from
+/// their places in finished public tournaments. These are the defaults of a
+/// new season; staff may change them per season before it starts.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesLeagues {
+    /// Off: every league route answers `LeaguesDisabled`, no points are given
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_league_first")]
+    pub points_first: u32,
+    #[serde(default = "default_league_second")]
+    pub points_second: u32,
+    #[serde(default = "default_league_top4")]
+    pub points_top4: u32,
+    #[serde(default = "default_league_top8")]
+    pub points_top8: u32,
+    #[serde(default = "default_league_played")]
+    pub points_played: u32,
+    /// How many of a team's best results count
+    #[serde(default = "default_league_best_results")]
+    pub best_results: u32,
+    /// How many counted results may come from one server
+    #[serde(default = "default_league_per_server")]
+    pub per_server: u32,
+    /// Team entries a tournament needs to count
+    #[serde(default = "default_league_min_entries")]
+    pub min_entries: u32,
+    /// Below this many team entries a tournament gives half points
+    #[serde(default = "default_league_full_points_entries")]
+    pub full_points_entries: u32,
+}
+
+fn default_league_first() -> u32 {
+    100
+}
+fn default_league_second() -> u32 {
+    70
+}
+fn default_league_top4() -> u32 {
+    50
+}
+fn default_league_top8() -> u32 {
+    30
+}
+fn default_league_played() -> u32 {
+    10
+}
+fn default_league_best_results() -> u32 {
+    5
+}
+fn default_league_per_server() -> u32 {
+    2
+}
+fn default_league_min_entries() -> u32 {
+    4
+}
+fn default_league_full_points_entries() -> u32 {
+    8
+}
+
+impl Default for FeaturesLeagues {
+    fn default() -> Self {
+        FeaturesLeagues {
+            enabled: true,
+            points_first: default_league_first(),
+            points_second: default_league_second(),
+            points_top4: default_league_top4(),
+            points_top8: default_league_top8(),
+            points_played: default_league_played(),
+            best_results: default_league_best_results(),
+            per_server: default_league_per_server(),
+            min_entries: default_league_min_entries(),
+            full_points_entries: default_league_full_points_entries(),
+        }
+    }
+}
+
 /// One team level (proposal 0008): its Wings threshold, if it differs from
 /// the server one, and the limits it raises
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -2115,6 +2312,20 @@ impl FeaturesTeams {
     }
 }
 
+/// End-to-end encryption of direct messages and private groups
+/// (proposal 0023). Off by default until security level 1 ships
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct FeaturesE2ee {
+    /// Off: every `/e2ee` route and encrypted message answers `FeatureDisabled`
+    #[serde(default)]
+    pub enabled: bool,
+    /// Calls in an encrypted DM or group are end-to-end encrypted too
+    /// (proposal 0029): the join answer says `e2ee`, clients encrypt every
+    /// frame or refuse to join. Needs `enabled`. Off by default
+    #[serde(default)]
+    pub calls: bool,
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Features {
     pub limits: FeaturesLimitsCollection,
@@ -2173,6 +2384,13 @@ pub struct Features {
     #[serde(default)]
     pub teams: FeaturesTeams,
 
+    /// Leagues (proposal 0030): seasons and rankings of teams
+    #[serde(default)]
+    pub leagues: FeaturesLeagues,
+    /// End-to-end encryption for direct messages and groups (proposal 0023)
+    #[serde(default)]
+    pub e2ee: FeaturesE2ee,
+
     #[serde(default)]
     pub advanced: FeaturesAdvanced,
 
@@ -2199,6 +2417,8 @@ pub struct Features {
     pub team_applications: Box<FeaturesTeamApplications>,
     #[serde(default)]
     pub saved_reminders: FeaturesSavedReminders,
+    #[serde(default)]
+    pub scheduled_messages: FeaturesScheduledMessages,
     /// Rich presence: what someone is doing right now ("Playing ..."),
     /// set by the desktop app, local apps over its RPC, and Steam. Boxed
     /// for the same reason as `team_applications`.
@@ -2210,6 +2430,12 @@ pub struct Features {
     /// Who may hold a custom invite link (zrzur.cc/<name>)
     #[serde(default)]
     pub vanity: FeaturesVanity,
+
+    /// Spam folders for message and friend requests, and the automatic
+    /// limits on accounts that send many of them (proposal 0026, part 2).
+    /// Off unless enabled.
+    #[serde(default)]
+    pub dm_spam: FeaturesDmSpam,
 
     /// Zrzur Desk: staff manage the platform from a bot, each with their own
     /// grant (off unless enabled, the bot is set and a place is allowed)
@@ -2251,6 +2477,45 @@ pub struct Features {
     /// sites. Boxed for the same reason as `team_applications`.
     #[serde(default)]
     pub link_safety: Box<FeaturesLinkSafety>,
+    /// Media safety (proposal 0026): files Trust & Safety removed can't be
+    /// uploaded again, and clients may blur flagged pictures on the device.
+    /// Boxed for the same reason as `team_applications`.
+    #[serde(default)]
+    pub media_safety: Box<FeaturesMediaSafety>,
+}
+
+/// Media safety (proposal 0026). Off unless `enabled`: then every picture
+/// gets a perceptual fingerprint at upload, files removed on a Trust &
+/// Safety case are blocked by fingerprint, and clients learn where the
+/// on-device classifier is. Nothing here reads or sends a picture anywhere
+/// else; outside hash lists are not part of this switch.
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesMediaSafety {
+    /// Fingerprints on upload, re-upload blocking, the client filter
+    #[serde(default)]
+    pub enabled: bool,
+    /// Bits two picture fingerprints may differ in and still count as the
+    /// same picture (0 to 64; 0 means only exactly the same fingerprint)
+    #[serde(default = "media_safety_distance")]
+    pub perceptual_max_distance: u32,
+    /// Address of the on-device nudity classifier (ONNX) clients load; empty:
+    /// no classifier, nothing is blurred by it
+    #[serde(default)]
+    pub client_model_url: String,
+}
+
+fn media_safety_distance() -> u32 {
+    6
+}
+
+impl Default for FeaturesMediaSafety {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            perceptual_max_distance: media_safety_distance(),
+            client_model_url: String::new(),
+        }
+    }
 }
 
 /// The word lists behind AutoMod's "Commonly flagged words" (Zrzur Shield).
@@ -2544,6 +2809,48 @@ pub struct FeaturesSavedReminders {
     pub keep_delivered_days: u32,
 }
 
+/// Messages written now and sent later (`/users/@me/scheduled_messages`;
+/// delta sends them through the normal send path, every rule checked again)
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesScheduledMessages {
+    /// Scheduling is open. Unset means on.
+    #[serde(default = "scheduled_messages_enabled")]
+    pub enabled: bool,
+    /// Messages one person may have waiting at the same time
+    #[serde(default = "scheduled_messages_max_pending")]
+    pub max_pending: usize,
+    /// How far ahead a message may be scheduled, in days
+    #[serde(default = "scheduled_messages_max_days_ahead")]
+    pub max_days_ahead: u32,
+    /// Messages one person may schedule in a day (a long-window rate limit)
+    #[serde(default = "scheduled_messages_per_day")]
+    pub per_day: usize,
+}
+
+fn scheduled_messages_enabled() -> bool {
+    true
+}
+fn scheduled_messages_max_pending() -> usize {
+    20
+}
+fn scheduled_messages_max_days_ahead() -> u32 {
+    30
+}
+fn scheduled_messages_per_day() -> usize {
+    100
+}
+
+impl Default for FeaturesScheduledMessages {
+    fn default() -> Self {
+        Self {
+            enabled: scheduled_messages_enabled(),
+            max_pending: scheduled_messages_max_pending(),
+            max_days_ahead: scheduled_messages_max_days_ahead(),
+            per_day: scheduled_messages_per_day(),
+        }
+    }
+}
+
 fn saved_reminders_max_saved() -> usize {
     1000
 }
@@ -2558,6 +2865,59 @@ fn saved_reminders_max_days_ahead() -> u32 {
 }
 fn saved_reminders_keep_delivered_days() -> u32 {
     30
+}
+
+/// Spam folders and automatic limits on requests (proposal 0026, part 2).
+///
+/// A new message request or friend request is marked spam when its sender
+/// looks like a mass sender (a young account, many requests in a day, a link
+/// from a young account). Marked requests wait in a Spam folder and send no
+/// notification. Over a soft limit the next request needs a captcha (only
+/// when a captcha is configured); over the hard limit the account gets
+/// limited access for `limited_hours`: an automatic Trust & Safety action,
+/// with a statement of reasons, that staff can lift and the person can
+/// appeal. A limit of 0 is no limit.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct FeaturesDmSpam {
+    pub enabled: bool,
+    /// An account younger than this many hours looks like a mass sender
+    pub young_account_hours: u64,
+    /// A link in a request's first message from an account younger than
+    /// this many days marks the request spam
+    pub link_account_days: u64,
+    /// After this many requests in 24 hours the next ones are marked spam
+    pub spam_after_daily: usize,
+    /// New message requests to people who are not friends
+    pub dm_hourly: usize,
+    pub dm_hourly_young: usize,
+    pub dm_daily: usize,
+    pub dm_daily_hard: usize,
+    /// Friend requests sent
+    pub friend_hourly: usize,
+    pub friend_daily: usize,
+    pub friend_daily_hard: usize,
+    /// How long limited access lasts
+    pub limited_hours: u64,
+}
+
+impl Default for FeaturesDmSpam {
+    fn default() -> Self {
+        FeaturesDmSpam {
+            enabled: false,
+            young_account_hours: 72,
+            link_account_days: 7,
+            spam_after_daily: 10,
+            dm_hourly: 10,
+            dm_hourly_young: 5,
+            dm_daily: 20,
+            dm_daily_hard: 50,
+            friend_hourly: 10,
+            friend_daily: 30,
+            friend_daily_hard: 60,
+            limited_hours: 24,
+        }
+    }
 }
 
 /// Who may hold a custom invite link (zrzur.cc/<name>), owner rule of
@@ -2765,6 +3125,7 @@ pub struct Settings {
     pub pushd: Pushd,
     pub january: January,
     pub files: Files,
+    pub crypto: Crypto,
     pub features: Features,
     pub sentry: Sentry,
     pub production: bool,
@@ -2838,6 +3199,16 @@ impl Settings {
                 bad.push(name);
             }
         }
+        for (name, value) in [("crypto.index_key", &self.crypto.index_key), ("crypto.pepper", &self.crypto.pepper)] {
+            if shipped_default(name).as_deref() == Some(value.as_str()) {
+                bad.push(name);
+            }
+        }
+        if let Some(example) = shipped_default("crypto.keys[0].key") {
+            if self.crypto.keys.iter().any(|key| key.key == example) {
+                bad.push("crypto.keys");
+            }
+        }
         // the mail login of the example file is public
         if self.api.smtp.password == EXAMPLE_SMTP_LOGIN {
             bad.push("api.smtp.password");
@@ -2900,6 +3271,14 @@ impl Settings {
                 "WARNING: stored files are encrypted with the current key, so changing the key ",
                 "without re-encrypting them makes those files unreadable. ",
                 "On a server that already holds files, do not rotate the key until you have a backup and a re-encryption plan."
+            ));
+        }
+        if bad.iter().any(|name| name.starts_with("crypto.")) {
+            msg.push_str(concat!(
+                " Encryption at rest: generate each with `openssl rand -base64 32`. ",
+                "WARNING: on a server that already has accounts, a new key makes the sealed ",
+                "addresses and two-factor secrets unreadable and a new index_key or pepper stops ",
+                "every login: move such a server only with the migration in proposal 0024 and a backup."
             ));
         }
         if bad.contains(&"database.mongodb") || bad.contains(&"database.redis") {
@@ -3074,6 +3453,15 @@ mod tests {
     #[tokio::test]
     async fn it_works() {
         init().await;
+    }
+
+    /// Ten files in one message for everyone, as on Discord (P7-18)
+    #[tokio::test]
+    async fn ten_attachments_per_message() {
+        let limits = super::config().await.features.limits;
+        assert_eq!(limits.new_user.message_attachments, 10);
+        assert_eq!(limits.default.message_attachments, 10);
+        assert_eq!(limits.roles["plus"].message_attachments, 10);
     }
 }
 
@@ -4368,10 +4756,13 @@ mod release_integrity_tests {
 
     /// New features ship off, and the address is Discord's documented one
     #[test]
-    fn shipped_server_import_is_off() {
+    fn shipped_server_import_is_on() {
         let s = shipped();
-        assert!(!s.features.server_import.enabled);
-        assert!(!s.features.server_import.link_fetch);
+        assert!(s.features.server_import.enabled);
+        assert!(s.features.server_import.link_fetch);
+        // a configuration that leaves the section out keeps it off
+        let unset = FeaturesServerImport::default();
+        assert!(!unset.enabled && !unset.link_fetch);
         assert_eq!(
             s.features.server_import.template_endpoint,
             "https://discord.com/api/v10/guilds/templates/"
@@ -4424,6 +4815,9 @@ mod release_integrity_tests {
                 "files.s3.access_key_id",
                 "files.s3.secret_access_key",
                 "rabbit.password",
+                "crypto.index_key",
+                "crypto.pepper",
+                "crypto.keys",
                 "database.mongodb",
                 "database.redis",
             ]
@@ -4442,6 +4836,9 @@ mod release_integrity_tests {
             .cloned()
             .unwrap();
         assert!(msg.contains("refusing to start"));
+        assert!(text.contains("stops every login"), "crypto rotation warning");
+        assert!(!format!("{:?}", s.crypto).contains(&s.crypto.pepper), "Debug hides keys");
+        assert!(!msg.contains(&s.crypto.keys[0].key));
         for value in [
             &s.files.encryption_key,
             &s.files.s3.secret_access_key,
@@ -4456,7 +4853,7 @@ mod release_integrity_tests {
     fn a_release_build_refuses_examples_even_on_a_local_host() {
         let s = shipped();
         assert!(s.example_secrets_for(false, false).is_empty(), "the dev stack and tests");
-        assert_eq!(s.example_secrets_for(true, false).len(), 7);
+        assert_eq!(s.example_secrets_for(true, false).len(), 10);
         assert!(s.example_secrets_for(true, true).is_empty(), "a person asked for it");
     }
 
@@ -4464,11 +4861,11 @@ mod release_integrity_tests {
     fn the_local_exception_never_reaches_a_real_deploy() {
         let mut s = shipped();
         s.hosts.api = "https://api.example.org".into();
-        assert_eq!(s.example_secrets_for(false, true).len(), 7);
-        assert_eq!(s.example_secrets_for(true, true).len(), 7);
+        assert_eq!(s.example_secrets_for(false, true).len(), 10);
+        assert_eq!(s.example_secrets_for(true, true).len(), 10);
         let mut s = shipped();
         s.production = true;
-        assert_eq!(s.example_secrets_for(true, true).len(), 7);
+        assert_eq!(s.example_secrets_for(true, true).len(), 10);
     }
 
     #[test]
@@ -4525,6 +4922,9 @@ mod release_integrity_tests {
         s.api.security.captcha.turnstile_secret = "own-turnstile".into();
         s.api.security.captcha.turnstile_sitekey = "own-turnstile-site".into();
         s.january.embed_key = "own-embed".into();
+        s.crypto.keys = vec![super::CryptoKey { id: "k1".into(), key: "own-sealing-key".into() }];
+        s.crypto.index_key = "own-index".into();
+        s.crypto.pepper = "own-pepper".into();
         s
     }
 
@@ -4532,7 +4932,7 @@ mod release_integrity_tests {
     fn a_public_api_host_is_treated_as_production() {
         let mut s = shipped();
         s.hosts.api = "https://api.example.org".into();
-        assert_eq!(s.default_secrets_in_use().len(), 7);
+        assert_eq!(s.default_secrets_in_use().len(), 10);
         s.hosts.api = "http://localhost:14702".into();
         assert!(s.default_secrets_in_use().is_empty());
     }
@@ -4846,8 +5246,22 @@ mod server_perk_tests {
 
     #[test]
     fn perks_are_paid_in_order_with_the_tag_first() {
-        let billing = FeaturesBilling::default();
-        // the defaults, with no config: only the tag
+        // the defaults, with no config: only the tag, free for now; a
+        // server that chose it has it with no Wings
+        let free = FeaturesBilling::default();
+        assert_eq!(free.perk_wings("server_tag"), Some(0));
+        assert_eq!(free.perk_prices().len(), 1);
+        assert_eq!(
+            free.split_perks(&ids(&["server_tag"]), 0),
+            (ids(&["server_tag"]), 0)
+        );
+        assert_eq!(free.split_perks(&ids(&["badges_pets"]), 0), (vec![], 0));
+
+        // the tag at one Wing, as the config sets it to charge
+        let billing = FeaturesBilling {
+            perks: vec![PerkPrice { id: "server_tag".into(), wings: 1 }],
+            ..Default::default()
+        };
         assert_eq!(billing.perk_wings("server_tag"), Some(1));
         assert_eq!(billing.perk_prices().len(), 1);
         // the old badge packs are gone: free with the tag

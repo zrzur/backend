@@ -8,7 +8,7 @@ use revolt_models::v0::{
     FieldsWebhook, Member, MemberCompositeKey, Message, PartialChannel, PartialEmoji,
     PartialMember, PartialMessage, PartialRole, PartialServer, PartialUser, PartialUserVoiceState,
     PartialWebhook, PolicyChange, PollAnswerCount, RemovalIntention, Report, Server, ServerEvent,
-    SoundboardSound, User, UserSettings, UserVoiceState, Webhook,
+    SoundboardSound, Sticker, User, UserSettings, UserVoiceState, Webhook,
 };
 
 use crate::{Account, Database, Session, amqp::get_amqp};
@@ -90,6 +90,18 @@ pub enum EventV1 {
     ActivityRefused {
         source: revolt_models::v0::ActivitySource,
         error: Error,
+    },
+
+    /// Someone asks to join the game you are playing; only sent to you
+    GameJoinRequest(revolt_models::v0::GameJoinRequest),
+    /// Your join request was answered; only sent to you. `join` is set when
+    /// it was accepted (with the game's join secret if the host's game gave
+    /// one: hand it to the desktop app, never show or keep it).
+    GameJoinAnswer {
+        id: String,
+        accepted: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        join: Option<revolt_models::v0::GameJoin>,
     },
 
     /// Your own privacy settings changed (from any of your sessions); only
@@ -370,6 +382,15 @@ pub enum EventV1 {
 
     /// New soundboard sound (sent to the server)
     SoundboardSoundCreate(SoundboardSound),
+    /// New sticker (sent to the server)
+    StickerCreate(Sticker),
+    /// A sticker changed (the whole sticker)
+    StickerUpdate(Sticker),
+    /// A sticker was removed
+    StickerDelete {
+        id: String,
+        server: String,
+    },
     /// A soundboard sound changed (the whole sound)
     SoundboardSoundUpdate(SoundboardSound),
     /// A soundboard sound was removed
@@ -406,6 +427,21 @@ pub enum EventV1 {
     ChannelGroupLeave {
         id: String,
         user: String,
+    },
+
+    /// A commit moved the MLS group of an encrypted chat to the next epoch
+    /// (proposal 0023); members apply it before newer messages
+    E2eeCommit {
+        channel: String,
+        epoch: u64,
+        device: String,
+        data: String,
+    },
+
+    /// A Welcome waits for one of your devices: fetch `/e2ee/welcomes`
+    E2eeWelcome {
+        channel: String,
+        device: String,
     },
 
     /// User started typing in a channel
@@ -716,6 +752,7 @@ impl EventV1 {
             | UserSlowmodes { .. }
             | MessagePollChoice { .. }
             | MessageReminderDue(_)
+            | E2eeWelcome { .. }
             | UserMoveVoiceChannel { .. }
             | InteractionCreate { .. }
             | InteractionStateUpdate { .. }

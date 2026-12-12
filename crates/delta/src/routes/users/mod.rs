@@ -10,6 +10,9 @@ mod block_user;
 mod change_username;
 pub(crate) mod connections;
 pub(crate) mod connections_oauth;
+mod connections_bluesky;
+#[cfg(test)]
+mod connections_bluesky_tests;
 #[cfg(test)]
 mod connections_oauth_tests;
 #[cfg(test)]
@@ -22,6 +25,9 @@ mod reminders;
 #[cfg(test)]
 mod saved_reminders_tests;
 mod saved;
+mod notes;
+#[cfg(test)]
+mod notes_tests;
 mod fetch_profile;
 mod server_tags;
 mod tournaments;
@@ -36,10 +42,19 @@ mod privacy;
 pub(crate) mod profile_fields;
 #[cfg(test)]
 mod profile_tests;
+mod scheduled_messages;
+#[cfg(test)]
+mod scheduled_messages_tests;
 #[cfg(test)]
 mod status_mutual_tests;
 mod remove_friend;
 mod send_friend_request;
+mod spam_requests;
+mod stickers;
+#[cfg(test)]
+mod stickers_tests;
+#[cfg(test)]
+mod spam_tests;
 mod unblock_user;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
@@ -62,6 +77,21 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         reminders::create,
         reminders::edit,
         reminders::delete,
+        // Scheduled messages
+        scheduled_messages::list,
+        scheduled_messages::create,
+        scheduled_messages::edit,
+        scheduled_messages::delete,
+        // Your own stickers
+        stickers::list,
+        stickers::create,
+        stickers::save,
+        stickers::edit,
+        stickers::delete,
+        // Private notes about other people
+        notes::list,
+        notes::fetch,
+        notes::edit,
         // Your events across your servers
         crate::routes::servers::events::mine,
         // Teams you are in and invites waiting for you
@@ -85,6 +115,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         connections_oauth::service_edit,
         connections_oauth::service_refresh,
         connections_oauth::service_disconnect,
+        connections_bluesky::bluesky_start,
+        connections_bluesky::bluesky_finish,
+        connections_bluesky::bluesky_edit,
+        connections_bluesky::bluesky_disconnect,
         // Direct Messaging
         fetch_dms::direct_messages,
         open_dm::open_dm,
@@ -98,6 +132,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         ignore::ignore,
         ignore::unignore,
         send_friend_request::send_friend_request,
+        spam_requests::spam_friend_requests,
         // Changes Zrzur asks you to agree to
         change_requests::list,
         change_requests::answer,

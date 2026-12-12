@@ -372,10 +372,13 @@ pub async fn files(
     let id = valid_id("user", id)?;
     let after = id_cursor("after", after)?;
     let limit = page_limit(limit);
-    open_reading(db, &staff, reason, "user", id, "uploads of the person".to_string()).await?;
+    let owner =
+        open_reading(db, &staff, reason, "user", id, "uploads of the person".to_string()).await?;
     let user = db.fetch_user(id).await?;
     let found = db.staff_files_by_uploader(&user.id, after, limit + 1).await?;
     let (found, next) = page_of(found, limit, |f| f.id.clone());
+    // as for messages: files of direct messages and groups only for an Owner
+    let found = if owner { found } else { server_files_only(db, found).await? };
     Ok(Json(Page {
         items: found
             .into_iter()
@@ -393,6 +396,55 @@ pub async fn files(
             .collect(),
         next,
     }))
+}
+
+/// Uploads a staff member who is not an Owner may see: files of messages in
+/// server channels, and files not used by a message. Files of direct
+/// messages and groups, and attachments not (yet) in any message, whose
+/// place cannot be told, are left out.
+async fn server_files_only(db: &Database, files: Vec<File>) -> Result<Vec<File>> {
+    use revolt_database::FileUsedForType;
+    let message_ids: Vec<String> = files
+        .iter()
+        .filter_map(|f| f.used_for.as_ref())
+        .filter(|u| matches!(u.object_type, FileUsedForType::Message))
+        .map(|u| u.id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let messages = if message_ids.is_empty() {
+        vec![]
+    } else {
+        db.fetch_messages_by_id(&message_ids).await?
+    };
+    let channel_ids: Vec<String> = messages
+        .iter()
+        .map(|m| m.channel.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let channels = if channel_ids.is_empty() {
+        vec![]
+    } else {
+        db.fetch_channels(&channel_ids).await?
+    };
+    let public_message = |id: &str| {
+        messages
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| channels.iter().find(|c| c.id() == m.channel))
+            .is_some_and(in_server)
+    };
+    Ok(files
+        .into_iter()
+        .filter(|file| match &file.used_for {
+            Some(used) if matches!(used.object_type, FileUsedForType::Message) => {
+                public_message(&used.id)
+            }
+            Some(_) => true,
+            None => file.tag != "attachments",
+        })
+        .collect())
 }
 
 // ---- billing ----

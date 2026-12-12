@@ -167,12 +167,14 @@ impl MediaRepository for MediaImpl {
 
     #[tracing::instrument(skip(self, image))]
     fn create_thumbnail(&self, image: DynamicImage, tag: &str) -> Vec<u8> {
-        let [w, h] = self.config.preview.get(tag).unwrap();
+        // a tag a config written before it existed doesn't name (stickers)
+        // gets a safe size instead of a panic
+        let [w, h] = self.config.preview.get(tag).copied().unwrap_or([320, 320]);
 
         // Lanczos: fast thumbnail scaling leaves jagged edges on logos and text
         let image = image.resize(
-            image.width().min(*w as u32),
-            image.height().min(*h as u32),
+            image.width().min(w as u32),
+            image.height().min(h as u32),
             FilterType::Lanczos3,
         );
         let image = match image {

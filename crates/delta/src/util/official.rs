@@ -91,6 +91,24 @@ fn drop_empty_labels(text: &str) -> String {
     out.trim().to_string()
 }
 
+/// Reasons and facts an automatic action keeps in English (staff read
+/// them), with the key of the words the person reads instead
+const AUTOMATIC_TEXTS: &[(&str, &str)] = &[
+    (crate::util::dm_spam::LIMIT_REASON, "automatic.limit_contact.reason"),
+    (crate::util::dm_spam::LIMIT_FACTS, "automatic.limit_contact.facts"),
+];
+
+/// A reason or facts as the person reads them: an automatic action's own
+/// words in their language, anything a person wrote as it was written
+pub fn shown_text(language: &str, stored: &str) -> String {
+    let stored = stored.trim();
+    AUTOMATIC_TEXTS
+        .iter()
+        .find(|(english, _)| english.trim() == stored)
+        .map(|(_, key)| text(language, key).body)
+        .unwrap_or_else(|| stored.to_string())
+}
+
 fn text(language: &str, key: &str) -> Text {
     TEXTS
         .get(language)
@@ -356,6 +374,7 @@ fn action_key(action: &SafetyAction) -> &'static str {
         SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
         | SafetyActionKind::BlockActivityPicture => "action.activity",
+        SafetyActionKind::LimitContact => "action.limit_contact",
     }
 }
 
@@ -471,8 +490,9 @@ pub fn statement_text(language: &str, action: &SafetyAction, out_of_court: Optio
         action.territorial_scope.clone()
     };
     // the facts, when they say more than the reason the person is shown
-    let facts = action.facts.trim();
-    let facts = if facts.is_empty() || facts == action.public_reason.trim() {
+    let reason = shown_text(language, &action.public_reason);
+    let facts = shown_text(language, &action.facts);
+    let facts = if facts.is_empty() || facts == reason {
         String::new()
     } else {
         fill(&t("statement.facts"), &[("facts", facts.to_string())])
@@ -481,6 +501,10 @@ pub fn statement_text(language: &str, action: &SafetyAction, out_of_court: Optio
     let basis = match action.basis {
         SafetyActionBasis::Report => t("statement.basis_report"),
         SafetyActionBasis::Notice => t("statement.basis_notice"),
+        // decided by our systems, not reviewed by a person (DSA Art. 17(3)(c))
+        SafetyActionBasis::OwnInitiative if action.automated_decision => {
+            t("statement.basis_own_automatic")
+        }
         SafetyActionBasis::OwnInitiative => t("statement.basis_own"),
         SafetyActionBasis::Unknown => String::new(),
     };
@@ -527,7 +551,7 @@ pub fn statement_text(language: &str, action: &SafetyAction, out_of_court: Optio
             .join("\n")
     }
     let parts = [
-        fill(&t("statement.reason"), &[("reason", quote(&action.public_reason))]),
+        fill(&t("statement.reason"), &[("reason", quote(&reason))]),
         format!("{}\n{}", t("statement.details"), lines(&details[..])),
         if action.appealable { t("statement.appeal") } else { String::new() },
         lines(&small[..]),
@@ -603,7 +627,8 @@ fn mail_key(kind: SafetyActionKind) -> Option<&'static str> {
         SafetyActionKind::SuspendCreator
         | SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
-        | SafetyActionKind::BlockActivityPicture => None,
+        | SafetyActionKind::BlockActivityPicture
+        | SafetyActionKind::LimitContact => None,
     }
 }
 
@@ -635,6 +660,7 @@ fn what_phrase(language: &str, kind: SafetyActionKind) -> String {
         SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
         | SafetyActionKind::BlockActivityPicture => "what_activity",
+        SafetyActionKind::LimitContact => "what_limit_contact",
     };
     mail::phrase(language, key)
 }
@@ -648,6 +674,7 @@ pub fn about_decision(language: &str, action: &SafetyAction) -> String {
     let basis = match action.basis {
         SafetyActionBasis::Report => p("basis_report"),
         SafetyActionBasis::Notice => p("basis_notice"),
+        SafetyActionBasis::OwnInitiative if action.automated_decision => p("basis_own_automatic"),
         SafetyActionBasis::OwnInitiative => p("basis_own"),
         SafetyActionBasis::Unknown => String::new(),
     };
@@ -707,14 +734,15 @@ pub fn action_mail(
         .var("username", handle)
         .var("server", target)
         .var("bot", target)
-        .var("facts", action.facts.trim())
+        .var("facts", shown_text(language, &action.facts))
         .reference(&reference, action.created_at)
         .about(about_decision(language, action));
     // the reason links to the rules only when the rules are its ground
     mail = match action.ground {
-        SafetyGround::Terms { .. } => mail.reason("reason", action.public_reason.trim()),
+        SafetyGround::Terms { .. } => mail.reason("reason", &shown_text(language, &action.public_reason)),
         SafetyGround::Law { .. } => {
-            let reason = action.public_reason.trim().trim_end_matches('.');
+            let reason = shown_text(language, &action.public_reason);
+            let reason = reason.trim_end_matches('.');
             mail.var("reason", if reason.is_empty() { String::new() } else { format!("{reason}.") })
         }
     };
@@ -835,6 +863,7 @@ fn what_key(action: &SafetyAction) -> &'static str {
         SafetyActionKind::ClearActivity
         | SafetyActionKind::BlockActivityApp
         | SafetyActionKind::BlockActivityPicture => "reporter.what.activity",
+        SafetyActionKind::LimitContact => "reporter.what.limit_contact",
     }
 }
 
@@ -989,7 +1018,16 @@ fn decision_email<'a>(db: &'a Database, user_id: &'a str, key: &'a str, action: 
         let locked_out = matches!(action.kind, SafetyActionKind::BanAccount | SafetyActionKind::SuspendAccount);
         match key {
             "appeal-accepted" => {
-                let after = mail::phrase(language, if locked_out { "sign_in_again" } else { "no_longer_counts" });
+                let after = mail::phrase(
+                    language,
+                    if locked_out {
+                        "sign_in_again"
+                    } else if action.kind == SafetyActionKind::RemoveMessage {
+                        "message_not_restored"
+                    } else {
+                        "no_longer_counts"
+                    },
+                );
                 mail = mail.var("after_appeal", after).button_url(app);
                 if !locked_out {
                     mail = mail.button_phrase("open_zrzur");
@@ -1014,8 +1052,19 @@ pub async fn reporter_answer(db: &Database, user_id: &str, reference: &str, note
     send(db, user_id, "report.answer", &[("reference", reference), ("note", note)]).await;
 }
 
+/// The message for a decided appeal. A removed message stays removed (only
+/// its files may be sent again): the person is told, so "reversed" does not
+/// promise it back.
+fn appeal_key(overturned: bool, kind: SafetyActionKind) -> &'static str {
+    match (overturned, kind) {
+        (true, SafetyActionKind::RemoveMessage) => "appeal.overturned_message",
+        (true, _) => "appeal.overturned",
+        (false, _) => "appeal.upheld",
+    }
+}
+
 pub async fn appeal_decided(db: &Database, user_id: &str, overturned: bool, note: &str, action: &SafetyAction) {
-    let key = if overturned { "appeal.overturned" } else { "appeal.upheld" };
+    let key = appeal_key(overturned, action.kind);
     send(db, user_id, key, &[("note", note)]).await;
     let mail_key = if overturned { "appeal-accepted" } else { "appeal-upheld" };
     decision_email(db, user_id, mail_key, action, note).await;
@@ -1505,6 +1554,22 @@ mod tests {
         assert_eq!(date_text(1803859200000), "2027-03-01");
     }
 
+    /// An overturned removal says the message does not come back, in every
+    /// language and in the e-mail; other decisions keep the plain text
+    #[test]
+    fn an_overturned_removal_says_the_message_stays_removed() {
+        assert_eq!(appeal_key(true, SafetyActionKind::RemoveMessage), "appeal.overturned_message");
+        assert_eq!(appeal_key(true, SafetyActionKind::Warning), "appeal.overturned");
+        assert_eq!(appeal_key(false, SafetyActionKind::RemoveMessage), "appeal.upheld");
+        for (language, _) in LANGUAGES {
+            let text = render(language, "appeal.overturned_message", &[("note", "N".to_string())]);
+            assert!(text.contains('N') && !text.contains("{note}"), "{language}: {text}");
+            assert_ne!(text, render(language, "appeal.overturned", &[("note", "N".to_string())]), "{language}");
+            let phrase = mail::phrase(language, "message_not_restored");
+            assert!(!phrase.is_empty() && phrase != "message_not_restored", "{language}");
+        }
+    }
+
     #[test]
     fn every_language_has_every_message() {
         let base = &TEXTS[LANGUAGES[0].0];
@@ -1829,6 +1894,34 @@ mod statement_tests {
 
     /// A suspension reads as the sections of the layout, every DSA Art.
     /// 17 element still in it
+    #[test]
+    fn an_automatic_limit_reads_in_the_persons_language_and_says_no_one_reviewed_it() {
+        let mut limit = action(SafetyGround::Terms { rule: "rule:Spam".into() }, Some(DAY_MS));
+        limit.kind = SafetyActionKind::LimitContact;
+        limit.public_reason = crate::util::dm_spam::LIMIT_REASON.into();
+        limit.facts = crate::util::dm_spam::LIMIT_FACTS.into();
+        limit.basis = SafetyActionBasis::OwnInitiative;
+        limit.automated_decision = true;
+        for (language, reason, basis, review) in [
+            ("en", "Too many message or friend requests", "- Based on: our own automatic checks", "a review by our team"),
+            ("de", "Zu viele Nachrichten- oder Freundschaftsanfragen", "- Grundlage: unsere eigenen automatischen Prüfungen", "eine Prüfung durch unser Team"),
+            ("ar", "طلبات رسائل أو صداقة كثيرة جدًا", "- بناءً على: فحوصاتنا الآلية الخاصة", "مراجعة أجراها فريقنا"),
+        ] {
+            let message = statement_text(language, &limit, None);
+            assert!(message.contains(reason), "{language}: {message}");
+            assert!(message.contains(basis), "{language}: {message}");
+            assert!(!message.contains(review), "{language}: {message}");
+            if language != "en" {
+                assert!(!message.contains("Too many"), "{language}: {message}");
+                assert!(!message.contains("This account sent"), "{language}: {message}");
+            }
+        }
+        // a person's own words stay as written; a reviewed action keeps its basis
+        assert_eq!(shown_text("de", "Hate speech"), "Hate speech");
+        limit.automated_decision = false;
+        assert!(statement_text("en", &limit, None).contains("- Based on: a review by our team"));
+    }
+
     #[test]
     fn a_suspension_statement_has_the_new_sections() {
         let terms = SafetyGround::Terms { rule: "rule:Harassment".into() };

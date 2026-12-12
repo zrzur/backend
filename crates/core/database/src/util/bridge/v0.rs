@@ -176,6 +176,7 @@ impl From<crate::DiscoverRequest> for DiscoverRequest {
             category: value.category,
             language: value.language,
             featured: value.featured,
+            public_page: value.public_page,
         }
     }
 }
@@ -258,6 +259,7 @@ impl From<crate::Channel> for Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
                 ..
             } => Channel::DirectMessage {
                 id,
@@ -265,6 +267,7 @@ impl From<crate::Channel> for Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
             },
             crate::Channel::Group {
                 id,
@@ -341,6 +344,7 @@ impl From<Channel> for crate::Channel {
                 recipients,
                 last_message_id,
                 request_for,
+                request_spam,
             } => crate::Channel::DirectMessage {
                 id,
                 active,
@@ -349,6 +353,7 @@ impl From<Channel> for crate::Channel {
                 started_by: vec![],
                 stopped_by: vec![],
                 request_for,
+                request_spam,
             },
             Channel::Group {
                 id,
@@ -435,6 +440,7 @@ impl From<crate::PartialChannel> for PartialChannel {
             thread: value.thread.map(Into::into),
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
+            request_spam: value.request_spam,
         }
     }
 }
@@ -460,6 +466,7 @@ impl From<PartialChannel> for crate::PartialChannel {
             thread: value.thread.map(Into::into),
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
+            request_spam: value.request_spam,
         }
     }
 }
@@ -473,6 +480,7 @@ impl From<FieldsChannel> for crate::FieldsChannel {
             FieldsChannel::Voice => crate::FieldsChannel::Voice,
             FieldsChannel::Slowmode => crate::FieldsChannel::Slowmode,
             FieldsChannel::RequestFor => crate::FieldsChannel::RequestFor,
+            FieldsChannel::RequestSpam => crate::FieldsChannel::RequestSpam,
         }
     }
 }
@@ -486,6 +494,7 @@ impl From<crate::FieldsChannel> for FieldsChannel {
             crate::FieldsChannel::Voice => FieldsChannel::Voice,
             crate::FieldsChannel::Slowmode => FieldsChannel::Slowmode,
             crate::FieldsChannel::RequestFor => FieldsChannel::RequestFor,
+            crate::FieldsChannel::RequestSpam => FieldsChannel::RequestSpam,
         }
     }
 }
@@ -643,7 +652,10 @@ impl crate::Message {
             flags: self.flags.unwrap_or_default(),
             pinned: self.pinned,
             forwarded: self.forwarded,
+            sticker: self.sticker,
             poll: self.poll.map(Into::into),
+            game_invite: self.game_invite,
+            e2ee: self.e2ee,
         }
     }
 }
@@ -676,7 +688,10 @@ impl From<crate::PartialMessage> for PartialMessage {
             flags: value.flags,
             pinned: value.pinned,
             forwarded: value.forwarded,
+            sticker: value.sticker,
             poll: value.poll.map(Into::into),
+            game_invite: value.game_invite,
+            e2ee: value.e2ee,
         }
     }
 }
@@ -1084,6 +1099,7 @@ impl crate::Server {
             threads_disabled: self.threads_disabled,
             forums_disabled: self.forums_disabled,
             events_enabled: self.events_enabled,
+            media_filter: self.media_filter,
             tournaments: self.tournaments,
             approximate_member_count,
         }
@@ -1134,6 +1150,7 @@ impl From<Server> for crate::Server {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
         }
     }
@@ -1179,6 +1196,7 @@ impl From<crate::PartialServer> for PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
             approximate_member_count: None,
         }
@@ -1227,6 +1245,7 @@ impl From<PartialServer> for crate::PartialServer {
             threads_disabled: value.threads_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            media_filter: value.media_filter,
             tournaments: value.tournaments,
         }
     }
@@ -2311,6 +2330,12 @@ impl From<crate::AuditLogEntryAction> for AuditLogEntryAction {
             crate::AuditLogEntryAction::SoundboardSoundDelete { sound, name } => {
                 AuditLogEntryAction::SoundboardSoundDelete { sound, name }
             }
+            crate::AuditLogEntryAction::StickerCreate { sticker, name } => {
+                AuditLogEntryAction::StickerCreate { sticker, name }
+            }
+            crate::AuditLogEntryAction::StickerDelete { sticker, name } => {
+                AuditLogEntryAction::StickerDelete { sticker, name }
+            }
             crate::AuditLogEntryAction::StageEnd { channel } => {
                 AuditLogEntryAction::StageEnd { channel }
             }
@@ -2864,6 +2889,42 @@ impl From<crate::SoundboardSound> for SoundboardSound {
             duration_ms: value.duration_ms,
             volume: value.volume,
             library_id: value.library_id,
+        }
+    }
+}
+
+impl From<crate::UserSticker> for UserSticker {
+    fn from(value: crate::UserSticker) -> Self {
+        UserSticker {
+            id: value.id,
+            owner: value.owner,
+            name: value.name,
+            description: value.description,
+            emoji: value.emoji,
+            animated: value.animated,
+        }
+    }
+}
+
+impl From<crate::Sticker> for Sticker {
+    fn from(value: crate::Sticker) -> Self {
+        Sticker {
+            id: value.id,
+            server: value.server,
+            creator_id: value.creator_id,
+            name: value.name,
+            description: value.description,
+            emoji: value.emoji,
+            animated: value.animated,
+        }
+    }
+}
+
+impl From<FieldsSticker> for crate::FieldsSticker {
+    fn from(value: FieldsSticker) -> Self {
+        match value {
+            FieldsSticker::Description => crate::FieldsSticker::Description,
+            FieldsSticker::Emoji => crate::FieldsSticker::Emoji,
         }
     }
 }

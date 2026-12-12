@@ -210,6 +210,8 @@ pub fn activity_of(
         small_image: None,
         small_text: None,
         buttons: vec![],
+        party: None,
+        join_requests: None,
     })
 }
 

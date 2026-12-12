@@ -1,7 +1,6 @@
 use bson::Document;
 use futures::StreamExt;
 use iso8601_timestamp::Timestamp;
-use mongodb::options::ReadConcern;
 use revolt_result::Result;
 
 use crate::{FieldsMember, Member, MemberCompositeKey, PartialMember};
@@ -166,11 +165,10 @@ impl AbstractServerMembers for MongoDb {
             .await
             .map_err(|_| create_database_error!("start_session", COL))?;
 
-        session
-            .start_transaction()
-            .read_concern(ReadConcern::snapshot())
-            .await
-            .map_err(|_| create_database_error!("start_transaction", COL))?;
+        // a plain session cursor, no snapshot transaction: a standalone
+        // MongoDB (our production) refuses transactions. Callers only read
+        // or make changes that are safe to repeat, so a document changed
+        // while the cursor runs does no harm (K20, fix A)
 
         let cursor = self
             .col::<Member>(COL)
@@ -221,11 +219,10 @@ impl AbstractServerMembers for MongoDb {
             .await
             .map_err(|_| create_database_error!("start_session", COL))?;
 
-        session
-            .start_transaction()
-            .read_concern(ReadConcern::snapshot())
-            .await
-            .map_err(|_| create_database_error!("start_transaction", COL))?;
+        // a plain session cursor, no snapshot transaction: a standalone
+        // MongoDB (our production) refuses transactions. Callers only read
+        // or make changes that are safe to repeat, so a document changed
+        // while the cursor runs does no harm (K20, fix A)
 
         let cursor = self
             .col::<Member>(COL)

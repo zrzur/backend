@@ -47,6 +47,13 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
 
             let method = request.method();
             match (segment, resource, method) {
+                // end-to-end encryption (0023): one send may need a claim, a
+                // commit, the GroupInfo and the saved state, and reading
+                // history fetches the archive; a bucket of their own per
+                // person, so encrypted chats neither slow the channel down
+                // nor run out of room
+                ("e2ee", _, _) => ("e2ee", None),
+                ("channels", Some(_), _) if extra == Some("e2ee") => ("e2ee", None),
                 // linked accounts call out to Steam: a bucket of their own
                 ("users", Some("@me"), _) if extra == Some("connections") => {
                     ("connections", None)
@@ -57,6 +64,11 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 }
                 ("users", Some("@me"), Method::Get) if extra == Some("applications") => {
                     ("applications_read", None)
+                }
+                // scheduled messages: a bucket of their own, so scheduling
+                // can't be used to get round the send limits
+                ("users", Some("@me"), _) if extra == Some("scheduled_messages") => {
+                    ("scheduled_messages", None)
                 }
                 ("users", target, Method::Patch) => ("user_edit", target),
                 ("users", _, _) => {
@@ -180,6 +192,8 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("discover", _, _) => ("discover", None),
                 // the game catalogue calls out to IGDB or Steam on a miss
                 ("games", _, _) => ("games", None),
+                // invites to play and Ask to Join (proposal 0031)
+                ("game-invites", _, _) => ("game_invites", None),
                 // Creators submitting or revising designs
                 ("community", Some("decorations" | "nameplates" | "frames"), Method::Post) => ("community_submit", None),
                 ("community", Some("items"), Method::Patch) => ("community_submit", None),
@@ -231,6 +245,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             // server-side rendering of the public sites (cached there)
             "internal_sites" => 600,
             "user_edit" => 2,
+            "scheduled_messages" => 10,
             "connections" => 10,
             "users" => 20,
             "bots" => 10,
@@ -245,6 +260,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "webhook_send" => 100,
             "webhook_manage" => 5,
             "channels" => 15,
+            "e2ee" => 60,
             "soundboard_play" => 4,
             "stage" => 20,
             "servers" => 5,
@@ -269,6 +285,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             // Public browsing, also from the standalone Discover website
             "discover" => 40,
             "games" => 20,
+            "game_invites" => 10,
             // Gallery browsing, uploads and reports
             "community" => 30,
             "community_submit" => 5,
@@ -365,6 +382,38 @@ mod test {
         assert_eq!(test_limit.as_deref(), Some("5"));
         assert_eq!(send_limit.as_deref(), Some("100"));
         assert_ne!(token_bucket, send_bucket);
+    }
+
+    /// End-to-end encryption has one bucket per person (60), apart from the
+    /// channel's: a send may need several e2ee calls
+    #[rocket::async_test]
+    async fn e2ee_has_its_own_bucket() {
+        let harness = TestHarness::new().await;
+        let limit_of = |path: String| {
+            let harness = &harness;
+            async move {
+                let res = harness
+                    .client
+                    .post(path.clone())
+                    .header(Header::new("content-type", "application/json"))
+                    .body("{}")
+                    .dispatch()
+                    .await;
+                (
+                    res.headers().get_one("x-ratelimit-limit").map(str::to_string),
+                    res.headers().get_one("x-ratelimit-bucket").map(str::to_string),
+                )
+            }
+        };
+        let id = "01HCHANNEL0000000000000000";
+        let (claim_limit, claim_bucket) = limit_of("/e2ee/key_packages/claim".to_string()).await;
+        let (commit_limit, commit_bucket) = limit_of(format!("/channels/{id}/e2ee/commit")).await;
+        let (message_limit, message_bucket) = limit_of(format!("/channels/{id}/messages")).await;
+        assert_eq!(claim_limit.as_deref(), Some("60"));
+        assert_eq!(commit_limit.as_deref(), Some("60"));
+        assert_eq!(claim_bucket, commit_bucket);
+        assert_eq!(message_limit.as_deref(), Some("10"));
+        assert_ne!(commit_bucket, message_bucket);
     }
 
     /// Member applications have their buckets: applying (3), reading (20)

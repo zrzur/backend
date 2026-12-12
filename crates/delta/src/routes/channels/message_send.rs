@@ -73,6 +73,27 @@ pub async fn send_inner(
 
     // Ensure we have permissions to send a message
     let channel = target.as_channel(db).await?;
+
+    // End-to-end encrypted (proposal 0023): only in direct messages and
+    // groups, with nothing readable beside the ciphertext, from one of the
+    // sender's own sessions
+    if let Some(e2ee) = &data.e2ee {
+        let config = revolt_config::config().await;
+        revolt_database::util::e2ee::check_message(&channel, &data, config.features.e2ee.enabled)?;
+        if forwarded.is_some() {
+            return Err(create_error!(InvalidOperation));
+        }
+        if !revolt_database::util::e2ee::senders_device(db, &user.id, &e2ee.device).await? {
+            return Err(create_error!(InvalidOperation));
+        }
+    } else if matches!(channel, Channel::DirectMessage { .. } | Channel::Group { .. })
+        && user.bot.is_none()
+        && revolt_config::config().await.features.e2ee.enabled
+        && db.fetch_e2ee_epoch(channel.id()).await? > 0
+    {
+        // once a chat is encrypted, nobody sends it readable text by mistake
+        return Err(create_error!(E2eeRequired));
+    }
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&channel);
     let permissions = calculate_channel_permissions(&mut query).await;
 
@@ -372,6 +393,34 @@ pub async fn send_inner(
     // replying to a message request accepts it
     revolt_database::util::message_requests::accept_on_reply(db, &channel, &user).await;
 
+    // a link from a young account in a request that waits sends it to the
+    // Spam folder (`util::dm_spam`)
+    if let Channel::DirectMessage {
+        request_for: Some(recipient),
+        request_spam: false,
+        ..
+    } = &channel
+    {
+        if recipient != &user.id
+            && crate::util::dm_spam::link_marks_spam(&user, data.content.as_deref()).await
+        {
+            let mut marked = channel.clone();
+            if let Err(error) = marked
+                .update(
+                    db,
+                    revolt_database::PartialChannel {
+                        request_spam: Some(true),
+                        ..Default::default()
+                    },
+                    vec![],
+                )
+                .await
+            {
+                log::warn!("request not marked spam: {:?}", error.error_type);
+            }
+        }
+    }
+
     let message = Message::create_full(
         db,
         Some(amqp),
@@ -505,6 +554,7 @@ mod test {
             thread: None,
             forum: None,
             ticket: None,
+            request_spam: None,
         };
         locked_channel
             .update(&harness.db, partial, vec![])
@@ -535,7 +585,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),
@@ -578,7 +631,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),
@@ -631,7 +687,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),
@@ -680,7 +739,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),
@@ -734,7 +796,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),
@@ -774,7 +839,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),
@@ -808,7 +876,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(&user.clone().into(&harness.db, Some(&user)).await),
             Some(user.clone().into(&harness.db, Some(&user)).await),
@@ -861,7 +932,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(
                 &other_user
@@ -909,7 +983,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(
                 &other_user
@@ -983,7 +1060,10 @@ mod test {
                 components: None,
                 interaction: None,
                 poll: None,
+                sticker: None,
+                e2ee: None,
                 flags: None,
+                game_invite: None,
             },
             v0::MessageAuthor::User(
                 &other_user

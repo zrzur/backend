@@ -55,6 +55,9 @@ auto_derived!(
             /// conversation yet (see `util::message_requests`)
             #[serde(skip_serializing_if = "Option::is_none", default)]
             request_for: Option<String>,
+            /// The request is in the Spam folder (`util::dm_spam`)
+            #[serde(skip_serializing_if = "crate::if_false", default)]
+            request_spam: bool,
         },
         /// Group channel between 1 or more participants
         Group {
@@ -293,6 +296,8 @@ auto_derived!(
         pub forum: Option<ForumInformation>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub ticket: Option<TicketInformation>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub request_spam: Option<bool>,
     }
 
     /// Optional fields on channel object
@@ -303,6 +308,7 @@ auto_derived!(
         Voice,
         Slowmode,
         RequestFor,
+        RequestSpam,
     }
 );
 
@@ -592,6 +598,18 @@ impl Channel {
         user_b: &User,
         request_for: Option<String>,
     ) -> Result<Channel> {
+        Channel::create_dm_request(db, user_a, user_b, request_for, false).await
+    }
+
+    /// [`Channel::create_dm_with_request`]; `request_spam` puts a new
+    /// request in the recipient's Spam folder
+    pub async fn create_dm_request(
+        db: &Database,
+        user_a: &User,
+        user_b: &User,
+        request_for: Option<String>,
+        request_spam: bool,
+    ) -> Result<Channel> {
         // Try to find existing channel
         if let Ok(channel) = db.find_direct_message_channel(&user_a.id, &user_b.id).await {
             Ok(channel)
@@ -611,6 +629,7 @@ impl Channel {
                     last_message_id: None,
                     started_by: vec![],
                     stopped_by: vec![],
+                    request_spam: request_spam && request_for.is_some(),
                     request_for,
                 }
             };
@@ -1083,6 +1102,11 @@ impl Channel {
                     request_for.take();
                 }
             }
+            FieldsChannel::RequestSpam => {
+                if let Self::DirectMessage { request_spam, .. } = self {
+                    *request_spam = false;
+                }
+            }
         }
     }
 
@@ -1098,9 +1122,16 @@ impl Channel {
     pub fn apply_options(&mut self, partial: PartialChannel) {
         match self {
             Self::SavedMessages { .. } => {}
-            Self::DirectMessage { active, .. } => {
+            Self::DirectMessage {
+                active,
+                request_spam,
+                ..
+            } => {
                 if let Some(v) = partial.active {
                     *active = v;
+                }
+                if let Some(v) = partial.request_spam {
+                    *request_spam = v;
                 }
             }
             Self::Group {
@@ -1497,6 +1528,11 @@ impl Channel {
             }
         }
 
+        // an encrypted chat's group, commits, Welcomes and archive entries
+        if matches!(self, Channel::DirectMessage { .. } | Channel::Group { .. }) {
+            db.delete_e2ee_channel(self.id()).await?;
+        }
+
         let id = self.id().to_string();
         EventV1::ChannelDelete { id: id.clone() }.p(id).await;
         // TODO: missing functionality:
@@ -1515,6 +1551,7 @@ impl IntoDocumentPath for FieldsChannel {
             FieldsChannel::Voice => "voice",
             FieldsChannel::Slowmode => "slowmode",
             FieldsChannel::RequestFor => "request_for",
+            FieldsChannel::RequestSpam => "request_spam",
         })
     }
 }
@@ -1574,6 +1611,62 @@ mod tests {
             assert!(!calculate_channel_permissions(&mut query)
                 .await
                 .has_channel_permission(ChannelPermission::SendMessage));
+        });
+    }
+
+    /// Account deletion leaves every group through a plain cursor, over
+    /// more than one batch, on a standalone MongoDB too (K20, fix A); the
+    /// members of a server are read the same way
+    #[tokio::test]
+    async fn leaving_every_group_and_reading_all_members_need_no_transaction() {
+        database_test!(|db| async move {
+            fixture!(db, "server_with_roles",
+                owner user 0
+                moderator user 1
+                user user 2
+                channel channel 3);
+
+            for i in 0..150 {
+                let group = crate::Channel::Group {
+                    id: format!("G{i:025}"),
+                    name: "Trip".to_string(),
+                    owner: moderator.id.clone(),
+                    description: None,
+                    recipients: vec![moderator.id.clone(), owner.id.clone()],
+                    icon: None,
+                    last_message_id: None,
+                    permissions: None,
+                    nsfw: false,
+                };
+                db.insert_channel(&group).await.unwrap();
+            }
+
+            let mut groups = db.find_group_message_channels(&owner.id).await.unwrap();
+            let mut seen = 0;
+            while let Some(batch) = groups.next_n(100).await.unwrap() {
+                seen += batch.len();
+            }
+            assert_eq!(seen, 150);
+
+            owner.remove_from_all_groups(&db).await.unwrap();
+            let mut groups = db.find_group_message_channels(&owner.id).await.unwrap();
+            assert!(groups.next_n(100).await.unwrap().is_none());
+            // safe to run again
+            owner.remove_from_all_groups(&db).await.unwrap();
+            let mut groups = db.find_group_message_channels(&moderator.id).await.unwrap();
+            let mut left = 0;
+            while let Some(batch) = groups.next_n(100).await.unwrap() {
+                left += batch.len();
+            }
+            assert_eq!(left, 150);
+
+            let server = channel.server().unwrap().to_string();
+            let mut members = db.fetch_all_members_chunked(&server).await.unwrap();
+            let mut count = 0;
+            while members.next().await.is_some() {
+                count += 1;
+            }
+            assert!(count >= 3, "{count}");
         });
     }
 }

@@ -17,6 +17,9 @@ pub(crate) mod tournaments;
 mod insights;
 mod invites_fetch;
 mod join_requests;
+mod linked_roles;
+#[cfg(test)]
+mod linked_roles_tests;
 mod on_join;
 mod lobby_answer;
 mod tickets;
@@ -53,6 +56,9 @@ pub(crate) mod server_tags;
 mod server_tags_tests;
 mod server_fetch;
 mod soundboard;
+mod stickers;
+#[cfg(test)]
+mod stickers_tests;
 #[cfg(test)]
 mod soundboard_tests;
 #[cfg(test)]
@@ -164,6 +170,11 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         applications::withdraw,
         lobby_answer::answer,
         lobby_answer::remove,
+        linked_roles::list,
+        linked_roles::set,
+        linked_roles::remove,
+        linked_roles::claim,
+        linked_roles::unclaim,
         vanity::claim,
         vanity::eligibility,
         vanity::remove,
@@ -260,6 +271,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         soundboard::add_library_sound,
         soundboard::edit_sound,
         soundboard::delete_sound,
+        stickers::list_stickers,
+        stickers::create_sticker,
+        stickers::edit_sticker,
+        stickers::delete_sticker,
         roles_edit_positions::edit_role_ranks,
         audit_log_query::query,
         message_search::search_server,

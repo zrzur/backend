@@ -96,6 +96,8 @@ pub struct CheckoutRequest {
     pub cancel_url: String,
     /// Unix seconds
     pub expires_at: i64,
+    /// Ask for the billing address (prices by country, P7-06)
+    pub collect_address: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +137,9 @@ pub struct CheckoutSession {
     pub order_id: Option<String>,
     /// Unix seconds
     pub expires_at: i64,
+    /// Country of the billing address, upper case (when the provider
+    /// took one)
+    pub country: Option<String>,
 }
 
 /// A subscription as the provider sees it

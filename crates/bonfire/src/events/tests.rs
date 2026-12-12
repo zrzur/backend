@@ -522,6 +522,7 @@ async fn bot_state(intents: u64) -> State {
             started_by: vec![],
             stopped_by: vec![],
             request_for: None,
+            request_spam: false,
         },
     );
     state
@@ -1774,6 +1775,7 @@ fn person(id: &str, relations: &[(&str, RelationshipStatus)], presence: Option<P
                 .map(|(id, status)| Relationship {
                     id: id.to_string(),
                     status: status.clone(),
+                    spam: false,
                 })
                 .collect(),
         ),
@@ -2381,6 +2383,7 @@ async fn a_deleted_group_stops_following_its_people_but_not_friends() {
     state.cache.users.get_mut("a").unwrap().relations = Some(vec![Relationship {
         id: "b".to_string(),
         status: RelationshipStatus::Friend,
+        spam: false,
     }]);
     let mut event = EventV1::ChannelDelete {
         id: "group".to_string(),

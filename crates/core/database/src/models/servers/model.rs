@@ -136,6 +136,10 @@ auto_derived_partial!(
         /// (missing = off; events made before stay stored)
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub events_enabled: bool,
+        /// Members' apps blur pictures their on-device check flags, also
+        /// for members who chose to see them (proposal 0026; missing = off)
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub media_filter: bool,
         /// Tournament settings (missing = tournaments off)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub tournaments: Option<v0::ServerTournaments>,
@@ -342,6 +346,7 @@ impl Server {
             threads_disabled: false,
             forums_disabled: false,
             events_enabled: false,
+            media_filter: false,
             tournaments: None,
             supercharge: None,
             perks: vec![],
@@ -829,6 +834,7 @@ impl Server {
                 threads_disabled,
                 forums_disabled,
                 events_enabled,
+                media_filter,
             )
         );
 

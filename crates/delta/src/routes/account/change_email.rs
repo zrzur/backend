@@ -30,7 +30,7 @@ pub async fn change_email(
     }
 
     // Ensure given password is correct
-    account.verify_password(&data.current_password)?;
+    account.verify_password(&data.current_password).await?;
 
     // Send email verification for new email
     account.start_email_move(db, data.email).await?;

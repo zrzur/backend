@@ -33,8 +33,9 @@ pub enum ChannelPermission {
     ManageCustomisation = 1 << 4,
     /// Allow external emoji usage
     UseExternalEmojis = 1 << 41,
-
-    // % 1 bit reserved
+    /// Add, change and remove the server's stickers (never a default;
+    /// Manage Customisation also allows it)
+    ManageStickers = 1 << 5,
 
     // * Member permissions
     /// Kick other members below their ranking
@@ -192,6 +193,7 @@ pub static SERVER_ONLY_PERMISSIONS: Lazy<u64> = Lazy::new(|| {
         + ChannelPermission::ManageJoinRequests
         + ChannelPermission::Administrator
         + ChannelPermission::ManageSoundboard
+        + ChannelPermission::ManageStickers
         + ChannelPermission::ManageEvents
         + ChannelPermission::ManageTournaments
 });

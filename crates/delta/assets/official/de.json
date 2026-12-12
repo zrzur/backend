@@ -47,6 +47,10 @@
     "title": "✅ Ihrem Einspruch wurde stattgegeben",
     "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung aufgehoben.\n\n**Hinweis des Teams**\n{note}"
   },
+  "appeal.overturned_message": {
+    "title": "✅ Ihrem Einspruch wurde stattgegeben",
+    "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung aufgehoben. Eine entfernte Nachricht lässt sich nicht wiederherstellen, aber Sie dürfen sie erneut senden, und die Entscheidung zählt nicht mehr gegen Ihr Konto.\n\n**Hinweis des Teams**\n{note}"
+  },
   "appeal.upheld": {
     "title": "📋 Ihr Einspruch wurde geprüft",
     "body": "Wir haben Ihren Einspruch geprüft und die Entscheidung beibehalten.\n\n**Hinweis des Teams**\n{note}"
@@ -466,6 +470,18 @@
   "statement.basis_own": {
     "title": "",
     "body": "- Grundlage: eine Prüfung durch unser Team"
+  },
+  "statement.basis_own_automatic": {
+    "title": "",
+    "body": "- Grundlage: unsere eigenen automatischen Prüfungen"
+  },
+  "automatic.limit_contact.reason": {
+    "title": "",
+    "body": "Zu viele Nachrichten- oder Freundschaftsanfragen in kurzer Zeit. Neue Anfragen sind für eine Weile pausiert."
+  },
+  "automatic.limit_contact.facts": {
+    "title": "",
+    "body": "Dieses Konto hat in 24 Stunden mehr Nachrichten- oder Freundschaftsanfragen gesendet, als unser Limit erlaubt. Viele Anfragen an Unbekannte sind oft der Anfang von Spam, deshalb haben unsere Systeme neue Anfragen von diesem Konto für eine Weile pausiert. Ihre Freunde, Server und Unterhaltungen funktionieren weiter. Wenn das ein Fehler war, können Sie Einspruch einlegen."
   },
   "statement.rule_link": {
     "title": "",
@@ -1094,5 +1110,13 @@
   "application.cooldown": {
     "title": "",
     "body": " Mit diesem Formular kannst du dich ab **{until}** wieder bewerben."
+  },
+  "action.limit_contact": {
+    "title": "⛔ Vorübergehend eingeschränkter Zugang",
+    "body": "Ihr Konto hat in kurzer Zeit sehr viele Nachrichten- oder Freundschaftsanfragen gesendet. Deshalb können Sie für **{duration}**, bis **{until}**, keine Unterhaltungen mit Personen beginnen, die nicht Ihre Freunde sind, und ihnen keine Freundschaftsanfragen senden. Ihre Freunde, Server und Unterhaltungen funktionieren wie bisher.\n\n{statement}"
+  },
+  "reporter.what.limit_contact": {
+    "title": "",
+    "body": "die neuen Anfragen des Kontos für eine Weile eingeschränkt"
   }
 }
