@@ -6,9 +6,9 @@ use rocket_empty::EmptyResponse;
 use revolt_database::util::login_limit::clear_login_failures;
 use revolt_database::util::mail;
 use revolt_database::util::password::{hash_password, assert_safe};
-use revolt_database::{Database};
+use revolt_database::{AccountToken, Database};
 use revolt_models::v0;
-use revolt_result::Result;
+use revolt_result::{create_error, Result};
 
 /// # Password Reset
 ///
@@ -29,6 +29,15 @@ pub async fn password_reset(
     // Verify password can be used
     assert_safe(&data.password)
         .await?;
+
+    // one use, even for two requests at once
+    let token_hash = revolt_database::hash_one_time_secret(&data.token);
+    if !db
+        .take_account_token(&account.id, AccountToken::PasswordReset, &token_hash)
+        .await?
+    {
+        return Err(create_error!(InvalidToken));
+    }
 
     // Update the account
     account.password = hash_password(data.password).await?;
@@ -57,6 +66,32 @@ mod tests {
     use revolt_result::{ErrorType, Error};
     use crate::{rocket, util::test::TestHarness};
     use rocket::http::{ContentType, Status};
+
+    /// Two requests with one link: only one can take it
+    #[rocket::async_test]
+    async fn a_link_is_taken_once() {
+        let harness = TestHarness::new().await;
+        let (mut account, _, _) = harness.new_user().await;
+        account.password_reset = Some(PasswordReset {
+            token: hash_one_time_secret("token"),
+            expiry: Timestamp::now_utc() + Duration::seconds(100),
+        });
+        account.save(&harness.db).await.unwrap();
+
+        let hash = hash_one_time_secret("token");
+        let kind = revolt_database::AccountToken::PasswordReset;
+        assert!(harness.db.take_account_token(&account.id, kind, &hash).await.unwrap());
+        assert!(!harness.db.take_account_token(&account.id, kind, &hash).await.unwrap());
+
+        // the request that lost the race is refused
+        let res = harness.client
+            .patch("/auth/account/reset_password")
+            .header(ContentType::JSON)
+            .body(json!({ "token": "token", "password": "valid password" }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Unauthorized);
+    }
 
     #[rocket::async_test]
     async fn sessions_end_even_when_not_asked_for() {
