@@ -464,6 +464,13 @@ async fn encrypted_messages_their_archive_edits_and_deletes() {
     assert_eq!(status, Status::BadRequest);
     assert_eq!(body["type"], "E2eeRequired");
 
+    // nor is readable text stored to be sent later
+    let later = json!({ "channel": channel.clone(), "content": "later", "send_at": revolt_database::now_ms() + 3_600_000 });
+    let (status, body) =
+        call(&harness, "POST", "/users/@me/scheduled_messages", &alice_session, Some(later), None).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(body["type"], "E2eeRequired");
+
     let sealed = json!({ "e2ee": { "epoch": 1, "device": alice_session.id.clone(), "data": BLOB } });
     let (status, body) = call(&harness, "POST", &messages, &alice_session, Some(sealed), None).await;
     assert_eq!(status, Status::Ok);
