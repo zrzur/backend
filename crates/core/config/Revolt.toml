@@ -1154,7 +1154,8 @@ plus_role = ""
 
 # Perks a server buys with Wings apart from its level (proposal 0025). Not
 # set: the default below. The server tag is the only perk; all its badges
-# come free with it.
+# come free with it. It is free by default for now (wings = 0); set a
+# price here to charge for it:
 # [[features.billing.perks]]
 # id = "server_tag"
 # wings = 1

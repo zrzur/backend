@@ -182,6 +182,12 @@ bots = 1000
 # the billing tests were written with US dollar amounts
 currency = "USD"
 
+# the tag is free by default for now (Maher, 2026-12-12); the perk tests
+# check the paid tag, so it costs one Wing here
+[[features.billing.perks]]
+id = "server_tag"
+wings = 1
+
 # Teams: the tests check the free caps against Wings given by staff, so a
 # closed store does not hand every team level 3 here
 [features.teams]

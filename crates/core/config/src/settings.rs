@@ -1549,11 +1549,13 @@ pub struct PerkPrice {
 }
 
 /// The server perks and their prices when the config names none: only the
-/// server tag, at one Wing (Maher, 2026-12-11: two was too much). Its badges are free (there are no badge packs any more); a
-/// perk id the config or a server's choice still names that is not here
-/// is ignored.
+/// server tag, **free for now** (Maher, 2026-12-12: free first, paid
+/// later; it was one Wing). To charge for it, set its price in the config
+/// (`[[features.billing.perks]] id = "server_tag"`, `wings = 1`). Its
+/// badges are free (there are no badge packs any more); a perk id the
+/// config or a server's choice still names that is not here is ignored.
 pub fn default_server_perks() -> Vec<PerkPrice> {
-    [("server_tag", 1)]
+    [("server_tag", 0)]
         .into_iter()
         .map(|(id, wings)| PerkPrice {
             id: id.to_string(),
@@ -5244,8 +5246,22 @@ mod server_perk_tests {
 
     #[test]
     fn perks_are_paid_in_order_with_the_tag_first() {
-        let billing = FeaturesBilling::default();
-        // the defaults, with no config: only the tag
+        // the defaults, with no config: only the tag, free for now; a
+        // server that chose it has it with no Wings
+        let free = FeaturesBilling::default();
+        assert_eq!(free.perk_wings("server_tag"), Some(0));
+        assert_eq!(free.perk_prices().len(), 1);
+        assert_eq!(
+            free.split_perks(&ids(&["server_tag"]), 0),
+            (ids(&["server_tag"]), 0)
+        );
+        assert_eq!(free.split_perks(&ids(&["badges_pets"]), 0), (vec![], 0));
+
+        // the tag at one Wing, as the config sets it to charge
+        let billing = FeaturesBilling {
+            perks: vec![PerkPrice { id: "server_tag".into(), wings: 1 }],
+            ..Default::default()
+        };
         assert_eq!(billing.perk_wings("server_tag"), Some(1));
         assert_eq!(billing.perk_prices().len(), 1);
         // the old badge packs are gone: free with the tag

@@ -274,7 +274,13 @@ pub async fn ingress(
                 }
             }
 
-            if others == 0 && !already_seated {
+            // a call log ("started a call that lasted …") only in DMs and
+            // groups: in a server's voice room it only filled the chat
+            // (owner, 2026-12-12)
+            if others == 0
+                && !already_seated
+                && matches!(channel, Channel::DirectMessage { .. } | Channel::Group { .. })
+            {
                 let user = Reference::from_unchecked(user_id).as_user(db).await?;
                 let message_id = Ulid::from_datetime(
                     Timestamp::UNIX_EPOCH
