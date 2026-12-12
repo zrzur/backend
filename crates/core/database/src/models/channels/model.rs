@@ -1613,4 +1613,60 @@ mod tests {
                 .has_channel_permission(ChannelPermission::SendMessage));
         });
     }
+
+    /// Account deletion leaves every group through a plain cursor, over
+    /// more than one batch, on a standalone MongoDB too (K20, fix A); the
+    /// members of a server are read the same way
+    #[tokio::test]
+    async fn leaving_every_group_and_reading_all_members_need_no_transaction() {
+        database_test!(|db| async move {
+            fixture!(db, "server_with_roles",
+                owner user 0
+                moderator user 1
+                user user 2
+                channel channel 3);
+
+            for i in 0..150 {
+                let group = crate::Channel::Group {
+                    id: format!("G{i:025}"),
+                    name: "Trip".to_string(),
+                    owner: moderator.id.clone(),
+                    description: None,
+                    recipients: vec![moderator.id.clone(), owner.id.clone()],
+                    icon: None,
+                    last_message_id: None,
+                    permissions: None,
+                    nsfw: false,
+                };
+                db.insert_channel(&group).await.unwrap();
+            }
+
+            let mut groups = db.find_group_message_channels(&owner.id).await.unwrap();
+            let mut seen = 0;
+            while let Some(batch) = groups.next_n(100).await.unwrap() {
+                seen += batch.len();
+            }
+            assert_eq!(seen, 150);
+
+            owner.remove_from_all_groups(&db).await.unwrap();
+            let mut groups = db.find_group_message_channels(&owner.id).await.unwrap();
+            assert!(groups.next_n(100).await.unwrap().is_none());
+            // safe to run again
+            owner.remove_from_all_groups(&db).await.unwrap();
+            let mut groups = db.find_group_message_channels(&moderator.id).await.unwrap();
+            let mut left = 0;
+            while let Some(batch) = groups.next_n(100).await.unwrap() {
+                left += batch.len();
+            }
+            assert_eq!(left, 150);
+
+            let server = channel.server().unwrap().to_string();
+            let mut members = db.fetch_all_members_chunked(&server).await.unwrap();
+            let mut count = 0;
+            while members.next().await.is_some() {
+                count += 1;
+            }
+            assert!(count >= 3, "{count}");
+        });
+    }
 }
