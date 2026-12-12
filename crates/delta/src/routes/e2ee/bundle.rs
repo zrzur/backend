@@ -42,9 +42,9 @@ pub async fn fetch_bundle(
 ///
 /// Set the wraps of your account's bundle key, replacing all before.
 ///
-/// The first save needs only the session. Changing wraps that exist needs a
-/// validated MFA ticket (`X-MFA-Ticket`), like other security changes: a
-/// stolen session alone cannot swap the wraps.
+/// Every save needs a validated MFA ticket (`X-MFA-Ticket`), the first one
+/// too, like other security changes: a stolen session alone can neither
+/// swap the wraps nor set the first ones before the owner does.
 #[openapi(tag = "End-to-end Encryption")]
 #[put("/bundle", data = "<data>")]
 pub async fn save_bundle(
@@ -73,7 +73,7 @@ pub async fn save_bundle(
         return Err(create_error!(InvalidOperation));
     }
 
-    if db.fetch_e2ee_bundle(&session.user_id).await?.is_some() && validated_ticket.is_none() {
+    if validated_ticket.is_none() {
         return Err(create_error!(InvalidCredentials));
     }
 

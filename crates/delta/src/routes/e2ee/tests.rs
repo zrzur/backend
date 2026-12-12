@@ -85,7 +85,7 @@ async fn dm(harness: &TestHarness, a: &User, b: &User) -> String {
 }
 
 #[rocket::async_test]
-async fn the_bundle_is_saved_once_then_changed_only_with_a_ticket() {
+async fn the_bundle_is_saved_and_changed_only_with_a_ticket() {
     let harness = harness().await;
     let (account, session, _) = harness.new_user().await;
 
@@ -96,7 +96,15 @@ async fn the_bundle_is_saved_once_then_changed_only_with_a_ticket() {
         { "kind": "passkey", "credential_id": "cred-1", "data": BLOB },
         { "kind": "recovery", "data": BLOB }
     ] });
+    // the first wraps too: a stolen session alone can't set them
     let (status, _) = call(&harness, "PUT", "/e2ee/bundle", &session, Some(wraps.clone()), None).await;
+    assert_ne!(status, Status::NoContent);
+    let (status, _) = call(&harness, "GET", "/e2ee/bundle", &session, None, None).await;
+    assert_eq!(status, Status::NotFound);
+
+    let first = MFATicket::new(account.id.clone(), true);
+    first.save(&harness.db).await.unwrap();
+    let (status, _) = call(&harness, "PUT", "/e2ee/bundle", &session, Some(wraps.clone()), Some(&first.token)).await;
     assert_eq!(status, Status::NoContent);
 
     let (status, body) = call(&harness, "GET", "/e2ee/bundle", &session, None, None).await;
@@ -231,6 +239,50 @@ async fn key_packages_are_claimed_once_each() {
     )
     .await;
     assert_eq!(status, Status::BadRequest);
+}
+
+#[rocket::async_test]
+async fn a_block_ends_claims_and_one_person_takes_only_so_many() {
+    let harness = harness().await;
+    let (_, alice_session, alice) = harness.new_user().await;
+    let (_, bob_session, bob) = harness.new_user().await;
+    let (_, carol_session, carol) = harness.new_user().await;
+    dm(&harness, &alice, &bob).await;
+    dm(&harness, &alice, &carol).await;
+    for session in [&alice_session, &bob_session, &carol_session] {
+        register(&harness, session).await;
+    }
+    let many: Vec<&str> = vec![BLOB; 30];
+    let (status, _) = call(
+        &harness,
+        "POST",
+        "/e2ee/devices/@me/key_packages",
+        &alice_session,
+        Some(json!({ "key_packages": many })),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+
+    // Bob takes 20 in an hour; after that Alice's device is left out
+    let claim = json!({ "users": [alice.id.clone()] });
+    for round in 0..21 {
+        let (status, body) =
+            call(&harness, "POST", "/e2ee/key_packages/claim", &bob_session, Some(claim.clone()), None).await;
+        assert_eq!(status, Status::Ok);
+        let expected = if round < 20 { 1 } else { 0 };
+        assert_eq!(body["key_packages"].as_array().unwrap().len(), expected, "round {round}");
+        assert_eq!(body["devices"].as_array().unwrap().len(), 1);
+    }
+    // someone else still gets one of what is left
+    let (_, body) = call(&harness, "POST", "/e2ee/key_packages/claim", &carol_session, Some(claim.clone()), None).await;
+    assert_eq!(body["key_packages"].as_array().unwrap().len(), 1);
+
+    // a block ends it, though they still share a chat
+    let (status, _) = call(&harness, "PUT", &format!("/users/{}/block", carol.id), &alice_session, None, None).await;
+    assert_eq!(status, Status::Ok);
+    let (status, _) = call(&harness, "POST", "/e2ee/key_packages/claim", &carol_session, Some(claim), None).await;
+    assert_eq!(status, Status::NotFound);
 }
 
 #[rocket::async_test]

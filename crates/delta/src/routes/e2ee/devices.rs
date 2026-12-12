@@ -4,8 +4,8 @@ use revolt_database::{
     util::e2ee::{assert_enabled, check_blob, now_millis},
     util::permissions::DatabasePermissionQuery,
     util::validation::validation_failed,
-    Channel, Database, E2eeKeyPackage, Session, User, E2EE_MAX_BLOB_BYTES, E2EE_MAX_KEY_PACKAGES,
-    E2EE_MAX_STATE_BYTES,
+    Channel, Database, E2eeKeyPackage, RelationshipStatus, Session, User, E2EE_MAX_BLOB_BYTES,
+    E2EE_MAX_KEY_PACKAGES, E2EE_MAX_STATE_BYTES,
 };
 use revolt_models::v0;
 use revolt_permissions::{calculate_user_permissions, UserPermission};
@@ -134,6 +134,13 @@ async fn may_claim(db: &Database, user: &User, target: &User) -> Result<bool> {
     if user.id == target.id {
         return Ok(true);
     }
+    // a block on either side ends it, whatever chat they still share
+    if matches!(
+        user.relationship_with(&target.id),
+        RelationshipStatus::Blocked | RelationshipStatus::BlockedOther
+    ) {
+        return Ok(false);
+    }
 
     let mut query = DatabasePermissionQuery::new(db, user).user(target);
     if calculate_user_permissions(&mut query)
@@ -160,6 +167,43 @@ async fn may_claim(db: &Database, user: &User, target: &User) -> Result<bool> {
     Ok(false)
 }
 
+/// KeyPackages one person may take from another's devices in an hour. A
+/// device keeps about 20 waiting (the web app tops up to 20), so someone
+/// allowed to message you can't empty your devices over and over; past the
+/// limit the device is left out of the answer, as one with none left.
+const CLAIMS_PER_TARGET_PER_HOUR: u32 = 20;
+
+/// Count `wanted` claims from `claimer` on `target`'s devices; how many of
+/// them may go ahead (all of them without Redis)
+async fn claims_allowed(claimer: &str, target: &str, wanted: u32) -> u32 {
+    if wanted == 0 || claimer == target {
+        return wanted;
+    }
+    let Ok(conn) = redis_kiss::get_connection().await else {
+        return wanted;
+    };
+    let mut conn = conn.into_inner();
+    let key = format!("e2ee-claims:{claimer}:{target}");
+    let Ok(count) = redis_kiss::redis::cmd("INCRBY")
+        .arg(&key)
+        .arg(wanted)
+        .query_async::<_, u32>(&mut conn)
+        .await
+    else {
+        return wanted;
+    };
+    // the hour starts with the first claim
+    if count == wanted {
+        let _: std::result::Result<(), _> = redis_kiss::redis::cmd("EXPIRE")
+            .arg(&key)
+            .arg(3600)
+            .query_async(&mut conn)
+            .await;
+    }
+    let before = count - wanted;
+    CLAIMS_PER_TARGET_PER_HOUR.saturating_sub(before).min(wanted)
+}
+
 /// # Claim KeyPackages
 ///
 /// Take one KeyPackage of every device of each person, to add them to an
@@ -167,7 +211,10 @@ async fn may_claim(db: &Database, user: &User, target: &User) -> Result<bool> {
 /// left is missing from the answer. Your own session and the devices in
 /// `have` are never claimed. `devices` lists every device these people have
 /// now, so the caller can remove a member that was signed out. With
-/// `dry_run` nothing is claimed: only `devices` is filled.
+/// `dry_run` nothing is claimed: only `devices` is filled. Someone you
+/// blocked, or who blocked you, can't claim. One person takes at most 20
+/// KeyPackages of another's devices an hour; past that the devices are
+/// left out, as ones with none left.
 #[openapi(tag = "End-to-end Encryption")]
 #[post("/key_packages/claim", data = "<data>")]
 pub async fn claim_key_packages(
@@ -197,7 +244,17 @@ pub async fn claim_key_packages(
             return Err(create_error!(NotFound));
         }
 
-        for device in db.fetch_e2ee_devices_of(&target.id).await? {
+        let target_devices = db.fetch_e2ee_devices_of(&target.id).await?;
+        let wanted = if data.dry_run {
+            0
+        } else {
+            target_devices
+                .iter()
+                .filter(|device| device.id != session.id && !have.contains(&device.id))
+                .count() as u32
+        };
+        let mut allowed = claims_allowed(&user.id, &target.id, wanted).await;
+        for device in target_devices {
             devices.push(v0::E2eeDeviceRef {
                 user: device.user.clone(),
                 device: device.id.clone(),
@@ -205,6 +262,10 @@ pub async fn claim_key_packages(
             if data.dry_run || device.id == session.id || have.contains(&device.id) {
                 continue;
             }
+            if allowed == 0 {
+                continue;
+            }
+            allowed -= 1;
             if let Some(package) = db.claim_e2ee_key_package(&device.id).await? {
                 key_packages.push(v0::E2eeClaimedKeyPackage {
                     user: package.user,
