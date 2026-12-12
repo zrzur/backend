@@ -202,7 +202,8 @@ fn is_our_proxy(peer: IpAddr) -> bool {
 pub fn client_address(peer: IpAddr, headers: &HeaderMap, trust_cloudflare: bool) -> IpAddr {
     let parse = |value: Option<&str>| value.and_then(|v| v.trim().parse::<IpAddr>().ok());
 
-    if trust_cloudflare {
+    // Cloudflare's header passes through our proxy, never straight here
+    if trust_cloudflare && is_our_proxy(peer) {
         let cloudflare = headers
             .get("CF-Connecting-IP")
             .and_then(|value| value.to_str().ok());
@@ -478,11 +479,14 @@ mod tests {
     #[test]
     fn cloudflare_is_believed_only_when_configured() {
         let peer: IpAddr = "8.8.8.8".parse().unwrap();
+        let proxy: IpAddr = "172.18.0.5".parse().unwrap();
         let cf = headers(&[("cf-connecting-ip", "1.1.1.1")]);
         assert_eq!(
-            client_address(peer, &cf, true),
+            client_address(proxy, &cf, true),
             "1.1.1.1".parse::<IpAddr>().unwrap()
         );
+        // straight from the internet: the header is only a header
+        assert_eq!(client_address(peer, &cf, true), peer);
         assert_eq!(client_address(peer, &cf, false), peer);
     }
 

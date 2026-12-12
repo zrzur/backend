@@ -20,7 +20,12 @@ impl<'r> FromRequest<'r> for RequestCountry {
     type Error = ();
 
     async fn from_request(req: &'r Request<'_>) -> Outcome<Self, Self::Error> {
-        let trusted = config().await.api.security.trust_cloudflare;
+        // as for the client address: only through our own proxy (a test
+        // client has no peer)
+        let trusted = config().await.api.security.trust_cloudflare
+            && req
+                .remote()
+                .is_none_or(|peer| revolt_database::util::ip::is_our_proxy(peer.ip()));
         Outcome::Success(RequestCountry(
             req.headers()
                 .get_one("CF-IPCountry")
