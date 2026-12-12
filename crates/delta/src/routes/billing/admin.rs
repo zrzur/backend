@@ -248,6 +248,10 @@ pub async fn grant(
     ticket(validated_ticket)?;
     let data = data.into_inner();
     data.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
+    // nobody gives themselves a free subscription (as the staff console)
+    if data.user == user.id {
+        return Err(create_error!(NotPrivileged));
+    }
     grant_plus(db, &user.id, &data.user, data.days, &data.reason).await?;
     Ok(Json(super::overview_of(db, &data.user).await?))
 }

@@ -106,16 +106,25 @@ pub async fn buyer_price(
     if !regional.enabled {
         return (None, 100);
     }
-    let country = billing_country
-        .and_then(country_code)
-        .or_else(|| request_country.and_then(country_code));
-    match country {
+    // The billing country is what the buyer typed at the provider: it may
+    // raise the price (a dearer country than the request's) but never lower
+    // it. Without a request country (no Cloudflare in front) the full price.
+    let request = request_country.and_then(country_code);
+    let billing = billing_country.and_then(country_code);
+    let mut chosen = match request {
         Some(country) => {
             let percent = regional.percent(tier_of(db, &country).await);
             (Some(country), percent)
         }
         None => (None, 100),
+    };
+    if let Some(country) = billing {
+        let percent = regional.percent(tier_of(db, &country).await);
+        if percent >= chosen.1 {
+            chosen = (Some(country), percent);
+        }
     }
+    chosen
 }
 
 #[cfg(test)]
