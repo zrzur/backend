@@ -4,6 +4,68 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [26.5.0] - 2026-12-12
+
+### Added
+
+- End-to-end encrypted direct messages and groups (MLS, proposal 0023), off unless `[features.e2ee] enabled`. The server stores and relays only locked bytes: key bundles, one device per session, single-use KeyPackages (and one last-resort package per device), commits, Welcomes and the group's info, so new sessions join by themselves. Each person keeps a locked archive of their own messages, so a new session can read older ones. Once a chat is encrypted, readable messages are refused there (`E2eeRequired`). Push notifications for encrypted messages carry no text. Server channels are never encrypted. The `/e2ee` routes have a rate limit bucket of their own.
+- Encrypted calls in those chats (`[features.e2ee] calls`, needs `enabled`): the join answer says `e2ee: true` and clients encrypt every audio and video frame with a key from the chat's group, or refuse to join. A call is never placed in the clear.
+- Encryption at rest (proposal 0024): e-mail addresses and two-factor secrets are stored sealed and found through a keyed index; passwords are peppered before Argon2id, and older hashes are upgraded at the next sign-in.
+- Passkeys: add, list and remove them (with a two-factor or password check and a security e-mail), and sign in with one.
+- Keep my account: signing in to an account whose owner asked to delete it offers to cancel the deletion. Deletions asked for by staff, and closed, banned or suspended accounts are not included.
+- "This wasn't me": after an e-mail change, the old address gets a 48-hour link that restores it, ends every session and sends a password reset there.
+- Sensitive media (proposal 0026), off unless `[features.media_safety]`: files that Trust & Safety removes cannot be uploaded again, whether the same bytes or a near-identical picture. People choose to blur, hide or show flagged pictures from friends, others and servers (people under 18 never see them shown), and servers get their own filter. Clients learn where the on-device classifier is. No outside hash list is used.
+- Spam folders for message and friend requests (`[features.dm_spam]`, off by default): requests from new accounts, from accounts that send many, or with early links go to a Spam folder without a notification. Past the soft limits a request needs a captcha. Past the hard daily limit the account gets limited access for a day, as an automatic decision the person can appeal, with a statement of reasons in their language.
+- Server stickers: PNG, APNG, GIF or WebP up to 512 KB and 320 px, checked for hidden data and flashing. They come with routes, live events, audit log entries and a Manage Stickers permission. Sticker slots follow the server's level.
+- Your own stickers: keep up to 15 (more with Zrzur Plus), uploaded or saved from a message, and send them in direct messages, groups and servers that allow outside emoji.
+- Scheduled messages (`[features.scheduled_messages]`, on in the example config): up to 20 waiting, from one minute to 30 days ahead, 100 a day. They are sent through the normal send path, so permissions and limits are checked again at send time. A message that cannot be sent stays as failed with its reason.
+- Silent messages and pinned chats: the `pins` synced setting holds up to 20 channels.
+- Private notes on profiles (256 characters), kept with the account and the same on every device. They are removed with the account and included in the data export.
+- Invites to play and Ask to Join (proposal 0031): a message can invite people to the game you play. The join secret stays on the server and goes only to people who can see the channel, until the invite expires (15 minutes by default). Others can ask to join your game when your privacy setting allows it (Nobody by default; friends only for people under 18 and for private accounts).
+- Leagues (proposal 0030, `[features.leagues]`): seasons per game and region, opened by staff. Teams earn ranking points from finished public tournaments. Prizes are listed but not paid.
+- Connections to Spotify, Xbox, PlayStation and Bluesky. Each OAuth service is off until its client id and secret are set under `[api.connections.*]`, and Bluesky needs `enabled`. Linked roles: a role members get when they link a service, taken away when they unlink.
+- Server tags (proposal 0025): a tag the server sets, with a badge and colour, that members can wear beside their name. It is free until a price is set (`[[features.billing.perks]]` `server_tag`), every badge comes with it, and changes have a cooldown. A server's public card also shows its online count, custom link and Discover keywords.
+- Gift links: buy Zrzur Plus (Feather) or Wings as a single-use link and redeem it once. A refund revokes the link. Gifts always cost the base price.
+- Local prices (`[features.billing.regional]`, off by default): five purchasing-power tiers by the buyer's billing country, and staff can move a country between tiers. Payment methods are the provider's own choice for the country.
+- Buy a Wing for a team you are in.
+- Discover: the owner can let a listed server's public page be indexed by search engines (off by default).
+
+### Changed
+
+- **Self-hosters, before upgrading:** encryption at rest needs keys of your own: set `[crypto]` `keys`, `index_key` and `pepper` (each `openssl rand -base64 32`, in an override file or `REVOLT__CRYPTO__…` variables). A release build refuses to start with the example values. Back the keys up: data sealed with a key cannot be read without it, and a changed `index_key` or `pepper` stops every login. On first start a migration seals existing accounts; it can be stopped and resumed.
+- New database migrations (E2EE, sealed accounts, scheduled messages, notes, leagues, media blocks, game invites, gift codes, stickers) run on start.
+- Server limits: 250 emoji, 250 roles and 500 channels. With the store on, emoji still follow the server's level.
+- Ten attachments per message instead of five.
+- "Copy a server setup" from a Discord template is on in the shipped config and can read a template link (`[features.server_import]` `link_fetch`). Manage Events, Use Soundboard and Create Polls now come over from Discord.
+- Teams: only a server's owner can make its team, one per server, and the team stays on that server. Deleting the server disbands the team, and transferring it makes the new owner captain. One team level at 2 Wings unlocks every team feature.
+- A password reset link lasts one hour (`expire_password_reset = 3600`).
+- The "started a call" message is posted only in direct messages and groups, not in server voice rooms.
+- Trust & Safety: a case marked as a duplicate is closed and the reporter is told. An overturned message removal says the message stays removed. An automatic limit says it was automatic.
+
+### Security
+
+- From the 26.5 security review:
+  - Undoing an e-mail change keeps the sign-in factors from before the change and makes the password unusable until it is reset, so it can no longer hand the account over.
+  - One-use links (reset, verification, undo) can be used only once, even when two requests arrive together.
+  - Saving the first encryption key bundle needs a two-factor or password check.
+  - Claiming another person's keys is refused across a block and limited to 20 an hour.
+  - Scheduled messages cannot put plain text into an encrypted chat.
+  - Staff who are not owners see only files shared in servers, not those in direct messages or groups.
+  - Application forms that give roles need Assign Roles.
+  - Staff cannot grant Plus to themselves.
+  - A buyer's country can only raise a regional price, never lower it.
+  - No order is made without its lock.
+  - `CF-Connecting-IP` and `CF-IPCountry` count only when they come through your own proxy.
+- Passkey sign-ins open sealed accounts correctly, so the new sign-in e-mail reaches passkey users.
+- Dependencies: lettre 0.11.26, serde_json 1.0.157.
+
+### Fixed
+
+- On a standalone MongoDB (no replica set), deleting an account or a bot, and the check whether two people may share encryption keys, no longer answer 500.
+- In encrypted chats, a device that opened a chat just as it was added could miss the first messages. Welcomes are now stored before their commit.
+- The error code list includes the server tag, notes and sticker errors.
+- The events service (bonfire) gives each worker thread an 8 MiB stack. Creating a channel in a server a client was subscribed to could overflow the default 2 MiB stack and stop live updates for everyone.
+
 ## [26.4.1] - 2026-12-10
 
 ### Changed
