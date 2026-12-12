@@ -43,10 +43,9 @@ pub async fn send_commit(
     let data = data.into_inner();
     let (channel, recipients) = chat_of(db, &session, target).await?;
 
-    match db.fetch_e2ee_device(&session.id).await? {
-        Some(device) if device.user == session.user_id => {}
-        _ => return Err(create_error!(InvalidOperation)),
-    }
+    let Some(own) = db.fetch_e2ee_device_of_session(&session.user_id, &session.id).await? else {
+        return Err(create_error!(InvalidOperation));
+    };
 
     check_blob(&data.commit, E2EE_MAX_BLOB_BYTES)?;
     if let Some(info) = &data.group_info {
@@ -92,7 +91,7 @@ pub async fn send_commit(
                 id: Ulid::new().to_string(),
                 channel: channel.clone(),
                 epoch: data.epoch,
-                device: session.id.clone(),
+                device: own.id.clone(),
                 data: data.commit.clone(),
                 created_at: now,
             },
@@ -110,7 +109,7 @@ pub async fn send_commit(
     EventV1::E2eeCommit {
         channel: channel.clone(),
         epoch: data.epoch,
-        device: session.id,
+        device: own.id,
         data: data.commit,
     }
     .p(channel.clone())
@@ -170,8 +169,11 @@ pub async fn fetch_welcomes(
     session: Session,
 ) -> Result<Json<Vec<v0::E2eeWelcomeOut>>> {
     assert_enabled().await?;
+    let Some(own) = db.fetch_e2ee_device_of_session(&session.user_id, &session.id).await? else {
+        return Ok(Json(vec![]));
+    };
     Ok(Json(
-        db.fetch_e2ee_welcomes(&session.id)
+        db.fetch_e2ee_welcomes(&own.id)
             .await?
             .into_iter()
             .map(|welcome| v0::E2eeWelcomeOut {
@@ -190,7 +192,10 @@ pub async fn fetch_welcomes(
 #[delete("/welcomes/<id>")]
 pub async fn ack_welcome(db: &State<Database>, session: Session, id: String) -> Result<EmptyResponse> {
     assert_enabled().await?;
-    if db.delete_e2ee_welcome(&session.id, &id).await? {
+    let own = db.fetch_e2ee_device_of_session(&session.user_id, &session.id).await?;
+    if let Some(own) = own
+        && db.delete_e2ee_welcome(&own.id, &id).await?
+    {
         Ok(EmptyResponse)
     } else {
         Err(create_error!(NotFound))

@@ -56,11 +56,7 @@ pub async fn edit(
             return Err(create_error!(InvalidOperation));
         }
         revolt_database::util::e2ee::check_blob(&new.data, revolt_database::util::e2ee::MAX_CIPHERTEXT)?;
-        let session = db
-            .fetch_session(&new.device)
-            .await
-            .map_err(|_| create_error!(InvalidOperation))?;
-        if session.user_id != user.id {
+        if !revolt_database::util::e2ee::senders_device(db, &user.id, &new.device).await? {
             return Err(create_error!(InvalidOperation));
         }
         message.edited = Some(Timestamp::now_utc());

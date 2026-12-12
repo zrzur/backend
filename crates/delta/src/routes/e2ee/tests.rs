@@ -679,3 +679,160 @@ async fn a_session_can_drop_its_device_and_start_again() {
     // the session is a new device with its next first save
     register(&harness, &session).await;
 }
+
+/// A device id the device chose, as new apps send it
+const ALICE_DEVICE: &str = "D0123456789ABCDEFGHJKMNPQRS";
+
+#[rocket::async_test]
+async fn a_chosen_device_id_hides_the_session_and_the_last_resort_stays() {
+    let harness = harness().await;
+    let (account, alice_session, alice) = harness.new_user().await;
+    let (_, bob_session, bob) = harness.new_user().await;
+    dm(&harness, &alice, &bob).await;
+    register(&harness, &bob_session).await;
+
+    // an id that is not one a device may choose is refused
+    for wrong in ["D012", "X0123456789ABCDEFGHJKMNPQRS", "D0123456789ABCDEFGHJKMNPQRI", alice_session.id.as_str()] {
+        let (status, _) = call(
+            &harness,
+            "PUT",
+            "/e2ee/devices/@me/state",
+            &alice_session,
+            Some(json!({ "state": BLOB, "if_version": 0, "device": wrong })),
+            None,
+        )
+        .await;
+        assert_eq!(status, Status::BadRequest, "{wrong}");
+    }
+
+    let (status, body) = call(
+        &harness,
+        "PUT",
+        "/e2ee/devices/@me/state",
+        &alice_session,
+        Some(json!({ "state": BLOB, "if_version": 0, "device": ALICE_DEVICE })),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(body["device"], ALICE_DEVICE);
+    let (_, body) = call(&harness, "GET", "/e2ee/devices/@me/state", &alice_session, None, None).await;
+    assert_eq!(body["device"], ALICE_DEVICE);
+    assert_eq!(body["version"], 1);
+
+    // a later save keeps the id, whatever it names
+    let (status, body) = call(
+        &harness,
+        "PUT",
+        "/e2ee/devices/@me/state",
+        &alice_session,
+        Some(json!({ "state": BLOB, "if_version": 1, "device": "D9999999999999999999999999" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(body["device"], ALICE_DEVICE);
+
+    // nobody else can take the id
+    let (_, carol_session, _) = harness.new_user().await;
+    let (status, _) = call(
+        &harness,
+        "PUT",
+        "/e2ee/devices/@me/state",
+        &carol_session,
+        Some(json!({ "state": BLOB, "if_version": 0, "device": ALICE_DEVICE })),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::Conflict);
+
+    // one regular KeyPackage and a last-resort one
+    let (status, body) = call(
+        &harness,
+        "POST",
+        "/e2ee/devices/@me/key_packages",
+        &alice_session,
+        Some(json!({ "key_packages": [BLOB], "last_resort": "AQEBAQ==" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(body["count"], 1);
+    assert_eq!(body["last_resort"], true);
+
+    // the regular one first, then the last-resort one, again and again
+    let claim = json!({ "users": [alice.id.clone()] });
+    for expected in [BLOB, "AQEBAQ==", "AQEBAQ=="] {
+        let (status, body) =
+            call(&harness, "POST", "/e2ee/key_packages/claim", &bob_session, Some(claim.clone()), None).await;
+        assert_eq!(status, Status::Ok);
+        let packages = body["key_packages"].as_array().unwrap();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0]["data"], expected);
+        // others see the chosen id, never the session id
+        assert_eq!(packages[0]["device"], ALICE_DEVICE);
+        assert_eq!(body["devices"][0]["device"], ALICE_DEVICE);
+        assert!(!body.to_string().contains(alice_session.id.as_str()));
+    }
+
+    // a new last-resort one replaces the one before; only it counts as one
+    let (_, body) = call(
+        &harness,
+        "POST",
+        "/e2ee/devices/@me/key_packages",
+        &alice_session,
+        Some(json!({ "last_resort": "AgICAg==" })),
+        None,
+    )
+    .await;
+    assert_eq!(body["count"], 0);
+    let (_, body) = call(&harness, "POST", "/e2ee/key_packages/claim", &bob_session, Some(claim), None).await;
+    assert_eq!(body["key_packages"][0]["data"], "AgICAg==");
+
+    // Alice's own session is still left out of her claims
+    let (_, body) = call(
+        &harness,
+        "POST",
+        "/e2ee/key_packages/claim",
+        &alice_session,
+        Some(json!({ "users": [alice.id.clone()] })),
+        None,
+    )
+    .await;
+    assert!(body["key_packages"].as_array().unwrap().is_empty());
+
+    // a commit names the chosen id; a message may name it (or, from older
+    // apps, the session) as its sender, but no one else's device
+    let channel = group(&harness, &alice, &bob).await;
+    let (status, _) = call(
+        &harness,
+        "POST",
+        &format!("/channels/{channel}/e2ee/commit"),
+        &alice_session,
+        Some(json!({ "epoch": 0, "commit": BLOB })),
+        None,
+    )
+    .await;
+    assert_eq!(status, Status::NoContent);
+    let (_, body) = call(&harness, "GET", &format!("/channels/{channel}/e2ee/commits?from=0"), &bob_session, None, None).await;
+    assert_eq!(body["commits"][0]["device"], ALICE_DEVICE);
+    let bobs = harness.db.fetch_e2ee_device(&bob_session.id).await.unwrap().unwrap().id;
+    for (device, ok) in [(ALICE_DEVICE, true), (alice_session.id.as_str(), true), (bobs.as_str(), false)] {
+        let (status, _) = call(
+            &harness,
+            "POST",
+            &format!("/channels/{channel}/messages"),
+            &alice_session,
+            Some(json!({ "e2ee": { "epoch": 1, "device": device, "data": BLOB } })),
+            None,
+        )
+        .await;
+        assert_eq!(status == Status::Ok, ok, "{device}: {status}");
+    }
+
+    // signing out removes the device, found by its session
+    let other = account.create_session(&harness.db, String::new()).await.unwrap();
+    account.delete_all_sessions(&harness.db, Some(other.id.clone())).await.unwrap();
+    assert!(harness.db.fetch_e2ee_device(ALICE_DEVICE).await.unwrap().is_none());
+    assert!(!harness.db.has_e2ee_last_resort(ALICE_DEVICE).await.unwrap());
+}

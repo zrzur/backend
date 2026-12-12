@@ -34,6 +34,11 @@ auto_derived!(
         pub state: String,
         /// The version this save builds on (0 the first time)
         pub if_version: u64,
+        /// The first save only: the id this device chose (`D` and 26
+        /// characters of Crockford base32). Without one the session id is
+        /// the device id (older apps)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub device: Option<String>,
     }
 
     /// This device's locked state
@@ -42,16 +47,27 @@ auto_derived!(
         pub state: Option<String>,
         /// 0 when nothing was saved yet
         pub version: u64,
+        /// This session's device id, once it is a device
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub device: Option<String>,
     }
 
     /// KeyPackages of this device to keep on the server
     pub struct DataE2eeKeyPackages {
+        #[serde(default)]
         pub key_packages: Vec<String>,
+        /// A last-resort KeyPackage, replacing the device's one before
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub last_resort: Option<String>,
     }
 
     /// How many KeyPackages of this device wait on the server
     pub struct E2eeKeyPackageCount {
+        /// Waiting KeyPackages (the last-resort one not counted)
         pub count: usize,
+        /// Whether the device has a last-resort KeyPackage on the server
+        #[serde(default)]
+        pub last_resort: bool,
     }
 
     /// Ask for KeyPackages of every device of these people

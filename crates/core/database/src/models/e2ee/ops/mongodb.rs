@@ -71,6 +71,7 @@ impl AbstractE2ee for MongoDb {
     async fn save_e2ee_device_state(
         &self,
         id: &str,
+        session_id: &str,
         user_id: &str,
         state: &str,
         if_version: u64,
@@ -80,6 +81,7 @@ impl AbstractE2ee for MongoDb {
             let device = E2eeDevice {
                 id: id.to_string(),
                 user: user_id.to_string(),
+                session: (id != session_id).then(|| session_id.to_string()),
                 state: Some(state.to_string()),
                 version: 1,
                 created_at: now,
@@ -117,17 +119,6 @@ impl AbstractE2ee for MongoDb {
         Ok(())
     }
 
-    async fn delete_e2ee_devices_of(&self, user_id: &str, except: Option<&str>) -> Result<()> {
-        let devices: Vec<E2eeDevice> =
-            self.e2ee_find(DEVICES, doc! { "user": user_id }, doc! { "_id": 1_i32 }, None).await?;
-        for device in devices {
-            if Some(device.id.as_str()) != except {
-                self.delete_e2ee_device(&device.id).await?;
-            }
-        }
-        Ok(())
-    }
-
     async fn delete_e2ee_bundle(&self, user_id: &str) -> Result<()> {
         self.col::<E2eeBundle>(BUNDLES)
             .delete_one(doc! { "_id": user_id })
@@ -149,18 +140,49 @@ impl AbstractE2ee for MongoDb {
 
     async fn count_e2ee_key_packages(&self, device: &str) -> Result<usize> {
         self.col::<E2eeKeyPackage>(KEY_PACKAGES)
-            .count_documents(doc! { "device": device })
+            .count_documents(doc! { "device": device, "last_resort": { "$ne": true } })
             .await
             .map(|count| count as usize)
             .map_err(|_| create_database_error!("count_documents", KEY_PACKAGES))
     }
 
     async fn claim_e2ee_key_package(&self, device: &str) -> Result<Option<E2eeKeyPackage>> {
-        self.col::<E2eeKeyPackage>(KEY_PACKAGES)
-            .find_one_and_delete(doc! { "device": device })
+        let taken = self
+            .col::<E2eeKeyPackage>(KEY_PACKAGES)
+            .find_one_and_delete(doc! { "device": device, "last_resort": { "$ne": true } })
             .sort(doc! { "created_at": 1_i32, "_id": 1_i32 })
             .await
-            .map_err(|_| create_database_error!("find_one_and_delete", KEY_PACKAGES))
+            .map_err(|_| create_database_error!("find_one_and_delete", KEY_PACKAGES))?;
+        if taken.is_some() {
+            return Ok(taken);
+        }
+        // none left: the last-resort one, which stays
+        self.col::<E2eeKeyPackage>(KEY_PACKAGES)
+            .find_one(doc! { "device": device, "last_resort": true })
+            .await
+            .map_err(|_| create_database_error!("find_one", KEY_PACKAGES))
+    }
+
+    async fn save_e2ee_last_resort(&self, package: &E2eeKeyPackage) -> Result<()> {
+        self.col::<E2eeKeyPackage>(KEY_PACKAGES)
+            .delete_many(doc! { "device": &package.device, "last_resort": true })
+            .await
+            .map_err(|_| create_database_error!("delete_many", KEY_PACKAGES))?;
+        let mut package = package.clone();
+        package.last_resort = true;
+        self.col::<E2eeKeyPackage>(KEY_PACKAGES)
+            .insert_one(&package)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("insert_one", KEY_PACKAGES))
+    }
+
+    async fn has_e2ee_last_resort(&self, device: &str) -> Result<bool> {
+        self.col::<E2eeKeyPackage>(KEY_PACKAGES)
+            .count_documents(doc! { "device": device, "last_resort": true })
+            .await
+            .map(|count| count > 0)
+            .map_err(|_| create_database_error!("count_documents", KEY_PACKAGES))
     }
 
     async fn fetch_e2ee_epoch(&self, channel: &str) -> Result<u64> {
