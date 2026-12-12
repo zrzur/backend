@@ -27,6 +27,46 @@ pub const ACCOUNT_DELETION_GRACE_DAYS: i64 = 14;
 /// How long the old address can undo an e-mail change ("This wasn't me")
 pub const EMAIL_REVERT_HOURS: i64 = 48;
 
+/// What a used one-time link token is replaced with: never the hash of any
+/// token, so the link cannot be followed again
+pub const TAKEN_TOKEN: &str = "taken";
+
+/// The one-time link tokens an account can hold
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountToken {
+    /// `password_reset.token`
+    PasswordReset,
+    /// `verification.token` (a new account, or a move to a new address)
+    Verification,
+    /// `email_revert.token` ("This wasn't me")
+    EmailRevert,
+}
+
+impl AccountToken {
+    /// The stored field that holds the token
+    pub fn field(self) -> &'static str {
+        match self {
+            AccountToken::PasswordReset => "password_reset",
+            AccountToken::Verification => "verification",
+            AccountToken::EmailRevert => "email_revert",
+        }
+    }
+}
+
+/// A fingerprint of the two-factor setup (TOTP secret and recovery codes),
+/// so "This wasn't me" can tell the owner's own setup from one added after
+/// the address changed, without storing a second copy of the secret
+pub fn mfa_fingerprint(mfa: &MultiFactorAuthentication) -> String {
+    let totp = match &mfa.totp_token {
+        Totp::Enabled { secret } => format!("on:{secret}"),
+        _ => "off".to_string(),
+    };
+    crate::hash_one_time_secret(&format!(
+        "mfa\u{1f}{totp}\u{1f}{}",
+        mfa.recovery_codes.join(",")
+    ))
+}
+
 /// Where people write to cancel a deletion or ask for their data by hand.
 /// One value: the deletion
 /// e-mail, the export README and the API response the app shows read it.
@@ -206,6 +246,14 @@ auto_derived!(
         pub old_email: String,
         pub token: String,
         pub expiry: Timestamp,
+        /// [mfa_fingerprint] when the change was confirmed: a revert keeps
+        /// two-factor sign-in only if it is still that setup
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub mfa_before: Option<String>,
+        /// Ids of the passkeys the account had when the change was confirmed:
+        /// a revert keeps these and removes any added since
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub passkeys_before: Option<Vec<String>>,
     }
 
     /// A passkey: its credential id and public key (never a secret)
@@ -858,15 +906,20 @@ impl Account {
             expiry: now
                 .checked_add(Duration::hours(EMAIL_REVERT_HOURS))
                 .unwrap(),
+            mfa_before: Some(mfa_fingerprint(&self.mfa)),
+            passkeys_before: Some(self.passkeys.iter().map(|p| p.id.clone()).collect()),
         });
         Some(token)
     }
 
     /// "This wasn't me": the old address takes the account back. Its
-    /// address is restored, every session ends, two-factor sign-in is
-    /// turned off (whoever changed it may have set their own) and a
-    /// password reset goes to the restored address. Refused when the link
-    /// is wrong or old, or another account uses that address by now.
+    /// address is restored, every session ends, the password stops working
+    /// and a password reset goes to the restored address. Two-factor sign-in
+    /// and passkeys the account had before the change stay (the old mailbox
+    /// alone must never be enough to take an account that had them); what
+    /// was added after the change is removed (whoever changed it may have set
+    /// their own). Refused when the link is wrong or old, already used, or
+    /// another account uses that address by now.
     pub async fn revert_email(&mut self, db: &Database, token: &str) -> Result<()> {
         let Some(revert) = self.email_revert.clone() else {
             return Err(create_error!(InvalidToken));
@@ -880,14 +933,30 @@ impl Account {
                 return Err(create_error!(InvalidOperation));
             }
         }
+        // one use, even for two requests at once
+        if !db
+            .take_account_token(&self.id, AccountToken::EmailRevert, &revert.token)
+            .await?
+        {
+            return Err(create_error!(InvalidToken));
+        }
 
         self.email = revert.old_email;
         self.email_normalised = normalised;
         self.verification = EmailVerification::Verified;
         self.email_revert = None;
-        self.mfa = Default::default();
-        // whoever changed the address may have added a passkey of their own
-        self.passkeys.clear();
+        // keep the owner's own two-factor setup; drop one set up since (a
+        // link from before this check has no record: drop it, as before)
+        if revert.mfa_before.as_deref() != Some(mfa_fingerprint(&self.mfa).as_str()) {
+            self.mfa = Default::default();
+        }
+        match &revert.passkeys_before {
+            Some(before) => self.passkeys.retain(|passkey| before.contains(&passkey.id)),
+            None => self.passkeys.clear(),
+        }
+        // whoever changed the address knew the password: it stops working,
+        // only the reset link sent below sets a new one
+        self.password = hash_password(nanoid!(64)).await?;
         self.password_reset = None;
         self.lockout = None;
         self.save(db).await?;
@@ -955,7 +1024,7 @@ impl Account {
                 token: hash_one_time_secret(&token),
                 expiry: Timestamp::now_utc()
                     .checked_add(Duration::seconds(
-                        config.api.smtp.expiry.expire_password_reset,
+                        config.api.smtp.expiry.expire_account_deletion,
                     ))
                     .unwrap(),
             });

@@ -8,9 +8,10 @@ use rocket_empty::EmptyResponse;
 /// # This Wasn't Me
 ///
 /// Undo a change of the account's e-mail address with the link sent to the
-/// old address (good for 48 hours). The old address comes back, every
-/// session ends, two-factor sign-in is turned off and a password reset
-/// goes to the old address.
+/// old address (good for 48 hours, once). The old address comes back, every
+/// session ends, the password stops working, two-factor sign-in and passkeys
+/// added since the change are removed (the account's earlier ones stay) and
+/// a password reset goes to the old address.
 #[openapi(tag = "Account")]
 #[post("/revert_email/<id>/<token>")]
 pub async fn revert_email(db: &State<Database>, id: String, token: String) -> Result<EmptyResponse> {
@@ -71,6 +72,49 @@ mod tests {
 
         // the link works once
         assert_eq!(revert(&harness, &account.id, &token).await, Status::Unauthorized);
+    }
+
+    /// The old mailbox alone never takes an account past the owner's own
+    /// two-factor sign-in or passkeys, and whoever changed the address (who
+    /// knew the password) cannot sign in with it afterwards
+    #[rocket::async_test]
+    async fn the_owners_factors_stay_and_the_password_stops() {
+        let harness = TestHarness::new().await;
+        let (mut account, _, _) = harness.new_user().await;
+        let old = account.email.clone();
+        let passkey = |id: &str| revolt_database::Passkey {
+            id: id.to_string(),
+            public_key: "key".to_string(),
+            counter: 0,
+            name: id.to_string(),
+            created_at: iso8601_timestamp::Timestamp::now_utc(),
+            last_used_at: None,
+        };
+        // the owner's own setup, from before the change
+        account.mfa.totp_token = Totp::Enabled {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+        };
+        account.passkeys.push(passkey("owners"));
+        account.password = revolt_database::util::password::hash_password("owner-password-1".to_string())
+            .await
+            .unwrap();
+
+        // the address changes; then a passkey is added
+        let token = account.offer_email_revert(&old).expect("a link");
+        account.email = format!("{}@zrzur.cc", TestHarness::rand_string());
+        account.email_normalised =
+            revolt_database::util::email::normalise_email(account.email.clone());
+        account.passkeys.push(passkey("intruders"));
+        account.save(&harness.db).await.unwrap();
+
+        assert_eq!(revert(&harness, &account.id, &token).await, Status::NoContent);
+        let stored = harness.db.fetch_account(&account.id).await.unwrap();
+        assert_eq!(stored.email, old);
+        assert!(stored.mfa.is_active(), "the owner's TOTP stays");
+        let ids: Vec<&str> = stored.passkeys.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["owners"]);
+        assert!(stored.verify_password("owner-password-1").await.is_err());
+        assert!(stored.password_reset.is_some());
     }
 
     /// A second change while the first can still be undone keeps the first
