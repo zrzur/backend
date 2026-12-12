@@ -538,14 +538,14 @@
     },
     {
       "path": "crates/core/config/Revolt.test.toml",
-      "sha256": "eed7fe27222d33d4ba63c8efa9ef531d8e64270f78c7b62ec951fd608cc705c5",
-      "bytes": 5094,
+      "sha256": "08fbd2969da5a1a4a0dd2a5edb852abd32930d36cccd9ec62a9858b90191a616",
+      "bytes": 5271,
       "category": "synthetic-test-source-or-fixture"
     },
     {
       "path": "crates/core/config/Revolt.toml",
-      "sha256": "df8a2ea9c826bf21ffb3e83a5946620002d133f82c8baa2d8f59194f08cf986d",
-      "bytes": 57668,
+      "sha256": "2c8b3118e7b60434386e26961f023f6051a5035cd20500695f36f04c0198ddbe",
+      "bytes": 57748,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -574,8 +574,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "3ffbd69998d50e19e42b7da12ff37e72f3357c43a293d30284c20aaf23a00548",
-      "bytes": 191461,
+      "sha256": "33b3e427e1a546303d7c22290d8fec75bf2ea1c5dee2a6b379a810484b987db5",
+      "bytes": 192208,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5200,8 +5200,8 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/api.rs",
-      "sha256": "2c354a6f25731a9fa679311ffe9617dd6292eb7522f0f2686b19eb68d204b982",
-      "bytes": 30927,
+      "sha256": "2192608ed2cfbe5e16c6a3fa7d1950ea05fa5e0aeb6e88ff51b947fee52fddf7",
+      "bytes": 31231,
       "category": "product-source-or-build-manifest"
     },
     {
