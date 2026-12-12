@@ -1260,7 +1260,8 @@ async fn billing_summary_view(
     staff: &StaffContext,
     input: &DeskInput,
 ) -> Result<DeskView> {
-    let summary = json(&billing::summary_core(db, staff).await?);
+    // on the heap: the summary's future is large (desk_handler_futures_stay_small)
+    let summary = json(&on_heap(|| billing::summary_core(db, staff)).await?);
     let mut view = fields(
         DeskView::new(w::T_BILLING.get(input.lang)),
         &summary,

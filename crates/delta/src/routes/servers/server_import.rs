@@ -640,7 +640,8 @@ mod test {
             Box::new(|s| s["system_channel"] = json!("c404")),
             Box::new(|s| {
                 let room = s["categories"][0]["channels"][0].clone();
-                s["channels"] = Value::Array((0..300).map(|i| { let mut r = room.clone(); r["key"] = json!(format!("x{i}")); r["synced"] = json!(false); r }).collect());
+                // one past the limit (500 channels since feat/server-limits)
+                s["channels"] = Value::Array((0..501).map(|i| { let mut r = room.clone(); r["key"] = json!(format!("x{i}")); r["synced"] = json!(false); r }).collect());
             }),
         ];
         for (index, change) in changes.iter().enumerate() {

@@ -54,7 +54,8 @@ impl ChunkedServerMembersGenerator {
             }
             ChunkedServerMembersGenerator::Reference { offset, data } => {
                 if let Some(data) = data {
-                    if data.len() as i32 >= *offset {
+                    // past the end (this was the wrong way round: it gave nothing)
+                    if *offset as usize >= data.len() {
                         None
                     } else {
                         let resp = &data[*offset as usize];
