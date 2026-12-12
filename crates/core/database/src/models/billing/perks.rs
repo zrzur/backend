@@ -35,7 +35,7 @@ pub async fn server_perks(server: &Server) -> v0::ServerPerks {
         .as_ref()
         .map(|state| state.count)
         .unwrap_or_default();
-    let used: usize = if billing.available() {
+    let used: usize = if billing.perks_on() {
         active
             .iter()
             .filter_map(|perk| billing.perk_wings(perk))
