@@ -296,10 +296,18 @@ pub fn price_of(product: &OrderProduct, billing: &FeaturesBilling) -> Result<Pri
 /// Prices by country (P7-06): the same product at a share of the base
 /// price, in percent. 100 changes nothing.
 pub fn at_share(mut priced: Priced, percent: u32) -> Priced {
-    if percent < 100 {
+    if percent < 100 && regional_share_applies(&priced.product_id) {
         priced.unit_amount = crate::scaled(priced.unit_amount, percent);
     }
     priced
+}
+
+/// Prices by country apply only to what the buyer uses themselves: Plus
+/// and Feathers. Gifts can be passed on and Discover places are seen
+/// everywhere, so they always cost the base price (else bought in the
+/// cheapest country and resold).
+pub fn regional_share_applies(product_id: &str) -> bool {
+    matches!(product_id, "plus" | "plus.year" | "feather")
 }
 
 /// Price of a gift link: the same as buying it for yourself, months times

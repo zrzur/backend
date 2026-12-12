@@ -202,7 +202,10 @@ pub async fn plans(
             catalog(billing)
                 .into_iter()
                 .map(|mut product| {
-                    product.price = share(product.price);
+                    // gifts and Discover places: always the base price
+                    if revolt_database::regional_share_applies(&product.id) {
+                        product.price = share(product.price);
+                    }
                     product
                 })
                 .collect()
@@ -218,6 +221,8 @@ pub async fn plans(
             share(billing.plus_yearly_price)
         },
         supercharge_price: share(billing.supercharge_price),
+        gift_plus_price: billing.plus_price,
+        gift_supercharge_price: billing.supercharge_price,
         country,
         price_percent: percent,
         plus_free_supercharges: billing.plus_free_supercharges as u32,

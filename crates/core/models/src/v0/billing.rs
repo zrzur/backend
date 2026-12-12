@@ -280,6 +280,12 @@ auto_derived!(
         pub plus_yearly_price: u32,
         /// Monthly supercharge price in minor units
         pub supercharge_price: u32,
+        /// Monthly prices for gifts (Plus, Wings), in minor units: always
+        /// the base price, as gifts can be passed on
+        #[serde(default)]
+        pub gift_plus_price: u32,
+        #[serde(default)]
+        pub gift_supercharge_price: u32,
         /// Prices by country (P7-06): the country these prices are for,
         /// when they are not the base prices
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]

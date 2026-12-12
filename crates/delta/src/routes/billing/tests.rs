@@ -1393,6 +1393,62 @@ async fn a_cheaper_billing_country_never_lowers_the_price() {
     assert_eq!(price(None, Some("EG")).await, (Some("EG".to_string()), 40));
 }
 
+/// Gifts and Discover places can be passed on or are seen everywhere: the
+/// base price in every country, so nobody buys them cheap to resell
+#[rocket::async_test]
+async fn gifts_cost_the_base_price_in_every_country() {
+    let (harness, _mock) = sandbox(|config| {
+        config.api.security.trust_cloudflare = true;
+        config.features.billing.regional.enabled = true;
+    })
+    .await;
+    let (_, session, _user) = harness.new_user().await;
+    let from_egypt = Header::new("CF-IPCountry", "EG");
+
+    let response = harness
+        .client
+        .get("/billing/plans")
+        .header(auth(&session))
+        .header(from_egypt.clone())
+        .dispatch()
+        .await;
+    let plans: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
+    assert_eq!(plans["price_percent"], 40);
+    let product = |id: &str| {
+        plans["products"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|product| product["id"] == id)
+            .map(|product| product["price"].clone())
+    };
+    assert_eq!(product("plus"), Some(json!(200)));
+    assert_eq!(product("plus.gift"), Some(json!(499)));
+    assert_eq!(plans["gift_plus_price"], 499);
+
+    let response = harness
+        .client
+        .post("/billing/orders")
+        .header(auth(&session))
+        .header(from_egypt)
+        .header(ContentType::JSON)
+        .body(
+            json!({
+                "product": { "type": "GiftCode", "item": { "type": "Plus", "months": 1 } },
+                "idempotency_key": "regional-gift-key-1"
+            })
+            .to_string(),
+        )
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    let checkout: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
+    assert_eq!(checkout["order"]["amount"], 499, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let order = harness.db.fetch_order(&order_id).await.unwrap();
+    assert_eq!(order.price_percent, None);
+}
+
 /// The older grant route, like the console's, refuses a grant to oneself
 #[rocket::async_test]
 async fn staff_cannot_grant_themselves_plus() {
