@@ -1497,10 +1497,14 @@ impl Message {
     }
 
     /// The sticker a new message may carry. Only people and bots under their
-    /// own account send one (a webhook or a forwarded copy never), only in a
-    /// server's channels, and only a sticker of that server; any other is
+    /// own account send one (a webhook or a forwarded copy never).
+    ///
+    /// A server's sticker only in that server's channels; any other is
     /// answered as not found, so a sticker of a server you are not in stays
-    /// unknown.
+    /// unknown. A sticker of your own (owner, 2026-12-12) in any chat: direct
+    /// messages, groups, and a server's channels where you may use emoji from
+    /// elsewhere (Use External Emojis). Someone else's own sticker is not
+    /// found.
     async fn sticker_to_send(
         db: &Database,
         channel: &Channel,
@@ -1508,20 +1512,41 @@ impl Message {
         forwarded: bool,
         sticker_id: &str,
     ) -> Result<v0::MessageSticker> {
-        if forwarded || !matches!(author, MessageAuthor::User(_)) {
-            return Err(create_error!(InvalidOperation));
-        }
-        let Some(server_id) = channel.server() else {
+        let MessageAuthor::User(sender) = author else {
             return Err(create_error!(InvalidOperation));
         };
-        let sticker = db.fetch_sticker(sticker_id).await?;
-        if sticker.server != server_id {
+        if forwarded {
+            return Err(create_error!(InvalidOperation));
+        }
+
+        if let Some(server_id) = channel.server() {
+            if let Ok(sticker) = db.fetch_sticker(sticker_id).await {
+                if sticker.server != server_id {
+                    return Err(create_error!(NotFound));
+                }
+                return Ok(v0::MessageSticker {
+                    id: sticker.id,
+                    name: sticker.name,
+                    animated: sticker.animated,
+                });
+            }
+        }
+
+        let own = db.fetch_user_sticker(sticker_id).await?;
+        if own.owner != sender.id {
             return Err(create_error!(NotFound));
         }
+        if channel.server().is_some() {
+            let owned_user: User = (*sender).to_owned().into();
+            let mut query = DatabasePermissionQuery::new(db, &owned_user).channel(channel);
+            calculate_channel_permissions(&mut query)
+                .await
+                .throw_if_lacking_channel_permission(ChannelPermission::UseExternalEmojis)?;
+        }
         Ok(v0::MessageSticker {
-            id: sticker.id,
-            name: sticker.name,
-            animated: sticker.animated,
+            id: own.id,
+            name: own.name,
+            animated: own.animated,
         })
     }
 

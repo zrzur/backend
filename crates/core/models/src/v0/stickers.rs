@@ -116,4 +116,42 @@ auto_derived!(
         /// Most stickers this server may have (more with Wings)
         pub limit: usize,
     }
+
+    /// A sticker a person keeps for themself and can send in any chat:
+    /// uploaded by them or saved from a message (owner, 2026-12-12)
+    pub struct UserSticker {
+        /// Unique id (also the id of its file, tag `stickers`)
+        #[cfg_attr(feature = "serde", serde(rename = "_id"))]
+        pub id: String,
+        /// Whose it is
+        pub owner: String,
+        /// Name
+        pub name: String,
+        /// What it shows, for people who can't see it
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub description: Option<String>,
+        /// A related emoji (a unicode emoji or a custom emoji id)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub emoji: Option<String>,
+        /// Whether its picture moves
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub animated: bool,
+    }
+
+    /// A person's own stickers
+    pub struct UserStickerList {
+        /// Their stickers, oldest first
+        pub stickers: Vec<UserSticker>,
+        /// Most they may keep (more with Zrzur Plus)
+        pub limit: usize,
+    }
 );

@@ -2893,6 +2893,19 @@ impl From<crate::SoundboardSound> for SoundboardSound {
     }
 }
 
+impl From<crate::UserSticker> for UserSticker {
+    fn from(value: crate::UserSticker) -> Self {
+        UserSticker {
+            id: value.id,
+            owner: value.owner,
+            name: value.name,
+            description: value.description,
+            emoji: value.emoji,
+            animated: value.animated,
+        }
+    }
+}
+
 impl From<crate::Sticker> for Sticker {
     fn from(value: crate::Sticker) -> Self {
         Sticker {

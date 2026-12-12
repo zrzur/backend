@@ -50,6 +50,9 @@ mod status_mutual_tests;
 mod remove_friend;
 mod send_friend_request;
 mod spam_requests;
+mod stickers;
+#[cfg(test)]
+mod stickers_tests;
 #[cfg(test)]
 mod spam_tests;
 mod unblock_user;
@@ -79,6 +82,12 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         scheduled_messages::create,
         scheduled_messages::edit,
         scheduled_messages::delete,
+        // Your own stickers
+        stickers::list,
+        stickers::create,
+        stickers::save,
+        stickers::edit,
+        stickers::delete,
         // Private notes about other people
         notes::list,
         notes::fetch,

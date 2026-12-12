@@ -1913,6 +1913,9 @@ impl User {
         db.delete_team_identity(&self.id).await?;
         db.delete_team_members_of(&self.id).await?;
         db.delete_team_activity_of(&self.id).await?;
+        // Own stickers leave the list (their files stay with the messages
+        // that carried them)
+        db.delete_user_stickers_of(&self.id).await?;
         // Player teams (proposal 0008): out of every team; a team they
         // captained goes to its next member, or ends with nobody left
         crate::leave_all_teams(db, self).await?;

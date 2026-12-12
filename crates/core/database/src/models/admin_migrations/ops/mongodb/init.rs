@@ -435,6 +435,7 @@ pub async fn create_database(db: &MongoDb) {
     super::scripts::create_server_insight_indexes(&db).await;
     super::scripts::create_soundboard(&db).await;
     super::scripts::create_sticker_index(&db).await;
+    super::scripts::create_user_sticker_index(&db).await;
     super::scripts::create_game_invite_indexes(&db).await;
     super::scripts::create_data_export_indexes(&db).await;
     super::scripts::create_webhook_indexes(&db).await;
