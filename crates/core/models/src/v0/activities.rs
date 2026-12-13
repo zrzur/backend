@@ -31,6 +31,9 @@ auto_derived!(
         Desktop,
         /// The server read "now playing" from the linked Steam account
         Steam,
+        /// A bot set it over its own gateway connection (bots only, and
+        /// the only source a bot may use)
+        Bot,
     }
 
     /// A link button on an activity (opened through the link warning)

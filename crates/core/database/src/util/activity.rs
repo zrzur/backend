@@ -58,6 +58,7 @@ fn field(source: ActivitySource) -> &'static str {
         ActivitySource::Rpc => "Rpc",
         ActivitySource::Desktop => "Desktop",
         ActivitySource::Steam => "Steam",
+        ActivitySource::Bot => "Bot",
     }
 }
 
@@ -740,14 +741,21 @@ pub async fn set_from_session(
             feature: "rich_presence".to_string(),
         }));
     }
-    if owner.is_empty() {
-        return Err(create_error!(IsBot));
-    }
     if source == ActivitySource::Steam {
         return Err(refuse("activity source Steam is set by the server"));
     }
     let user = db.fetch_user(user_id).await?;
     if user.bot.is_some() {
+        // a bot uses the Bot source and nothing else
+        if source != ActivitySource::Bot {
+            return Err(create_error!(IsBot));
+        }
+        return set_from_bot(db, &user, input).await;
+    }
+    if source == ActivitySource::Bot {
+        return Err(create_error!(IsNotBot));
+    }
+    if owner.is_empty() {
         return Err(create_error!(IsBot));
     }
     if let Err(retry_after) =
@@ -783,6 +791,81 @@ pub async fn set_from_session(
     };
     if store(user_id, source, activity, Some(owner)).await {
         publish(db, &user).await;
+    }
+    Ok(())
+}
+
+/// Kinds a bot may show: no Streaming (it would need a stream link) and no
+/// Using (a program on someone's computer)
+pub fn bot_kind_allowed(kind: v0::ActivityType) -> bool {
+    matches!(
+        kind,
+        v0::ActivityType::Playing
+            | v0::ActivityType::Listening
+            | v0::ActivityType::Watching
+            | v0::ActivityType::Competing
+    )
+}
+
+/// Check a bot's activity: the same length and time limits as a person's,
+/// only the kinds and fields a bot may use (no pictures, buttons, party or
+/// join requests yet). The app id is the bot's own id, so a platform-wide
+/// block on that id stops it.
+pub fn check_bot(
+    input: DataActivity,
+    bot_id: &str,
+    now: Timestamp,
+    hosts: &Hosts,
+) -> Result<UserActivity> {
+    if !bot_kind_allowed(input.kind) {
+        return Err(refuse(
+            "activity.type for a bot is Playing, Listening, Watching or Competing",
+        ));
+    }
+    for (name, given) in [
+        ("application_id", input.application_id.is_some()),
+        ("large_image", input.large_image.is_some()),
+        ("large_text", input.large_text.is_some()),
+        ("small_image", input.small_image.is_some()),
+        ("small_text", input.small_text.is_some()),
+        ("buttons", !input.buttons.is_empty()),
+        ("party", input.party.is_some()),
+        ("joinable", input.joinable),
+    ] {
+        if given {
+            return Err(refuse(format!("activity.{name} is not available to bots")));
+        }
+    }
+    let mut activity = check(input, ActivitySource::Bot, now, hosts)?;
+    activity.application_id = Some(bot_id.to_string());
+    Ok(activity)
+}
+
+/// `SetActivity` from a bot's own gateway connection. Everyone who can see
+/// the bot sees it (bots have no privacy settings); it goes when the bot's
+/// last connection goes, like any activity.
+async fn set_from_bot(db: &Database, bot: &User, input: Option<DataActivity>) -> Result<()> {
+    let settings = &revolt_config::config().await.features.rich_presence;
+    if let Err(retry_after) =
+        count_change(&bot.id, settings.updates_per_window, settings.window_seconds).await
+    {
+        return Err(create_error!(RateLimited {
+            retry_after,
+            global: false,
+        }));
+    }
+    let activity = match input {
+        Some(input) => {
+            let hosts = Hosts::from_config().await;
+            let activity = check_bot(input, &bot.id, Timestamp::now_utc(), &hosts)?;
+            check_words(db, &activity).await?;
+            check_blocks(db, &activity).await?;
+            Some(activity)
+        }
+        None => None,
+    };
+    if store(&bot.id, ActivitySource::Bot, activity, None).await {
+        publish(db, bot).await;
     }
     Ok(())
 }
@@ -1239,6 +1322,7 @@ mod tests {
             join_requests: None,
         };
         let mut all = vec![
+            make(ActivitySource::Bot),
             make(ActivitySource::Steam),
             make(ActivitySource::Rpc),
             make(ActivitySource::Desktop),
@@ -1247,7 +1331,74 @@ mod tests {
         let order: Vec<_> = all.iter().map(|a| a.source).collect();
         assert_eq!(
             order,
-            vec![ActivitySource::Rpc, ActivitySource::Desktop, ActivitySource::Steam]
+            vec![
+                ActivitySource::Rpc,
+                ActivitySource::Desktop,
+                ActivitySource::Steam,
+                ActivitySource::Bot
+            ]
         );
+    }
+
+    #[test]
+    fn a_bot_shows_listening_with_its_own_id_as_the_app() {
+        let now = Timestamp::now_utc();
+        let input = DataActivity {
+            kind: v0::ActivityType::Listening,
+            name: " القرآن الكريم ".into(),
+            details: Some("سورة الكهف".into()),
+            state: Some("مشاري العفاسي".into()),
+            started_at: Some(now),
+            ..Default::default()
+        };
+        let shown = check_bot(input, "01BOT", now, &hosts()).unwrap();
+        assert_eq!(shown.source, ActivitySource::Bot);
+        assert_eq!(shown.kind, v0::ActivityType::Listening);
+        assert_eq!(shown.name, "القرآن الكريم");
+        assert_eq!(shown.details.as_deref(), Some("سورة الكهف"));
+        assert_eq!(shown.application_id.as_deref(), Some("01BOT"));
+    }
+
+    #[test]
+    fn a_bot_gets_four_kinds_and_no_pictures_buttons_or_party() {
+        let now = Timestamp::now_utc();
+        for kind in [v0::ActivityType::Streaming, v0::ActivityType::Using] {
+            let input = DataActivity { kind, ..game("x") };
+            assert!(rule_of(check_bot(input, "b", now, &hosts()).unwrap_err()).contains("activity.type"));
+        }
+        for kind in [
+            v0::ActivityType::Playing,
+            v0::ActivityType::Listening,
+            v0::ActivityType::Watching,
+            v0::ActivityType::Competing,
+        ] {
+            assert!(check_bot(DataActivity { kind, ..game("x") }, "b", now, &hosts()).is_ok());
+        }
+        let refused = [
+            DataActivity { large_image: Some("https://cdn.zrzur.test/a".into()), ..game("x") },
+            DataActivity { small_text: Some("t".into()), ..game("x") },
+            DataActivity { application_id: Some("other".into()), ..game("x") },
+            DataActivity {
+                buttons: vec![ActivityButton { label: "l".into(), url: "https://zrzur.com".into() }],
+                ..game("x")
+            },
+            DataActivity { joinable: true, ..game("x") },
+        ];
+        for input in refused {
+            assert!(rule_of(check_bot(input, "b", now, &hosts()).unwrap_err()).contains("not available to bots"));
+        }
+    }
+
+    #[test]
+    fn a_bot_has_the_same_limits_as_a_person() {
+        let now = Timestamp::now_utc();
+        assert!(check_bot(game(&"a".repeat(NAME_MAX + 1)), "b", now, &hosts()).is_err());
+        assert!(check_bot(game("   "), "b", now, &hosts()).is_err());
+        let long = DataActivity { state: Some("s".repeat(TEXT_MAX + 1)), ..game("x") };
+        assert!(check_bot(long, "b", now, &hosts()).is_err());
+        let hidden = DataActivity { details: Some("a\u{202E}b".into()), ..game("x") };
+        assert!(check_bot(hidden, "b", now, &hosts()).is_err());
+        let ahead = DataActivity { started_at: Some(now + Duration::hours(1)), ..game("x") };
+        assert!(check_bot(ahead, "b", now, &hosts()).is_err());
     }
 }

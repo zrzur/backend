@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- Bots can show an activity (proposal 0037): `SetActivity` with the new source `Bot` from a bot's own gateway connection shows "Listening to Quran" (Playing, Listening, Watching or Competing; name, details, state and times; no pictures or buttons yet) to everyone who can see the bot, under the same checks, word list, blocks and rate limit as people's activities. It goes when the bot goes offline. A bot sending another source still gets `IsBot`; a person sending `Bot` gets `IsNotBot`.
+
 ## [26.5.0] - 2026-12-12
 
 ### Added
