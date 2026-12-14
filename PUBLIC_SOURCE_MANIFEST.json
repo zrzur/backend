@@ -196,8 +196,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "18445d298bee255443402307c8f03561009e823eaa2f1982b4ad6eae79d288c0",
-      "bytes": 231345,
+      "sha256": "bf1b5fc8dacf3f14110d5d4543a3fbcc97ece9f6a7795998755fe42269dfb3f0",
+      "bytes": 231846,
       "category": "public-documentation"
     },
     {
@@ -244,8 +244,8 @@
     },
     {
       "path": "MODIFICATIONS.md",
-      "sha256": "7e16c8ee8abc33d3a905c656a09d096e3528d788719b31f1abf4b13990e786b0",
-      "bytes": 11224,
+      "sha256": "d5c543274ef3317ae565a7aaa8d35a8cc90da58e5a7f5632e82f22c93f26f856",
+      "bytes": 11458,
       "category": "public-documentation"
     },
     {
@@ -340,8 +340,8 @@
     },
     {
       "path": "crates/bonfire/src/activity_tests.rs",
-      "sha256": "bcbcd1ed67df9a671b04ce3fe997685e42e5756fa3af788a471741d389f155b9",
-      "bytes": 21194,
+      "sha256": "183463a7a19688decff0549880007d47268f448a5bce4868096694f5d833f76a",
+      "bytes": 24422,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3862,8 +3862,8 @@
     },
     {
       "path": "crates/core/database/src/util/activity.rs",
-      "sha256": "a2b49832b46f9ffcaf562f4b603ad8aa3998e97170dbff07e5c80ffc77f691a1",
-      "bytes": 45593,
+      "sha256": "370fe1aa0b11036fad3828ef5c16ec82f9ef60d0ec6cf537cc3d0123340c3bef",
+      "bytes": 51659,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4390,8 +4390,8 @@
     },
     {
       "path": "crates/core/models/src/v0/activities.rs",
-      "sha256": "8ae7bb78c66e5dcb08744b29446185f776d1d97b218a5697fabc92162d9387a7",
-      "bytes": 7753,
+      "sha256": "90fb08abd5ec1ae26f620c36ad31d952182dcec7d8a21fb5ae42634687cd9a18",
+      "bytes": 7882,
       "category": "product-source-or-build-manifest"
     },
     {

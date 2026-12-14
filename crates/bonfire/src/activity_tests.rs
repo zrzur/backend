@@ -567,3 +567,82 @@ async fn someone_in_many_servers_keeps_the_connection_when_sending_at_once() {
     assert_eq!(cleared, json!([]));
     still_open(&mut socket).await;
 }
+
+/// Bots show one activity of their own (source `Bot`) to everyone who can
+/// see them, and only that source; people cannot use it
+#[tokio::test]
+async fn a_bot_shows_its_activity_to_the_people_in_its_servers() {
+    use revolt_database::{Bot, Member, Server};
+    let db = database().await;
+    let (_, owner) = adult(db).await;
+    // someone who shares nothing and is no friend of anyone
+    let (viewer_session, viewer) = person(db, "1990-01").await;
+    let (server, _) = Server::create(
+        db,
+        v0::DataCreateServer {
+            name: "Quran".into(),
+            ..Default::default()
+        },
+        &owner,
+        true,
+    )
+    .await
+    .unwrap();
+    let (bot, bot_user) = Bot::create(db, format!("b{}", &ulid::Ulid::new().to_string()[..12]), &owner, None)
+        .await
+        .unwrap();
+    Member::create(db, &server, &bot_user, None).await.unwrap();
+    Member::create(db, &server, &viewer, None).await.unwrap();
+
+    let (mut viewer_socket, _) = signed_in(db, &viewer_session).await;
+    let mut bot_socket = connect(db).await;
+    send(&mut bot_socket, json!({ "type": "Authenticate", "token": bot.token })).await;
+    loop {
+        let event = next_event(&mut bot_socket, PATIENCE).await.expect("Ready");
+        if event["type"] == "Ready" {
+            break;
+        }
+    }
+    until_following(&mut bot_socket, &bot.id).await;
+
+    // a person's sources are not a bot's
+    send(&mut bot_socket, json!({ "type": "SetActivity", "source": "Rpc", "activity": { "name": "Game" } })).await;
+    assert_eq!(error_of(&mut bot_socket).await["type"], "IsBot");
+    // nor pictures or buttons, yet
+    send(
+        &mut bot_socket,
+        json!({ "type": "SetActivity", "source": "Bot", "activity": {
+            "type": "Listening", "name": "Quran", "large_image": "https://example.com/a.png"
+        } }),
+    )
+    .await;
+    assert_eq!(error_of(&mut bot_socket).await["type"], "FailedValidation");
+
+    send(
+        &mut bot_socket,
+        json!({ "type": "SetActivity", "source": "Bot", "activity": {
+            "type": "Listening", "name": "القرآن الكريم", "details": "سورة الكهف",
+            "started_at": "2026-12-13T10:00:00Z"
+        } }),
+    )
+    .await;
+    let seen = activities_of(&mut viewer_socket, &bot.id, PATIENCE).await.expect("the member hears it");
+    assert_eq!(seen[0]["source"], "Bot");
+    assert_eq!(seen[0]["type"], "Listening");
+    assert_eq!(seen[0]["name"], "القرآن الكريم");
+    assert_eq!(seen[0]["details"], "سورة الكهف");
+    assert_eq!(seen[0]["application_id"], bot.id.as_str());
+
+    // kept while the bot is online, for the member list and profiles
+    assert_eq!(activity::list(&bot.id).await[0].name, "القرآن الكريم");
+
+    // a person cannot pose as a bot
+    send(&mut viewer_socket, json!({ "type": "SetActivity", "source": "Bot", "activity": { "name": "Bot" } })).await;
+    assert_eq!(error_of(&mut viewer_socket).await["type"], "IsNotBot");
+
+    // the bot goes offline: so does its activity
+    bot_socket.close(None).await.ok();
+    drop(bot_socket);
+    let gone = activities_of(&mut viewer_socket, &bot.id, PATIENCE).await.expect("offline");
+    assert_eq!(gone, json!([]));
+}
