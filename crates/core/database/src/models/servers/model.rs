@@ -13,6 +13,15 @@ use ulid::Ulid;
 
 use crate::{events::client::EventV1, Channel, Database, File, User};
 
+/// Which role and channel each key of a built layout became
+#[derive(Debug, Clone, Default)]
+pub struct StructureKeys {
+    /// Layout role key → role id
+    pub roles: HashMap<String, String>,
+    /// Layout channel key → channel id
+    pub channels: HashMap<String, String>,
+}
+
 auto_derived_partial!(
     /// Server
     pub struct Server {
@@ -143,6 +152,9 @@ auto_derived_partial!(
         /// Tournament settings (missing = tournaments off)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub tournaments: Option<v0::ServerTournaments>,
+        /// Where the server was moved from (the owner-linked move from Discord)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub moved_from: Option<v0::ServerMovedFrom>,
         /// Notifications for members who never chose a level for this
         /// server (missing = mentions only)
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -348,6 +360,7 @@ impl Server {
             events_enabled: false,
             media_filter: false,
             tournaments: None,
+            moved_from: None,
             supercharge: None,
             perks: vec![],
             tag: None,
@@ -401,13 +414,25 @@ impl Server {
         data: v0::DataImportServer,
         owner: &User,
     ) -> Result<(Server, Vec<Channel>)> {
+        Server::create_from_structure_keyed(db, data, owner)
+            .await
+            .map(|(server, channels, _)| (server, channels))
+    }
+
+    /// `create_from_structure`, also telling which role and channel each
+    /// layout key became
+    pub async fn create_from_structure_keyed(
+        db: &Database,
+        data: v0::DataImportServer,
+        owner: &User,
+    ) -> Result<(Server, Vec<Channel>, StructureKeys)> {
         let base = v0::DataCreateServer {
             name: data.name,
             access: data.access,
             ..Default::default()
         };
         let (mut server, _) = Server::build(base, owner);
-        let channels = server.apply_structure(&data.structure);
+        let (channels, keys) = server.apply_structure_keyed(&data.structure);
         server.channels = channels.iter().map(|c| c.id().to_string()).collect();
 
         if let Some(icon) = data.icon {
@@ -421,7 +446,7 @@ impl Server {
             }
             return Err(error);
         }
-        Ok((server, channels))
+        Ok((server, channels, keys))
     }
 
     /// Nothing was built here yet: no roles, no categories, and at most
@@ -447,7 +472,20 @@ impl Server {
         structure: &v0::DataServerStructure,
         starting: Vec<Channel>,
     ) -> Result<Vec<Channel>> {
-        let channels = self.apply_structure(structure);
+        self.fill_from_structure_keyed(db, structure, starting)
+            .await
+            .map(|(channels, _)| channels)
+    }
+
+    /// `fill_from_structure`, also telling which role and channel each
+    /// layout key became
+    pub async fn fill_from_structure_keyed(
+        &mut self,
+        db: &Database,
+        structure: &v0::DataServerStructure,
+        starting: Vec<Channel>,
+    ) -> Result<(Vec<Channel>, StructureKeys)> {
+        let (channels, keys) = self.apply_structure_keyed(structure);
         let ids: Vec<String> = channels.iter().map(|c| c.id().to_string()).collect();
         for (saved, channel) in channels.iter().enumerate() {
             if let Err(error) = db.insert_channel(channel).await {
@@ -490,13 +528,23 @@ impl Server {
                 log::error!("starting channel {} after an import: {error:?}", channel.id());
             }
         }
-        Ok(channels)
+        Ok((channels, keys))
     }
 
     /// Put a layout on a server and return its channels, not saved. Roles
     /// and categories live in the server document and every channel carries
     /// its rights in its own, so nothing is ever stored open or half-built.
     fn apply_structure(&mut self, structure: &v0::DataServerStructure) -> Vec<Channel> {
+        self.apply_structure_keyed(structure).0
+    }
+
+    /// `apply_structure`, also telling which role and channel each layout
+    /// key became
+    fn apply_structure_keyed(
+        &mut self,
+        structure: &v0::DataServerStructure,
+    ) -> (Vec<Channel>, StructureKeys) {
+        let mut channel_ids: HashMap<String, String> = HashMap::new();
         let mut role_ids = HashMap::new();
         for (rank, role) in structure.roles.iter().enumerate() {
             let id = Ulid::new().to_string();
@@ -536,6 +584,7 @@ impl Server {
         let mut system = None;
         let mut build = |room: &v0::StructureChannel, category: Option<&v0::StructureCategory>| {
             let id = Ulid::new().to_string();
+            channel_ids.insert(room.key.clone(), id.clone());
             if structure.system_channel.as_ref() == Some(&room.key) {
                 system = Some(id.clone());
             }
@@ -603,7 +652,13 @@ impl Server {
                 user_banned: None,
             });
         }
-        channels
+        (
+            channels,
+            StructureKeys {
+                roles: role_ids,
+                channels: channel_ids,
+            },
+        )
     }
 
     /// Put a blueprint on a server that isn't saved yet and return its rooms,

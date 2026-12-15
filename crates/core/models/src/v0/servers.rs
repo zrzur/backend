@@ -209,6 +209,12 @@ auto_derived_partial!(
             serde(skip_serializing_if = "Option::is_none", default)
         )]
         pub tournaments: Option<ServerTournaments>,
+        /// Where the server was moved from (only an owner-linked move sets it)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub moved_from: Option<super::ServerMovedFrom>,
 
         /// Notifications for members who never chose a level for this
         /// server. Missing = `Mentions`.

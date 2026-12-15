@@ -1254,6 +1254,7 @@ impl Account {
         crate::erase_community_items_of(db, &self.id).await?;
         // linked accounts (Steam) and their copies
         db.delete_linked_accounts(&self.id).await?;
+        db.delete_discord_member_roles_of(&self.id).await?;
         // their private saved list and their reminders
         db.delete_saved_messages_of(&self.id).await?;
         db.delete_reminders_of(&self.id).await?;

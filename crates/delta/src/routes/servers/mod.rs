@@ -49,6 +49,9 @@ mod server_create;
 #[cfg(test)]
 mod creation_limits_tests;
 mod server_import;
+pub mod discord_move;
+#[cfg(test)]
+mod discord_move_tests;
 pub(crate) mod server_delete;
 mod server_edit;
 pub(crate) mod server_tags;
@@ -122,6 +125,20 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         server_create::create_server,
         server_import::preview,
         server_import::import,
+        discord_move::link_start,
+        discord_move::link_finish,
+        discord_move::list,
+        discord_move::create,
+        discord_move::fetch,
+        discord_move::bot_added,
+        discord_move::build,
+        discord_move::announce_channels,
+        discord_move::announce,
+        discord_move::finish,
+        discord_move::cancel,
+        discord_move::resume,
+        discord_move::roles_fetch,
+        discord_move::roles_edit,
         super::applications::server_commands::fetch_server_commands,
         super::applications::install::list_server_apps,
         super::applications::install::uninstall_server_app,

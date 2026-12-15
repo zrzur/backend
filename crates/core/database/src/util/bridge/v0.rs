@@ -1101,6 +1101,7 @@ impl crate::Server {
             events_enabled: self.events_enabled,
             media_filter: self.media_filter,
             tournaments: self.tournaments,
+            moved_from: self.moved_from,
             approximate_member_count,
         }
     }
@@ -1152,6 +1153,7 @@ impl From<Server> for crate::Server {
             events_enabled: value.events_enabled,
             media_filter: value.media_filter,
             tournaments: value.tournaments,
+            moved_from: value.moved_from,
         }
     }
 }
@@ -1198,6 +1200,7 @@ impl From<crate::PartialServer> for PartialServer {
             events_enabled: value.events_enabled,
             media_filter: value.media_filter,
             tournaments: value.tournaments,
+            moved_from: value.moved_from,
             approximate_member_count: None,
         }
     }
@@ -1247,6 +1250,7 @@ impl From<PartialServer> for crate::PartialServer {
             events_enabled: value.events_enabled,
             media_filter: value.media_filter,
             tournaments: value.tournaments,
+            moved_from: value.moved_from,
         }
     }
 }

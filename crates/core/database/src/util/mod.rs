@@ -11,6 +11,7 @@ pub mod category_view;
 pub mod cdn_purge;
 pub mod chunked;
 pub mod e2ee;
+pub mod discord_move;
 pub mod email;
 mod funcs;
 pub mod idempotency;

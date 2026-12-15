@@ -121,6 +121,14 @@ pub struct RevoltFeatures {
     pub badge_applications: bool,
     /// Whether such a template can be read by its link (else its text is pasted)
     pub server_import_link: bool,
+    /// Whether an owner can move a whole server from Discord by linking
+    /// their account (proposal 0047)
+    #[serde(default)]
+    pub discord_move: bool,
+    /// Whether members who link Discord get their roles in servers moved
+    /// from there
+    #[serde(default)]
+    pub discord_move_carry_over: bool,
     /// Whether people can save messages to a private list and set
     /// reminders on messages
     pub saved_reminders: bool,
@@ -327,6 +335,10 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             badge_applications: config.features.badge_applications.enabled,
             server_import_link: config.features.server_import.enabled
                 && config.features.server_import.link_fetch,
+            discord_move: config.features.discord_move.enabled && config.discord.configured(),
+            discord_move_carry_over: config.features.discord_move.enabled
+                && config.discord.configured()
+                && config.features.discord_move.carry_over,
             saved_reminders: config.features.saved_reminders.enabled,
             rich_presence: config.features.rich_presence.enabled,
             rich_presence_steam: config.features.rich_presence.enabled

@@ -9,7 +9,9 @@ use revolt_config::config;
 use revolt_database::util::server_import::{
     check_structure, read_template, template_code, ImportError, ImportLimits, LinkError,
 };
-use revolt_database::util::server_import_fetch::{count_read, fetch_template};
+use revolt_database::util::server_import_fetch::{
+    cached_template, count_global, count_read, fetch_template, keep_template,
+};
 use revolt_database::{
     Database, Member, MessageFilter, MessageQuery, MessageTimePeriod, Server, User,
 };
@@ -68,8 +70,17 @@ pub async fn preview(
             if !import.link_fetch {
                 return Err(create_error!(ImportSourceUnavailable));
             }
-            count_read(&user.id, import.reads_per_hour).await?;
-            fetch_template(&import.template_endpoint, &code).await?
+            // the same template read a short while ago: no new call
+            match cached_template(&code).await {
+                Some(text) => text,
+                None => {
+                    count_read(&user.id, import.reads_per_hour).await?;
+                    count_global(import.global_per_minute).await?;
+                    let text = fetch_template(&import.template_endpoint, &code).await?;
+                    keep_template(&code, &text, import.cache_seconds).await;
+                    text
+                }
+            }
         }
         (None, None) => return Err(invalid("nothing_given")),
     };
@@ -197,6 +208,9 @@ mod test {
             config.features.server_import.enabled = true;
             config.features.server_import.link_fetch = link_fetch;
             config.features.server_import.reads_per_hour = reads_per_hour;
+            // the older tests count every call: no keeping, no instance cap
+            config.features.server_import.cache_seconds = 0;
+            config.features.server_import.global_per_minute = 1_000_000;
             if let Some(endpoint) = endpoint {
                 config.features.server_import.template_endpoint = endpoint;
             }
@@ -429,6 +443,7 @@ mod test {
             "huge00000000" => (200, "x".repeat(1_200_000), ""),
             "page00000000" => (200, "<html>not json</html>".to_string(), ""),
             "silent000000" => (0, String::new(), ""),
+            code if code.starts_with("fresh") => (200, template().to_string(), ""),
             _ => (404, "{}".to_string(), ""),
         }
     }
@@ -515,6 +530,73 @@ mod test {
         let response = post(&harness, &other.token, "/preview", link).await;
         assert_eq!(response.status(), Status::Ok);
         previewed(&harness, &session.token).await;
+    }
+
+    /// A template read a moment ago is given again without a new call
+    #[rocket::async_test]
+    async fn a_read_template_is_kept_for_a_while() {
+        let (endpoint, seen) = stub(answers).await;
+        revolt_config::overwrite_config(move |config| {
+            config.features.server_import.enabled = true;
+            config.features.server_import.link_fetch = true;
+            config.features.server_import.reads_per_hour = 5;
+            config.features.server_import.cache_seconds = 600;
+            config.features.server_import.global_per_minute = 1_000_000;
+            config.features.server_import.template_endpoint = endpoint;
+        })
+        .await;
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+        let (_, other, _) = harness.new_user().await;
+        let code = format!("fresh{}", ulid::Ulid::new());
+        let link = json!({ "link": code });
+        for token in [&session.token, &other.token, &session.token] {
+            let response = post(&harness, token, "/preview", link.clone()).await;
+            assert_eq!(response.status(), Status::Ok);
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "one call for the same template"
+        );
+    }
+
+    /// The whole instance has a cap per minute: the reads past it make no
+    /// call and say so
+    #[rocket::async_test]
+    async fn link_reads_have_an_instance_cap() {
+        let (endpoint, seen) = stub(answers).await;
+        revolt_config::overwrite_config(move |config| {
+            config.features.server_import.enabled = true;
+            config.features.server_import.link_fetch = true;
+            config.features.server_import.reads_per_hour = 50;
+            config.features.server_import.cache_seconds = 0;
+            config.features.server_import.global_per_minute = 1;
+            config.features.server_import.template_endpoint = endpoint;
+        })
+        .await;
+        let harness = TestHarness::new().await;
+        let mut refused_once = false;
+        for _ in 0..3 {
+            // a new person each time: only the instance cap can say no
+            let (_, session, _) = harness.new_user().await;
+            let response = post(
+                &harness,
+                &session.token,
+                "/preview",
+                json!({ "link": "hgM48av5Q69A" }),
+            )
+            .await;
+            if response.status() == Status::TooManyRequests {
+                let error: Value = response.into_json().await.unwrap();
+                assert_eq!(error["type"], "RateLimited");
+                assert_eq!(error["global"], true);
+                refused_once = true;
+                break;
+            }
+        }
+        assert!(refused_once);
+        assert!(seen.lock().unwrap().len() <= 1);
     }
 
     /// What the preview showed is what gets built

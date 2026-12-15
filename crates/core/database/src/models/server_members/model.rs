@@ -165,6 +165,16 @@ impl Member {
             }
         }
 
+        // A server moved from Discord: the roles the person held there, if
+        // they linked Discord (proposal 0047)
+        if user.bot.is_none() {
+            for role in crate::util::discord_move::carry::roles_for(db, server, &user.id).await? {
+                if !member.roles.contains(&role) {
+                    member.roles.push(role);
+                }
+            }
+        }
+
         if let Some(updated) = db.insert_or_merge_member(&member).await? {
             member = updated;
         }

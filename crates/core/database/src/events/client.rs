@@ -732,6 +732,11 @@ pub enum EventV1 {
     /// An invite or application changed: sent to the person it names and to
     /// the team's captain and co-captains
     TeamRequestUpdate(revolt_models::v0::TeamRequest),
+    /// A move from Discord changed (sent to its owner only)
+    DiscordMoveUpdate {
+        #[serde(rename = "move")]
+        discord_move: revolt_models::v0::DiscordMove,
+    },
 }
 
 /// People named in one queue message of `EventV1::private_broadcast`

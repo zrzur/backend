@@ -48,6 +48,7 @@ mod user_notes;
 mod price_regions;
 mod gift_codes;
 mod linked_roles;
+mod discord_moves;
 mod e2ee;
 mod server_bans;
 mod server_events;
@@ -117,6 +118,7 @@ pub use user_notes::*;
 pub use price_regions::*;
 pub use gift_codes::*;
 pub use linked_roles::*;
+pub use discord_moves::*;
 pub use e2ee::*;
 pub use server_bans::*;
 pub use server_events::*;
@@ -210,6 +212,7 @@ pub trait AbstractDatabase:
     + price_regions::AbstractPriceRegions
     + gift_codes::AbstractGiftCodes
     + linked_roles::AbstractLinkedRoles
+    + discord_moves::AbstractDiscordMoves
     + e2ee::AbstractE2ee
     + desk_pending::AbstractDeskPending
 {

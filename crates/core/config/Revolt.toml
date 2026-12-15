@@ -833,6 +833,28 @@ enabled = true
 link_fetch = true
 template_endpoint = "https://discord.com/api/v10/guilds/templates/"
 reads_per_hour = 5
+# Link reads of the whole instance in a minute (they all come from one
+# address), and how long a template read is kept and given again (seconds).
+global_per_minute = 30
+cache_seconds = 600
+
+[features.discord_move]
+# "Move your server from Discord" (proposal 0047): the owner links Discord,
+# adds a read-only Zrzur bot, Zrzur reads the server over REST and builds it
+# here. Off until Maher created the Discord application and the legal check
+# is done; also off while [discord] misses a credential or origin.
+enabled = false
+# Members who link Discord get the roles they held there (owner can turn it off)
+carry_over = true
+# The bot leaves every server at the latest this long after it was added
+bot_stay_hours = 24
+# Requests per second to Discord's API for the whole instance (Discord: 50)
+global_per_second = 40
+# Pictures fetched from Discord's CDN at the same time, and the largest one
+cdn_parallel = 4
+max_image_bytes = 10000000
+# Moves one account may start in a day
+moves_per_day = 3
 
 [features.age_safety]
 # Sign-up may take the month and year of birth (off: the app asks at the
@@ -1468,3 +1490,19 @@ proxy = ""
 pushd = ""
 crond = ""
 gifbox = ""
+
+[discord]
+# The Discord application for "Move your server from Discord" and the member
+# "discord" connection. Placeholders only: the real values live in the
+# server's secret config (Revolt.overrides.toml), never in git.
+client_id = ""
+client_secret = ""
+bot_token = ""
+# Web app origins; register <origin>/discord-move/return,
+# <origin>/discord-move/bot-return and <origin>/connections/discord/return
+# as redirect URIs at Discord
+return_origins = []
+api_base = "https://discord.com/api/v10"
+auth_base = "https://discord.com"
+cdn_base = "https://cdn.discordapp.com"
+pkce = true

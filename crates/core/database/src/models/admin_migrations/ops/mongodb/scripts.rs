@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 126; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 127; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -145,6 +145,10 @@ const PENDING_GIFT_CODE_INDEXES: i32 = 123;
 const PENDING_LINKED_ROLE_INDEXES: i32 = 124;
 /// Own stickers (owner, 2026-12-12): the index of a person's stickers.
 const PENDING_USER_STICKER_INDEX: i32 = 125;
+/// Moves from Discord (proposal 0047): a person's moves, the sweeper, role
+/// maps by Discord server, a member's read roles. Indexes only. Safe to run
+/// twice. Renumber when another branch took 126 first.
+const PENDING_DISCORD_MOVE_INDEXES: i32 = 126;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
@@ -2957,6 +2961,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
     if revision <= PENDING_USER_STICKER_INDEX {
         info!("Running migration [revision {PENDING_USER_STICKER_INDEX} / 12-12-2026]: Index of a person's own stickers");
         create_user_sticker_index(&db.db()).await;
+    }
+
+    if revision <= PENDING_DISCORD_MOVE_INDEXES {
+        info!("Running migration [revision {PENDING_DISCORD_MOVE_INDEXES} / 15-12-2026]: Indexes for moves from Discord (0047)");
+        create_discord_move_indexes(&db.db()).await;
     }
 
     // Reminder to update LATEST_REVISION when adding new migrations.
@@ -6372,6 +6381,31 @@ pub async fn create_user_sticker_index(db: &crate::mongodb::Database) {
     })
     .await
     .expect("Failed to create the user sticker index");
+}
+
+/// Indexes of moves from Discord. Safe to run twice.
+pub async fn create_discord_move_indexes(db: &crate::mongodb::Database) {
+    for (collection, indexes) in [
+        (
+            "discord_moves",
+            vec![
+                doc! { "key": { "owner_id": 1_i32, "_id": -1_i32 }, "name": "owner_id" },
+                doc! { "key": { "state": 1_i32 }, "name": "state" },
+            ],
+        ),
+        (
+            "discord_role_maps",
+            vec![doc! { "key": { "guild_id": 1_i32 }, "name": "guild_id" }],
+        ),
+        (
+            "discord_member_roles",
+            vec![doc! { "key": { "user_id": 1_i32 }, "name": "user_id" }],
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": indexes })
+            .await
+            .expect("Failed to create the Discord move indexes");
+    }
 }
 
 /// The index of a server's stickers, oldest first. Safe to run twice.

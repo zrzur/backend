@@ -2409,6 +2409,11 @@ pub struct Features {
     #[serde(default)]
     pub server_import: FeaturesServerImport,
 
+    /// "Move your server from Discord": the owner links Discord and a
+    /// read-only bot reads the server (needs `[discord]`)
+    #[serde(default)]
+    pub discord_move: FeaturesDiscordMove,
+
     #[serde(default)]
     pub badge_applications: FeaturesBadgeApplications,
     /// Boxed: the settings are copied onto the stack of every request, and
@@ -2641,6 +2646,21 @@ pub struct FeaturesServerImport {
     /// Link reads one account may ask for in an hour
     #[serde(default = "server_import_per_hour")]
     pub reads_per_hour: i64,
+    /// Link reads this whole instance makes in a minute: all of them share
+    /// one address towards Discord
+    #[serde(default = "server_import_global_per_minute")]
+    pub global_per_minute: i64,
+    /// How long a template that was read is kept and given again without a
+    /// new call (0: not kept)
+    #[serde(default = "server_import_cache_seconds")]
+    pub cache_seconds: u64,
+}
+
+fn server_import_global_per_minute() -> i64 {
+    30
+}
+fn server_import_cache_seconds() -> u64 {
+    600
 }
 
 fn server_import_endpoint() -> String {
@@ -2657,7 +2677,118 @@ impl Default for FeaturesServerImport {
             link_fetch: false,
             template_endpoint: server_import_endpoint(),
             reads_per_hour: server_import_per_hour(),
+            global_per_minute: server_import_global_per_minute(),
+            cache_seconds: server_import_cache_seconds(),
         }
+    }
+}
+
+/// "Move your server from Discord" (proposal 0047). Off by default; also off
+/// while `[discord]` misses its client id, secret, bot token or origins.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct FeaturesDiscordMove {
+    /// The whole feature: owner link, move jobs and the member link
+    pub enabled: bool,
+    /// Members who link Discord get the roles they held in the old server
+    pub carry_over: bool,
+    /// The bot leaves a server at the latest this many hours after it was
+    /// added, whatever state the move is in
+    pub bot_stay_hours: i64,
+    /// Requests to Discord's API per second for the whole instance
+    pub global_per_second: u32,
+    /// Pictures fetched from Discord's CDN at the same time
+    pub cdn_parallel: usize,
+    /// Largest picture taken from Discord's CDN, in bytes
+    pub max_image_bytes: usize,
+    /// Moves one account may start in a day
+    pub moves_per_day: i64,
+}
+
+impl Default for FeaturesDiscordMove {
+    fn default() -> Self {
+        FeaturesDiscordMove {
+            enabled: false,
+            carry_over: true,
+            bot_stay_hours: 24,
+            global_per_second: 40,
+            cdn_parallel: 4,
+            max_image_bytes: 10_000_000,
+            moves_per_day: 3,
+        }
+    }
+}
+
+/// The Discord application Zrzur moves servers with. The client id, secret
+/// and bot token live only in the server's secret config, never in git.
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub struct Discord {
+    /// Application (client) id from the Discord Developer Portal
+    pub client_id: String,
+    /// OAuth2 client secret
+    pub client_secret: String,
+    /// The application's bot token
+    pub bot_token: String,
+    /// Web app origins Discord may send people back to. Each one's
+    /// `/discord-move/return`, `/discord-move/bot-return` and
+    /// `/connections/discord/return` must be registered at Discord.
+    pub return_origins: Vec<String>,
+    /// Discord's REST API. Changed only for a test stack's mock.
+    pub api_base: String,
+    /// Discord's sign-in pages. Changed only for a test stack's mock.
+    pub auth_base: String,
+    /// Discord's picture host. Changed only for a test stack's mock.
+    pub cdn_base: String,
+    /// Send a PKCE challenge with the owner and member sign-in
+    pub pkce: bool,
+}
+
+impl Default for Discord {
+    fn default() -> Self {
+        Discord {
+            client_id: String::new(),
+            client_secret: String::new(),
+            bot_token: String::new(),
+            return_origins: vec![],
+            api_base: "https://discord.com/api/v10".into(),
+            auth_base: "https://discord.com".into(),
+            cdn_base: "https://cdn.discordapp.com".into(),
+            pkce: true,
+        }
+    }
+}
+
+impl std::fmt::Debug for Discord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Discord")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &(!self.client_secret.is_empty()))
+            .field("bot_token", &(!self.bot_token.is_empty()))
+            .field("return_origins", &self.return_origins)
+            .field("api_base", &self.api_base)
+            .field("auth_base", &self.auth_base)
+            .field("cdn_base", &self.cdn_base)
+            .field("pkce", &self.pkce)
+            .finish()
+    }
+}
+
+impl Discord {
+    /// The application can sign people in and run its bot
+    pub fn configured(&self) -> bool {
+        !self.client_id.trim().is_empty()
+            && !self.client_secret.trim().is_empty()
+            && !self.bot_token.trim().is_empty()
+            && !self.return_origins.is_empty()
+    }
+
+    /// The origin is one Discord may send people back to
+    pub fn allows_origin(&self, origin: &str) -> bool {
+        let origin = origin.trim_end_matches('/');
+        self.return_origins
+            .iter()
+            .any(|allowed| allowed.trim_end_matches('/') == origin)
     }
 }
 
@@ -3127,6 +3258,9 @@ pub struct Settings {
     pub files: Files,
     pub crypto: Crypto,
     pub features: Features,
+    /// The Discord application behind "Move your server from Discord"
+    #[serde(default)]
+    pub discord: Discord,
     pub sentry: Sentry,
     pub production: bool,
     pub environment: String,
@@ -4768,6 +4902,33 @@ mod release_integrity_tests {
             "https://discord.com/api/v10/guilds/templates/"
         );
         assert_eq!(s.features.server_import.reads_per_hour, 5);
+        assert_eq!(s.features.server_import.global_per_minute, 30);
+        assert_eq!(s.features.server_import.cache_seconds, 600);
+    }
+
+    /// The move from Discord ships off, with no credential, Discord's own
+    /// addresses, and its secrets never in the debug print
+    #[test]
+    fn shipped_discord_move_is_off() {
+        let s = shipped();
+        assert!(!s.features.discord_move.enabled);
+        assert!(s.features.discord_move.carry_over);
+        assert_eq!(s.features.discord_move.bot_stay_hours, 24);
+        assert_eq!(s.features.discord_move.cdn_parallel, 4);
+        assert!(!s.discord.configured());
+        assert!(s.discord.client_secret.is_empty() && s.discord.bot_token.is_empty());
+        assert_eq!(s.discord.api_base, "https://discord.com/api/v10");
+        assert_eq!(s.discord.cdn_base, "https://cdn.discordapp.com");
+        let mut set = s.discord.clone();
+        set.client_secret = "very-secret-value".into();
+        set.bot_token = "bot-token-value".into();
+        let printed = format!("{set:?}");
+        assert!(!printed.contains("very-secret-value") && !printed.contains("bot-token-value"));
+        set.client_id = "1".into();
+        set.return_origins = vec!["https://app.zrzur.com/".into()];
+        assert!(set.configured());
+        assert!(set.allows_origin("https://app.zrzur.com"));
+        assert!(!set.allows_origin("https://evil.example"));
     }
 
     #[test]

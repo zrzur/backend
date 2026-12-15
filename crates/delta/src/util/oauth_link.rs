@@ -26,6 +26,9 @@ pub enum Service {
     Spotify,
     Xbox,
     Playstation,
+    /// Discord: for role carry-over in servers moved from Discord (proposal
+    /// 0047); the application of `[discord]`
+    Discord,
 }
 
 pub const TWITCH_AUTH: &str = "https://id.twitch.tv";
@@ -43,15 +46,17 @@ pub const XBOX_XSTS: &str = "https://xsts.auth.xboxlive.com";
 /// No public default: Sony names the addresses in a partner agreement
 pub const PLAYSTATION_AUTH: &str = "https://ca.account.sony.com/api";
 pub const PLAYSTATION_API: &str = "https://m.np.playstation.com/api";
+pub const DISCORD_AUTH: &str = "https://discord.com";
 
 impl Service {
-    pub const ALL: [Service; 6] = [
+    pub const ALL: [Service; 7] = [
         Service::Twitch,
         Service::Github,
         Service::Battlenet,
         Service::Spotify,
         Service::Xbox,
         Service::Playstation,
+        Service::Discord,
     ];
 
     pub fn parse(name: &str) -> Option<Service> {
@@ -62,6 +67,7 @@ impl Service {
             "spotify" => Some(Service::Spotify),
             "xbox" => Some(Service::Xbox),
             "playstation" => Some(Service::Playstation),
+            "discord" => Some(Service::Discord),
             _ => None,
         }
     }
@@ -75,6 +81,7 @@ impl Service {
             Service::Spotify => "spotify",
             Service::Xbox => "xbox",
             Service::Playstation => "playstation",
+            Service::Discord => "discord",
         }
     }
 
@@ -87,6 +94,7 @@ impl Service {
             Service::Spotify => connections.spotify,
             Service::Xbox => connections.xbox,
             Service::Playstation => connections.playstation,
+            Service::Discord => discord_config().await,
         }
     }
 
@@ -98,12 +106,13 @@ impl Service {
             Service::Spotify => config.auth_base_or(SPOTIFY_AUTH),
             Service::Xbox => config.auth_base_or(XBOX_AUTH),
             Service::Playstation => config.auth_base_or(PLAYSTATION_AUTH),
+            Service::Discord => config.auth_base_or(DISCORD_AUTH),
         }
     }
 
     /// GitHub and Spotify support PKCE; the others rely on the client secret
     pub fn uses_pkce(self) -> bool {
-        matches!(self, Service::Github | Service::Spotify)
+        matches!(self, Service::Github | Service::Spotify | Service::Discord)
     }
 
     /// The service's own sign-in page. No scope beyond reading who the
@@ -126,6 +135,9 @@ impl Service {
             Service::Xbox => ("/oauth20_authorize.srf", "XboxLive.signin"),
             // the partner scope for reading the person's own online id
             Service::Playstation => ("/authz/v3/oauth/authorize", "psn:s2s openid"),
+            // who they are, which servers they are in, and their roles in
+            // the moved ones; nothing else
+            Service::Discord => ("/oauth2/authorize", "identify guilds guilds.members.read"),
         };
         let mut url = url::Url::parse(&format!("{}{path}", self.auth_base(config)))
             .expect("service sign-in address");
@@ -149,6 +161,9 @@ impl Service {
             if self == Service::Twitch {
                 query.append_pair("force_verify", "true");
             }
+            if self == Service::Discord {
+                query.append_pair("prompt", "consent");
+            }
         }
         url.to_string()
     }
@@ -161,7 +176,26 @@ impl Service {
             Service::Spotify => format!("{}/api/token", self.auth_base(config)),
             Service::Xbox => format!("{}/oauth20_token.srf", self.auth_base(config)),
             Service::Playstation => format!("{}/authz/v3/oauth/token", self.auth_base(config)),
+            Service::Discord => format!("{}/oauth2/token", config.api_base_or(DISCORD_AUTH)),
         }
+    }
+}
+
+/// Discord's settings in the shape of the other services': the app of
+/// `[discord]`, usable only while the move from Discord is on
+pub async fn discord_config() -> ApiConnectionOAuth {
+    let settings = config().await;
+    let discord = settings.discord;
+    if !settings.features.discord_move.enabled || !discord.configured() {
+        return ApiConnectionOAuth::default();
+    }
+    ApiConnectionOAuth {
+        client_id: discord.client_id,
+        client_secret: discord.client_secret,
+        return_origins: discord.return_origins,
+        auth_base: discord.auth_base,
+        api_base: discord.api_base,
+        ..Default::default()
     }
 }
 
@@ -353,7 +387,7 @@ pub async fn exchange_code(
         request = match service {
             // Battle.net takes the client by HTTP basic
             // Battle.net, Spotify and PlayStation take the client by HTTP basic
-            Service::Battlenet | Service::Spotify | Service::Playstation => {
+            Service::Battlenet | Service::Spotify | Service::Playstation | Service::Discord => {
                 request.basic_auth(&config.client_id, Some(&config.client_secret))
             }
             _ => {
@@ -688,6 +722,8 @@ pub async fn identify(service: Service, config: &ApiConnectionOAuth, token: &str
             let _ = (&xsts.token, &claim.uhs);
             xbox_identity(&claim.xid, &claim.gtg)
         }
+        // linked through `discord_move::member_finish`, never here
+        Service::Discord => Err(create_error!(InvalidOperation)),
         Service::Playstation => {
             let me: PlaystationMe = get_json(
                 client()
@@ -778,6 +814,7 @@ pub mod test_services {
             Service::Xbox => xbox_identity(id, &format!("Gamer {}", &id[..id.len().min(6)]))?,
             // an online id is 3 to 16 characters
             Service::Playstation => playstation_identity(id, &format!("psn_{}", &id[id.len().saturating_sub(10)..]))?,
+            Service::Discord => return Err(create_error!(InvalidOperation)),
         })
     }
 }

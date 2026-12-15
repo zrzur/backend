@@ -125,6 +125,9 @@ auto_derived!(
         pub playstation: ServiceConnection,
         #[cfg_attr(feature = "serde", serde(default))]
         pub bluesky: ServiceConnection,
+        /// Discord: carries roles over in servers moved from Discord
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub discord: ServiceConnection,
     }
 
     /// Start proving a Bluesky handle is yours (P7-15)

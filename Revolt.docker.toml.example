@@ -400,6 +400,19 @@ official_server = ""
 imprint = ""
 contact = ""
 
+# "Move your server from Discord" (proposal 0047). Off by default. To turn it
+# on, create a Discord application with a bot (no privileged intents), register
+# the three redirect URIs per origin, fill [discord] in your secret config and
+# set enabled = true.
+# [features.discord_move]
+# enabled = true
+#
+# [discord]
+# client_id = "<your Discord application id>"
+# client_secret = "<your Discord OAuth2 client secret>"
+# bot_token = "<your Discord bot token>"
+# return_origins = ["http://local.zrzur.com"]
+
 [sentry]
 # Configuration for Sentry error reporting
 api = ""
