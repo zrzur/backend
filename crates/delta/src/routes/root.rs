@@ -494,6 +494,7 @@ mod test {
             api: String::new(),
             events: String::new(),
             autumn: String::new(),
+            autumn_internal: String::new(),
             january: "http://january:14705".into(),
             january_public: "http://127.0.0.1:14705".into(),
             livekit: Default::default(),

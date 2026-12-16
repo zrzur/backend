@@ -263,7 +263,14 @@ async fn upload(
     struct Uploaded {
         id: String,
     }
-    let base = revolt_config::config().await.hosts.autumn;
+    let hosts = revolt_config::config().await.hosts;
+    // the file service as the API reaches it (inside Docker: its service
+    // name), else its public address
+    let base = if hosts.autumn_internal.is_empty() {
+        hosts.autumn
+    } else {
+        hosts.autumn_internal
+    };
     let boundary = ulid::Ulid::new().to_string();
     let response = reqwest::Client::new()
         .post(format!(
@@ -992,16 +999,12 @@ async fn build_phase(db: &Database, api: &DiscordApi, item: &mut DiscordMove) ->
         Ok(Err(Stopped)) => cancel_now(db, api, item).await,
         Err(error) => {
             log::warn!("discord move {}: build stopped: {error:?}", item.id);
-            let (code, resumable) = match error.error_type {
-                revolt_result::ErrorType::RateLimited { .. } => ("rate_limited", true),
-                revolt_result::ErrorType::TooManyServers { .. }
-                | revolt_result::ErrorType::CantCreateServers => ("server_limit", false),
-                revolt_result::ErrorType::ImportTargetNotEmpty
-                | revolt_result::ErrorType::NotOwner => ("build_failed", false),
-                _ => ("build_failed", true),
-            };
+            let (code, resumable, resets_at) = failure_of(&error.error_type);
             // what was built stays: a resume goes on from `done_keys`
             item.fail(code, resumable);
+            if let Some(error) = item.error.as_mut() {
+                error.resets_at = resets_at;
+            }
             item.upload_secret = None;
             item.save_and_publish(db).await
         }
@@ -1185,4 +1188,22 @@ pub fn postable(
         }
     }
     out
+}
+
+/// How a build error is told to the owner: its code, whether resume may
+/// carry on, and when a server may be made again
+pub fn failure_of(error: &revolt_result::ErrorType) -> (&'static str, bool, Option<i64>) {
+    use revolt_result::ErrorType;
+    match error {
+        ErrorType::RateLimited { .. } => ("rate_limited", true, None),
+        // the daily or weekly pace of new servers: resume works once it resets
+        ErrorType::TooManyServerCreations { resets_at, .. } => {
+            ("server_creation_limit", true, *resets_at)
+        }
+        ErrorType::TooManyServers { .. }
+        | ErrorType::TooManyOwnedServers { .. }
+        | ErrorType::CantCreateServers => ("server_limit", false, None),
+        ErrorType::ImportTargetNotEmpty | ErrorType::NotOwner => ("build_failed", false, None),
+        _ => ("build_failed", true, None),
+    }
 }

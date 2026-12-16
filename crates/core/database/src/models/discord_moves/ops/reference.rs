@@ -111,6 +111,23 @@ impl AbstractDiscordMoves for ReferenceDb {
             .cloned())
     }
 
+    async fn fetch_discord_member_roles_of(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<DiscordMemberRoles>> {
+        let mut found: Vec<DiscordMemberRoles> = self
+            .discord_member_roles
+            .lock()
+            .await
+            .values()
+            .filter(|roles| roles.user_id == user_id)
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| a.guild_id.cmp(&b.guild_id));
+        found.truncate(50);
+        Ok(found)
+    }
+
     async fn delete_discord_member_roles_of(&self, user_id: &str) -> Result<()> {
         self.discord_member_roles
             .lock()

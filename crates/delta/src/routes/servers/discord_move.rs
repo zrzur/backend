@@ -570,6 +570,9 @@ pub async fn build(
                 return Err(create_error!(CantCreateServers));
             }
             user.can_acquire_server(db).await?;
+            // the pace of new servers: say so now, not after the build started
+            let claim = user.claim_server_creation(db).await?;
+            user.release_server_creation(db, &claim).await;
             None
         }
     };
@@ -851,6 +854,71 @@ pub async fn roles_edit(
     }
     db.save_discord_role_map(&map).await?;
     Ok(Json(settings_view(db, &server).await?))
+}
+
+/// # Fetch My Roles from Discord
+///
+/// For the signed-in member who linked Discord: each server moved from a
+/// Discord server they are in, with the roles they bring (control roles
+/// never come). Empty when Discord is not linked.
+#[openapi(tag = "User Information")]
+#[get("/@me/discord_roles")]
+pub async fn my_carried_roles(
+    db: &State<Database>,
+    user: User,
+) -> Result<Json<Vec<v0::DiscordCarriedServer>>> {
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    let held = db.fetch_discord_member_roles_of(&user.id).await?;
+    if held.is_empty() {
+        return Ok(Json(vec![]));
+    }
+    let guilds: Vec<String> = held.iter().map(|roles| roles.guild_id.clone()).collect();
+    let maps = db.fetch_discord_role_maps_by_guilds(&guilds).await?;
+    let switched_on = config().await.features.discord_move.carry_over;
+    let mut out = vec![];
+    for map in maps.iter().take(50) {
+        let Some(mine) = held.iter().find(|roles| roles.guild_id == map.guild_id) else {
+            continue;
+        };
+        let Ok(server) = db.fetch_server(&map.server_id).await else {
+            continue;
+        };
+        let member = db.fetch_member(&server.id, &user.id).await.ok();
+        let roles = map
+            .roles
+            .iter()
+            .filter(|link| link.carry && !link.held_back)
+            .filter(|link| mine.role_ids.contains(&link.discord_role_id))
+            .filter_map(|link| {
+                server
+                    .roles
+                    .get(&link.role_id)
+                    .map(|role| v0::DiscordCarriedRole {
+                        id: link.role_id.clone(),
+                        name: role.name.clone(),
+                        given: member
+                            .as_ref()
+                            .is_some_and(|member| member.roles.contains(&link.role_id)),
+                    })
+            })
+            .collect();
+        out.push(v0::DiscordCarriedServer {
+            server: server.id.clone(),
+            server_name: server.name.clone(),
+            guild_name: map.guild_name.clone(),
+            carry_over: map.carry_over && switched_on,
+            member: member.is_some(),
+            roles,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.server_name
+            .to_lowercase()
+            .cmp(&b.server_name.to_lowercase())
+    });
+    Ok(Json(out))
 }
 
 /// Member link of Discord (the `discord` connection): read who they are and

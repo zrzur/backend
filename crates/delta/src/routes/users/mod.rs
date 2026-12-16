@@ -60,6 +60,7 @@ mod unblock_user;
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![
         // User Information
+        super::servers::discord_move::my_carried_roles,
         fetch_self::fetch,
         fetch_user::fetch,
         fetch_user_flags::fetch_user_flags,

@@ -55,10 +55,18 @@ auto_derived!(
     /// Why a move stopped
     pub struct DiscordMoveError {
         /// `discord_unavailable`, `discord_forbidden`, `bot_removed`,
-        /// `rate_limited`, `server_limit`, `build_failed`, `expired`, `internal`
+        /// `rate_limited`, `server_limit`, `server_creation_limit`,
+        /// `build_failed`, `expired`, `internal`
         pub code: String,
         /// Resume can carry on from where it stopped
         pub resumable: bool,
+        /// `server_creation_limit`: when a new server may be made again
+        /// (milliseconds since the epoch), so resume works from then
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Option::is_none", default)
+        )]
+        pub resets_at: Option<i64>,
     }
 
     /// One thing in a preview group the owner can leave out
@@ -394,5 +402,29 @@ auto_derived!(
         pub carry_over: Option<bool>,
         #[cfg_attr(feature = "serde", serde(default))]
         pub roles: HashMap<String, bool>,
+    }
+
+    /// One role a member brings from Discord into a moved server
+    pub struct DiscordCarriedRole {
+        /// Zrzur role id
+        pub id: String,
+        pub name: String,
+        /// The member has it now (false: given when they join)
+        pub given: bool,
+    }
+
+    /// For the signed-in member: what Discord roles came with them into
+    /// one server moved from Discord
+    pub struct DiscordCarriedServer {
+        /// Zrzur server id
+        pub server: String,
+        pub server_name: String,
+        /// Name of the Discord server it was moved from
+        pub guild_name: String,
+        /// The owner has carry-over on (off: nothing is given any more)
+        pub carry_over: bool,
+        /// The member is in the server
+        pub member: bool,
+        pub roles: Vec<DiscordCarriedRole>,
     }
 );

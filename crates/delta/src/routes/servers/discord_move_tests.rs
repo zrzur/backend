@@ -888,6 +888,46 @@ async fn members_get_their_roles() {
         "the member's token was revoked"
     );
 
+    // the member sees what came with them
+    let carried = ok(call(
+        harness,
+        &member_session.token,
+        "GET",
+        "/users/@me/discord_roles",
+        None,
+    )
+    .await)
+    .await;
+    let carried = carried.as_array().unwrap();
+    assert_eq!(carried.len(), 1);
+    assert_eq!(carried[0]["server"], server.id.as_str());
+    assert_eq!(carried[0]["member"], true);
+    assert_eq!(carried[0]["carry_over"], true);
+    let mut names: Vec<(&str, bool)> = carried[0]["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|role| {
+            (
+                role["name"].as_str().unwrap(),
+                role["given"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, [("Members", true), ("Mods", true)]);
+    // someone who never linked Discord: nothing
+    let none = ok(call(
+        harness,
+        &late_session.token,
+        "GET",
+        "/users/@me/discord_roles",
+        None,
+    )
+    .await)
+    .await;
+    assert_eq!(none, json!([]));
+
     // only the owner sees or changes the setting
     let path = format!("/servers/{}/discord_roles", server.id);
     let response = call(harness, &member_session.token, "GET", &path, None).await;
@@ -1007,6 +1047,19 @@ async fn joiners_get_their_roles() {
         .await
         .unwrap();
     connect(harness, &member_session.token, mock::MEMBER).await;
+    // not in the server yet: the roles wait for the join
+    let waiting = ok(call(
+        harness,
+        &member_session.token,
+        "GET",
+        "/users/@me/discord_roles",
+        None,
+    )
+    .await)
+    .await;
+    assert_eq!(waiting[0]["member"], false);
+    assert_eq!(waiting[0]["roles"][0]["name"], "Mods");
+    assert_eq!(waiting[0]["roles"][0]["given"], false);
     Member::create(&harness.db, &server, &member, None)
         .await
         .unwrap();
@@ -1022,4 +1075,69 @@ async fn joiners_get_their_roles() {
         .collect();
     assert_eq!(names, ["Mods"], "the owner left Members out");
     let _: &User = &member;
+}
+
+/// The pace of new servers is its own error, and a resume works once it
+/// resets; a hard limit is not resumable
+#[test]
+fn build_errors_are_told_apart() {
+    use crate::util::discord_move_job::failure_of;
+    use revolt_result::ErrorType;
+    assert_eq!(
+        failure_of(&ErrorType::TooManyServerCreations {
+            max: 1,
+            days: 1,
+            resets_at: Some(1_797_461_727_998),
+        }),
+        ("server_creation_limit", true, Some(1_797_461_727_998))
+    );
+    assert_eq!(
+        failure_of(&ErrorType::TooManyOwnedServers { max: 100 }),
+        ("server_limit", false, None)
+    );
+    assert_eq!(
+        failure_of(&ErrorType::RateLimited {
+            retry_after: 1,
+            global: false
+        }),
+        ("rate_limited", true, None)
+    );
+    assert_eq!(
+        failure_of(&ErrorType::InternalError),
+        ("build_failed", true, None)
+    );
+}
+
+/// The pace of new servers stops a build before it starts, with its own
+/// error
+#[rocket::async_test]
+async fn the_server_pace_is_told_before_the_build() {
+    let setup = setup_with(|config| {
+        config.features.limits.global.server_creations_per_day = 1;
+        config
+            .features
+            .limits
+            .global
+            .new_user_server_creations_per_day = 1;
+    })
+    .await;
+    let harness = &setup.harness;
+    let (_, session, user) = harness.new_user().await;
+    // today's one new server is already made
+    user.claim_server_creation(&harness.db).await.unwrap();
+    let (id, fetched) = previewed(&setup, &session.token).await;
+    let body = json!({ "name": "Arabic Gamers", "structure": fetched["preview"]["structure"] });
+    let response = call(
+        harness,
+        &session.token,
+        "POST",
+        &format!("/servers/import/discord/moves/{id}/build"),
+        Some(body),
+    )
+    .await;
+    refused(response, Status::TooManyRequests, "TooManyServerCreations").await;
+    assert_eq!(
+        harness.db.fetch_discord_move(&id).await.unwrap().state,
+        v0::DiscordMoveState::PreviewReady
+    );
 }

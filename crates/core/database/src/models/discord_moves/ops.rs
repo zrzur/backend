@@ -44,6 +44,10 @@ pub trait AbstractDiscordMoves: Sync + Send {
         guild_id: &str,
     ) -> Result<Option<DiscordMemberRoles>>;
 
+    /// A member's read roles, one entry per moved guild (at most 50)
+    async fn fetch_discord_member_roles_of(&self, user_id: &str)
+        -> Result<Vec<DiscordMemberRoles>>;
+
     /// Everything stored for a member who unlinked Discord
     async fn delete_discord_member_roles_of(&self, user_id: &str) -> Result<()>;
 }

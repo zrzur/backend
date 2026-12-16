@@ -191,6 +191,7 @@ impl DiscordMove {
         self.error = Some(v0::DiscordMoveError {
             code: code.to_string(),
             resumable,
+            resets_at: None,
         });
         self.lease_until = 0;
     }

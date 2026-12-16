@@ -103,6 +103,11 @@ pub struct Hosts {
     pub api: String,
     pub events: String,
     pub autumn: String,
+    /// Internal file service URL for uploads the API makes itself (a move
+    /// from Discord). May be a Docker service hostname. When empty,
+    /// `autumn` is used.
+    #[serde(default)]
+    pub autumn_internal: String,
     /// Internal January URL (API/workers). May be a Docker service hostname.
     pub january: String,
     /// Browser-facing January URL advertised on `GET /` as `features.january.url`.
@@ -4061,6 +4066,7 @@ mod billing_mode_tests {
             api: api.to_string(),
             events: String::new(),
             autumn: String::new(),
+            autumn_internal: String::new(),
             january: String::new(),
             january_public: String::new(),
             livekit: HashMap::new(),

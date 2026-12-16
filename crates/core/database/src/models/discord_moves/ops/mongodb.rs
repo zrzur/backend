@@ -155,6 +155,23 @@ impl AbstractDiscordMoves for MongoDb {
             .map_err(|_| create_database_error!("find_one", MEMBERS))
     }
 
+    async fn fetch_discord_member_roles_of(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<DiscordMemberRoles>> {
+        self.find_discord(
+            MEMBERS,
+            doc! { "user_id": user_id },
+            Some(
+                FindOptions::builder()
+                    .sort(doc! { "guild_id": 1 })
+                    .limit(50)
+                    .build(),
+            ),
+        )
+        .await
+    }
+
     async fn delete_discord_member_roles_of(&self, user_id: &str) -> Result<()> {
         self.col::<DiscordMemberRoles>(MEMBERS)
             .delete_many(doc! { "user_id": user_id })

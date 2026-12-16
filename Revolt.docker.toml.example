@@ -27,6 +27,8 @@ app = "http://127.0.0.1:14701"
 api = "http://127.0.0.1:14702"
 events = "ws://127.0.0.1:14703"
 autumn = "http://127.0.0.1:14704"
+# API container calls this to upload the pictures of a move from Discord.
+autumn_internal = "http://autumn:14704"
 # API container calls this for process_embeds — use compose DNS name, not 127.0.0.1.
 # Local Vite: set VITE_DEV_PROXY_URL=http://127.0.0.1:14705 for browser proxy.
 january = "http://january:14705"
