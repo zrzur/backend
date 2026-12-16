@@ -244,8 +244,8 @@
     },
     {
       "path": "MODIFICATIONS.md",
-      "sha256": "fd68b2689e7744af5905e6cc41bd57ff9cd3f664136be0307a09f32c9d265c49",
-      "bytes": 12279,
+      "sha256": "c38f1274732dc25a76621da52e9fc9129730825d8361e7023d4d85a7bb7d0d85",
+      "bytes": 12446,
       "category": "public-documentation"
     },
     {
@@ -274,8 +274,8 @@
     },
     {
       "path": "Revolt.docker.toml.example",
-      "sha256": "0d1073aacbcad60d5e05a67f3c3b1df557642ec48622dc6a8b0207bbef3dfb88",
-      "bytes": 13643,
+      "sha256": "80b168e528d1d05bb0b27635f53a7ce00255ebfeca149efcbddf508b7b82af7e",
+      "bytes": 13757,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -580,8 +580,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "29b6ae9a693709baa4bb3c43d1bbea525f4079e7f45f01f193acfbe5c619b15f",
-      "bytes": 198507,
+      "sha256": "cc434cdc71450ac4cb6608a205d926836b605bbb2b05def9f427f73d43c6a687",
+      "bytes": 198776,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -2152,26 +2152,26 @@
     },
     {
       "path": "crates/core/database/src/models/discord_moves/model.rs",
-      "sha256": "a5be08861db2920f9feabe67162bab3f06846b7731250773c7764b27af55561e",
-      "bytes": 7482,
+      "sha256": "6fd896c5a7279e569ff29aba9ef9934956fea81fcb26c59df38346b0bcac84fc",
+      "bytes": 7511,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/database/src/models/discord_moves/ops.rs",
-      "sha256": "ee90c8e42932cf021d0e487b5ca2faa17b41311631002a6c4164b70967e73d6b",
-      "bytes": 1713,
+      "sha256": "1e92e0e4f8194627859f8b36edb4b766934bfa133bcd683ed3cbbf4a06580888",
+      "bytes": 1893,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/database/src/models/discord_moves/ops/mongodb.rs",
-      "sha256": "8d6df6d03fbfc3b30134f3e93323ba85e763819d604cb572ac64aed52b299e88",
-      "bytes": 5159,
+      "sha256": "dc099d40508103e20911d5048d79527f5aafc3eece2729a40928574844a67767",
+      "bytes": 5588,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/database/src/models/discord_moves/ops/reference.rs",
-      "sha256": "2eaad5768a5a0543fc14fdbf66a164db96be97c27f1f3a1c30d0f5dde2558461",
-      "bytes": 3523,
+      "sha256": "f1bd73837db3957a401eb924717f70c38e605b2fd73d888319ca62ac2d2f9add",
+      "bytes": 4009,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4540,8 +4540,8 @@
     },
     {
       "path": "crates/core/models/src/v0/discord_move.rs",
-      "sha256": "8ca513884747a3790d58656238b5c060f34d8243c2382001849291904d5d29f7",
-      "bytes": 13312,
+      "sha256": "35c47f802f71c5b7a898b71bdd309f56be4a2d1fb5017fdd8e8badda44604815",
+      "bytes": 14479,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6658,8 +6658,8 @@
     },
     {
       "path": "crates/delta/src/routes/root.rs",
-      "sha256": "e0bb08f2c65d93555594e0a2fcfd6462885332e9d8ebed66ec9ac8f4552cddd6",
-      "bytes": 25200,
+      "sha256": "67b6c4f915bc0314cc8fc4b2c2cd243c3981ef7f77e985d66ee302b6fc1a30c0",
+      "bytes": 25244,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6808,14 +6808,14 @@
     },
     {
       "path": "crates/delta/src/routes/servers/discord_move.rs",
-      "sha256": "9d4217ffd6395415fbaca69b09c1b93afc683bca2fbb4e5d859ca9ef146eae7d",
-      "bytes": 33640,
+      "sha256": "d6015ee76ee3d94883eab8003659f451cf97b33647975fa8130055b88633e5c6",
+      "bytes": 36224,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/servers/discord_move_tests.rs",
-      "sha256": "477415765d42eaa8ea3a02397ce9632ddd52325766dddc23d861a5f35eb50770",
-      "bytes": 33676,
+      "sha256": "f7f154c12069e9970c02a84da37c7b92ccab5bc9318617442071539f9766e787",
+      "bytes": 37185,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8008,8 +8008,8 @@
     },
     {
       "path": "crates/delta/src/routes/users/mod.rs",
-      "sha256": "4420ace8503f389dfee59931fac88bafb22ab7e54577e64892a82f637e407d3f",
-      "bytes": 3817,
+      "sha256": "9e82f927fe96c5b7e9ef669533a81f82d60f8b870041b1a4c80cd5f693a5c714",
+      "bytes": 3873,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8458,8 +8458,8 @@
     },
     {
       "path": "crates/delta/src/util/discord_move_job.rs",
-      "sha256": "0056819eb21a35994b7893a8f82feea741bebe826630f6eec6140177db4fe14a",
-      "bytes": 43722,
+      "sha256": "5e7388b2dda781d28fa17d34d59a6dbe075329fa3ca81f284c06a29dfc9b2fca",
+      "bytes": 44495,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8536,8 +8536,8 @@
     },
     {
       "path": "crates/delta/src/util/ratelimits.rs",
-      "sha256": "a5465639fb4a9536b39620e047be9d7a1e0891ceafb8214b32fa0268928339c6",
-      "bytes": 24540,
+      "sha256": "08c5767072f9b228bcdff735f867cf74b46fea63d877da035341d8677c5bf96f",
+      "bytes": 26577,
       "category": "product-source-or-build-manifest"
     },
     {
