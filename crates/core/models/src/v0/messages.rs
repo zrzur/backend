@@ -11,7 +11,7 @@ use rocket::{FromForm, FromFormField};
 
 use iso8601_timestamp::Timestamp;
 
-use super::{Channel, ComponentBlock, DataPoll, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, File, Member, MessageSticker, MessageWebhook, User, Webhook, RE_COLOUR, DataGameInvite, MessageGameInvite};
+use super::{Channel, ComponentBlock, DataPoll, InteractionType, Embed, Poll, EmbedAuthor, EmbedField, EmbedFooter, EmbedProgress, File, Member, MessageSticker, MessageWebhook, User, Webhook, RE_COLOUR, DataGameInvite, MessageGameInvite};
 
 auto_derived_partial!(
     /// Message
@@ -513,6 +513,10 @@ auto_derived!(
         /// Small image by web address, loaded through the media proxy
         #[serde(default)]
         pub thumbnail_url: Option<String>,
+        /// Live progress bar (a song, a stream) that clients move by
+        /// themselves; at most one embed of a message has one
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub progress: Option<EmbedProgress>,
     }
 
     /// What this message should reply to and how
@@ -803,7 +807,20 @@ impl SendableEmbed {
             }
         }
 
+        if let Some(progress) = &self.progress {
+            progress.validate_at(Timestamp::now_utc())?;
+        }
+
         Ok(())
+    }
+
+    /// At most one embed of a message carries a live progress bar
+    pub fn validate_progress_count(embeds: &[SendableEmbed]) -> Result<(), String> {
+        if embeds.iter().filter(|e| e.progress.is_some()).count() > 1 {
+            Err("at most one embed of a message has a progress bar".to_string())
+        } else {
+            Ok(())
+        }
     }
 
     /// Characters all embeds of one message may hold together (title,
@@ -1126,6 +1143,37 @@ mod embed_tests {
             title: Some("Match ready".to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn progress_is_checked_and_limited_to_one_per_message() {
+        use crate::v0::EmbedProgress;
+        use iso8601_timestamp::{Duration, Timestamp};
+
+        let live = |started_at: Timestamp, duration_ms: u64| SendableEmbed {
+            progress: Some(EmbedProgress { started_at, duration_ms, paused_at: None }),
+            ..embed()
+        };
+        let now = Timestamp::now_utc();
+        assert_eq!(live(now - Duration::seconds(44), 219_000).validate_rich(), Ok(()));
+        assert!(live(now, 0).validate_rich().is_err());
+        assert!(live(now, 24 * 60 * 60 * 1000 + 1).validate_rich().is_err());
+        assert!(live(now - Duration::days(400), 219_000).validate_rich().is_err());
+
+        // a sendable embed reads ISO or milliseconds
+        let sent: SendableEmbed = serde_json::from_value(serde_json::json!({
+            "title": "Now playing",
+            "progress": { "started_at": "2026-12-18T20:00:00Z", "duration_ms": 219000, "paused_at": null }
+        }))
+        .unwrap();
+        assert_eq!(sent.progress.map(|p| p.duration_ms), Some(219_000));
+
+        let one = [live(now, 1000), embed()];
+        assert_eq!(SendableEmbed::validate_progress_count(&one), Ok(()));
+        let two = [live(now, 1000), live(now, 2000)];
+        assert!(SendableEmbed::validate_progress_count(&two).is_err());
+        // not counted as text
+        assert_eq!(live(now, 1000).text_length(), embed().text_length());
     }
 
     #[test]

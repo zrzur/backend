@@ -1274,6 +1274,7 @@ impl Message {
             timestamp: embed.timestamp,
             image_url: embed.image_url,
             thumbnail_url: embed.thumbnail_url,
+            progress: embed.progress,
         })
     }
 
@@ -1724,6 +1725,9 @@ impl Message {
         let text = content.as_deref().map_or(0, |content| content.chars().count());
         // embeds have their own budget next to the text
         let embed_text: usize = embeds.iter().map(SendableEmbed::text_length).sum();
+        // a live progress bar is not text: it is only limited to one
+        SendableEmbed::validate_progress_count(embeds)
+            .map_err(|error| create_error!(FailedValidation { error }))?;
 
         if text <= max_length && embed_text <= SendableEmbed::TOTAL_TEXT {
             Ok(())
@@ -2034,6 +2038,56 @@ mod mention_recipient_tests {
             ..Default::default()
         };
         assert!(message.mention_recipients().is_empty());
+    }
+}
+
+/// A live progress bar (proposal 0050): one per message, and stored as it came
+#[cfg(test)]
+mod embed_progress_tests {
+    use super::Message;
+    use iso8601_timestamp::Timestamp;
+    use revolt_models::v0::{Embed, EmbedProgress, SendableEmbed, Text};
+
+    fn live(duration_ms: u64) -> SendableEmbed {
+        SendableEmbed {
+            title: Some("Now playing".to_string()),
+            progress: Some(EmbedProgress {
+                started_at: Timestamp::now_utc(),
+                duration_ms,
+                paused_at: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_bar_per_message() {
+        assert!(Message::validate_sum(&None, &[live(1000), SendableEmbed::default()], 2000).is_ok());
+        assert!(Message::validate_sum(&None, &[live(1000), live(2000)], 2000).is_err());
+    }
+
+    #[cfg(feature = "mongodb")]
+    #[test]
+    fn survives_the_database() {
+        let started_at = Timestamp::parse("2026-12-18T20:00:00Z").unwrap();
+        let embed = Embed::Text(Text {
+            title: Some("Now playing".to_string()),
+            progress: Some(EmbedProgress {
+                started_at,
+                duration_ms: 219_000,
+                paused_at: Some(started_at),
+            }),
+            ..Default::default()
+        });
+        let stored = bson::to_bson(&embed).unwrap();
+        let back: Embed = bson::from_bson(stored).unwrap();
+        assert_eq!(back, embed);
+
+        // an embed stored before the field existed reads as before
+        let old = bson::to_bson(&Embed::Text(Text::default())).unwrap();
+        assert!(!old.as_document().unwrap().contains_key("progress"));
+        let back: Embed = bson::from_bson(old).unwrap();
+        assert!(matches!(back, Embed::Text(Text { progress: None, .. })));
     }
 }
 
