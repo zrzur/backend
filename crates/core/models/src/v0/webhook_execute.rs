@@ -6,7 +6,7 @@
 use iso8601_timestamp::Timestamp;
 
 use super::{
-    ComponentBlock, EmbedAuthor, EmbedField, EmbedFooter, Interactions, Masquerade, ReplyIntent,
+    ComponentBlock, EmbedAuthor, EmbedField, EmbedFooter, EmbedProgress, Interactions, Masquerade, ReplyIntent,
     SendableEmbed,
 };
 
@@ -68,6 +68,8 @@ auto_derived!(
         pub media: Option<String>,
         /// Small image
         pub thumbnail: Option<WebhookEmbedMedia>,
+        /// Live progress bar that clients move by themselves
+        pub progress: Option<EmbedProgress>,
     }
 
     /// A file named in the body: the id of an uploaded file, or an entry
@@ -188,6 +190,7 @@ impl WebhookEmbed {
             timestamp: self.timestamp,
             image_url,
             thumbnail_url,
+            progress: self.progress,
         })
     }
 }
@@ -232,6 +235,18 @@ mod tests {
         assert_eq!(sendable.colour.as_deref(), Some("#E0195F"));
         assert_eq!(sendable.media.as_deref(), Some("FILE"));
         assert_eq!(sendable.thumbnail.as_deref(), Some("THUMB"));
+    }
+
+    #[test]
+    fn progress_is_passed_on() {
+        let embed: WebhookEmbed = serde_json::from_value(serde_json::json!({
+            "title": "Now playing",
+            "progress": { "started_at": 1_797_624_000_000u64, "duration_ms": 219000, "paused_at": null }
+        }))
+        .unwrap();
+        let progress = embed.into_sendable(none).unwrap().progress.unwrap();
+        assert_eq!(progress.duration_ms, 219_000);
+        assert_eq!(progress.paused_at, None);
     }
 
     #[test]

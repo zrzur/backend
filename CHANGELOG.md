@@ -7,6 +7,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Added
 
 - Bots can show an activity (proposal 0037): `SetActivity` with the new source `Bot` from a bot's own gateway connection shows "Listening to Quran" (Playing, Listening, Watching or Competing; name, details, state and times; no pictures or buttons yet) to everyone who can see the bot, under the same checks, word list, blocks and rate limit as people's activities. It goes when the bot goes offline. A bot sending another source still gets `IsBot`; a person sending `Bot` gets `IsNotBot`.
+- A live progress bar in text embeds (proposal 0050): `progress { started_at, duration_ms, paused_at }` on sent, stored and webhook embeds. A bot sends a song's timing once and every client moves the bar itself, so it no longer edits the message every few seconds; seek, pause and resume are one edit each. Times are ISO 8601 or Unix milliseconds on input and ISO 8601 on output. `duration_ms` is 1 ms to one day, `started_at` and `paused_at` within a year of the server's time, `paused_at` not before `started_at`, and one embed with a bar per message (`FailedValidation` otherwise). The bar is not counted in the 6000-character embed budget. Older clients ignore the field.
 
 ## [26.5.0] - 2026-12-12
 

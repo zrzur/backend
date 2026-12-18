@@ -170,6 +170,7 @@ auto_derived!(
     }
 
     /// Text Embed
+    #[derive(Default)]
     pub struct Text {
         /// URL to icon
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,6 +212,24 @@ auto_derived!(
         /// Small image by web address; clients load it through the media proxy
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub thumbnail_url: Option<String>,
+        /// Live progress bar that clients move by themselves
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub progress: Option<EmbedProgress>,
+    }
+
+    /// Live progress bar of a text embed (a song, a stream). The bot sends
+    /// the timing once and every client moves the bar itself: position is
+    /// `(paused_at ?? now) - started_at`, clamped to `0 ..= duration_ms`.
+    /// Seek, pause and resume are one message edit each.
+    pub struct EmbedProgress {
+        /// When the bar was at zero: ISO 8601 text or Unix milliseconds on
+        /// input, always ISO 8601 on output
+        pub started_at: Timestamp,
+        /// The whole length in milliseconds, 1 to 86 400 000 (one day)
+        pub duration_ms: u64,
+        /// Set: paused at this moment (ISO 8601 or Unix milliseconds)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub paused_at: Option<Timestamp>,
     }
 
     /// Author line of a text embed
@@ -321,5 +340,190 @@ impl WebsiteMetadata {
             && self.special.is_none()
             && self.video.is_none()
             && self.image.is_none()
+    }
+}
+
+impl EmbedProgress {
+    /// The longest bar: one day (songs, podcasts, long streams)
+    pub const MAX_DURATION_MS: u64 = 24 * 60 * 60 * 1000;
+    /// How far `started_at` and `paused_at` may be from now
+    pub const MAX_DISTANCE_MS: i64 = 366 * 24 * 60 * 60 * 1000;
+
+    /// Check the timing against the server's clock: `1 <= duration_ms <=`
+    /// one day, `started_at` and `paused_at` within a year of now, and
+    /// `paused_at`, if set, not before `started_at`
+    pub fn validate_at(&self, now: Timestamp) -> Result<(), String> {
+        if !(1..=Self::MAX_DURATION_MS).contains(&self.duration_ms) {
+            return Err(format!(
+                "progress.duration_ms must be 1 to {}",
+                Self::MAX_DURATION_MS
+            ));
+        }
+
+        let near = |at: Timestamp| {
+            at.duration_since(now).whole_milliseconds().abs() <= Self::MAX_DISTANCE_MS as i128
+        };
+        if !near(self.started_at) {
+            return Err("progress.started_at must be within a year of now".to_string());
+        }
+        if let Some(paused_at) = self.paused_at {
+            if !near(paused_at) {
+                return Err("progress.paused_at must be within a year of now".to_string());
+            }
+            if paused_at < self.started_at {
+                return Err("progress.paused_at must not be before progress.started_at".to_string());
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::{Embed, EmbedProgress, Text};
+    use iso8601_timestamp::{Duration, Timestamp};
+
+    fn now() -> Timestamp {
+        Timestamp::parse("2026-12-18T20:00:00Z").unwrap()
+    }
+
+    #[test]
+    fn iso_and_milliseconds_are_read_and_iso_is_written() {
+        let iso: EmbedProgress = serde_json::from_value(serde_json::json!({
+            "started_at": "2026-12-18T20:00:00Z", "duration_ms": 219000, "paused_at": null
+        }))
+        .unwrap();
+        // 2026-12-18T20:00:00Z in Unix milliseconds, as the native client reads it
+        let ms: EmbedProgress = serde_json::from_value(serde_json::json!({
+            "started_at": 1_797_624_000_000u64, "duration_ms": 219000
+        }))
+        .unwrap();
+        assert_eq!(iso, ms);
+        assert_eq!(iso.paused_at, None);
+
+        let out = serde_json::to_value(&iso).unwrap();
+        assert_eq!(
+            out["started_at"]
+                .as_str()
+                .map(|s| s.starts_with("2026-12-18T20:00:00")),
+            Some(true)
+        );
+        assert_eq!(out["duration_ms"], 219000);
+        // paused_at left out when not set
+        assert!(out.get("paused_at").is_none());
+
+        let paused: EmbedProgress = serde_json::from_value(serde_json::json!({
+            "started_at": 1_797_624_000_000u64, "duration_ms": 219000, "paused_at": 1_797_624_044_000u64
+        }))
+        .unwrap();
+        assert_eq!(paused.paused_at, Some(now() + Duration::seconds(44)));
+    }
+
+    #[test]
+    fn limits() {
+        let ok = EmbedProgress {
+            started_at: now(),
+            duration_ms: 219_000,
+            paused_at: None,
+        };
+        assert_eq!(ok.validate_at(now()), Ok(()));
+        // one day exactly is fine, a millisecond more is not, nor zero
+        let day = EmbedProgress {
+            duration_ms: EmbedProgress::MAX_DURATION_MS,
+            ..ok.clone()
+        };
+        assert_eq!(day.validate_at(now()), Ok(()));
+        assert!(EmbedProgress {
+            duration_ms: EmbedProgress::MAX_DURATION_MS + 1,
+            ..ok.clone()
+        }
+        .validate_at(now())
+        .is_err());
+        assert!(EmbedProgress {
+            duration_ms: 0,
+            ..ok.clone()
+        }
+        .validate_at(now())
+        .is_err());
+        // started far in the past or future
+        assert!(EmbedProgress {
+            started_at: now() - Duration::days(400),
+            ..ok.clone()
+        }
+        .validate_at(now())
+        .is_err());
+        assert!(EmbedProgress {
+            started_at: now() + Duration::days(400),
+            ..ok.clone()
+        }
+        .validate_at(now())
+        .is_err());
+        assert_eq!(
+            EmbedProgress {
+                started_at: now() - Duration::days(30),
+                ..ok.clone()
+            }
+            .validate_at(now()),
+            Ok(())
+        );
+        // paused: not before the start
+        let paused = EmbedProgress {
+            paused_at: Some(now() + Duration::seconds(44)),
+            ..ok.clone()
+        };
+        assert_eq!(paused.validate_at(now()), Ok(()));
+        assert!(EmbedProgress {
+            paused_at: Some(now() - Duration::seconds(1)),
+            ..ok.clone()
+        }
+        .validate_at(now())
+        .is_err());
+        assert!(EmbedProgress {
+            paused_at: Some(now() + Duration::days(400)),
+            ..ok
+        }
+        .validate_at(now())
+        .is_err());
+    }
+
+    #[cfg(feature = "schemas")]
+    #[test]
+    fn the_openapi_schema_has_it() {
+        let schema = serde_json::to_value(schemars::schema_for!(crate::v0::SendableEmbed)).unwrap();
+        let progress = &schema["definitions"]["EmbedProgress"];
+        let required: Vec<&str> = progress["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(required, ["duration_ms", "started_at"]);
+        assert!(schema["properties"]["progress"].is_object());
+    }
+
+    #[test]
+    fn old_text_embeds_round_trip_unchanged() {
+        let old = serde_json::json!({
+            "type": "Text", "title": "Now playing", "description": "▬▬▬🔘▬▬▬▬ 0:44 / 3:39", "colour": "#E0195F"
+        });
+        let embed: Embed = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(&embed, Embed::Text(Text { progress: None, .. })));
+        assert_eq!(serde_json::to_value(&embed).unwrap(), old);
+    }
+
+    #[test]
+    fn text_embeds_carry_it() {
+        let embed: Embed = serde_json::from_value(serde_json::json!({
+            "type": "Text", "title": "Now playing",
+            "progress": { "started_at": "2026-12-18T20:00:00Z", "duration_ms": 219000 }
+        }))
+        .unwrap();
+        let Embed::Text(text) = &embed else {
+            panic!("not a text embed")
+        };
+        assert_eq!(text.progress.as_ref().map(|p| p.duration_ms), Some(219_000));
+        let back = serde_json::to_value(&embed).unwrap();
+        assert_eq!(back["progress"]["duration_ms"], 219000);
     }
 }

@@ -264,5 +264,6 @@ async fn sendable_from_text(
         timestamp: text.timestamp,
         image_url: text.image_url.clone(),
         thumbnail_url: text.thumbnail_url.clone(),
+        progress: text.progress.clone(),
     })
 }
