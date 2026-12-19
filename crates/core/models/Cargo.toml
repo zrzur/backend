@@ -21,7 +21,8 @@ default = ["serde", "partials", "rocket"]
 
 [dependencies]
 # Core
-revolt-config = { workspace = true }
+# without sentry: clients (desktop, phones) build these models; the servers turn it on themselves
+revolt-config = { version = "0.16.2", path = "../config", default-features = false }
 revolt-permissions = { workspace = true }
 
 # Utility

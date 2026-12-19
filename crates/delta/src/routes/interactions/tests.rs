@@ -645,3 +645,120 @@ async fn channel_overrides_never_grant_server_wide_bits() {
     assert_eq!(held & server_wide, 0, "{held:#x}");
     assert_ne!(held & manage_messages, 0, "{held:#x}");
 }
+
+/// A bot's command in someone's own voice room: while the room is locked or
+/// hidden, the bot the owner calls comes in with them (it can answer in the
+/// room's chat and join the call), and nobody else brings it in
+#[rocket::async_test]
+async fn a_bot_called_into_a_closed_room_comes_in_with_its_owner() {
+    use revolt_database::util::permissions::DatabasePermissionQuery;
+    use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+
+    let s = setup().await;
+    let mut server = s.server.clone();
+    let maker = Channel::create_server_channel(
+        &s.harness.db,
+        &mut server,
+        v0::DataCreateServerChannel {
+            channel_type: v0::LegacyServerChannelType::Voice,
+            name: "Make a room".to_string(),
+            description: None,
+            nsfw: Some(false),
+            voice: Some(v0::VoiceInformation {
+                maker: true,
+                ..Default::default()
+            }),
+            announcement: None,
+            category: None,
+            private: None,
+        },
+        true,
+    )
+    .await
+    .unwrap();
+
+    let as_user = |method: rocket::http::Method, path: String, body: Option<serde_json::Value>| {
+        let mut request = s
+            .harness
+            .client
+            .req(method, path)
+            .header(Header::new("x-session-token", s.user_session.clone()));
+        if let Some(body) = body {
+            request = request.header(ContentType::JSON).body(body.to_string());
+        }
+        request
+    };
+    let response = as_user(rocket::http::Method::Post, format!("/channels/{}/rooms", maker.id()), None)
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    let room: v0::Channel = response.into_json().await.unwrap();
+    let room_id = room.id().to_string();
+    let response = as_user(
+        rocket::http::Method::Patch,
+        format!("/channels/{room_id}/room"),
+        Some(json!({ "locked": true, "hidden": true })),
+    )
+    .dispatch()
+    .await;
+    assert_eq!(response.status(), Status::Ok);
+
+    let bot_user = s.harness.db.fetch_user(&s.bot.id).await.unwrap();
+    let bot_can = |permission: ChannelPermission| {
+        let db = s.harness.db.clone();
+        let bot_user = bot_user.clone();
+        let room_id = room_id.clone();
+        async move {
+            let channel = db.fetch_channel(&room_id).await.unwrap();
+            let mut query = DatabasePermissionQuery::new(&db, &bot_user).channel(&channel);
+            calculate_channel_permissions(&mut query)
+                .await
+                .has_channel_permission(permission)
+        }
+    };
+    assert!(!bot_can(ChannelPermission::ViewChannel).await);
+
+    let body = |kind: &str, nonce: &str| {
+        json!({
+            "type": kind,
+            "application_id": s.bot.id,
+            "channel_id": room_id,
+            "command_id": s.command.id,
+            "command_version": s.command.version,
+            "options": {},
+            "nonce": nonce,
+        })
+        .to_string()
+    };
+    let (status, _) = s.invoke(body("Command", "room-1")).await;
+    assert_eq!(status, Status::Ok, "the room's owner runs the bot's command there");
+    assert!(bot_can(ChannelPermission::ViewChannel).await);
+    assert!(bot_can(ChannelPermission::Connect).await);
+
+    // the owner takes it off the guests: the next command brings it back,
+    // a removal (Connect denied) keeps it out
+    let response = as_user(
+        rocket::http::Method::Delete,
+        format!("/channels/{room_id}/room/guests/{}", s.bot.id),
+        None,
+    )
+    .dispatch()
+    .await;
+    assert_eq!(response.status(), Status::Ok);
+    assert!(!bot_can(ChannelPermission::ViewChannel).await);
+    let mut channel = s.harness.db.fetch_channel(&room_id).await.unwrap();
+    channel
+        .set_member_permission(
+            &s.harness.db,
+            &s.bot.id,
+            revolt_permissions::OverrideField {
+                a: 0,
+                d: ChannelPermission::Connect as i64,
+            },
+        )
+        .await
+        .unwrap();
+    let (status, _) = s.invoke(body("Command", "room-2")).await;
+    assert_eq!(status, Status::Forbidden, "a removed bot stays out");
+    assert!(!bot_can(ChannelPermission::Connect).await);
+}

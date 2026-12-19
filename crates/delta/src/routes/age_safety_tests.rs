@@ -200,6 +200,10 @@ async fn mature_server_hidden_in_discover_for_minors_and_visitors() {
             &harness.db,
             PartialServer {
                 discoverable: Some(true),
+                // K34: what a listing needs
+                icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                description: Some("A friendly place to talk.".to_string()),
                 ..Default::default()
             },
             vec![],

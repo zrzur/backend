@@ -121,6 +121,7 @@ mod test {
         let harness = TestHarness::new().await;
         let (_, owner_session, owner) = harness.new_user().await;
         let (server, _) = harness.new_server(&owner).await;
+        harness.complete_listing(&server.id).await;
 
         let response = TestHarness::with_session(
             owner_session.clone(),

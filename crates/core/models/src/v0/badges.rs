@@ -398,7 +398,12 @@ auto_derived!(
     /// Ownership check of an application (the code itself is shown once)
     pub struct ApplicationOwnership {
         /// `dns`, `website` or `profile` (Content Creator: the code goes in
-        /// the channel's description or a pinned post; a reviewer looks)
+        /// the channel's description or a pinned post; a reviewer looks).
+        /// Verified Server, verified elsewhere: `discord` (the code goes in
+        /// the description of a Discord server Discord marks verified or
+        /// partnered; checked through Discord's public invite lookup) or
+        /// `account` (the code goes in the description of the brand's
+        /// verified account; a reviewer looks)
         pub method: String,
         pub domain: String,
         /// Where the TXT record goes (empty for `profile`)
@@ -408,6 +413,15 @@ auto_derived!(
         pub expires_at: i64,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub verified_at: Option<i64>,
+        /// `discord`: the invite; `account`: the link to the account
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub url: Option<String>,
+        /// `discord`, once checked: the Discord server's name
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub guild_name: Option<String>,
+        /// `discord`, once checked: `verified` or `partnered`
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub elsewhere: Option<String>,
     }
 
     /// Content Creator: the one channel or profile on another platform
@@ -549,9 +563,12 @@ auto_derived!(
     /// Start an ownership check of a domain (or, for Content Creator, of
     /// the named channel)
     pub struct DataOwnershipChallenge {
-        /// `dns` or `website` (Verified Server); `profile` (Content Creator)
+        /// `dns`, `website`, `discord` or `account` (Verified Server);
+        /// `profile` (Content Creator)
         pub method: String,
-        /// The domain; ignored for `profile` (the channel's address is used)
+        /// The domain; `discord`: the invite link; `account`: the https link
+        /// to the verified account; ignored for `profile` (the channel's
+        /// address is used)
         #[cfg_attr(feature = "serde", serde(default))]
         pub domain: String,
     }

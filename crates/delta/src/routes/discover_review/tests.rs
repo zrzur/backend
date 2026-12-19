@@ -122,6 +122,8 @@ async fn desk() -> Desk {
 impl Desk {
     /// The owner asks for their server to be listed
     async fn file(&self, session: &str, server: &str) {
+        // K34: a picture, a banner and a description first
+        self.harness.complete_listing(server).await;
         let response = self
             .harness
             .client
@@ -435,9 +437,9 @@ async fn the_routes_exist_only_for_the_desk_bot_walk() {
     assert!(submitted > 0);
     assert_eq!(entry["key"], format!("server:{}:{submitted}", d.applied.id));
     assert!(entry["created_at"].as_i64().unwrap() > 0);
-    // no picture, no banner, no marks on a plain server
-    assert!(entry.get("icon").is_none());
-    assert!(entry.get("banner").is_none());
+    // a request has its picture and banner (K34); no marks on a plain server
+    assert!(entry.get("icon").is_some());
+    assert!(entry.get("banner").is_some());
     assert_eq!(entry["marks"], json!([]));
 
     // an official, verified server says so

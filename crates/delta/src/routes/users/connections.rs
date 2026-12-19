@@ -280,7 +280,7 @@ pub async fn steam_start(
         return Err(create_error!(InvalidOperation));
     }
 
-    let state = nanoid::nanoid!(32);
+    let state = crate::util::oauth_link::new_state(data.desktop);
     let mut redis = get_connection()
         .await
         .map_err(|_| create_error!(InternalError))?

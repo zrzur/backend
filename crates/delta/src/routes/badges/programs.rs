@@ -7,7 +7,9 @@
 //!
 //! The numbers of a program only let someone apply. The applicant writes a
 //! draft, proves control of a domain where the program needs it (Verified
-//! Server: a DNS TXT record or a file on the website), and sends it; the
+//! Server: a DNS TXT record or a file on the website, or verified elsewhere:
+//! a Discord server Discord marks verified or partnered, or a verified
+//! account of the brand, each showing a Zrzur code; K36), and sends it; the
 //! checklist is measured again then. A person on the team decides in the
 //! admin console (`routes/staff/badge_applications.rs`), with reasons that
 //! reach the applicant in their language. A refusal can be appealed once
@@ -18,9 +20,10 @@
 
 use revolt_config::config;
 use revolt_database::{
-    add_evidence, appeal_application, application_blocker, confirm_challenge, create_application,
-    edit_application, end_programs_for_target, issue_challenge, own_application, program_eligibility,
-    submit_application, withdraw_application, ApplicationInput,
+    add_evidence, appeal_application, application_blocker, confirm_challenge, confirm_discord, create_application,
+    discord_invite_code, edit_application, end_programs_for_target, grants_without_queue, issue_challenge,
+    own_application, program_eligibility, queue_priority, submit_application, withdraw_application, ApplicationInput,
+    ApplicationStatus,
     BadgeApplication, BadgeProgram, CreatorChannel, Database, EligibilityItem, OwnershipMethod,
     PartialServer, Server, User, DNS_RECORD_PREFIX, SERVER_FLAG_OFFICIAL, SERVER_FLAG_PARTNER,
     SERVER_FLAG_VERIFIED, WEBSITE_PATH,
@@ -30,7 +33,7 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 
 use super::{no_bots, now_ms};
-use crate::util::ownership_probe;
+use crate::util::{discord_invite, ownership_probe};
 
 /// The applicant routes are open only with `[features.badge_applications]`
 pub(crate) async fn applications_open() -> Result<()> {
@@ -92,14 +95,17 @@ pub(crate) async fn target_name(db: &Database, application: &BadgeApplication) -
 
 pub(crate) fn ownership_view(application: &BadgeApplication) -> Option<v0::ApplicationOwnership> {
     application.ownership.as_ref().map(|o| {
-        let profile = o.method == OwnershipMethod::Profile;
+        let domain_check = matches!(o.method, OwnershipMethod::Dns | OwnershipMethod::Website);
         v0::ApplicationOwnership {
             method: o.method.name().to_string(),
             domain: o.domain.clone(),
-            record_name: if profile { String::new() } else { format!("{DNS_RECORD_PREFIX}.{}", o.domain) },
-            file_url: if profile { String::new() } else { format!("https://{}{WEBSITE_PATH}", o.domain) },
+            record_name: if domain_check { format!("{DNS_RECORD_PREFIX}.{}", o.domain) } else { String::new() },
+            file_url: if domain_check { format!("https://{}{WEBSITE_PATH}", o.domain) } else { String::new() },
             expires_at: o.expires_at,
             verified_at: o.verified_at,
+            url: o.url.clone(),
+            guild_name: o.guild_name.clone(),
+            elsewhere: o.elsewhere.clone(),
         }
     })
 }
@@ -361,7 +367,12 @@ pub async fn evidence(
 /// Verified Server: put the value that comes back in a TXT record at
 /// `_zrzur-verification.<domain>` or in the file
 /// `https://<domain>/.well-known/zrzur-verification.txt`. It is shown only
-/// now and accepted for 7 days. Content Creator (`profile`): put it in the
+/// now and accepted for 7 days. Verified elsewhere (`discord`, `domain` is
+/// the invite): put it in the description of the Discord server (Server
+/// Settings → Overview, or the Discovery description); accepted for 7 days,
+/// used once. `account` (`domain` is the https link to the brand's
+/// verified account): put it in that account's description; a reviewer
+/// looks. Content Creator (`profile`): put it in the
 /// description or a pinned post of the channel you named; a reviewer looks
 /// for it by hand (Zrzur never calls the platform). Accepted for 90 days.
 #[openapi(tag = "Badges")]
@@ -385,8 +396,11 @@ pub async fn ownership(
 
 /// # Check ownership now
 ///
-/// Reads the TXT record or the file and compares it with the code. A
-/// Content Creator profile code is checked by a reviewer instead.
+/// Reads the TXT record or the file and compares it with the code.
+/// `discord`: looks the invite up through Discord's public invite lookup
+/// (no token); the server must be marked verified or partnered by Discord
+/// and its description must show the code. A Content Creator profile code
+/// or a verified account's code is checked by a reviewer instead.
 #[openapi(tag = "Badges")]
 #[post("/applications/<id>/ownership/verify")]
 pub async fn verify_ownership(db: &State<Database>, user: User, id: &str) -> Result<Json<v0::BadgeApplicationView>> {
@@ -395,11 +409,30 @@ pub async fn verify_ownership(db: &State<Database>, user: User, id: &str) -> Res
     let Some(challenge) = application.ownership.clone() else {
         return Err(create_error!(FailedValidation { error: "no_challenge".to_string() }));
     };
+    if challenge.method == OwnershipMethod::Discord {
+        let code = challenge
+            .url
+            .as_deref()
+            .and_then(discord_invite_code)
+            .ok_or_else(|| create_error!(FailedValidation { error: "discord_invite".to_string() }))?;
+        if !matches!(application.status, ApplicationStatus::Draft | ApplicationStatus::MoreInfo) {
+            return Err(create_error!(FailedValidation { error: "not_editable".to_string() }));
+        }
+        // used up or expired: nothing to ask Discord
+        if challenge.code_hash.is_empty() || now_ms() >= challenge.expires_at {
+            return Err(create_error!(FailedValidation { error: "challenge_expired".to_string() }));
+        }
+        let guild = discord_invite::lookup(&user.id, &code)
+            .await
+            .map_err(|error| create_error!(FailedValidation { error: error.code().to_string() }))?;
+        let application = confirm_discord(db, application, &guild, now_ms()).await?;
+        return application_view(db, &application).await.map(Json);
+    }
     let found = match challenge.method {
         OwnershipMethod::Dns => ownership_probe::lookup_txt(&format!("{DNS_RECORD_PREFIX}.{}", challenge.domain)).await,
         OwnershipMethod::Website => ownership_probe::fetch_website_file(&challenge.domain, WEBSITE_PATH).await,
         // nothing is fetched: `confirm_challenge` refuses it
-        OwnershipMethod::Profile => vec![],
+        OwnershipMethod::Profile | OwnershipMethod::Account | OwnershipMethod::Discord => vec![],
     };
     let application = confirm_challenge(db, application, &found, now_ms()).await?;
     application_view(db, &application).await.map(Json)
@@ -409,7 +442,9 @@ pub async fn verify_ownership(db: &State<Database>, user: User, id: &str) -> Res
 ///
 /// The checklist is measured again now; every measurable line must be met.
 /// A person on the team reviews it when a volunteer is free: no date is
-/// promised.
+/// promised. Verified Server verified elsewhere on Discord (the code was
+/// found on a server Discord marks verified or partnered): the mark is
+/// given now, without the queue.
 #[openapi(tag = "Badges")]
 #[post("/applications/<id>/submit")]
 pub async fn submit(db: &State<Database>, user: User, id: &str) -> Result<Json<v0::BadgeApplicationView>> {
@@ -418,11 +453,35 @@ pub async fn submit(db: &State<Database>, user: User, id: &str) -> Result<Json<v
     let application = own_application(db, &user, id).await?;
     let programs = config().await.api.badge_programs;
     let (application, _) = submit_application(db, &programs, &user, application, now_ms()).await?;
+    if grants_without_queue(&application) {
+        // verified elsewhere on Discord (K36): the reviewers' grant path,
+        // source "Auto", written to the audit log
+        let application = crate::routes::staff::badge_applications::grant_approval(
+            db,
+            &crate::routes::staff::badge_applications::Approver::auto(),
+            application,
+            vec!["criteria_met".to_string()],
+            None,
+            now_ms(),
+        )
+        .await?;
+        revolt_database::util::staff_inbox::announce(
+            db,
+            "badges",
+            format!(
+                "🏅 Verified Server given automatically (verified elsewhere on Discord) for `{}`",
+                application.target_id
+            ),
+        )
+        .await;
+        return application_view(db, &application).await.map(Json);
+    }
+    let priority = if queue_priority(&application) { " · verified elsewhere, look first" } else { "" };
     revolt_database::util::staff_inbox::announce(
         db,
         "badges",
         format!(
-            "🏅 New application · {:?} for `{}` — `/desk queue verifications`",
+            "🏅 New application · {:?} for `{}`{priority} — `/desk queue verifications`",
             application.program, application.target_id
         ),
     )

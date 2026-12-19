@@ -1,4 +1,4 @@
-use iso8601_timestamp::Timestamp;
+﻿use iso8601_timestamp::Timestamp;
 use revolt_database::{
     active_promotions, epoch_ms, note_discover_browser, record_promotion_event, Database,
     DiscoverRequestType, PromotionStat, User,
@@ -9,7 +9,7 @@ use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 use validator::Validate;
 
-use super::listing::{bot_card, ranked_bots};
+use super::listing::{bot_card, bot_listing_missing, ranked_bots};
 
 /// # List Discover bots
 ///
@@ -56,6 +56,10 @@ pub async fn fetch_bot(
     // the bot's own account (its name and avatar on the card); `user` stays
     // the viewer, whose testers' places count
     let bot_user = db.fetch_user(id).await?;
+    // K34: off Discover until it has an avatar, a banner and a description
+    if !bot_listing_missing(&bot_user).is_empty() {
+        return Err(create_error!(NotFound));
+    }
     let request = db
         .fetch_discover_request_by_item_id(DiscoverRequestType::Bot, id)
         .await
@@ -104,7 +108,7 @@ pub async fn promoted_bots(
         ) else {
             continue;
         };
-        if !bot.discoverable || !bot.public {
+        if !bot.discoverable || !bot.public || !bot_listing_missing(&user).is_empty() {
             continue;
         }
         let request = db

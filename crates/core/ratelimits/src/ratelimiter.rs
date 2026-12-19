@@ -485,13 +485,21 @@ pub enum RatelimitInformation {
 }
 
 /// A request path fit for a log: webhook and interaction paths carry a
-/// secret in their third segment
+/// secret in their third segment, the deprecated gift routes a gift code
+/// (`/billing/gifts/<code>`, K35)
 pub fn path_for_logs(path: &str) -> String {
     let mut parts: Vec<&str> = path.split('/').collect();
     if matches!(parts.get(1), Some(&"webhooks" | &"interactions")) {
         if let Some(secret) = parts.get_mut(3) {
             if *secret != "token" {
                 *secret = "***";
+            }
+        }
+    }
+    if parts.get(1) == Some(&"billing") && parts.get(2) == Some(&"gifts") {
+        if let Some(code) = parts.get_mut(3) {
+            if !matches!(*code, "" | "lookup" | "redeem") {
+                *code = "***";
             }
         }
     }
@@ -583,6 +591,18 @@ mod tests {
         );
         assert_eq!(path_for_logs("/webhooks/ID"), "/webhooks/ID");
         assert_eq!(path_for_logs("/channels/ID/messages"), "/channels/ID/messages");
+    }
+
+    #[test]
+    fn logs_never_get_a_gift_code() {
+        assert_eq!(path_for_logs("/billing/gifts/ABCDEFGH23456789"), "/billing/gifts/***");
+        assert_eq!(
+            path_for_logs("/billing/gifts/ABCDEFGH23456789/redeem"),
+            "/billing/gifts/***/redeem"
+        );
+        assert_eq!(path_for_logs("/billing/gifts/lookup"), "/billing/gifts/lookup");
+        assert_eq!(path_for_logs("/billing/gifts/redeem"), "/billing/gifts/redeem");
+        assert_eq!(path_for_logs("/billing/gifts"), "/billing/gifts");
     }
 
     #[test]

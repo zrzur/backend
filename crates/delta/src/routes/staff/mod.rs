@@ -9,7 +9,7 @@
 mod account_support;
 mod audited;
 mod badges;
-mod badge_applications;
+pub(crate) mod badge_applications;
 mod beta;
 mod billing;
 mod bots;

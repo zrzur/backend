@@ -38,6 +38,8 @@ mod permissions_set_default;
 mod roles_create;
 #[cfg(test)]
 mod role_rank_tests;
+#[cfg(test)]
+mod role_name_style_tests;
 mod roles_delete;
 mod roles_edit;
 mod roles_edit_positions;

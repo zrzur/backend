@@ -53,6 +53,7 @@ pub async fn edit(
         && data.tickets.is_none()
         && data.applications.is_none()
         && data.threads_disabled.is_none()
+        && data.role_name_styles_disabled.is_none()
         && data.forums_disabled.is_none()
         && data.events_enabled.is_none()
         && data.media_filter.is_none()
@@ -79,6 +80,7 @@ pub async fn edit(
         || data.tickets.is_some()
         || data.applications.is_some()
         || data.threads_disabled.is_some()
+        || data.role_name_styles_disabled.is_some()
         || data.forums_disabled.is_some()
         || data.events_enabled.is_some()
         || data.media_filter.is_some()
@@ -141,6 +143,7 @@ pub async fn edit(
         tickets,
         applications,
         threads_disabled,
+        role_name_styles_disabled,
         forums_disabled,
         events_enabled,
         media_filter,
@@ -178,6 +181,7 @@ pub async fn edit(
         tickets,
         applications,
         threads_disabled,
+        role_name_styles_disabled,
         forums_disabled,
         events_enabled,
         media_filter,

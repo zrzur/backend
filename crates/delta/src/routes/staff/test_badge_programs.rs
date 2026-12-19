@@ -746,3 +746,254 @@ async fn application_data_is_deleted_on_time_and_with_the_account() {
     assert_eq!(erase_applications_of(&harness.db, &base.applicant_id).await.unwrap(), 2);
     assert!(harness.db.fetch_badge_evidence("A4").await.unwrap().is_empty());
 }
+
+/// K36: who you are counts, not size. A new, small server may apply; its
+/// members and age are information for the reviewer, never a condition.
+#[rocket::async_test]
+async fn a_verified_server_needs_no_members_or_age() {
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (server, _) = harness.new_server(&owner).await;
+    let (status, body) = as_user(&harness, &session, Get, &format!("/badges/programs/verified_server/eligibility?target={}", server.id), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    for code in ["members", "age"] {
+        assert!(check(&body, code)["met"].is_null(), "{code}: {body}");
+        assert!(check(&body, code)["value"].is_i64(), "{code}: {body}");
+        assert!(check(&body, code)["needed"].is_null(), "{code}: {body}");
+    }
+    for code in ["owner", "no_burst", "email", "adult"] {
+        assert_eq!(check(&body, code)["met"], true, "{code}: {body}");
+    }
+    assert_eq!(check(&body, "ownership")["met"], false);
+    assert_eq!(body["can_apply"], true, "{body}");
+    // Partner keeps its numbers
+    let (_, body) = as_user(&harness, &session, Get, &format!("/badges/programs/partner/eligibility?target={}", server.id), json!({})).await;
+    assert_eq!(check(&body, "members")["met"], false);
+    assert_eq!(body["can_apply"], false);
+}
+
+/// K36: a Discord server Discord marks verified or partnered, with the
+/// code in its description, gives the mark at once (the reviewers' grant
+/// path, source "Auto", in the audit log)
+#[rocket::async_test]
+async fn verified_elsewhere_on_discord_gives_the_mark_without_the_queue() {
+    use crate::util::discord_invite::set_test_invite;
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    let (server, _) = harness.new_server(&owner).await;
+    let (status, draft) = apply(&harness, &session, "verified_server", &server.id).await;
+    assert_eq!(status, Status::Ok, "{draft}");
+    let id = draft["_id"].as_str().unwrap().to_string();
+    let app = format!("/badges/applications/{id}");
+
+    // only a Discord invite
+    for bad in ["https://evil.example/invite/abc", "discord.gg/../users/@me", "x"] {
+        let (status, body) = as_user(&harness, &session, Post, &format!("{app}/ownership"), json!({ "method": "discord", "domain": bad })).await;
+        assert_eq!(status, Status::BadRequest, "{bad}");
+        assert_eq!(body["error"], "discord_invite", "{bad}");
+    }
+    let invite = format!("Studio{}", &id[20..]);
+    let (status, issued) = as_user(&harness, &session, Post, &format!("{app}/ownership"),
+        json!({ "method": "discord", "domain": format!("https://discord.gg/{invite}") })).await;
+    assert_eq!(status, Status::Ok, "{issued}");
+    let code = issued["value"].as_str().unwrap().to_string();
+    assert!(code.starts_with("zrzur-") && code.len() == 18, "{code}");
+    assert_eq!(issued["application"]["ownership"]["method"], "discord");
+    assert_eq!(issued["application"]["ownership"]["url"], format!("https://discord.gg/{invite}"));
+    assert_eq!(issued["application"]["ownership"]["record_name"], "");
+    let stored = harness.db.fetch_badge_application(&id).await.unwrap();
+    assert!(!format!("{stored:?}").contains(&code));
+    let verify = format!("{app}/ownership/verify");
+    let guild_id = format!("8{}", rand::random::<u64>() % 10u64.pow(17));
+    let guild = |features: &str, description: &str| {
+        format!(r#"{{"code":"{invite}","guild":{{"id":"{guild_id}","name":"Studio","description":{description},"features":{features}}}}}"#)
+    };
+
+    // an unknown invite; a server Discord does not mark; no code yet
+    let (_, body) = as_user(&harness, &session, Post, &verify, json!({})).await;
+    assert_eq!(body["error"], "discord_invite_not_found");
+    set_test_invite(&invite, 200, &guild(r#"["COMMUNITY"]"#, &format!("\"Official. {code}\"")));
+    let (_, body) = as_user(&harness, &session, Post, &verify, json!({})).await;
+    assert_eq!(body["error"], "discord_not_verified");
+    set_test_invite(&invite, 200, &guild(r#"["COMMUNITY","VERIFIED"]"#, "null"));
+    let (_, body) = as_user(&harness, &session, Post, &verify, json!({})).await;
+    assert_eq!(body["error"], "challenge_not_found");
+    set_test_invite(&invite, 503, "");
+    let (_, body) = as_user(&harness, &session, Post, &verify, json!({})).await;
+    assert_eq!(body["error"], "discord_unavailable");
+
+    // the code in the description of a verified server
+    set_test_invite(&invite, 200, &guild(r#"["COMMUNITY","VERIFIED"]"#, &format!("\"The official server. {}\"", code.to_uppercase())));
+    let (status, body) = as_user(&harness, &session, Post, &verify, json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body["ownership"]["verified_at"].is_i64());
+    assert_eq!(body["ownership"]["elsewhere"], "verified");
+    assert_eq!(body["ownership"]["guild_name"], "Studio");
+    // used once
+    let (_, again) = as_user(&harness, &session, Post, &verify, json!({})).await;
+    assert_eq!(again["error"], "challenge_expired");
+
+    // sent: given now, no reviewer
+    let (status, body) = as_user(&harness, &session, Post, &format!("{app}/submit"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["status"], "Approved");
+    let flags = harness.db.fetch_server(&server.id).await.unwrap().flags.unwrap_or_default();
+    assert_ne!(flags & revolt_database::SERVER_FLAG_VERIFIED, 0);
+    let reviews = harness.db.fetch_badge_reviews(&id).await.unwrap();
+    assert!(reviews.iter().any(|r| r.action == "approve_auto" && r.reviewer_id == revolt_database::BADGE_SYSTEM_ACTOR));
+    let records = audit(&harness, "badge.application.").await;
+    assert!(records.iter().any(|e| e.action == "badge.application.approve_auto"
+        && e.target_id.as_deref() == Some(id.as_str())
+        && e.summary.as_deref().unwrap_or_default().contains("source:Auto discord:verified")));
+    let own: Vec<_> = records.iter().filter(|e| e.action == "badge.application.ownership" && e.target_id.as_deref() == Some(id.as_str())).collect();
+    assert_eq!(own.iter().filter(|e| matches!(e.outcome, AuditOutcome::Denied)).count(), 2);
+    assert!(!format!("{records:?}").contains(&code));
+}
+
+/// K36: one Discord server verifies one Zrzur server. A second server
+/// showing a code on the same Discord server is refused with a clear error
+/// (at the check and at the grant); when the first mark is taken away, the
+/// Discord server is free again.
+#[rocket::async_test]
+async fn one_discord_server_verifies_one_zrzur_server() {
+    use crate::util::discord_invite::set_test_invite;
+    let harness = TestHarness::new().await;
+    let guild_id = format!("9{}", rand::random::<u64>() % 10u64.pow(17));
+    let answer = |invite: &str, code: &str| {
+        format!(r#"{{"code":"{invite}","guild":{{"id":"{guild_id}","name":"Studio","description":"Official. {code}","features":["VERIFIED"]}}}}"#)
+    };
+    // an application up to its ownership check, with a code on the Discord server
+    async fn matched(harness: &TestHarness, session: &Session, server: &str, invite: &str) -> (String, String) {
+        let (_, draft) = apply(harness, session, "verified_server", server).await;
+        let id = draft["_id"].as_str().unwrap().to_string();
+        let (status, issued) = as_user(harness, session, Post, &format!("/badges/applications/{id}/ownership"),
+            json!({ "method": "discord", "domain": format!("https://discord.gg/{invite}") })).await;
+        assert_eq!(status, Status::Ok, "{issued}");
+        (id, issued["value"].as_str().unwrap().to_string())
+    }
+
+    // the first Zrzur server gets the mark
+    let (_, first_session, first_owner) = harness.new_user().await;
+    let (first, _) = harness.new_server(&first_owner).await;
+    let invite = format!("One{}", &first.id[20..]);
+    let (first_app, code) = matched(&harness, &first_session, &first.id, &invite).await;
+    set_test_invite(&invite, 200, &answer(&invite, &code));
+    let (status, body) = as_user(&harness, &first_session, Post, &format!("/badges/applications/{first_app}/ownership/verify"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (_, body) = as_user(&harness, &first_session, Post, &format!("/badges/applications/{first_app}/submit"), json!({})).await;
+    assert_eq!(body["status"], "Approved", "{body}");
+    let binding = harness.db.fetch_discord_guild_binding(&guild_id).await.unwrap().unwrap();
+    assert_eq!((binding.server_id.as_str(), binding.application_id.as_str()), (first.id.as_str(), first_app.as_str()));
+
+    // another person's server, same Discord server: refused at the check
+    let (_, second_session, second_owner) = harness.new_user().await;
+    let (second, _) = harness.new_server(&second_owner).await;
+    let invite2 = format!("Two{}", &second.id[20..]);
+    let (second_app, code2) = matched(&harness, &second_session, &second.id, &invite2).await;
+    set_test_invite(&invite2, 200, &answer(&invite2, &code2));
+    let verify2 = format!("/badges/applications/{second_app}/ownership/verify");
+    let (status, body) = as_user(&harness, &second_session, Post, &verify2, json!({})).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(body["error"], revolt_database::DISCORD_SERVER_TAKEN);
+    let records = audit(&harness, "badge.application.ownership").await;
+    assert!(records.iter().any(|e| e.target_id.as_deref() == Some(second_app.as_str())
+        && e.summary.as_deref().unwrap_or_default().contains("discord taken")));
+    // ...and at the grant, should a check have passed before the first mark
+    let mut raced = harness.db.fetch_badge_application(&second_app).await.unwrap();
+    if let Some(o) = raced.ownership.as_mut() {
+        o.verified_at = Some(staff_now());
+        o.guild_id = Some(guild_id.clone());
+    }
+    raced.status = ApplicationStatus::Submitted;
+    let error = revolt_database::bind_discord_guild(&harness.db, &raced, staff_now()).await.unwrap_err();
+    assert!(format!("{error:?}").contains(revolt_database::DISCORD_SERVER_TAKEN), "{error:?}");
+    assert_eq!(harness.db.fetch_discord_guild_binding(&guild_id).await.unwrap().unwrap().server_id, first.id);
+
+    // the first mark is taken away: the Discord server is free
+    let ts = member(&harness, vec![StaffRole::TrustSafety]).await;
+    let ts_token = sign_in(&harness, &ts, 0).await;
+    step_up(&harness, &ts, &ts_token).await;
+    let (status, body) = send(&harness, &ts, &ts_token, Post, &format!("/staff/servers/{}/actions", first.id),
+        json!({ "action": "unverify", "reason": "Review ended" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(harness.db.fetch_badge_application(&first_app).await.unwrap().status, ApplicationStatus::Ended);
+    assert!(harness.db.fetch_discord_guild_binding(&guild_id).await.unwrap().is_none());
+    let (status, body) = as_user(&harness, &second_session, Post, &verify2, json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (_, body) = as_user(&harness, &second_session, Post, &format!("/badges/applications/{second_app}/submit"), json!({})).await;
+    assert_eq!(body["status"], "Approved", "{body}");
+    assert_eq!(harness.db.fetch_discord_guild_binding(&guild_id).await.unwrap().unwrap().server_id, second.id);
+}
+
+/// K36: a verified account of the brand elsewhere goes to a reviewer,
+/// first in the queue; the reviewer sees the code before the mark
+#[rocket::async_test]
+async fn a_verified_account_elsewhere_goes_first_to_a_reviewer() {
+    let harness = TestHarness::new().await;
+    let (_, session, owner) = harness.new_user().await;
+    // an older application with a domain, waiting already
+    let (first, _) = harness.new_server(&owner).await;
+    let (_, draft) = apply(&harness, &session, "verified_server", &first.id).await;
+    let older = draft["_id"].as_str().unwrap().to_string();
+    let (_, issued) = as_user(&harness, &session, Post, &format!("/badges/applications/{older}/ownership"),
+        json!({ "method": "website", "domain": "older.example.net" })).await;
+    set_test_answer("web:older.example.net", vec![issued["value"].as_str().unwrap().to_string()]);
+    as_user(&harness, &session, Post, &format!("/badges/applications/{older}/ownership/verify"), json!({})).await;
+    let (status, _) = as_user(&harness, &session, Post, &format!("/badges/applications/{older}/submit"), json!({})).await;
+    assert_eq!(status, Status::Ok);
+
+    let (server, _) = harness.new_server(&owner).await;
+    let (_, draft) = apply(&harness, &session, "verified_server", &server.id).await;
+    let id = draft["_id"].as_str().unwrap().to_string();
+    let app = format!("/badges/applications/{id}");
+    let (status, body) = as_user(&harness, &session, Post, &format!("{app}/ownership"), json!({ "method": "account", "domain": "http://x.com/studio" })).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    let (status, issued) = as_user(&harness, &session, Post, &format!("{app}/ownership"), json!({ "method": "account", "domain": "https://x.com/studio" })).await;
+    assert_eq!(status, Status::Ok, "{issued}");
+    let code = issued["value"].as_str().unwrap().to_string();
+    assert!(code.starts_with("zrzur-"));
+    assert_eq!(issued["application"]["ownership"]["url"], "https://x.com/studio");
+    // Zrzur never fetches it: a reviewer looks
+    let (_, body) = as_user(&harness, &session, Post, &format!("{app}/ownership/verify"), json!({})).await;
+    assert_eq!(body["error"], "checked_by_reviewer");
+    let (status, body) = as_user(&harness, &session, Post, &format!("{app}/submit"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["status"], "Submitted");
+    assert!(check(&body, "ownership")["met"].is_null(), "{body}");
+
+    let a = member(&harness, vec![StaffRole::TrustSafety, StaffRole::SeniorSupport]).await;
+    let a_token = sign_in(&harness, &a, 0).await;
+    let (_, queue) = get(&harness, &a, &a_token, "/staff/badges/applications?program=verified_server").await;
+    let rows = queue.as_array().unwrap();
+    let at = |wanted: &str| rows.iter().position(|r| r["id"] == wanted).unwrap();
+    assert!(at(&id) < at(&older), "{queue}");
+    assert_eq!(rows[at(&id)]["priority"], true);
+    assert_eq!(rows[at(&older)]["priority"], false);
+    let (_, queue) = get(&harness, &a, &a_token, "/staff/badges/applications").await;
+    let rows = queue.as_array().unwrap();
+    assert!(rows.iter().position(|r| r["id"] == id.as_str()) < rows.iter().position(|r| r["id"] == older.as_str()));
+
+    // no mark before the code was seen
+    step_up(&harness, &a, &a_token).await;
+    let detail = format!("/staff/badges/applications/{id}");
+    let decide = format!("{detail}/decide");
+    let (status, body) = send(&harness, &a, &a_token, Post, &decide, json!({ "decision": "approve", "reasons": ["criteria_met"] })).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(body["error"], "not_eligible:ownership");
+    let (status, _) = send(&harness, &a, &a_token, Post, &format!("{detail}/creator/ownership"), json!({ "code": "zrzur-wrongwrongwr" })).await;
+    assert_eq!(status, Status::BadRequest);
+    let (status, body) = send(&harness, &a, &a_token, Post, &format!("{detail}/creator/ownership"), json!({ "code": code })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = send(&harness, &a, &a_token, Post, &decide, json!({ "decision": "approve", "reasons": ["criteria_met"] })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["status"], "Approved");
+    let flags = harness.db.fetch_server(&server.id).await.unwrap().flags.unwrap_or_default();
+    assert_ne!(flags & revolt_database::SERVER_FLAG_VERIFIED, 0);
+    // a Discord or account check is for Verified Server only
+    let (_, draft) = apply(&harness, &session, "partner", &first.id).await;
+    if let Some(partner) = draft["_id"].as_str() {
+        let (status, body) = as_user(&harness, &session, Post, &format!("/badges/applications/{partner}/ownership"),
+            json!({ "method": "discord", "domain": "discord.gg/studio" })).await;
+        assert_eq!(status, Status::BadRequest, "{body}");
+    }
+}

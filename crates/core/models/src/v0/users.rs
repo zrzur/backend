@@ -469,6 +469,26 @@ auto_derived!(
         pub profile_frame_file: Option<String>,
     }
 
+    /// How the names of a role's members look inside its server
+    /// (proposal 0052): the name part of [UserStyle], same values. The
+    /// highest role with one wins over the member's own name style there.
+    #[derive(Default)]
+    pub struct RoleNameStyle {
+        /// Font for the name, one of [USER_STYLE_FONTS]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub name_font: Option<String>,
+        /// Name colour, #rrggbb: none (the role colour shows), one (solid),
+        /// two (gradient) or three to five (spectrum)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub name_colour: Vec<String>,
+        /// Effect drawn on the name, one of [USER_STYLE_NAME_EFFECTS]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub name_effect: Option<String>,
+    }
+
     /// Who can start a direct message with a user
     ///
     /// Friends always can, blocked users never can, and anyone the user
@@ -867,21 +887,7 @@ impl UserStyle {
         if !colours_ok(&self.theme) {
             return Err("theme must be one or two #rrggbb colours");
         }
-        if self.name_colour.len() > USER_STYLE_NAME_MAX_COLOURS
-            || !self.name_colour.iter().all(|c| RE_HEX_COLOUR.is_match(c))
-        {
-            return Err("name_colour must be one to five #rrggbb colours");
-        }
-        if let Some(effect) = &self.name_effect {
-            if !USER_STYLE_NAME_EFFECTS.contains(&effect.as_str()) {
-                return Err("unknown name_effect");
-            }
-        }
-        if let Some(font) = &self.name_font {
-            if !USER_STYLE_FONTS.contains(&font.as_str()) {
-                return Err("unknown name_font");
-            }
-        }
+        validate_name_style(&self.name_font, &self.name_colour, &self.name_effect)?;
         // Every design is a creator's: c:<id>. The built-in ones became
         // community designs on 2026-11-26, and a stored one was cleared
         // (migration `clear_builtin_style`), so their ids are refused.
@@ -909,6 +915,74 @@ impl UserStyle {
             && self.nameplate.is_none()
             && self.effect.is_none()
             && self.profile_frame.is_none()
+    }
+}
+
+/// The name part of a style, shared by a person's style and a role's: a
+/// known font, a known effect and at most five `#rrggbb` colours
+fn validate_name_style(
+    font: &Option<String>,
+    colour: &[String],
+    effect: &Option<String>,
+) -> Result<(), &'static str> {
+    if colour.len() > USER_STYLE_NAME_MAX_COLOURS
+        || !colour.iter().all(|c| RE_HEX_COLOUR.is_match(c))
+    {
+        return Err("name_colour must be one to five #rrggbb colours");
+    }
+    if let Some(effect) = effect {
+        if !USER_STYLE_NAME_EFFECTS.contains(&effect.as_str()) {
+            return Err("unknown name_effect");
+        }
+    }
+    if let Some(font) = font {
+        if !USER_STYLE_FONTS.contains(&font.as_str()) {
+            return Err("unknown name_font");
+        }
+    }
+    Ok(())
+}
+
+impl RoleNameStyle {
+    /// Same allow-lists as a person's name style (no CSS strings)
+    pub fn validate_style(&self) -> Result<(), &'static str> {
+        validate_name_style(&self.name_font, &self.name_colour, &self.name_effect)
+    }
+
+    /// Nothing chosen: the role has no name style
+    pub fn is_empty(&self) -> bool {
+        self.name_font.as_deref().is_none_or(|font| font == "default")
+            && self.name_colour.is_empty()
+            && self.name_effect.is_none()
+    }
+}
+
+#[cfg(test)]
+mod role_name_style_tests {
+    use super::RoleNameStyle;
+
+    #[test]
+    fn accepts_known_values_and_refuses_css() {
+        let style = RoleNameStyle {
+            name_font: Some("kufi".into()),
+            name_colour: vec!["#ff7a45".into(), "#ffd166".into()],
+            name_effect: Some("sheen".into()),
+        };
+        assert!(style.validate_style().is_ok());
+        assert!(!style.is_empty());
+        assert!(RoleNameStyle::default().validate_style().is_ok());
+        assert!(RoleNameStyle::default().is_empty());
+        // the default font alone changes nothing
+        assert!(RoleNameStyle { name_font: Some("default".into()), ..Default::default() }.is_empty());
+
+        for bad in [
+            RoleNameStyle { name_font: Some("comic-sans".into()), ..Default::default() },
+            RoleNameStyle { name_effect: Some("glow; color: red".into()), ..Default::default() },
+            RoleNameStyle { name_colour: vec!["red".into()], ..Default::default() },
+            RoleNameStyle { name_colour: vec!["#000000".into(); 6], ..Default::default() },
+        ] {
+            assert!(bad.validate_style().is_err());
+        }
     }
 }
 

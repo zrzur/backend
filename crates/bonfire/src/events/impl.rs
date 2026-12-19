@@ -1402,6 +1402,7 @@ impl State {
                             rank: 0,
                             icon: None,
                             owner: None,
+                            name_style: None,
                         };
 
                         role.apply_options(data.clone().into());

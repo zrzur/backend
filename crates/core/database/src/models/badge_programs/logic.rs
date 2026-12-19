@@ -23,7 +23,7 @@ use crate::{
     application_checklist, mutate_badge, record_platform_audit, sha256_hex, AppealStatus,
     ApplicationAppeal, ApplicationStatus, AuditOutcome, AuditRecord, BadgeActor, BadgeApplication,
     BadgeChange, BadgeEvidence, BadgeMutation, BadgeProgram, BadgeReview, CreatorChannel, CreatorFigures,
-    Database, OwnershipChallenge, OwnershipMethod, ProgramEligibility, StaffPermission, User, CREATOR_QUALITY,
+    Database, DiscordGuildBinding, OwnershipChallenge, OwnershipMethod, ProgramEligibility, StaffPermission, User, CREATOR_QUALITY,
     DAY_MS,
 };
 
@@ -69,6 +69,78 @@ pub const CREATOR_CATEGORIES: [&str; 11] = [
 /// The TXT record name and the file path of the ownership challenge
 pub const DNS_RECORD_PREFIX: &str = "_zrzur-verification";
 pub const WEBSITE_PATH: &str = "/.well-known/zrzur-verification.txt";
+/// Discord features that count as verified elsewhere (K36)
+pub const DISCORD_ELSEWHERE: [(&str, &str); 2] = [("VERIFIED", "verified"), ("PARTNERED", "partnered")];
+/// Length of the random part of a code a person reads and types
+const PERSON_CODE_LEN: usize = 12;
+
+/// The invite code of a Discord invite as people paste it: the code alone,
+/// `discord.gg/<code>`, `discord.com/invite/<code>` or
+/// `discordapp.com/invite/<code>`, with or without `https://` and `www.`.
+/// Letters, digits and hyphens, 2 to 32 of them (case is kept).
+pub fn discord_invite_code(value: &str) -> Option<String> {
+    let value = value.trim();
+    let rest = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .unwrap_or(value);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let code = if let Some(code) = rest.strip_prefix("discord.gg/") {
+        code
+    } else if let Some(code) = rest
+        .strip_prefix("discord.com/invite/")
+        .or_else(|| rest.strip_prefix("discordapp.com/invite/"))
+    {
+        code
+    } else if rest.contains('/') || rest.contains('.') {
+        return None;
+    } else {
+        rest
+    };
+    let code = code.trim_end_matches('/');
+    let valid = (2..=32).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    valid.then(|| code.to_string())
+}
+
+/// Zrzur codes (`zrzur-` and twelve readable letters or digits) in a text
+/// someone else wrote, lower-cased, at most five
+pub fn codes_in(text: &str) -> Vec<String> {
+    let text = text.to_ascii_lowercase();
+    let mut found = vec![];
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("zrzur-") {
+        let after = &rest[at + 6..];
+        let tail: String = after.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if tail.len() == PERSON_CODE_LEN && tail.chars().all(|c| PROFILE_ALPHABET.contains(&c)) {
+            found.push(format!("zrzur-{tail}"));
+            if found.len() == 5 {
+                break;
+            }
+        }
+        rest = after;
+    }
+    found
+}
+
+/// What Discord's public invite lookup said about the server behind an
+/// invite (only what the check needs)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscordGuildSeen {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub features: Vec<String>,
+}
+
+impl DiscordGuildSeen {
+    /// `verified` or `partnered` when Discord marks the server so
+    pub fn elsewhere(&self) -> Option<&'static str> {
+        DISCORD_ELSEWHERE
+            .iter()
+            .find(|(feature, _)| self.features.iter().any(|f| f == feature))
+            .map(|(_, name)| *name)
+    }
+}
 
 /// Reason codes a reviewer may give, per program. The apps and the
 /// official message show them in the reader's language.
@@ -539,9 +611,25 @@ pub async fn issue_challenge(
     now: i64,
 ) -> Result<(BadgeApplication, String)> {
     editable(&application)?;
+    let domain_input = domain;
     let (domain, ttl) = match (application.program, method) {
         (BadgeProgram::VerifiedServer, OwnershipMethod::Dns | OwnershipMethod::Website) => {
             (clean_domain(domain).ok_or_else(|| invalid("domain"))?, CHALLENGE_TTL_MS)
+        }
+        // verified elsewhere (K36): the invite of the Discord server
+        (BadgeProgram::VerifiedServer, OwnershipMethod::Discord) => {
+            let code = discord_invite_code(domain).ok_or_else(|| invalid("discord_invite"))?;
+            (format!("discord.gg/{code}"), CHALLENGE_TTL_MS)
+        }
+        // verified elsewhere (K36): the brand's verified account, as a link
+        (BadgeProgram::VerifiedServer, OwnershipMethod::Account) => {
+            let link = clean_link(domain)?;
+            let host = reqwest::Url::parse(&link)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                .ok_or_else(|| invalid("https_link"))?;
+            let days = revolt_config::config().await.api.badge_programs.creator_code_days;
+            (host, days * DAY_MS)
         }
         (BadgeProgram::ContentCreator, OwnershipMethod::Profile) => {
             // the host of the named channel: the code goes on that page
@@ -560,13 +648,20 @@ pub async fn issue_challenge(
         }
         _ => return Err(invalid("no_ownership_check")),
     };
-    // a profile code is short enough for a person to read and type
-    let code = if method == OwnershipMethod::Profile {
-        format!("zrzur-{}", nanoid::nanoid!(12, &PROFILE_ALPHABET))
+    // a code on a page someone reads (or Discord shows) is short enough
+    // for a person to read and type
+    let person_code = person_read(method);
+    let code = if person_code {
+        format!("zrzur-{}", nanoid::nanoid!(PERSON_CODE_LEN, &PROFILE_ALPHABET))
     } else {
         nanoid::nanoid!(32, &nanoid::alphabet::SAFE)
     };
-    let value = if method == OwnershipMethod::Profile { code.clone() } else { challenge_value(&code) };
+    let value = if person_code { code.clone() } else { challenge_value(&code) };
+    let url = match method {
+        OwnershipMethod::Discord => Some(format!("https://{domain}")),
+        OwnershipMethod::Account => Some(clean_link(domain_input)?),
+        _ => None,
+    };
     let before = application.updated_at;
     application.ownership = Some(OwnershipChallenge {
         method,
@@ -575,6 +670,10 @@ pub async fn issue_challenge(
         issued_at: now,
         expires_at: now + ttl,
         verified_at: None,
+        url,
+        guild_name: None,
+        elsewhere: None,
+        guild_id: None,
     });
     save_application(db, &mut application, before, now).await?;
     application_audit(
@@ -588,6 +687,12 @@ pub async fn issue_challenge(
     )
     .await?;
     Ok((application, value))
+}
+
+/// The code goes on a page a person reads (or Discord shows), not in DNS or
+/// a file
+pub fn person_read(method: OwnershipMethod) -> bool {
+    matches!(method, OwnershipMethod::Profile | OwnershipMethod::Discord | OwnershipMethod::Account)
 }
 
 /// Letters and digits a person reads without mistakes (no 0/o, 1/l/i)
@@ -615,12 +720,20 @@ pub async fn reviewer_confirm_profile(
     if !matches!(application.status, ApplicationStatus::Submitted | ApplicationStatus::InReview) {
         return Err(invalid("not_waiting"));
     }
-    let Some(challenge) = application.ownership.clone().filter(|o| o.method == OwnershipMethod::Profile) else {
+    let Some(challenge) = application
+        .ownership
+        .clone()
+        .filter(|o| matches!(o.method, OwnershipMethod::Profile | OwnershipMethod::Account))
+    else {
         return Err(invalid("no_challenge"));
     };
     let fresh = now < challenge.expires_at && !challenge.code_hash.is_empty();
     let matched = fresh && sha256_hex(profile_code(seen).as_bytes()) == challenge.code_hash;
-    let detail = format!("profile {}", if matched { "matched" } else if fresh { "not_found" } else { "expired" });
+    let detail = format!(
+        "{} {}",
+        challenge.method.name(),
+        if matched { "matched" } else if fresh { "not_found" } else { "expired" }
+    );
     application_audit(
         db,
         reviewer,
@@ -723,9 +836,13 @@ pub async fn confirm_challenge(db: &Database, mut application: BadgeApplication,
     let Some(challenge) = application.ownership.clone() else {
         return Err(invalid("no_challenge"));
     };
-    // a profile code is looked for by a reviewer, never by the server
-    if challenge.method == OwnershipMethod::Profile {
+    // a profile or account code is looked for by a reviewer, never by the
+    // server; a Discord invite goes through `confirm_discord`
+    if matches!(challenge.method, OwnershipMethod::Profile | OwnershipMethod::Account) {
         return Err(invalid("checked_by_reviewer"));
+    }
+    if challenge.method == OwnershipMethod::Discord {
+        return Err(invalid("no_challenge"));
     }
     let fresh = now < challenge.expires_at && !challenge.code_hash.is_empty();
     let matched = fresh
@@ -748,6 +865,185 @@ pub async fn confirm_challenge(db: &Database, mut application: BadgeApplication,
     }
     save_application(db, &mut application, before, now).await?;
     Ok(application)
+}
+
+/// Verified elsewhere on Discord (K36): what the public invite lookup showed
+/// for the invite of the challenge. Discord must mark the server VERIFIED or
+/// PARTNERED and its description must show the code. The code is used up
+/// by a match (single use); every try is written to the audit log (result
+/// only, never the code).
+pub async fn confirm_discord(
+    db: &Database,
+    mut application: BadgeApplication,
+    guild: &DiscordGuildSeen,
+    now: i64,
+) -> Result<BadgeApplication> {
+    editable(&application)?;
+    let Some(challenge) = application.ownership.clone().filter(|o| o.method == OwnershipMethod::Discord) else {
+        return Err(invalid("no_challenge"));
+    };
+    let fresh = now < challenge.expires_at && !challenge.code_hash.is_empty();
+    let elsewhere = guild.elsewhere();
+    let matched = fresh
+        && elsewhere.is_some()
+        && codes_in(guild.description.as_deref().unwrap_or_default())
+            .iter()
+            .any(|code| sha256_hex(code.as_bytes()) == challenge.code_hash);
+    // one Discord server verifies one Zrzur server
+    let taken = matched && !discord_guild_free(db, &guild.id, &application.target_id).await?;
+    let matched = matched && !taken;
+    let result = if !fresh {
+        "expired"
+    } else if elsewhere.is_none() {
+        "not_verified"
+    } else if taken {
+        "taken"
+    } else if matched {
+        "matched"
+    } else {
+        "not_found"
+    };
+    let outcome = if matched { AuditOutcome::Success } else { AuditOutcome::Denied };
+    application_audit(
+        db,
+        &application.applicant_id,
+        None,
+        "badge.application.ownership",
+        &application,
+        outcome,
+        &format!("discord {result}"),
+    )
+    .await?;
+    if !matched {
+        return Err(invalid(match result {
+            "expired" => "challenge_expired",
+            "not_verified" => "discord_not_verified",
+            "taken" => DISCORD_SERVER_TAKEN,
+            _ => "challenge_not_found",
+        }));
+    }
+    let before = application.updated_at;
+    if let Some(ownership) = application.ownership.as_mut() {
+        ownership.verified_at = Some(now);
+        // single use: the code proves nothing again
+        ownership.code_hash = String::new();
+        ownership.guild_name = Some(clean_text(&guild.name).chars().take(100).collect());
+        ownership.elsewhere = elsewhere.map(str::to_string);
+        ownership.guild_id = Some(guild.id.clone());
+    }
+    save_application(db, &mut application, before, now).await?;
+    Ok(application)
+}
+
+/// The error when the Discord server already verifies another Zrzur server
+pub const DISCORD_SERVER_TAKEN: &str = "discord_server_taken";
+
+/// The Discord server of a matched Verified Server application, if any
+fn bound_guild(application: &BadgeApplication) -> Option<&str> {
+    if application.program != BadgeProgram::VerifiedServer {
+        return None;
+    }
+    application
+        .ownership
+        .as_ref()
+        .filter(|o| o.method == OwnershipMethod::Discord && o.verified_at.is_some())
+        .and_then(|o| o.guild_id.as_deref())
+}
+
+/// Whether a binding still holds: its application waits for or has the mark
+/// (and, approved, the server still carries it). A binding left behind by
+/// a deleted record or an ending that failed half-way does not hold.
+async fn binding_holds(db: &Database, binding: &DiscordGuildBinding) -> Result<bool> {
+    let application = match db.fetch_badge_application(&binding.application_id).await {
+        Ok(application) => application,
+        Err(error) if matches!(error.error_type, ErrorType::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if application.target_id != binding.server_id {
+        return Ok(false);
+    }
+    match application.status {
+        ApplicationStatus::Submitted | ApplicationStatus::InReview => Ok(true),
+        ApplicationStatus::Approved => match db.fetch_server(&binding.server_id).await {
+            Ok(server) => Ok(server.flags.unwrap_or_default() & crate::SERVER_FLAG_VERIFIED != 0),
+            Err(error) if matches!(error.error_type, ErrorType::NotFound | ErrorType::UnknownServer) => Ok(false),
+            Err(error) => Err(error),
+        },
+        _ => Ok(false),
+    }
+}
+
+/// Whether Discord server `guild_id` may verify Zrzur server `server_id`:
+/// it is bound to nothing, to this server already, or its binding no
+/// longer holds
+pub async fn discord_guild_free(db: &Database, guild_id: &str, server_id: &str) -> Result<bool> {
+    match db.fetch_discord_guild_binding(guild_id).await? {
+        None => Ok(true),
+        Some(binding) if binding.server_id == server_id => Ok(true),
+        Some(binding) => Ok(!binding_holds(db, &binding).await?),
+    }
+}
+
+/// Before the mark is given (reviewer or automatic): bind the Discord server
+/// that proved ownership to this Zrzur server. Refused with
+/// `discord_server_taken` while it verifies another one. The database's
+/// unique id settles two grants at the same moment.
+pub async fn bind_discord_guild(db: &Database, application: &BadgeApplication, now: i64) -> Result<()> {
+    let Some(guild_id) = bound_guild(application) else {
+        return Ok(());
+    };
+    let binding = DiscordGuildBinding {
+        id: guild_id.to_string(),
+        server_id: application.target_id.clone(),
+        application_id: application.id.clone(),
+        bound_at: now,
+    };
+    for _ in 0..3 {
+        if db.insert_discord_guild_binding(&binding).await? {
+            return Ok(());
+        }
+        let Some(existing) = db.fetch_discord_guild_binding(guild_id).await? else {
+            // released in between: try again
+            continue;
+        };
+        if existing.application_id == binding.application_id {
+            return Ok(());
+        }
+        // the same Zrzur server applying again, or a binding that no
+        // longer holds: it moves to this application
+        if existing.server_id != binding.server_id && binding_holds(db, &existing).await? {
+            break;
+        }
+        db.delete_discord_guild_binding(guild_id, &existing.application_id).await?;
+    }
+    Err(invalid(DISCORD_SERVER_TAKEN))
+}
+
+/// The mark ended: the Discord server may verify another Zrzur server
+pub async fn release_discord_guild(db: &Database, application: &BadgeApplication) -> Result<()> {
+    match bound_guild(application) {
+        Some(guild_id) => db.delete_discord_guild_binding(guild_id, &application.id).await,
+        None => Ok(()),
+    }
+}
+
+/// Verified Server, verified elsewhere on Discord and the code matched: the
+/// mark is given without the queue once the application is sent
+pub fn grants_without_queue(application: &BadgeApplication) -> bool {
+    application.program == BadgeProgram::VerifiedServer
+        && application.ownership.as_ref().is_some_and(|o| {
+            o.method == OwnershipMethod::Discord && o.verified_at.is_some() && o.elsewhere.is_some()
+        })
+}
+
+/// Verified Server with a verified account elsewhere: a reviewer looks for
+/// the code, and the application goes to the front of the queue
+pub fn queue_priority(application: &BadgeApplication) -> bool {
+    application.program == BadgeProgram::VerifiedServer
+        && application
+            .ownership
+            .as_ref()
+            .is_some_and(|o| o.method == OwnershipMethod::Account)
 }
 
 /// Send an application: the checklist is measured again now, and every
@@ -1013,6 +1309,7 @@ pub async fn end_application(
         return Ok(application);
     }
     let application = mark_ended(db, programs, application, actor, reason, now).await?;
+    release_discord_guild(db, &application).await?;
     if application.program == BadgeProgram::Partner {
         system_revoke(
             db,

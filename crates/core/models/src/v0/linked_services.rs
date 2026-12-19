@@ -132,6 +132,11 @@ auto_derived!(
         /// such as `https://app.zrzur.com`. Must be one the server allows.
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         pub origin: String,
+        /// Started by the desktop app: the web's return page hands the
+        /// answer on to the app (`zrzur://app/connections/<service>/return`)
+        /// instead of finishing it itself. The state then starts with `d.`
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub desktop: bool,
     }
 
     /// Where to send the person to sign in on the service

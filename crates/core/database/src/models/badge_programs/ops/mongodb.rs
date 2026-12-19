@@ -4,8 +4,8 @@ use mongodb::options::{FindOptions, ReplaceOptions};
 use revolt_result::Result;
 
 use crate::{
-    ApplicationStatus, BadgeApplication, BadgeEvidence, BadgeProgram, BadgeReview, MongoDb,
-    ServerActivityWeek,
+    ApplicationStatus, BadgeApplication, BadgeEvidence, BadgeProgram, BadgeReview, DiscordGuildBinding,
+    MongoDb, ServerActivityWeek,
 };
 
 use super::AbstractBadgePrograms;
@@ -14,9 +14,14 @@ static APPLICATIONS: &str = "badge_applications";
 static EVIDENCE: &str = "badge_evidence";
 static REVIEWS: &str = "badge_reviews";
 static WEEKS: &str = "server_activity_weeks";
+static GUILD_BINDINGS: &str = "discord_guild_bindings";
 
 fn to_bson<T: serde::Serialize>(value: &T) -> bson::Bson {
     bson::to_bson(value).expect("failed to serialize")
+}
+
+fn is_duplicate(error: &mongodb::error::Error) -> bool {
+    error.to_string().contains("E11000")
 }
 
 fn newest(limit: i64) -> FindOptions {
@@ -116,6 +121,28 @@ impl AbstractBadgePrograms for MongoDb {
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("delete_one", APPLICATIONS))
+    }
+
+    async fn insert_discord_guild_binding(&self, binding: &DiscordGuildBinding) -> Result<bool> {
+        // the Discord server's id is the `_id`: a second binding is refused
+        // by the database itself, so two submits at once cannot both win
+        match self.col::<DiscordGuildBinding>(GUILD_BINDINGS).insert_one(binding).await {
+            Ok(_) => Ok(true),
+            Err(error) if is_duplicate(&error) => Ok(false),
+            Err(_) => Err(create_database_error!("insert_one", GUILD_BINDINGS)),
+        }
+    }
+
+    async fn fetch_discord_guild_binding(&self, guild_id: &str) -> Result<Option<DiscordGuildBinding>> {
+        query!(self, find_one_by_id, GUILD_BINDINGS, guild_id)
+    }
+
+    async fn delete_discord_guild_binding(&self, guild_id: &str, application_id: &str) -> Result<()> {
+        self.col::<Document>(GUILD_BINDINGS)
+            .delete_one(doc! { "_id": guild_id, "application_id": application_id })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_one", GUILD_BINDINGS))
     }
 
     async fn insert_badge_evidence(&self, evidence: &BadgeEvidence) -> Result<()> {

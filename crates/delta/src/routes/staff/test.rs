@@ -878,6 +878,7 @@ async fn discover_approval_follows_staff_roles() {
     let harness = TestHarness::new().await;
     let (_, owner_session, owner) = harness.new_user().await;
     let (server, _) = harness.new_server(&owner).await;
+    harness.complete_listing(&server.id).await;
     let res = harness
         .client
         .put(format!("/servers/{}/discover", server.id))

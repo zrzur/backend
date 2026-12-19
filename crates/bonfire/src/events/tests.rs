@@ -326,6 +326,7 @@ async fn new_role_keeps_channel_after_everyone_is_denied() {
         rank: 2,
         icon: None,
         owner: None,
+        name_style: None,
     };
     let mut event = EventV1::ServerRoleUpdate {
         id: SERVER.to_string(),
@@ -2218,6 +2219,7 @@ async fn a_new_role_order_is_followed() {
             rank: 2,
             icon: None,
             owner: None,
+            name_style: None,
         },
     );
     let mut state = state("member", &server, &[STAFF, MUTED]).await;

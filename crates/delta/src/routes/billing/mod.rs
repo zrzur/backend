@@ -35,7 +35,7 @@ mod webhook;
 mod tests;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {
-    let (mut routes, spec) = openapi_get_routes_spec![
+    let (mut routes, mut spec) = openapi_get_routes_spec![
         orders::create_order,
         orders::pay_order,
         orders::fetch_order,
@@ -44,6 +44,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         orders::list_orders,
         orders::billing_portal,
         gifts::list_gifts,
+        gifts::lookup_gift,
+        gifts::redeem_gift_from_body,
         gifts::fetch_gift,
         gifts::redeem_gift,
         promote::promotion_status,
@@ -70,6 +72,19 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
     ];
     // signed by the provider, not a client route: kept out of the API docs
     routes.extend(rocket::routes![webhook::provider_webhook]);
+    // gift codes in the path: still served for one release, marked
+    // deprecated in the API docs (the code now goes in the body)
+    for (path, method) in gifts::DEPRECATED_PATHS {
+        if let Some(item) = spec.paths.get_mut(path) {
+            let operation = match method {
+                "get" => item.get.as_mut(),
+                _ => item.post.as_mut(),
+            };
+            if let Some(operation) = operation {
+                operation.deprecated = true;
+            }
+        }
+    }
     (routes, spec)
 }
 

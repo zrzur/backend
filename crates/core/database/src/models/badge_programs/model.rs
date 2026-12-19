@@ -26,6 +26,14 @@
 //! as a SHA-256 hash, shown once to the applicant, and dropped with the
 //! evidence.
 //!
+//! Verified Server (K36, 2026-12-15): members and age are information for
+//! the reviewer, never a condition. Ownership is proven by the official
+//! domain (DNS or website) or by being verified elsewhere: a Discord server
+//! Discord marks VERIFIED or PARTNERED whose description shows the code
+//! (checked through Discord's public invite lookup; a match grants the mark
+//! without the queue), or a verified account of the brand showing the code
+//! (a reviewer looks; first in the queue).
+//!
 //! Content Creator (Phase 5): the applicant names one channel or profile on
 //! another platform and places a code in its description or a pinned post.
 //! Zrzur never calls the platform: a reviewer opens the public page, types
@@ -83,6 +91,16 @@ auto_derived!(
         /// Content Creator: the code in the description or a pinned post of
         /// the named channel or profile, seen by a reviewer (never fetched)
         Profile,
+        /// Verified Server, verified elsewhere (K36): a Discord invite to a
+        /// server Discord marks VERIFIED or PARTNERED, with the code in that
+        /// server's description. Read through Discord's public invite lookup
+        /// (no token); a match grants the mark without the queue.
+        Discord,
+        /// Verified Server, verified elsewhere (K36): a link to the brand's
+        /// verified account on another platform, with the code in its
+        /// description. A reviewer looks (never fetched); the application
+        /// goes to the front of the queue.
+        Account,
     }
 
     /// An ownership challenge: only the hash of the code is kept
@@ -97,6 +115,20 @@ auto_derived!(
         pub expires_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub verified_at: Option<i64>,
+        /// `discord`: the invite (`https://discord.gg/<code>`); `account`:
+        /// the link to the verified account
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub url: Option<String>,
+        /// `discord`, once checked: the Discord server's name and what
+        /// Discord marks it (`verified` or `partnered`)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub guild_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub elsewhere: Option<String>,
+        /// `discord`, once checked: the Discord server's id. One Discord
+        /// server verifies one Zrzur server (`discord_guild_bindings`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub guild_id: Option<String>,
     }
 
     /// One line of the eligibility checklist. `met` is `None` when the
@@ -274,6 +306,19 @@ auto_derived!(
         pub purge_at: Option<i64>,
     }
 
+    /// Verified Server, verified elsewhere on Discord (K36): which Zrzur
+    /// server a Discord server verified (`discord_guild_bindings`). One
+    /// Discord server verifies one Zrzur server; the binding goes when the
+    /// mark ends.
+    pub struct DiscordGuildBinding {
+        /// The Discord server's id
+        #[serde(rename = "_id")]
+        pub id: String,
+        pub server_id: String,
+        pub application_id: String,
+        pub bound_at: i64,
+    }
+
     /// A link or a short note the applicant adds (`badge_evidence`).
     /// Private, never published.
     pub struct BadgeEvidence {
@@ -433,6 +478,8 @@ impl OwnershipMethod {
             OwnershipMethod::Dns => "dns",
             OwnershipMethod::Website => "website",
             OwnershipMethod::Profile => "profile",
+            OwnershipMethod::Discord => "discord",
+            OwnershipMethod::Account => "account",
         }
     }
 
@@ -441,6 +488,8 @@ impl OwnershipMethod {
             "dns" => Some(OwnershipMethod::Dns),
             "website" => Some(OwnershipMethod::Website),
             "profile" => Some(OwnershipMethod::Profile),
+            "discord" => Some(OwnershipMethod::Discord),
+            "account" => Some(OwnershipMethod::Account),
             _ => None,
         }
     }

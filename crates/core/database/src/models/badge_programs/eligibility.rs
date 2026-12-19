@@ -159,9 +159,10 @@ pub async fn legit_bot_servers(db: &Database, bot_id: &str, bot_owner: &str, pro
 }
 
 /// The checklist of one program for one person and target. `exception`:
-/// Verified Server as an official entity below the numbers (the team checks
-/// members and age by hand). `ownership_verified`: the DNS or website
-/// challenge of the application passed.
+/// Verified Server as an official entity (kept for older clients; members
+/// and age are information for every Verified Server application since
+/// K36). `ownership_verified`: the ownership challenge of the application
+/// passed (DNS, website or Discord).
 #[allow(clippy::too_many_arguments)]
 pub async fn program_eligibility(
     db: &Database,
@@ -230,10 +231,12 @@ pub async fn program_eligibility(
             _ => (programs.verified_server_members, programs.verified_server_age_days),
         };
         let age = days_old(&server.id, now);
-        if program == BadgeProgram::VerifiedServer && exception {
-            // official entity below the numbers: the team checks by hand
-            items.push(line("members", None, Some(count.counted as i64), Some(members as i64)));
-            items.push(line("age", None, Some(age), Some(age_days)));
+        if program == BadgeProgram::VerifiedServer {
+            // who you are counts, not size (K36, 2026-12-15): members and
+            // age are information for the reviewer and never stop anyone
+            let _ = exception;
+            items.push(line("members", None, Some(count.counted as i64), None));
+            items.push(line("age", None, Some(age), None));
         } else {
             items.push(threshold_line("members", count.counted as i64, members as i64));
             items.push(threshold_line("age", age, age_days));
@@ -338,7 +341,7 @@ pub async fn application_checklist(
         eligibility.items.extend(applicant_lines(db, applicant).await?);
         return Ok(eligibility);
     }
-    program_eligibility(
+    let mut eligibility = program_eligibility(
         db,
         programs,
         application.program,
@@ -348,5 +351,17 @@ pub async fn application_checklist(
         application.ownership.as_ref().is_some_and(|o| o.verified_at.is_some()),
         now,
     )
-    .await
+    .await?;
+    // Verified Server, a verified account elsewhere: a reviewer looks for
+    // the code (K36); until then the line is theirs to settle
+    let account_waits = application.program == crate::BadgeProgram::VerifiedServer
+        && application.ownership.as_ref().is_some_and(|o| {
+            o.method == crate::OwnershipMethod::Account && o.verified_at.is_none() && !o.code_hash.is_empty()
+        });
+    if account_waits {
+        for item in eligibility.items.iter_mut().filter(|item| item.code == "ownership") {
+            item.met = None;
+        }
+    }
+    Ok(eligibility)
 }

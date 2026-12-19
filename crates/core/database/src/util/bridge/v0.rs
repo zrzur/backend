@@ -1097,6 +1097,7 @@ impl crate::Server {
             tickets: self.tickets,
             applications: self.applications,
             threads_disabled: self.threads_disabled,
+            role_name_styles_disabled: self.role_name_styles_disabled,
             forums_disabled: self.forums_disabled,
             events_enabled: self.events_enabled,
             media_filter: self.media_filter,
@@ -1148,6 +1149,7 @@ impl From<Server> for crate::Server {
             applications: value.applications,
             on_join: None,
             threads_disabled: value.threads_disabled,
+            role_name_styles_disabled: value.role_name_styles_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
             media_filter: value.media_filter,
@@ -1194,6 +1196,7 @@ impl From<crate::PartialServer> for PartialServer {
             tickets: value.tickets,
             applications: value.applications,
             threads_disabled: value.threads_disabled,
+            role_name_styles_disabled: value.role_name_styles_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
             media_filter: value.media_filter,
@@ -1243,6 +1246,7 @@ impl From<PartialServer> for crate::PartialServer {
             applications: value.applications,
             on_join: None,
             threads_disabled: value.threads_disabled,
+            role_name_styles_disabled: value.role_name_styles_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
             media_filter: value.media_filter,
@@ -1347,7 +1351,8 @@ impl From<crate::Role> for Role {
             hoist: value.hoist,
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
-            owner: value.owner
+            owner: value.owner,
+            name_style: value.name_style,
         }
     }
 }
@@ -1362,7 +1367,8 @@ impl From<Role> for crate::Role {
             hoist: value.hoist,
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
-            owner: value.owner
+            owner: value.owner,
+            name_style: value.name_style,
         }
     }
 }
@@ -1377,7 +1383,8 @@ impl From<crate::PartialRole> for PartialRole {
             hoist: value.hoist,
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
-            owner: value.owner
+            owner: value.owner,
+            name_style: value.name_style,
         }
     }
 }
@@ -1392,7 +1399,8 @@ impl From<PartialRole> for crate::PartialRole {
             hoist: value.hoist,
             rank: value.rank,
             icon: value.icon.map(|f| f.into()),
-            owner: value.owner
+            owner: value.owner,
+            name_style: value.name_style,
         }
     }
 }
@@ -1402,6 +1410,7 @@ impl From<crate::FieldsRole> for FieldsRole {
         match value {
             crate::FieldsRole::Colour => FieldsRole::Colour,
             crate::FieldsRole::Icon => FieldsRole::Icon,
+            crate::FieldsRole::NameStyle => FieldsRole::NameStyle,
         }
     }
 }
@@ -1411,6 +1420,7 @@ impl From<FieldsRole> for crate::FieldsRole {
         match value {
             FieldsRole::Colour => crate::FieldsRole::Colour,
             FieldsRole::Icon => crate::FieldsRole::Icon,
+            FieldsRole::NameStyle => crate::FieldsRole::NameStyle,
         }
     }
 }

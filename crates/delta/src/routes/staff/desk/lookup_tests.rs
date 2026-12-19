@@ -412,6 +412,7 @@ async fn desk_lookups_match_the_console() {
     s.harness.db.insert_community_item(&design).await.unwrap();
     let (_, listed_owner_session, listed_owner) = s.harness.new_user().await;
     let (listed, _) = s.harness.new_server(&listed_owner).await;
+    s.harness.complete_listing(&listed.id).await;
     let response = s
         .harness
         .client
