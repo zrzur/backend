@@ -6352,7 +6352,7 @@
     },
     {
       "path": "crates/delta/src/routes/interactions/tests.rs",
-      "sha256": "d495db4c92672747c202aa9931d16ca26bfcdf42321b372a8a1c9761b921eb05",
+      "sha256": "878c36aaeb7468d197ca331fb4a45735957ce45f4e720aa2aadd73b4ad69272a",
       "bytes": 28228,
       "category": "product-source-or-build-manifest"
     },
@@ -6586,8 +6586,8 @@
     },
     {
       "path": "crates/delta/src/routes/root.rs",
-      "sha256": "e160dd331e5d9e708fdd99864bd7b1ac431bff3643ec7a32beef998c6c3bc235",
-      "bytes": 24609,
+      "sha256": "4e11d4a50612afcb2a0bed78cf0e89eeda843474b0e344e49aa5f8df7d58f94f",
+      "bytes": 24955,
       "category": "product-source-or-build-manifest"
     },
     {
