@@ -725,7 +725,7 @@ async fn a_bot_called_into_a_closed_room_comes_in_with_its_owner() {
             "channel_id": room_id,
             "command_id": s.command.id,
             "command_version": s.command.version,
-            "options": {},
+            "options": [],
             "nonce": nonce,
         })
         .to_string()

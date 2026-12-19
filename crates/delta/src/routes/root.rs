@@ -469,9 +469,13 @@ mod test {
             Some(c) => assert!(c.as_str().is_some_and(|c| !c.is_empty())),
         }
         let ver = body.get("zrzur").and_then(|v| v.as_str()).unwrap();
+        // YY.M.N (and -beta.N): the year line Zrzur started on (26) or a
+        // later one, never an upstream Stoat/Revolt version (0.x)
+        let core = ver.split('-').next().unwrap_or_default();
+        let parts: Vec<u32> = core.split('.').filter_map(|p| p.parse().ok()).collect();
         assert!(
-            ver.starts_with("26."),
-            "Zrzur product version must use year-line 26.x (got {ver})"
+            core.split('.').count() == 3 && parts.len() == 3 && parts[0] >= 26,
+            "Zrzur product version must be YY.M.N with YY 26 or later (got {ver})"
         );
     }
 
