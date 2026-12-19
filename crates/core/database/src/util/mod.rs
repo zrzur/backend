@@ -9,6 +9,7 @@ pub mod bulk_permissions;
 pub mod captcha;
 pub mod category_view;
 pub mod cdn_purge;
+pub mod discover_listing;
 pub mod chunked;
 pub mod e2ee;
 pub mod email;

@@ -1,6 +1,7 @@
 pub mod admin_mfa;
 pub mod audit_log_reason;
 pub mod catchers;
+pub mod discord_invite;
 pub mod dm_spam;
 pub mod games;
 pub mod github;

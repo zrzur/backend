@@ -23,6 +23,10 @@ async fn setup() -> Setup {
             &server.id,
             &PartialServer {
                 discoverable: Some(true),
+                // K34: what a listing needs
+                icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                description: Some("A friendly place to talk.".to_string()),
                 ..Default::default()
             },
             vec![],

@@ -407,6 +407,77 @@ impl TestHarness {
         bot_user
     }
 
+    /// A picture record for listing tests (not stored; servers and profiles
+    /// keep their own copy)
+    pub fn listing_picture(tag: &str) -> revolt_database::File {
+        revolt_database::File {
+            id: ulid::Ulid::new().to_string(),
+            tag: tag.to_string(),
+            filename: "picture.png".to_string(),
+            hash: None,
+            uploaded_at: None,
+            uploader_id: None,
+            used_for: None,
+            deleted: None,
+            reported: None,
+            purged: None,
+            metadata: revolt_database::Metadata::Image {
+                width: 512,
+                height: 512,
+                thumbhash: None,
+                animated: None,
+            },
+            content_type: "image/png".to_string(),
+            size: 1024,
+            message_id: None,
+            user_id: None,
+            server_id: None,
+            object_id: None,
+            forwarded_from: None,
+        }
+    }
+
+    /// Give a server what Discover needs to list it (K34): icon, banner and
+    /// description
+    pub async fn complete_listing(&self, server_id: &str) {
+        self.db
+            .update_server(
+                server_id,
+                &revolt_database::PartialServer {
+                    icon: Some(Self::listing_picture("icons")),
+                    banner: Some(Self::listing_picture("banners")),
+                    description: Some("A friendly place to talk.".to_string()),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .expect("complete listing");
+    }
+
+    /// Give a bot what Discover needs to list it (K34): avatar, profile
+    /// banner and profile description
+    pub async fn complete_bot_listing(&self, bot_id: &str) -> User {
+        let mut bot_user = self.db.fetch_user(bot_id).await.expect("bot user");
+        bot_user
+            .update(
+                &self.db,
+                revolt_database::PartialUser {
+                    avatar: Some(Self::listing_picture("avatars")),
+                    profile: Some(revolt_database::UserProfile {
+                        content: Some("Moderation helper for Arabic communities.".to_string()),
+                        background: Some(Self::listing_picture("backgrounds")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await
+            .expect("bot listing");
+        bot_user
+    }
+
     /// A person who counts everywhere: an account `days_old` days old with
     /// a confirmed e-mail and a declared adult age (`n` keeps the creation
     /// times of several apart)

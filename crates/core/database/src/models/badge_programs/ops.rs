@@ -2,7 +2,7 @@ use revolt_result::Result;
 
 use crate::{
     ApplicationStatus, BadgeApplication, BadgeEvidence, BadgeProgram, BadgeReview,
-    ServerActivityWeek,
+    DiscordGuildBinding, ServerActivityWeek,
 };
 
 #[cfg(feature = "mongodb")]
@@ -48,6 +48,15 @@ pub trait AbstractBadgePrograms: Sync + Send {
 
     /// Delete an application with its evidence and reviews
     async fn delete_badge_application(&self, id: &str) -> Result<()>;
+
+    /// Bind a Discord server to the Zrzur server it verifies; false when
+    /// that Discord server is bound already (K36)
+    async fn insert_discord_guild_binding(&self, binding: &DiscordGuildBinding) -> Result<bool>;
+
+    async fn fetch_discord_guild_binding(&self, guild_id: &str) -> Result<Option<DiscordGuildBinding>>;
+
+    /// Release the binding of `guild_id` if `application_id` holds it
+    async fn delete_discord_guild_binding(&self, guild_id: &str, application_id: &str) -> Result<()>;
 
     async fn insert_badge_evidence(&self, evidence: &BadgeEvidence) -> Result<()>;
 

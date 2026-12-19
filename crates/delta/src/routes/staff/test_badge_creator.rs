@@ -111,6 +111,10 @@ fn creator_lines_wait_for_a_person_and_a_fresh_figure() {
             issued_at: now,
             expires_at: now + DAY,
             verified_at: None,
+            url: None,
+            guild_name: None,
+            elsewhere: None,
+            guild_id: None,
         }),
         creator: Some(CreatorChannel {
             platform: "tiktok".into(),

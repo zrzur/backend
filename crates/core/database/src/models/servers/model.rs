@@ -128,6 +128,10 @@ auto_derived_partial!(
         /// threads it has stay readable
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub threads_disabled: bool,
+        /// Role name styles are switched off: every member shows their own
+        /// name style (proposal 0052; missing = role styles win)
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub role_name_styles_disabled: bool,
         /// Forums are switched off on this server: nothing new, the forums
         /// and posts it has stay readable
         #[serde(skip_serializing_if = "crate::if_false", default)]
@@ -182,6 +186,9 @@ auto_derived_partial!(
         /// owning bot leaves the server.
         #[serde(skip_serializing_if = "Option::is_none")]
         pub owner: Option<String>,
+        /// How members' names look in this server (proposal 0052)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub name_style: Option<v0::RoleNameStyle>,
     },
     "PartialRole"
 );
@@ -246,6 +253,7 @@ auto_derived!(
     pub enum FieldsRole {
         Colour,
         Icon,
+        NameStyle,
     }
 );
 
@@ -287,10 +295,24 @@ impl Server {
                 .all(|category| category.role_permissions.get(id).is_none_or(ordinary))
     }
 
-    /// Shown on Discover: listed, and anyone can join (a server listed before
-    /// it was locked or set to approval stays off the list)
+    /// Shown on Discover: listed, anyone can join (a server listed before it
+    /// was locked or set to approval stays off the list) and it has what a
+    /// listing needs (K34: icon, banner and description)
     pub fn is_listed(&self) -> bool {
-        self.discoverable && self.access.unwrap_or_default() == v0::ServerAccess::Open
+        self.discoverable
+            && self.access.unwrap_or_default() == v0::ServerAccess::Open
+            && self.listing_missing().is_empty()
+    }
+
+    /// What this server still needs before Discover lists it: `icon`,
+    /// `banner`, `description` (K34)
+    pub fn listing_missing(&self) -> Vec<&'static str> {
+        crate::util::discover_listing::missing(
+            self.icon.is_some(),
+            self.banner.is_some(),
+            self.description.as_deref(),
+            "icon",
+        )
     }
 
     /// Create a server
@@ -344,6 +366,7 @@ impl Server {
             applications: None,
             on_join: None,
             threads_disabled: false,
+            role_name_styles_disabled: false,
             forums_disabled: false,
             events_enabled: false,
             media_filter: false,
@@ -512,6 +535,7 @@ impl Server {
                     permissions: OverrideField { a: role.allow as i64, d: 0 },
                     icon: None,
                     owner: None,
+                    name_style: None,
                 },
             );
         }
@@ -629,6 +653,7 @@ impl Server {
                     permissions: OverrideField { a: role.allow as i64, d: 0 },
                     icon: None,
                     owner: None,
+                    name_style: None,
                 },
             );
         }
@@ -832,6 +857,7 @@ impl Server {
                 (FieldsServer::Lobby) lobby,
                 (FieldsServer::Tickets) tickets,
                 threads_disabled,
+                role_name_styles_disabled,
                 forums_disabled,
                 events_enabled,
                 media_filter,
@@ -1078,6 +1104,7 @@ impl Role {
             rank: Some(self.rank),
             icon: self.icon,
             owner: self.owner,
+            name_style: self.name_style,
         }
     }
 
@@ -1119,6 +1146,7 @@ impl Role {
             permissions: Default::default(),
             icon: None,
             owner,
+            name_style: None,
         };
 
         db.insert_role(&server.id, &role).await?;
@@ -1173,6 +1201,7 @@ impl Role {
         match field {
             FieldsRole::Colour => self.colour = None,
             FieldsRole::Icon => self.icon = None,
+            FieldsRole::NameStyle => self.name_style = None,
         }
     }
 
@@ -1189,6 +1218,7 @@ impl Role {
                 hoist,
                 rank,
                 (FieldsRole::Icon) icon,
+                (FieldsRole::NameStyle) name_style,
             )
         );
 
@@ -1263,5 +1293,60 @@ mod tests {
                 .await
                 .has_channel_permission(ChannelPermission::BanMembers));
         });
+    }
+}
+
+#[cfg(test)]
+mod role_name_style_tests {
+    use revolt_models::v0;
+
+    use super::{FieldsRole, PartialRole, Role};
+
+    fn role() -> Role {
+        Role {
+            id: "R".into(),
+            name: "Mods".into(),
+            permissions: Default::default(),
+            colour: Some("#ff0000".into()),
+            hoist: false,
+            rank: 1,
+            icon: None,
+            owner: None,
+            name_style: Some(v0::RoleNameStyle {
+                name_font: Some("kufi".into()),
+                name_colour: vec!["#ff7a45".into()],
+                name_effect: Some("halo".into()),
+            }),
+        }
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_role_name_style_is_kept_diffed_and_removed() {
+        let mut r = role();
+        // the API object carries it both ways
+        let api: v0::Role = r.clone().into();
+        assert_eq!(api.name_style, r.name_style);
+        assert_eq!(Role::from(api).name_style, r.name_style);
+        // stored as `name_style`; missing reads as none
+        let doc = serde_json::to_value(&r).unwrap();
+        assert_eq!(doc["name_style"]["name_font"], "kufi");
+        let mut old = doc.clone();
+        old.as_object_mut().unwrap().remove("name_style");
+        assert!(serde_json::from_value::<Role>(old).unwrap().name_style.is_none());
+
+        // the audit log's before: the old style when a new one comes
+        let partial = PartialRole {
+            name_style: Some(v0::RoleNameStyle { name_font: Some("mono".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(r.generate_diff(&partial, &[]).name_style, r.name_style);
+        assert_eq!(r.generate_diff(&PartialRole::default(), &[FieldsRole::NameStyle]).name_style, r.name_style);
+
+        r.remove_field(&FieldsRole::NameStyle);
+        assert!(r.name_style.is_none());
+        assert_eq!(r.colour.as_deref(), Some("#ff0000"));
+        let field: v0::FieldsRole = FieldsRole::NameStyle.into();
+        assert_eq!(serde_json::to_value(field).unwrap(), "NameStyle");
     }
 }

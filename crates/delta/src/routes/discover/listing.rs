@@ -94,6 +94,43 @@ pub fn apply_listing(
     Ok(())
 }
 
+/// What a bot still needs before Discover lists it (K34): `avatar`,
+/// `banner` (the profile background) and `description` (the profile text
+/// its card shows)
+pub fn bot_listing_missing(user: &User) -> Vec<&'static str> {
+    let profile = user.profile.as_ref();
+    revolt_database::util::discover_listing::missing(
+        user.avatar.is_some(),
+        profile.is_some_and(|profile| profile.background.is_some()),
+        profile.and_then(|profile| profile.public_content()),
+        "avatar",
+    )
+}
+
+/// What the server or bot still needs before Discover lists it (K34)
+pub async fn listing_missing(
+    db: &Database,
+    request_type: &DiscoverRequestType,
+    id: &str,
+) -> Result<Vec<&'static str>> {
+    Ok(match request_type {
+        DiscoverRequestType::Server => db.fetch_server(id).await?.listing_missing(),
+        DiscoverRequestType::Bot => bot_listing_missing(&db.fetch_user(id).await?),
+    })
+}
+
+/// Refuse with a `FailedValidation` naming each missing item (`icon` or
+/// `avatar`, `banner`, `description`, each with the rule `required`)
+pub async fn require_complete(
+    db: &Database,
+    request_type: &DiscoverRequestType,
+    id: &str,
+) -> Result<()> {
+    revolt_database::util::discover_listing::require(
+        &listing_missing(db, request_type, id).await?,
+    )
+}
+
 /// Submit (or resubmit after denial) an item, saving its listing details
 pub async fn submit(
     db: &Database,
@@ -108,6 +145,9 @@ pub async fn submit(
     {
         return Err(create_error!(Banned));
     }
+
+    // K34: a picture, a banner and a description before anything is asked
+    require_complete(db, &request_type, id).await?;
 
     let (what, mark) = match request_type {
         DiscoverRequestType::Bot => (format!("bot <@{id}>"), revolt_database::util::staff_inbox::tag("discover-bot", id)),
@@ -177,6 +217,12 @@ pub async fn set_discoverable(
     id: &str,
     discoverable: bool,
 ) -> Result<()> {
+    // K34: nothing is listed (approved) without a picture, a banner and a
+    // description
+    if discoverable {
+        require_complete(db, &request_type, id).await?;
+    }
+
     match request_type {
         DiscoverRequestType::Server => {
             let mut server = db.fetch_server(id).await?;
@@ -458,6 +504,11 @@ pub async fn ranked_servers(
 
     let mut cards = Vec::new();
     for server in servers {
+        // listed before K34 without a picture, banner or description: off
+        // Discover until the owner adds them
+        if !server.is_listed() {
+            continue;
+        }
         let request = requests.iter().find(|r| r.request_id == server.id);
         let mut card = server_card(db, server, request).await;
         if let Some(promotion) = promotions.get(&card.id) {
@@ -531,6 +582,10 @@ pub async fn ranked_bots(
         let Some(user) = users.iter().find(|user| user.id == bot.id) else {
             continue;
         };
+        // K34: off Discover until it has an avatar, a banner and a description
+        if !bot_listing_missing(user).is_empty() {
+            continue;
+        }
         let request = requests.iter().find(|r| r.request_id == bot.id);
         let mut card = bot_card(db, bot, user.clone(), request).await;
         if let Some(promotion) = promotions.get(&card.id) {

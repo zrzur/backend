@@ -6,6 +6,8 @@ pub mod listing;
 mod list_bots;
 pub(crate) mod list_servers;
 pub(crate) mod queue;
+#[cfg(test)]
+mod requirements_tests;
 pub(crate) mod tournaments;
 
 pub fn routes() -> (Vec<Route>, OpenApi) {

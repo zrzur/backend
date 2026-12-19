@@ -782,8 +782,35 @@ pub mod test_services {
     }
 }
 
+/// A sign-in's `state`: 32 random characters, `d.` first when the desktop
+/// app started it (the web's return page then hands the answer on to the
+/// app; nanoid never makes a `.`, so the mark cannot be mistaken)
+pub fn new_state(desktop: bool) -> String {
+    let state = nanoid::nanoid!(32);
+    if desktop {
+        format!("{DESKTOP_STATE}{state}")
+    } else {
+        state
+    }
+}
+
+/// The mark of a desktop sign-in's state
+pub const DESKTOP_STATE: &str = "d.";
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_desktop_state_is_marked() {
+        let web = super::new_state(false);
+        let desktop = super::new_state(true);
+        assert_eq!(web.len(), 32);
+        assert!(!web.contains('.'));
+        assert!(desktop.starts_with(super::DESKTOP_STATE));
+        assert_eq!(desktop.len(), 34);
+        // the finish data takes 16..=64 characters
+        assert!((16..=64).contains(&desktop.len()));
+    }
+
     use super::*;
 
     fn config() -> ApiConnectionOAuth {

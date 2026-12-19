@@ -67,6 +67,7 @@ async fn desk_reviews_run_the_consoles_actions() {
     // something to decide on
     let (_, listed_session, listed_owner) = s.harness.new_user().await;
     let (listed, _) = s.harness.new_server(&listed_owner).await;
+    s.harness.complete_listing(&listed.id).await;
     let response = s
         .harness
         .client
@@ -433,6 +434,8 @@ async fn refused_card(
 
 /// Ask for a Discover listing of `server` as its owner
 async fn list_on_discover(s: &Stage, session: &str, server: &str) {
+    // K34: a picture, a banner and a description first
+    s.harness.complete_listing(server).await;
     let response = s
         .harness
         .client
@@ -894,6 +897,8 @@ async fn desk_card_refusals_match_the_console() {
 
 async fn waiting_server(s: &Stage, owner: &revolt_database::User) -> String {
     let (server, _) = s.harness.new_server(owner).await;
+    // K34: what a listing needs, so it can be approved
+    s.harness.complete_listing(&server.id).await;
     s.harness
         .db
         .insert_discover_request(revolt_database::DiscoverRequestType::Server, &server.id)

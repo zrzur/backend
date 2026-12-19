@@ -45,7 +45,9 @@ struct Scope {
 
 /// Check the channel, the user's access, and that the bot is installed and can
 /// see the channel. With `in_dm`, the person's DM with the bot itself works
-/// too (components, forms, and the bot's global commands).
+/// too (components, forms, and the bot's global commands). With `call_in`,
+/// a bot kept out of a locked or hidden temporary room only by its lock
+/// comes in with the person calling it, when the room is open to them.
 async fn scope(
     db: &Database,
     user: &User,
@@ -53,8 +55,9 @@ async fn scope(
     application_id: &str,
     need_send: bool,
     in_dm: bool,
+    call_in: bool,
 ) -> Result<Scope> {
-    let channel = db.fetch_channel(channel_id).await?;
+    let mut channel = db.fetch_channel(channel_id).await?;
     let server_id = match &channel {
         Channel::TextChannel { server, .. } => Some(server.clone()),
         Channel::DirectMessage { recipients, .. }
@@ -137,6 +140,18 @@ async fn scope(
             .map_err(|_| create_error!(ApplicationNotInstalled))?;
     }
     let bot_user = db.fetch_user(&bot.id).await?;
+    // a music bot asked to play in someone's locked room, a bot answering in
+    // a hidden room's chat: the lock keeps people out, not the bots the
+    // room's own people call
+    if call_in && server_id.is_some() {
+        revolt_database::voice::let_in_called_bot(
+            db,
+            &mut channel,
+            u64::from(user_permissions),
+            &bot_user,
+        )
+        .await?;
+    }
     let mut bot_query = DatabasePermissionQuery::new(db, &bot_user).channel(&channel);
     let app_permissions = calculate_channel_permissions(&mut bot_query).await;
     if !app_permissions.has_channel_permission(ChannelPermission::ViewChannel) {
@@ -283,7 +298,7 @@ async fn command(
         .as_deref()
         .ok_or_else(|| invalid("command_id is required"))?;
     // in a server channel, or in the person's DM with the bot (global commands only)
-    let scope = scope(db, user, &data.channel_id, application_id, true, true).await?;
+    let scope = scope(db, user, &data.channel_id, application_id, true, true, !autocomplete).await?;
     let server = scope.server.as_ref();
 
     // The command must belong to the bot, be global or for this server, and be current
@@ -601,7 +616,7 @@ async fn component(
         return Err(create_error!(UnknownApplication));
     }
 
-    let scope = scope(db, user, &data.channel_id, &application_id, false, true).await?;
+    let scope = scope(db, user, &data.channel_id, &application_id, false, true, true).await?;
 
     let component = find_component(&components, custom_id)
         .ok_or_else(|| invalid("this component no longer exists"))?;
@@ -869,7 +884,7 @@ async fn modal_submit(
         return Err(invalid("custom_id does not match the form"));
     }
 
-    let scope = scope(db, user, &data.channel_id, &parent.application_id, false, true).await?;
+    let scope = scope(db, user, &data.channel_id, &parent.application_id, false, true, true).await?;
     let mut context = OptionContext::new(db, user, &scope.bot_user, scope.server.as_ref());
     let fields = check_modal_fields(&modal, data.fields.unwrap_or_default(), &mut context).await?;
 
@@ -951,7 +966,7 @@ async fn start(
     };
     // only in the person's DM with this bot, and only while they may write
     // there: a blocked bot is never started
-    let scope = scope(db, user, &data.channel_id, application_id, true, true).await?;
+    let scope = scope(db, user, &data.channel_id, application_id, true, true, false).await?;
     if scope.server.is_some() {
         return Err(invalid("start is only available in a direct message with the bot"));
     }
@@ -1101,10 +1116,10 @@ mod privilege_tests {
         let s = setup().await;
         let mut staff = s.user.clone();
         staff.privileged = true;
-        let plain = scope(&s.harness.db, &s.user, s.channel.id(), &s.bot.id, true, false)
+        let plain = scope(&s.harness.db, &s.user, s.channel.id(), &s.bot.id, true, false, false)
             .await
             .unwrap();
-        let seen = scope(&s.harness.db, &staff, s.channel.id(), &s.bot.id, true, false)
+        let seen = scope(&s.harness.db, &staff, s.channel.id(), &s.bot.id, true, false, false)
             .await
             .unwrap();
         let held = u64::from(seen.user_permissions);

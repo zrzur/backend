@@ -256,7 +256,7 @@ pub async fn service_start(
         return Err(create_error!(InvalidOperation));
     }
 
-    let state = nanoid::nanoid!(32);
+    let state = oauth_link::new_state(data.desktop);
     let verifier = if service.uses_pkce() {
         nanoid::nanoid!(64)
     } else {

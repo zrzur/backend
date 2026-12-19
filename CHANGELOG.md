@@ -4,10 +4,28 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [27.0.0] - 2026-12-19
+
 ### Added
 
 - Bots can show an activity (proposal 0037): `SetActivity` with the new source `Bot` from a bot's own gateway connection shows "Listening to Quran" (Playing, Listening, Watching or Competing; name, details, state and times; no pictures or buttons yet) to everyone who can see the bot, under the same checks, word list, blocks and rate limit as people's activities. It goes when the bot goes offline. A bot sending another source still gets `IsBot`; a person sending `Bot` gets `IsNotBot`.
 - A live progress bar in text embeds (proposal 0050): `progress { started_at, duration_ms, paused_at }` on sent, stored and webhook embeds. A bot sends a song's timing once and every client moves the bar itself, so it no longer edits the message every few seconds; seek, pause and resume are one edit each. Times are ISO 8601 or Unix milliseconds on input and ISO 8601 on output. `duration_ms` is 1 ms to one day, `started_at` and `paused_at` within a year of the server's time, `paused_at` not before `started_at`, and one embed with a bar per message (`FailedValidation` otherwise). The bar is not counted in the 6000-character embed budget. Older clients ignore the field.
+- Role name styles (proposal 0052): a role can carry a name style, `name_style { name_font, name_colour, name_effect }` with the same values and checks as a profile name style (`FailedValidation` otherwise). Set it with the role edit route under Manage Roles and the rank rule; `name_style: {}` or `remove: ["NameStyle"]` takes it off. In its server the highest role with one replaces the member's own name style. Servers get `role_name_styles_disabled` (Manage Server; missing means role styles are on). Both fields are optional, so no migration; older clients ignore them. `ServerRoleUpdate` and `ServerUpdate` carry them.
+- Connections started from the desktop app (K46): Start for Steam and the OAuth services takes `desktop: true`. The return still goes to the web app, which hands it on to `zrzur://app/connections/<service>/return`, where the app finishes the link with its own session. The field defaults to false, so the web and older clients are unchanged.
+
+### Changed
+
+- Discover listing requirements (K34): a server or bot is listed only with a picture (server icon or bot avatar), a banner and a description. The listing request and the approval are refused without them (`FailedValidation` naming each missing field), and listed items that lack them are left out of the public list until they are added.
+- Verified Server by identity, not size (K36): member count and age are information for the reviewer. Ownership can also be proven by a Discord server that Discord marks verified or partnered (a one-time Zrzur code in its description, one Discord server per Zrzur server), which grants the mark at once with an audit entry, or by a verified account of the same brand elsewhere, which goes first in the review queue.
+- Gift links: the code now goes in the request body, `POST /billing/gifts/lookup` and `POST /billing/gifts/redeem` with `{ "code" }`, so proxy and access logs never hold a code that can still be redeemed. Looking at a link keeps the read rate limit.
+
+### Deprecated
+
+- `GET /billing/gifts/{code}` and `POST /billing/gifts/{code}/redeem` still work for one release so older clients keep working, marked deprecated in the API docs. Log lines that name a path show their code as `***`.
+
+### Fixed
+
+- The client-facing model crates (`revolt-models`, `revolt-permissions`) build without Sentry, so the native desktop app and the phone core no longer pull in Sentry, reqwest 0.11 and OpenSSL. The servers still turn Sentry on.
 
 ## [26.5.0] - 2026-12-12
 
@@ -1290,7 +1308,10 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v26.4.0...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v27.0.0...HEAD
+[27.0.0]: https://github.com/zrzur/backend/releases/tag/v27.0.0
+[26.5.0]: https://github.com/zrzur/backend/releases/tag/v26.5.0
+[26.4.1]: https://github.com/zrzur/backend/releases/tag/v26.4.1
 [26.4.0]: https://github.com/zrzur/backend/releases/tag/v26.4.0
 [26.3.6]: https://github.com/zrzur/backend/releases/tag/v26.3.6
 [26.3.5]: https://github.com/zrzur/backend/releases/tag/v26.3.5

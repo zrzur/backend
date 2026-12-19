@@ -201,6 +201,11 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 // payment provider callbacks must never queue behind user purchases
                 ("billing", Some("webhooks"), Method::Post) => ("billing_webhook", None),
                 ("billing", _, Method::Get) => ("billing_read", None),
+                // looking at a gift link is a read, sent as a POST only so
+                // the code stays out of the path (K35)
+                ("billing", Some("gifts"), Method::Post) if extra == Some("lookup") => {
+                    ("billing_read", None)
+                }
                 ("billing", _, _) => ("billing", None),
                 // Posting through a webhook has limits per webhook and per
                 // channel in the route; this one only stops floods from one
@@ -382,6 +387,29 @@ mod test {
         assert_eq!(test_limit.as_deref(), Some("5"));
         assert_eq!(send_limit.as_deref(), Some("100"));
         assert_ne!(token_bucket, send_bucket);
+    }
+
+    /// Gift codes moved from the path into the body (K35): looking at one
+    /// keeps the read limit it had as a GET (30), redeeming keeps the
+    /// strict billing one (8)
+    #[rocket::async_test]
+    async fn gift_code_routes_keep_their_limits() {
+        let harness = TestHarness::new().await;
+        let limit_of = |path: &'static str| {
+            let harness = &harness;
+            async move {
+                let res = harness
+                    .client
+                    .post(path)
+                    .header(Header::new("content-type", "application/json"))
+                    .body(r#"{"code":"ABCDEFGH23456789"}"#)
+                    .dispatch()
+                    .await;
+                res.headers().get_one("x-ratelimit-limit").map(str::to_string)
+            }
+        };
+        assert_eq!(limit_of("/billing/gifts/lookup").await.as_deref(), Some("30"));
+        assert_eq!(limit_of("/billing/gifts/redeem").await.as_deref(), Some("8"));
     }
 
     /// End-to-end encryption has one bucket per person (60), apart from the

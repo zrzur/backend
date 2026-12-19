@@ -29,11 +29,11 @@ use revolt_config::config;
 use revolt_database::{
     application_audit, application_checklist, approve_badge_request, approve_dates, checked_decision,
     end_application, mutate_badge, record_creator_figures, record_review, refuse_badge_request,
-    refuse_dates, reviewer_confirm_profile, reviewer_conflict, save_application,
+    queue_priority, refuse_dates, reviewer_confirm_profile, reviewer_conflict, save_application,
     target_owner, AppealStatus, ApplicationStatus, AuditOutcome, BadgeActor,
     BadgeApplication, BadgeChange, BadgeMutation, BadgeOutcome, BadgePath, BadgeProgram,
-    BadgeRequestStatus, Database, FiguresInput, PartialServer, StaffPermission, IMPROVE_DAYS,
-    SERVER_FLAG_PARTNER, SERVER_FLAG_VERIFIED,
+    BadgeRequestStatus, Database, FiguresInput, OwnershipMethod, PartialServer, StaffPermission,
+    BADGE_SYSTEM_ACTOR, IMPROVE_DAYS, SERVER_FLAG_PARTNER, SERVER_FLAG_VERIFIED,
 };
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -80,6 +80,9 @@ pub struct ApplicationRow {
     pub recheck_due: bool,
     /// You made it or own its server or bot: you can't review it
     pub conflict: bool,
+    /// Verified Server with a verified account elsewhere (K36): look for
+    /// the code on that account first; these come first in the queue
+    pub priority: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -179,6 +182,7 @@ async fn row(db: &Database, application: &BadgeApplication, viewer: &str) -> Res
         appeal_status: application.appeal.as_ref().map(|a| a.status.name().to_string()),
         recheck_due: application.recheck_due,
         conflict: reviewer_conflict(application, owner.as_deref(), viewer),
+        priority: queue_priority(application) && application.status.is_open(),
     })
 }
 
@@ -223,7 +227,8 @@ pub async fn queue(
                         }),
                 );
             }
-            waiting.sort_by(|a, b| a.id.cmp(&b.id));
+            // verified elsewhere first (K36), then oldest first
+            waiting.sort_by(|a, b| (!queue_priority(a), &a.id).cmp(&(!queue_priority(b), &b.id)));
             waiting
         }
     };
@@ -403,19 +408,60 @@ async fn require_decision_rights(db: &Database, staff: &StaffContext, program: B
     Ok(())
 }
 
+/// Who approves: a reviewer in their staff session, or Zrzur itself
+/// (source "Auto": Verified Server verified elsewhere on Discord, K36)
+pub(crate) struct Approver {
+    pub id: String,
+    pub session: Option<String>,
+    pub auto: bool,
+}
+
+impl Approver {
+    /// Zrzur itself, for a check the server did on its own
+    pub(crate) fn auto() -> Approver {
+        Approver {
+            id: BADGE_SYSTEM_ACTOR.to_string(),
+            session: None,
+            auto: true,
+        }
+    }
+}
+
 /// The application is approved: the mark is set (Verified Server, Verified
 /// Bot; a verified server's owner gets no badge) and the record closed. Partner's and Content Creator's badges were
 /// given by the gate already.
 async fn finish_approval(
     db: &Database,
     staff: &StaffContext,
+    application: BadgeApplication,
+    reasons: Vec<String>,
+    note: Option<String>,
+) -> Result<BadgeApplication> {
+    let approver = Approver {
+        id: staff.user.id.clone(),
+        session: Some(staff.session.id.clone()),
+        auto: false,
+    };
+    grant_approval(db, &approver, application, reasons, note, staff.now).await
+}
+
+/// The grant path every approval takes, a reviewer's or Zrzur's own: the
+/// mark, the record with its dates, the review step, the audit log entry
+/// and the official message to the applicant
+pub(crate) async fn grant_approval(
+    db: &Database,
+    approver: &Approver,
     mut application: BadgeApplication,
     reasons: Vec<String>,
     note: Option<String>,
+    now: i64,
 ) -> Result<BadgeApplication> {
     let programs = config().await.api.badge_programs;
     match application.program {
         BadgeProgram::Partner | BadgeProgram::VerifiedServer => {
+            // verified elsewhere on Discord: one Discord server verifies one
+            // Zrzur server (K36); refused before anything changes
+            revolt_database::bind_discord_guild(db, &application, now).await?;
             let mut server = db.fetch_server(&application.target_id).await?;
             let flag = if application.program == BadgeProgram::Partner { SERVER_FLAG_PARTNER } else { SERVER_FLAG_VERIFIED };
             let flags = server.flags.unwrap_or_default() | flag;
@@ -431,23 +477,25 @@ async fn finish_approval(
     }
     let before = application.updated_at;
     application.status = ApplicationStatus::Approved;
-    application.decided_at = Some(staff.now);
-    application.decided_by = Some(staff.user.id.clone());
+    application.decided_at = Some(now);
+    application.decided_by = Some(approver.id.clone());
     application.reasons = reasons;
     application.note = note;
-    approve_dates(&mut application, &programs, staff.now);
-    save_application(db, &mut application, before, staff.now).await?;
-    record_review(db, &application, &staff.user.id, "approve", &application.reasons, application.note.as_deref(), staff.now).await?;
-    application_audit(
-        db,
-        &staff.user.id,
-        Some(staff.session.id.clone()),
-        "staff.badge.application.approve",
-        &application,
-        AuditOutcome::Success,
-        &application.reasons.join(","),
-    )
-    .await?;
+    approve_dates(&mut application, &programs, now);
+    save_application(db, &mut application, before, now).await?;
+    let (action, audit_action) = if approver.auto {
+        ("approve_auto", "badge.application.approve_auto")
+    } else {
+        ("approve", "staff.badge.application.approve")
+    };
+    record_review(db, &application, &approver.id, action, &application.reasons, application.note.as_deref(), now).await?;
+    let detail = if approver.auto {
+        let elsewhere = application.ownership.as_ref().and_then(|o| o.elsewhere.clone()).unwrap_or_default();
+        format!("source:Auto discord:{elsewhere} {}", application.reasons.join(","))
+    } else {
+        application.reasons.join(",")
+    };
+    application_audit(db, &approver.id, approver.session.clone(), audit_action, &application, AuditOutcome::Success, &detail).await?;
     crate::util::official::program_decision(
         db,
         &application.applicant_id,
@@ -545,7 +593,15 @@ pub async fn decide(
             let checklist = application_checklist(db, &programs, &applicant, &application, staff.now).await?;
             // Content Creator: every line settled by a person first (the
             // code seen, a fresh figure, the works and all seven criteria)
-            let missing = if application.program.targets_person() { checklist.unsettled() } else { checklist.missing() };
+            let mut missing = if application.program.targets_person() { checklist.unsettled() } else { checklist.missing() };
+            // Verified Server: ownership is proven before the mark (a
+            // verified account's code is seen by a reviewer first, K36)
+            if application.program == BadgeProgram::VerifiedServer
+                && checklist.met("ownership") != Some(true)
+                && !missing.iter().any(|code| code == "ownership")
+            {
+                missing.push("ownership".to_string());
+            }
             if !missing.is_empty() {
                 return Err(invalid(&format!("not_eligible:{}", missing.join(","))));
             }
@@ -780,7 +836,12 @@ pub struct DataCreatorOwnership {
 async fn creator_application(db: &Database, staff: &StaffContext, id: &str, action: &str) -> Result<BadgeApplication> {
     staff.require(db, StaffPermission::BadgesManage).await?;
     let application = reviewable(db, staff, id, action).await?;
-    if application.program != BadgeProgram::ContentCreator {
+    // a Verified Server's verified account elsewhere is checked the same
+    // way for its code (K36)
+    let account = application.program == BadgeProgram::VerifiedServer
+        && action == "ownership"
+        && application.ownership.as_ref().is_some_and(|o| o.method == OwnershipMethod::Account);
+    if application.program != BadgeProgram::ContentCreator && !account {
         return Err(invalid("not_content_creator"));
     }
     Ok(application)
@@ -789,7 +850,9 @@ async fn creator_application(db: &Database, staff: &StaffContext, id: &str, acti
 /// # Content Creator: the code on the channel
 ///
 /// You opened the channel the applicant named and found the code in its
-/// description or a pinned post: type it here. Only its hash is compared;
+/// description or a pinned post: type it here. Also for a Verified Server
+/// application with a verified account elsewhere (`account`): the code in
+/// that account's description. Only its hash is compared;
 /// the try is written to the audit log (never the code).
 #[post("/badges/applications/<id>/creator/ownership", data = "<data>")]
 pub async fn creator_ownership(

@@ -47,9 +47,30 @@ pub async fn edit(
             colour,
             hoist,
             icon,
-            remove,
+            name_style,
+            mut remove,
             ..
         } = data;
+
+        // A role's name style (proposal 0052): the same allow-lists as a
+        // person's; an empty one is the same as removing it
+        let name_style = match name_style {
+            Some(style) if style.is_empty() => {
+                if !remove.contains(&v0::FieldsRole::NameStyle) {
+                    remove.push(v0::FieldsRole::NameStyle);
+                }
+                None
+            }
+            Some(style) => {
+                style.validate_style().map_err(|error| {
+                    create_error!(FailedValidation {
+                        error: error.to_string()
+                    })
+                })?;
+                Some(style)
+            }
+            None => None,
+        };
 
         if remove.contains(&v0::FieldsRole::Icon) {
             if let Some(existing_icon) = &role.icon {
@@ -67,6 +88,7 @@ pub async fn edit(
             colour,
             hoist,
             icon: final_icon,
+            name_style,
             ..Default::default()
         };
 

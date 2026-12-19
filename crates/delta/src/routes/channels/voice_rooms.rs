@@ -24,7 +24,7 @@ use rocket::{serde::json::Json, State};
 use ulid::Ulid;
 
 /// People a room's member can let into it while it is locked or hidden
-const MAX_GUESTS: usize = 25;
+const MAX_GUESTS: usize = revolt_database::voice::MAX_ROOM_GUESTS;
 
 /// # Make a Room
 ///
@@ -331,18 +331,7 @@ async fn let_in(db: &Database, channel: &mut Channel, member: &str) -> Result<()
 
 /// How many people the room was opened to, its owner aside
 fn guest_count(channel: &Channel, owner: Option<&str>) -> usize {
-    match channel {
-        Channel::TextChannel {
-            member_permissions, ..
-        } => member_permissions
-            .iter()
-            .filter(|(id, permission)| {
-                Some(id.as_str()) != owner
-                    && permission.a & ChannelPermission::Connect as i64 != 0
-            })
-            .count(),
-        _ => 0,
-    }
+    revolt_database::voice::room_guest_count(channel, owner)
 }
 
 /// People in the call get the room's new permissions at once. Best effort:

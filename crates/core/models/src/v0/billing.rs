@@ -614,6 +614,13 @@ auto_derived!(
         pub url: String,
     }
 
+    /// A gift code sent in the request body, never in the path, so that
+    /// proxy and access logs never hold a code that can still be redeemed
+    pub struct DataGiftCode {
+        /// The code, the last part of the gift link
+        pub code: String,
+    }
+
     /// Where an order is. Allowed moves are in `OrderStatus::can_move_to`.
     #[derive(Copy, Hash)]
     pub enum OrderStatus {

@@ -1,4 +1,4 @@
-use revolt_result::Result;
+﻿use revolt_result::Result;
 
 use crate::ReferenceDb;
 use crate::{FieldsRole, FieldsServer, PartialRole, PartialServer, Role, Server};
@@ -79,7 +79,12 @@ impl AbstractServers for ReferenceDb {
 
         let mut matching: Vec<Server> = servers
             .values()
-            .filter(|server| server.is_listed())
+            // as the MongoDB query: listed and open (completeness, K34, is
+            // checked where Discover is shown)
+            .filter(|server| {
+                server.discoverable
+                    && server.access.unwrap_or_default() == revolt_models::v0::ServerAccess::Open
+            })
             .filter(|server| {
                 query.is_none_or(|q| crate::util::arabic_fold::text_matches(&server.name, q))
             })

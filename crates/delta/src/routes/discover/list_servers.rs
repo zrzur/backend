@@ -205,6 +205,10 @@ mod test {
                 &listed.id,
                 &PartialServer {
                     discoverable: Some(true),
+                    // K34: what a listing needs
+                    icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                    banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                    description: Some("A friendly place to talk.".to_string()),
                     ..Default::default()
                 },
                 vec![],
@@ -248,6 +252,10 @@ mod test {
                 &server.id,
                 &PartialServer {
                     discoverable: Some(true),
+                    // K34: what a listing needs
+                    icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                    banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                    description: Some("A friendly place to talk.".to_string()),
                     vanity_invite: Some(v0::ServerVanityInvite {
                         code: code.clone(),
                         channel: channels[0].id().to_string(),
@@ -304,6 +312,10 @@ mod test {
                 &server.id,
                 &PartialServer {
                     discoverable: Some(true),
+                    // K34: what a listing needs
+                    icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                    banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                    description: Some("A friendly place to talk.".to_string()),
                     ..Default::default()
                 },
                 vec![],
@@ -341,7 +353,14 @@ mod test {
             .db
             .update_server(
                 &server.id,
-                &PartialServer { discoverable: Some(true), ..Default::default() },
+                &PartialServer {
+                discoverable: Some(true),
+                // K34: what a listing needs
+                icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                description: Some("A friendly place to talk.".to_string()),
+                ..Default::default()
+            },
                 vec![],
             )
             .await

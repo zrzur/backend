@@ -22,7 +22,8 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dependencies]
 # Core
-revolt-result = { workspace = true }
+# without sentry: clients (desktop, phones) build these models; the servers turn it on themselves
+revolt-result = { version = "0.16.2", path = "../result", default-features = false, features = ["serde"] }
 
 # Utility
 auto_ops = { workspace = true }

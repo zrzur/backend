@@ -1093,6 +1093,10 @@ async fn discover_boost_and_staff_refund() {
             &harness.db,
             PartialServer {
                 discoverable: Some(true),
+                // K34: what a listing needs
+                icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                description: Some("A friendly place to talk.".to_string()),
                 ..Default::default()
             },
             vec![],
@@ -2305,6 +2309,10 @@ async fn set_discoverable(harness: &TestHarness, server: &mut revolt_database::S
             &harness.db,
             PartialServer {
                 discoverable: Some(on),
+                // K34: what a listing needs
+                icon: Some(crate::util::test::TestHarness::listing_picture("icons")),
+                banner: Some(crate::util::test::TestHarness::listing_picture("banners")),
+                description: Some("A friendly place to talk.".to_string()),
                 ..Default::default()
             },
             vec![],
@@ -2611,6 +2619,16 @@ async fn bought_gift_code(
     (mine[0]["code"].as_str().unwrap().to_string(), order_id)
 }
 
+/// Look at a gift link: the code goes in the body (K35)
+async fn look_at_gift(harness: &TestHarness, session: &revolt_database::Session, code: &str) -> (Status, Value) {
+    post_json(harness, session, "/billing/gifts/lookup", json!({ "code": code })).await
+}
+
+/// Redeem a gift link: the code goes in the body (K35)
+async fn redeem_gift(harness: &TestHarness, session: &revolt_database::Session, code: &str) -> (Status, Value) {
+    post_json(harness, session, "/billing/gifts/redeem", json!({ "code": code })).await
+}
+
 #[rocket::async_test]
 async fn gift_link_plus_is_redeemed_once_and_refund_takes_it_back() {
     let (harness, mock) = sandbox(|_| {}).await;
@@ -2633,7 +2651,7 @@ async fn gift_link_plus_is_redeemed_once_and_refund_takes_it_back() {
     assert!(!has_plus(&harness, &friend).await);
 
     // anyone with the link sees what it is, not who redeemed it
-    let (status, preview) = get_json(&harness, &friend_session, &format!("/billing/gifts/{code}")).await;
+    let (status, preview) = look_at_gift(&harness, &friend_session, &code).await;
     assert_eq!(status, Status::Ok);
     assert_eq!(preview["item"]["type"], "Plus");
     assert_eq!(preview["from"], buyer.id);
@@ -2641,7 +2659,7 @@ async fn gift_link_plus_is_redeemed_once_and_refund_takes_it_back() {
     assert!(preview["url"].as_str().unwrap().ends_with(&format!("/gift/{code}")));
 
     let (status, redeemed) =
-        post_json(&harness, &friend_session, &format!("/billing/gifts/{code}/redeem"), json!({})).await;
+        redeem_gift(&harness, &friend_session, &code).await;
     assert_eq!(status, Status::Ok, "{redeemed}");
     assert_eq!(redeemed["state"], "Redeemed");
     assert!(has_plus(&harness, &friend).await);
@@ -2651,25 +2669,67 @@ async fn gift_link_plus_is_redeemed_once_and_refund_takes_it_back() {
 
     // a link works once
     let (status, again) =
-        post_json(&harness, &other_session, &format!("/billing/gifts/{code}/redeem"), json!({})).await;
+        redeem_gift(&harness, &other_session, &code).await;
     assert_eq!(status, Status::Conflict, "{again}");
     assert_eq!(again["type"], "GiftCodeUsed");
     // someone else sees it used, but not by whom; the buyer sees whom
-    let (_, seen) = get_json(&harness, &other_session, &format!("/billing/gifts/{code}")).await;
+    let (_, seen) = look_at_gift(&harness, &other_session, &code).await;
     assert_eq!(seen["state"], "Redeemed");
     assert!(seen["redeemed_by"].is_null());
-    let (_, seen) = get_json(&harness, &session, &format!("/billing/gifts/{code}")).await;
+    let (_, seen) = look_at_gift(&harness, &session, &code).await;
     assert_eq!(seen["redeemed_by"], friend.id);
 
     // made-up codes are not found
-    let (status, _) = get_json(&harness, &other_session, "/billing/gifts/notacodeatall999").await;
+    let (status, _) = look_at_gift(&harness, &other_session, "notacodeatall999").await;
     assert_eq!(status, Status::NotFound);
 
     // a refund ends the gift and the link
     revolt_database::request_refund(&harness.db, &order_id, None, None, "staff", "refund").await.unwrap();
     assert!(!has_plus(&harness, &friend).await);
-    let (_, seen) = get_json(&harness, &session, &format!("/billing/gifts/{code}")).await;
+    let (_, seen) = look_at_gift(&harness, &session, &code).await;
     assert_eq!(seen["state"], "Revoked");
+}
+
+/// The old routes with the code in the path still work for one release,
+/// marked deprecated in the API docs
+#[rocket::async_test]
+async fn gift_link_old_path_routes_still_work_and_are_deprecated() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (_, friend_session, friend) = harness.new_user().await;
+
+    let (code, _) = bought_gift_code(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Plus", "months": 1 }),
+        "evt_gift_old_path",
+    )
+    .await;
+    let (status, preview) = get_json(&harness, &friend_session, &format!("/billing/gifts/{code}")).await;
+    assert_eq!(status, Status::Ok, "{preview}");
+    assert_eq!(preview["state"], "Open");
+    let (status, redeemed) =
+        post_json(&harness, &friend_session, &format!("/billing/gifts/{code}/redeem"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{redeemed}");
+    assert!(has_plus(&harness, &friend).await);
+    // both ways see the same link
+    let (_, seen) = look_at_gift(&harness, &session, &code).await;
+    assert_eq!(seen["state"], "Redeemed");
+    assert_eq!(seen["redeemed_by"], friend.id);
+
+    // a body without a code, or with a made-up one, finds nothing
+    let (status, _) = post_json(&harness, &friend_session, "/billing/gifts/lookup", json!({})).await;
+    assert!(status.code >= 400 && status.code < 500, "{status}");
+    let (status, _) = redeem_gift(&harness, &friend_session, "../../../etc").await;
+    assert_eq!(status, Status::NotFound);
+
+    let (_, spec) = super::routes();
+    let path_get = spec.paths["/gifts/{code}"].get.as_ref().unwrap();
+    let path_redeem = spec.paths["/gifts/{code}/redeem"].post.as_ref().unwrap();
+    assert!(path_get.deprecated && path_redeem.deprecated);
+    assert!(!spec.paths["/gifts/lookup"].post.as_ref().unwrap().deprecated);
+    assert!(!spec.paths["/gifts/redeem"].post.as_ref().unwrap().deprecated);
 }
 
 #[rocket::async_test]
@@ -2691,7 +2751,7 @@ async fn gift_link_wings_come_unplaced_and_respect_the_maximum() {
     assert_eq!(order.amount, 2 * price, "{order:?}");
 
     let (status, body) =
-        post_json(&harness, &friend_session, &format!("/billing/gifts/{code}/redeem"), json!({})).await;
+        redeem_gift(&harness, &friend_session, &code).await;
     assert_eq!(status, Status::Ok, "{body}");
     let wings = harness.db.fetch_supercharges_by_user(&friend.id).await.unwrap();
     assert_eq!(wings.len(), 2);

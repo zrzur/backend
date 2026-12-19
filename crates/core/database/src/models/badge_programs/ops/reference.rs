@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, HashMap};
 use revolt_result::Result;
 
 use crate::{
-    ApplicationStatus, BadgeApplication, BadgeEvidence, BadgeProgram, BadgeReview, ReferenceDb,
-    ServerActivityWeek,
+    ApplicationStatus, BadgeApplication, BadgeEvidence, BadgeProgram, BadgeReview, DiscordGuildBinding,
+    ReferenceDb, ServerActivityWeek,
 };
 
 use super::AbstractBadgePrograms;
@@ -16,6 +16,7 @@ pub struct ProgramStore {
     pub evidence: Vec<BadgeEvidence>,
     pub reviews: Vec<BadgeReview>,
     pub weeks: HashMap<String, ServerActivityWeek>,
+    pub guild_bindings: HashMap<String, DiscordGuildBinding>,
 }
 
 fn newest_first(mut list: Vec<BadgeApplication>) -> Vec<BadgeApplication> {
@@ -122,6 +123,27 @@ impl AbstractBadgePrograms for ReferenceDb {
         store.applications.remove(id);
         store.evidence.retain(|e| e.application_id != id);
         store.reviews.retain(|r| r.application_id != id);
+        Ok(())
+    }
+
+    async fn insert_discord_guild_binding(&self, binding: &DiscordGuildBinding) -> Result<bool> {
+        let mut store = self.badge_programs.lock().await;
+        if store.guild_bindings.contains_key(&binding.id) {
+            return Ok(false);
+        }
+        store.guild_bindings.insert(binding.id.clone(), binding.clone());
+        Ok(true)
+    }
+
+    async fn fetch_discord_guild_binding(&self, guild_id: &str) -> Result<Option<DiscordGuildBinding>> {
+        Ok(self.badge_programs.lock().await.guild_bindings.get(guild_id).cloned())
+    }
+
+    async fn delete_discord_guild_binding(&self, guild_id: &str, application_id: &str) -> Result<()> {
+        let mut store = self.badge_programs.lock().await;
+        if store.guild_bindings.get(guild_id).is_some_and(|b| b.application_id == application_id) {
+            store.guild_bindings.remove(guild_id);
+        }
         Ok(())
     }
 

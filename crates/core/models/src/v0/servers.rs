@@ -1,4 +1,4 @@
-﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerApplications, ServerSupercharge, ServerTag, ServerTournaments, RE_COLOUR};
+﻿use super::{Channel, ComponentBlock, File, LegacyServerChannelType, Modal, ServerApplications, ServerSupercharge, ServerTag, ServerTournaments, RE_COLOUR, RoleNameStyle};
 use iso8601_timestamp::Timestamp;
 
 use revolt_permissions::{Override, OverrideField};
@@ -183,6 +183,14 @@ auto_derived_partial!(
             serde(skip_serializing_if = "crate::if_false", default)
         )]
         pub threads_disabled: bool,
+        /// Role name styles are switched off on this server: every member
+        /// shows their own name style (proposal 0052). Missing = role name
+        /// styles win over members' own
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub role_name_styles_disabled: bool,
         /// Forums are switched off on this server: nothing new, the forums
         /// and posts it has stay readable. Missing = on
         #[cfg_attr(
@@ -253,7 +261,11 @@ auto_derived_partial!(
         pub icon: Option<File>,
         /// Id of the bot that owns this role, if it is a managed role
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-        pub owner: Option<String>
+        pub owner: Option<String>,
+        /// How members' names look in this server (proposal 0052): the
+        /// highest role with one replaces the member's own name style
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub name_style: Option<RoleNameStyle>
     },
     "PartialRole"
 );
@@ -730,6 +742,8 @@ auto_derived!(
     pub enum FieldsRole {
         Colour,
         Icon,
+        /// The role's name style
+        NameStyle,
     }
 
     /// Channel category
@@ -1274,6 +1288,8 @@ auto_derived!(
         pub applications: Option<ServerApplications>,
         /// Switch threads off (or back on) on this server
         pub threads_disabled: Option<bool>,
+        /// Switch role name styles off (members show their own) or back on
+        pub role_name_styles_disabled: Option<bool>,
         /// Switch forums off (or back on) on this server
         pub forums_disabled: Option<bool>,
         /// Switch scheduled events on (or back off) in this server; needs
@@ -1319,6 +1335,9 @@ auto_derived!(
         /// Provide an Autumn attachment Id.
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
         pub icon: Option<String>,
+        /// How members' names look in this server; an empty style removes it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub name_style: Option<RoleNameStyle>,
         /// Fields to remove from role object
         #[cfg_attr(feature = "serde", serde(default))]
         pub remove: Vec<FieldsRole>,
