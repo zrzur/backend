@@ -62,6 +62,10 @@ auto_derived!(
         pub secret: String,
         /// Seconds until the handoff stops working
         pub expires_in: u64,
+        /// For a QR handoff: the number to show beside the code; the person
+        /// picks it on their phone
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub number: Option<u8>,
     }
 
     /// # Start Handoff
@@ -70,6 +74,11 @@ auto_derived!(
         /// (e.g. `Zrzur Voice on MacBook`)
         /// (1 to 64 characters)
         pub name: String,
+        /// A QR handoff: the Zrzur app on a computer, signed in by scanning
+        /// its code with a phone. Allowed from any network, with the number
+        /// it shows; a wrong number ends it.
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub qr: bool,
     }
 
     /// # Handoff Request
@@ -77,8 +86,20 @@ auto_derived!(
         /// Name of the session the app asks for
         pub name: String,
         /// Whether the app asked from the network this request comes from;
-        /// only then can it be allowed
+        /// only then can a plain handoff be allowed
         pub same_network: bool,
+        /// For a QR handoff: three numbers, one of them shown on the
+        /// computer; allow with the one the person picks
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub choices: Option<Vec<u8>>,
+    }
+
+    /// # Allow Handoff
+    #[derive(Default)]
+    pub struct DataAllowSessionHandoff {
+        /// For a QR handoff: the number the person picked
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub number: Option<u8>,
     }
 
     /// # Claim Handoff

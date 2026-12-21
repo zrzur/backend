@@ -21,24 +21,30 @@ use crate::routes::safety::public_report::ClientAddress;
 /// has. Open `code` where they are signed in (`zrzur://voice-sign-in?code=…`
 /// or `/voice-sign-in?code=…` on the web app), then claim with `secret`
 /// every few seconds. Works for five minutes, from the same network only.
+///
+/// With `qr`, for the Zrzur app on a computer: show `code` as a QR
+/// (`zrzur://qr-sign-in?code=…`) with `number` beside it. A phone that is
+/// signed in scans it and allows it from any network by picking that number.
 #[openapi(tag = "Session")]
 #[post("/handoff", data = "<data>")]
 pub async fn start(
     data: Json<v0::DataSessionHandoff>,
     address: ClientAddress,
 ) -> Result<Json<v0::SessionHandoff>> {
-    let name = data.into_inner().name.trim().to_string();
+    let data = data.into_inner();
+    let name = data.name.trim().to_string();
     let length = name.chars().count();
     if length == 0 || length > 64 || name.chars().any(char::is_control) {
         return Err(create_error!(FailedValidation {
             error: "name: 1 to 64 characters".to_string()
         }));
     }
-    let (code, secret) = session_handoff::start(&name, &address.0).await?;
+    let started = session_handoff::start(&name, &address.0, data.qr).await?;
     Ok(Json(v0::SessionHandoff {
-        code,
-        secret,
+        code: started.code,
+        secret: started.secret,
         expires_in: session_handoff::HANDOFF_SECONDS,
+        number: started.number,
     }))
 }
 
@@ -52,32 +58,39 @@ pub async fn fetch(
     code: String,
     address: ClientAddress,
 ) -> Result<Json<v0::SessionHandoffInfo>> {
-    let (name, same_network) = session_handoff::describe(&code, &address.0)
+    let waiting = session_handoff::describe(&code, &address.0)
         .await?
         .ok_or_else(|| create_error!(NotFound))?;
-    Ok(Json(v0::SessionHandoffInfo { name, same_network }))
+    Ok(Json(v0::SessionHandoffInfo {
+        name: waiting.name,
+        same_network: waiting.same_network,
+        choices: waiting.choices.map(|choices| choices.to_vec()),
+    }))
 }
 
 /// # Allow Handoff
 ///
 /// Let the app that started this handoff have a session of its own on your
 /// account. Only from the network it was started from, and not before the
-/// account's e-mail is confirmed.
+/// account's e-mail is confirmed. A QR handoff: from any network, with the
+/// `number` the computer shows (a wrong one ends the handoff).
 #[openapi(tag = "Session")]
-#[post("/handoff/<code>/allow")]
+#[post("/handoff/<code>/allow", data = "<data>")]
 pub async fn allow(
     db: &State<Database>,
     session: Session,
     code: String,
     address: ClientAddress,
+    data: Option<Json<v0::DataAllowSessionHandoff>>,
 ) -> Result<EmptyResponse> {
+    let number = data.and_then(|data| data.into_inner().number);
     // an account made from an invite link, e-mail not confirmed yet: its
     // session must not spread to other apps
     let account = db.fetch_account(&session.user_id).await?;
     if account.provisional.is_some() {
         return Err(create_error!(InvalidOperation));
     }
-    session_handoff::allow(&code, &session.user_id, &session.id, &address.0).await?;
+    session_handoff::allow(&code, &session.user_id, &session.id, &address.0, number).await?;
     Ok(EmptyResponse)
 }
 
@@ -358,5 +371,90 @@ mod tests {
                 .await;
             assert_eq!(res.status(), Status::BadRequest);
         }
+    }
+
+    #[rocket::async_test]
+    async fn a_qr_handoff_is_allowed_with_the_number_the_computer_shows() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let res = harness
+            .client
+            .post("/auth/session/handoff")
+            .header(ContentType::JSON)
+            .body(r#"{"name":"Zrzur on Windows","qr":true}"#)
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Ok);
+        let handoff: v0::SessionHandoff = res.into_json().await.unwrap();
+        let number = handoff.number.expect("a QR handoff shows a number");
+
+        let res = harness
+            .client
+            .get(format!("/auth/session/handoff/{}", handoff.code))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .dispatch()
+            .await;
+        let info: v0::SessionHandoffInfo = res.into_json().await.unwrap();
+        let choices = info.choices.expect("the phone is offered three numbers");
+        assert_eq!(choices.len(), 3);
+        assert!(choices.contains(&number));
+
+        // without the number it is not allowed
+        assert_eq!(
+            allow(&harness, &handoff, &session.token).await,
+            Status::BadRequest
+        );
+        assert_waiting(&harness, &handoff).await;
+
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(format!(r#"{{"number":{number}}}"#))
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::NoContent);
+        let (status, body) = claim(&harness, &handoff).await;
+        assert_eq!(status, Status::Ok);
+        let Some(v0::ResponseSessionHandoff::Success(new)) = body else {
+            panic!("no session");
+        };
+        assert_eq!(new.user_id, user.id);
+        assert_eq!(new.name, "Zrzur on Windows");
+    }
+
+    #[rocket::async_test]
+    async fn a_wrong_number_ends_the_qr_handoff() {
+        let harness = TestHarness::new().await;
+        let (_, session, _) = harness.new_user().await;
+        let res = harness
+            .client
+            .post("/auth/session/handoff")
+            .header(ContentType::JSON)
+            .body(r#"{"name":"Zrzur on Windows","qr":true}"#)
+            .dispatch()
+            .await;
+        let handoff: v0::SessionHandoff = res.into_json().await.unwrap();
+        let number = handoff.number.unwrap();
+        let wrong = if number == 99 { 10 } else { number + 1 };
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(format!(r#"{{"number":{wrong}}}"#))
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::BadRequest);
+        // gone: the computer has to show a new code
+        assert_eq!(claim(&harness, &handoff).await.0, Status::NotFound);
+    }
+
+    #[rocket::async_test]
+    async fn a_plain_handoff_shows_no_number() {
+        let harness = TestHarness::new().await;
+        let handoff = begin(&harness).await;
+        assert_eq!(handoff.number, None);
     }
 }
