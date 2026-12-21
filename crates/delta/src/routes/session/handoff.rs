@@ -33,19 +33,41 @@ pub async fn start(
 ) -> Result<Json<v0::SessionHandoff>> {
     let data = data.into_inner();
     let name = data.name.trim().to_string();
+    // a QR handoff names only its platform: the phone shows its own words,
+    // so the computer cannot write what the approval screen says
+    if data.qr && session_handoff::qr_session_name(&name).is_none() {
+        return Err(create_error!(FailedValidation {
+            error: "name: windows, macos or linux for a QR handoff".to_string()
+        }));
+    }
     let length = name.chars().count();
-    if length == 0 || length > 64 || name.chars().any(char::is_control) {
+    if length == 0 || length > 64 || name.chars().any(|c| c.is_control() || hidden_or_direction(c)) {
         return Err(create_error!(FailedValidation {
             error: "name: 1 to 64 characters".to_string()
         }));
     }
-    let started = session_handoff::start(&name, &address.0, data.qr).await?;
+    let started =
+        session_handoff::start(&name, &address.0, data.qr.then_some(name.as_str())).await?;
     Ok(Json(v0::SessionHandoff {
         code: started.code,
         secret: started.secret,
         expires_in: session_handoff::HANDOFF_SECONDS,
         number: started.number,
     }))
+}
+
+/// Characters that turn text around or hide in it (bidi controls,
+/// zero-width), refused in a name another person reads before allowing
+fn hidden_or_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 /// # Fetch Handoff
@@ -65,6 +87,7 @@ pub async fn fetch(
         name: waiting.name,
         same_network: waiting.same_network,
         choices: waiting.choices.map(|choices| choices.to_vec()),
+        platform: waiting.platform,
     }))
 }
 
@@ -111,6 +134,7 @@ pub async fn claim(
             user,
             session: allowed_by,
             name,
+            qr,
         } => {
             // the session that allowed it was ended since (signed out, a
             // password reset, "sign out everywhere"): no new session
@@ -124,13 +148,17 @@ pub async fn claim(
                 return Err(create_error!(InvalidCredentials));
             }
             // as at sign-in: a device the account has no session for, while it
-            // has others, is told by email
-            let new_device = match db.fetch_sessions(&account.id).await {
-                Ok(sessions) => {
-                    !sessions.is_empty() && !sessions.iter().any(|session| session.name == name)
-                }
-                Err(_) => false,
-            };
+            // has others, is told by email. A QR sign-in always is: its name
+            // is one of three, so a same-named session proves nothing
+            // (security review 2026-12-22).
+            let new_device = qr
+                || match db.fetch_sessions(&account.id).await {
+                    Ok(sessions) => {
+                        !sessions.is_empty()
+                            && !sessions.iter().any(|session| session.name == name)
+                    }
+                    Err(_) => false,
+                };
             let session = account.create_session(db, name.clone()).await?;
             if new_device {
                 mail::account::new_sign_in(db, &account, name).await;
@@ -361,6 +389,10 @@ mod tests {
         for body in [
             r#"{"name":""}"#.to_string(),
             format!(r#"{{"name":"{}"}}"#, "a".repeat(65)),
+            // text that turns itself around or hides in the name
+            r#"{"name":"Zrzur \u202eswodniW"}"#.to_string(),
+            r#"{"name":"Zrzur\u200bVoice"}"#.to_string(),
+            r#"{"name":"Zrzur \u2067Voice"}"#.to_string(),
         ] {
             let res = harness
                 .client
@@ -381,7 +413,7 @@ mod tests {
             .client
             .post("/auth/session/handoff")
             .header(ContentType::JSON)
-            .body(r#"{"name":"Zrzur on Windows","qr":true}"#)
+            .body(r#"{"name":"windows","qr":true}"#)
             .dispatch()
             .await;
         assert_eq!(res.status(), Status::Ok);
@@ -421,7 +453,8 @@ mod tests {
             panic!("no session");
         };
         assert_eq!(new.user_id, user.id);
-        assert_eq!(new.name, "Zrzur on Windows");
+        assert_eq!(new.name, "Zrzur for Windows");
+        assert_eq!(info.platform.as_deref(), Some("windows"));
     }
 
     #[rocket::async_test]
@@ -432,7 +465,7 @@ mod tests {
             .client
             .post("/auth/session/handoff")
             .header(ContentType::JSON)
-            .body(r#"{"name":"Zrzur on Windows","qr":true}"#)
+            .body(r#"{"name":"windows","qr":true}"#)
             .dispatch()
             .await;
         let handoff: v0::SessionHandoff = res.into_json().await.unwrap();
@@ -449,6 +482,74 @@ mod tests {
         assert_eq!(res.status(), Status::BadRequest);
         // gone: the computer has to show a new code
         assert_eq!(claim(&harness, &handoff).await.0, Status::NotFound);
+    }
+
+    #[rocket::async_test]
+    async fn a_qr_handoff_takes_no_free_text_name() {
+        let harness = TestHarness::new().await;
+        for name in ["Zrzur on Windows", "Your bank: pick 42", "Windows", "WINDOWS", ""] {
+            let res = harness
+                .client
+                .post("/auth/session/handoff")
+                .header(ContentType::JSON)
+                .body(format!(r#"{{"name":"{name}","qr":true}}"#))
+                .dispatch()
+                .await;
+            assert_eq!(res.status(), Status::BadRequest, "{name}");
+        }
+    }
+
+    /// The new-sign-in e-mails maildev holds for `address`
+    async fn sign_in_mails(address: &str) -> usize {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let all: Vec<serde_json::Value> = reqwest::get("http://localhost:14080/email")
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        all.iter()
+            .filter(|mail| {
+                mail["to"]
+                    .as_array()
+                    .is_some_and(|to| to.iter().any(|to| to["address"] == address))
+            })
+            .count()
+    }
+
+    #[rocket::async_test]
+    async fn a_qr_sign_in_is_always_mailed_even_beside_a_same_named_session() {
+        let harness = TestHarness::new().await;
+        let (account, session, _) = harness.new_user().await;
+        // a session already called what the QR sign-in makes
+        account
+            .create_session(&harness.db, "Zrzur for Windows".to_string())
+            .await
+            .unwrap();
+        let before = sign_in_mails(&account.email).await;
+
+        let res = harness
+            .client
+            .post("/auth/session/handoff")
+            .header(ContentType::JSON)
+            .body(r#"{"name":"windows","qr":true}"#)
+            .dispatch()
+            .await;
+        let handoff: v0::SessionHandoff = res.into_json().await.unwrap();
+        let res = harness
+            .client
+            .post(format!("/auth/session/handoff/{}/allow", handoff.code))
+            .header(Header::new("x-session-token", session.token.to_string()))
+            .header(ContentType::JSON)
+            .body(format!(r#"{{"number":{}}}"#, handoff.number.unwrap()))
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::NoContent);
+        assert!(matches!(
+            claim(&harness, &handoff).await.1,
+            Some(v0::ResponseSessionHandoff::Success(_))
+        ));
+        assert_eq!(sign_in_mails(&account.email).await, before + 1);
     }
 
     #[rocket::async_test]

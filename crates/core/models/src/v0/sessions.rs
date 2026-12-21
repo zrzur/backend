@@ -72,7 +72,9 @@ auto_derived!(
     pub struct DataSessionHandoff {
         /// Name of the session to make, shown on the Allow page
         /// (e.g. `Zrzur Voice on MacBook`)
-        /// (1 to 64 characters)
+        /// (1 to 64 characters, no direction or invisible characters).
+        /// For a QR handoff only the platform: `windows`, `macos` or
+        /// `linux`; the server names the session itself.
         pub name: String,
         /// A QR handoff: the Zrzur app on a computer, signed in by scanning
         /// its code with a phone. Allowed from any network, with the number
@@ -92,6 +94,10 @@ auto_derived!(
         /// computer; allow with the one the person picks
         #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
         pub choices: Option<Vec<u8>>,
+        /// For a QR handoff: the computer's platform (`windows`, `macos`,
+        /// `linux`); show your own words for it, not `name`
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub platform: Option<String>,
     }
 
     /// # Allow Handoff
