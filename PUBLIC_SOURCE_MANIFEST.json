@@ -7138,8 +7138,8 @@
     },
     {
       "path": "crates/delta/src/routes/session/handoff.rs",
-      "sha256": "d4a6cf34ca3266882010f7f4326d269203aca3d262a7694a09e8a57aee001385",
-      "bytes": 21344,
+      "sha256": "17d74f19f9299ae63d9552be02e3ebaf5614e4333156aee68ffc6953d18a3a14",
+      "bytes": 23608,
       "category": "product-source-or-build-manifest"
     },
     {
