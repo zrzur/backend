@@ -46,6 +46,12 @@ pub async fn start(
             error: "name: 1 to 64 characters".to_string()
         }));
     }
+    // a plain handoff may not pass for a QR sign-in in the session list
+    if !data.qr && is_qr_session_name(&name) {
+        return Err(create_error!(FailedValidation {
+            error: "name: kept for QR sign-in".to_string()
+        }));
+    }
     let started =
         session_handoff::start(&name, &address.0, data.qr.then_some(name.as_str())).await?;
     Ok(Json(v0::SessionHandoff {
@@ -56,17 +62,35 @@ pub async fn start(
     }))
 }
 
+/// The names QR sign-in gives its sessions, in any case
+fn is_qr_session_name(name: &str) -> bool {
+    ["windows", "macos", "linux"]
+        .iter()
+        .filter_map(|p| session_handoff::qr_session_name(p))
+        .any(|qr| qr.eq_ignore_ascii_case(name.trim()))
+}
+
 /// Characters that turn text around or hide in it (bidi controls,
 /// zero-width), refused in a name another person reads before allowing
 fn hidden_or_direction(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}'
+        '\u{00AD}' // soft hyphen
+            | '\u{034F}' // combining grapheme joiner
+            | '\u{061C}'
+            | '\u{115F}' | '\u{1160}' // Hangul fillers
+            | '\u{180E}' // Mongolian vowel separator
             | '\u{200B}'..='\u{200F}'
+            | '\u{2028}' | '\u{2029}' // line and paragraph separators
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{2800}' // braille blank
+            | '\u{3164}' // Hangul filler
             | '\u{FEFF}'
+            | '\u{FFA0}' // halfwidth Hangul filler
+            | '\u{FFF9}'..='\u{FFFB}' // interlinear annotation
+            | '\u{E0000}'..='\u{E007F}' // tags
     )
 }
 
@@ -170,6 +194,21 @@ pub async fn claim(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_listed_hidden_character_is_refused() {
+        for c in [
+            '\u{00AD}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{180E}', '\u{2028}', '\u{2029}',
+            '\u{206A}', '\u{206F}', '\u{2800}', '\u{3164}', '\u{FFA0}', '\u{FFF9}', '\u{FFFB}',
+            '\u{E0001}', '\u{E007F}',
+        ] {
+            assert!(super::hidden_or_direction(c), "{:04X}", c as u32);
+        }
+        assert!(!super::hidden_or_direction('a'));
+        assert!(!super::hidden_or_direction('ز'));
+        assert!(super::is_qr_session_name(" ZRZUR FOR LINUX "));
+        assert!(!super::is_qr_session_name("Zrzur Voice"));
+    }
+
     use crate::{rocket, util::test::TestHarness};
     use revolt_models::v0;
     use rocket::http::{ContentType, Header, Status};
@@ -393,6 +432,16 @@ mod tests {
             r#"{"name":"Zrzur \u202eswodniW"}"#.to_string(),
             r#"{"name":"Zrzur\u200bVoice"}"#.to_string(),
             r#"{"name":"Zrzur \u2067Voice"}"#.to_string(),
+            // more that hide (re-check N3)
+            r#"{"name":"Zrzur\u00adVoice"}"#.to_string(),
+            r#"{"name":"Zrzur\u3164Voice"}"#.to_string(),
+            r#"{"name":"Zrzur\u2028Voice"}"#.to_string(),
+            r#"{"name":"Zrzur\u206aVoice"}"#.to_string(),
+            r#"{"name":"Zrzur\ufff9Voice"}"#.to_string(),
+            r#"{"name":"Zrzur\udb40\udc41Voice"}"#.to_string(),
+            // a plain handoff may not take a QR session's name
+            r#"{"name":"Zrzur for Windows"}"#.to_string(),
+            r#"{"name":"zrzur for macos"}"#.to_string(),
         ] {
             let res = harness
                 .client
