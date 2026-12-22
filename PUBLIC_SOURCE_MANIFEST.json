@@ -196,8 +196,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "068a417f550182886f19cc433c9f4a28569b1f9f2e87dce02e50531337b58bbc",
-      "bytes": 235196,
+      "sha256": "44f3d324b99d992bcfb31a25ef3ff270dd85d1396df3fa9b3675ebd943066806",
+      "bytes": 235568,
       "category": "public-documentation"
     },
     {
@@ -4672,8 +4672,8 @@
     },
     {
       "path": "crates/core/models/src/v0/teams.rs",
-      "sha256": "5eb04cbbade4436c540afb172de12d35577498a7cbdfbbad5381966d657b6acc",
-      "bytes": 20249,
+      "sha256": "9871cfc68210db96bd61430ba78145c5e4629af54142ceb828f9ebcd5d0d1a9c",
+      "bytes": 28521,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7744,8 +7744,8 @@
     },
     {
       "path": "crates/delta/src/routes/teams/validate.rs",
-      "sha256": "ff7327b620f2e9a436223e8a257fdf1220f3b6bf4a6ef7e657ef7fa9fb270315",
-      "bytes": 11278,
+      "sha256": "f6a3f44453d93797bf5f6e403a6ea97e16790bc85e58c2dbe9a451c00d208655",
+      "bytes": 12820,
       "category": "product-source-or-build-manifest"
     },
     {
