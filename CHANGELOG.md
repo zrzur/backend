@@ -4,6 +4,16 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Fixed
+
+- Payments: a gift of 12 months lasts 365 days, like a year of Plus (it was 360). Taking a gift back or withdrawing from it removes exactly what it gave, also for gifts given before.
+- Payments: a renewal that failed first and was paid later no longer gives a second set of Wings or a false "paid, not delivered" issue, and a late "payment failed" event no longer marks a paid renewal failed.
+- Payments: before something overdue ends, the payment provider is asked; a renewal paid after the grace period brings the perks back.
+- Payments: deleting an account, a refund and a withdrawal stop the subscription at the provider; if it can't be reached, staff see `renewal_not_stopped` and it is tried again until it is stopped.
+- Payments: gifted or prepaid Plus time stays when the subscription under it ends, is refunded or withdrawn from, and a bought gift stays when a staff grant ends.
+- Payments: Plus paid through PayPal can be withdrawn from and refunded; a checkout that never opened no longer blocks another way to pay; Plus can't be bought again while a bank transfer is on its way; two withdrawals at once refund once.
+- Payments: staff can't refund their own order through the old billing route; a refund that did not reach the buyer is shown to staff (`refund_failed`).
+
 ## [27.0.0] - 2026-12-19
 
 ### Added
