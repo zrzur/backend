@@ -129,6 +129,10 @@ pub async fn refund(
     ticket(validated_ticket)?;
     let data = data.into_inner();
     data.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
+    // nobody decides on their own purchase (as the staff console)
+    if db.fetch_order(id).await?.user_id == user.id {
+        return Err(create_error!(NotPrivileged));
+    }
     let order = request_refund(db, id, data.amount, data.revoke, &user.id, &data.reason).await?;
     Ok(Json(order.into()))
 }
