@@ -12,6 +12,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Payments: deleting an account, a refund and a withdrawal stop the subscription at the provider; if it can't be reached, staff see `renewal_not_stopped` and it is tried again until it is stopped.
 - Payments: gifted or prepaid Plus time stays when the subscription under it ends, is refunded or withdrawn from, and a bought gift stays when a staff grant ends.
 - Payments: Plus paid through PayPal can be withdrawn from and refunded; a checkout that never opened no longer blocks another way to pay; Plus can't be bought again while a bank transfer is on its way; two withdrawals at once refund once.
+- Payments: while the store is only open to sandbox testers in production, everyone else keeps the limits they had (servers, emoji, teams); one listed tester used to cut them to the free limits.
 - Payments: staff can't refund their own order through the old billing route; a refund that did not reach the buyer is shown to staff (`refund_failed`).
 
 ## [27.0.0] - 2026-12-19
