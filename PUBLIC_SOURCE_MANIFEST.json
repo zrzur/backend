@@ -196,8 +196,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "49d89ed8b5f7b84174a0544f5006dfa51615a70d72ddabf0269fc5eff17e3a8d",
-      "bytes": 236489,
+      "sha256": "c6cfad84f08d79b1f94c7efd7aa95b34341972819ae90f3081a359f1dec7adfd",
+      "bytes": 236684,
       "category": "public-documentation"
     },
     {
@@ -580,8 +580,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "33b3e427e1a546303d7c22290d8fec75bf2ea1c5dee2a6b379a810484b987db5",
-      "bytes": 192208,
+      "sha256": "7fdbf669a9e1d4733c7126d178b6a66871a300bc7c8887e8843cc5668214d320",
+      "bytes": 193922,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3508,8 +3508,8 @@
     },
     {
       "path": "crates/core/database/src/models/teams/logic.rs",
-      "sha256": "65330ade13275c1ce6a98ba03ecde628481ca1d6ba4cac705272aabfab5411d4",
-      "bytes": 40468,
+      "sha256": "eb2cae52fde7179303c35fd098bdb56793ab4b539051c160f8d920128c296b27",
+      "bytes": 40474,
       "category": "product-source-or-build-manifest"
     },
     {
