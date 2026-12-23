@@ -349,11 +349,63 @@ pub fn gift_price(item: &GiftItem, billing: &FeaturesBilling) -> Result<Priced> 
     }
 }
 
+/// How long a gift of so many months lasts (milliseconds): a year is a
+/// whole year, like a year of Plus; shorter ones are 30 days a month
+pub fn gift_length_ms(months: u32) -> i64 {
+    match months {
+        12 => YEAR_MS,
+        months => MONTH_MS * months as i64,
+    }
+}
+
 /// How long a gift lasts once redeemed (milliseconds)
 pub fn gift_period_ms(item: &GiftItem) -> i64 {
     match item {
-        GiftItem::Plus { months } | GiftItem::Wings { months, .. } => MONTH_MS * *months as i64,
+        GiftItem::Plus { months } | GiftItem::Wings { months, .. } => gift_length_ms(*months),
     }
+}
+
+/// Months of the gift an order bought, if it bought one
+fn gift_months(product: &OrderProduct) -> Option<u32> {
+    match product {
+        OrderProduct::PlusGift { months, .. }
+        | OrderProduct::GiftCode {
+            item: GiftItem::Plus { months } | GiftItem::Wings { months, .. },
+            ..
+        } => Some(*months),
+        _ => None,
+    }
+}
+
+/// How long what an order bought lasts for the person who has it. For a
+/// gift that was given: as long as it was given for then, not as long as
+/// one given today.
+async fn given_period_ms(
+    db: &Database,
+    order: &BillingOrder,
+    billing: &FeaturesBilling,
+) -> Result<i64> {
+    let Some(months) = gift_months(&order.product) else {
+        return Ok(service_period_ms(&order.product, billing));
+    };
+    // as it is now: it may have been given since `order` was read
+    let order = db.fetch_order(&order.id).await?;
+    if let Some(given) = order.gift_ms {
+        return Ok(given);
+    }
+    let given = match &order.product {
+        OrderProduct::GiftCode { .. } => db
+            .fetch_gift_code_by_order(&order.id)
+            .await?
+            .is_some_and(|code| code.redeemed_by.is_some()),
+        _ => order.fulfilment == Fulfilment::Done,
+    };
+    Ok(if given {
+        // before lengths were kept: 30 days a month, a year too
+        MONTH_MS * months as i64
+    } else {
+        gift_length_ms(months)
+    })
 }
 
 /// Who receives what an order buys
@@ -893,7 +945,7 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
             sync_user_plus(db, &order.user_id).await
         }
         OrderProduct::PlusGift { user: to, months, note } => {
-            let add_ms = MONTH_MS * *months as i64;
+            let add_ms = gift_length_ms(*months);
             let note = note
                 .as_ref()
                 .map(|note| note.trim().to_string())
@@ -1006,10 +1058,25 @@ async fn add_plus_for_order(
         return Err(create_error!(UnknownUser));
     }
     for _ in 0..2 {
-        if let Some(sub) = db.fetch_plus_subscription(user_id).await? {
-            if sub.applied_orders.iter().any(|id| id == order_id) {
-                return Ok(());
-            }
+        let sub = db.fetch_plus_subscription(user_id).await?;
+        if sub
+            .as_ref()
+            .is_some_and(|sub| sub.applied_orders.iter().any(|id| id == order_id))
+        {
+            return Ok(());
+        }
+        if matches!(source, PlusSource::Gift { .. }) {
+            // kept before it is given: taking it back takes exactly this
+            db.update_order(
+                order_id,
+                &OrderChanges {
+                    gift_ms: Some(add_ms),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        if let Some(sub) = sub {
             db.add_plus_time(&sub.id, order_id, add_ms).await?;
             return Ok(());
         }
@@ -1191,8 +1258,8 @@ async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool
         }
         OrderProduct::PlusGift { .. } | OrderProduct::PlusYear => {
             let (to, remove_ms) = match &order.product {
-                OrderProduct::PlusGift { user, months, .. } => {
-                    (user.as_str(), MONTH_MS * *months as i64)
+                OrderProduct::PlusGift { user, .. } => {
+                    (user.as_str(), given_period_ms(db, order, &billing).await?)
                 }
                 _ => (order.user_id.as_str(), YEAR_MS),
             };
@@ -1337,7 +1404,7 @@ async fn end_plus_keeping_gifts(
             _ => continue,
         };
         applied.push(id.clone());
-        bought_ms += service_period_ms(&order.product, &billing);
+        bought_ms += given_period_ms(db, &order, &billing).await?;
         kept = Some((source, order.test));
     }
     // what is left after the ended period; never more than was added to it
@@ -1373,6 +1440,8 @@ async fn take_back_gift(db: &Database, order: &BillingOrder, item: &GiftItem, to
     let now = Timestamp::now_utc();
     match item {
         GiftItem::Plus { .. } => {
+            let billing = config().await.features.billing;
+            let remove_ms = given_period_ms(db, order, &billing).await?;
             if let Some(sub) = db.fetch_plus_subscription(to).await? {
                 if sub.order_id.as_deref() == Some(order.id.as_str())
                     && sub.applied_orders.len() <= 1
@@ -1380,7 +1449,7 @@ async fn take_back_gift(db: &Database, order: &BillingOrder, item: &GiftItem, to
                 {
                     db.end_plus_subscription(&sub).await?;
                 } else if db
-                    .remove_plus_time(&sub.id, &order.id, gift_period_ms(item))
+                    .remove_plus_time(&sub.id, &order.id, remove_ms)
                     .await?
                 {
                     if let Some(after) = db.fetch_plus_subscription(to).await? {
@@ -1492,7 +1561,16 @@ async fn give_gift(db: &Database, gift: &crate::GiftCode, to: &str) -> Result<()
         }
         GiftItem::Wings { count, .. } => {
             let now = Timestamp::now_utc();
-            let ends = now + Duration::milliseconds(gift_period_ms(&gift.item));
+            let length = gift_period_ms(&gift.item);
+            db.update_order(
+                &gift.order_id,
+                &OrderChanges {
+                    gift_ms: Some(length),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            let ends = now + Duration::milliseconds(length);
             for n in 0..*count {
                 db.ensure_supercharge(&Supercharge {
                     id: format!("{}:{n}", gift.order_id),
@@ -2080,7 +2158,7 @@ pub fn withdraw_until(order: &BillingOrder, now: i64) -> Option<i64> {
 pub fn service_period_ms(product: &OrderProduct, billing: &FeaturesBilling) -> i64 {
     match product {
         OrderProduct::Plus | OrderProduct::Supercharge { .. } => MONTH_MS,
-        OrderProduct::PlusGift { months, .. } => MONTH_MS * (*months).max(1) as i64,
+        OrderProduct::PlusGift { months, .. } => gift_length_ms((*months).max(1)),
         OrderProduct::GiftCode { item, .. } => gift_period_ms(item),
         OrderProduct::PlusYear => YEAR_MS,
         _ => promotion_days_of(product, billing).max(1) as i64 * DAY_MS,
@@ -2124,7 +2202,7 @@ pub async fn withdraw_order(db: &Database, user_id: &str, order_id: &str) -> Res
     } else {
         withdrawal_refund(
             remaining,
-            service_period_ms(&order.product, &billing),
+            given_period_ms(db, &order, &billing).await?,
             paid_at,
             now,
         )
@@ -3014,6 +3092,25 @@ mod tests {
         assert!(priced.unit_amount < 12 * b.plus_price);
         assert!(catalog(&b).iter().any(|p| p.id == "plus.year" && p.days == Some(365)));
         assert_eq!(service_period_ms(&OrderProduct::PlusYear, &b), 365 * DAY_MS);
+    }
+
+    #[test]
+    fn a_gifted_year_is_a_whole_year() {
+        let b = billing();
+        for (months, days) in [(1, 30), (3, 90), (12, 365)] {
+            let direct = OrderProduct::PlusGift {
+                user: "u".into(),
+                months,
+                note: None,
+            };
+            assert_eq!(gift_length_ms(months), days * DAY_MS);
+            assert_eq!(service_period_ms(&direct, &b), days * DAY_MS);
+            for item in [GiftItem::Plus { months }, GiftItem::Wings { count: 2, months }] {
+                assert_eq!(gift_period_ms(&item), days * DAY_MS);
+                let link = OrderProduct::GiftCode { item, note: None };
+                assert_eq!(service_period_ms(&link, &b), days * DAY_MS);
+            }
+        }
     }
 
     #[test]

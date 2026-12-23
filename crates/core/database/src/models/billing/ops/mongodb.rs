@@ -1072,6 +1072,9 @@ fn changes_doc(changes: &OrderChanges) -> bson::Document {
     if let Some(expires) = changes.checkout_expires_at {
         set.insert("checkout_expires_at", expires);
     }
+    if let Some(length) = changes.gift_ms {
+        set.insert("gift_ms", length);
+    }
     if let Some(refunded) = changes.amount_refunded {
         set.insert("amount_refunded", refunded as i64);
     }
