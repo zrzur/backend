@@ -236,8 +236,25 @@ pub fn included_supercharge_id(user_id: &str, n: usize) -> String {
     format!("{user_id}:plus:{n}")
 }
 
-/// End everything billing-related for an account being deleted
+/// End everything billing-related for an account being deleted. What
+/// renews at a provider is stopped there first: nobody is charged for an
+/// account that is gone (one that can't be stopped now is tried again by
+/// `reconcile`).
 pub async fn end_billing_for_user(db: &Database, user_id: &str) -> Result<()> {
+    let search = crate::OrderSearch {
+        user_id: Some(user_id.to_string()),
+        ..Default::default()
+    };
+    let mut seen = std::collections::HashSet::new();
+    for order in db.search_orders(&search, 10_000).await? {
+        // also one that already ended here: the provider may still be
+        // trying to charge its renewal
+        if let Some(id) = &order.provider_subscription_id {
+            if seen.insert(id.clone()) {
+                crate::stop_renewal(db, &order).await;
+            }
+        }
+    }
     if let Some(subscription) = db.fetch_plus_subscription(user_id).await? {
         db.end_plus_subscription(&subscription).await?;
     }
@@ -363,10 +380,46 @@ pub async fn set_plus_badge_hidden(db: &Database, user: &mut User, hidden: bool)
 
 /// How long past its period end a provider subscription keeps going while
 /// we wait for the provider to report the renewal (late webhooks, outage).
-/// After that it ends here too; reconciliation brings it back if the
-/// provider says it was renewed.
+/// Then the provider is asked once more (`check_overdue`) and it ends here
+/// unless it was renewed. A payment that comes even later brings it back
+/// (`sync_subscription`).
 fn provider_overdue(billing: &revolt_config::FeaturesBilling) -> iso8601_timestamp::Duration {
     iso8601_timestamp::Duration::days(billing.provider.past_due_grace_days as i64 + 2)
+}
+
+/// How much longer something overdue waits while its provider can't be asked
+const OUT_OF_REACH_DAYS: i64 = 7;
+
+/// Whether something a provider renews, over since `end`, is really over:
+/// not while a late renewal may still be reported, nor when the provider
+/// says it was renewed. `asked` keeps one answer per subscription.
+async fn may_end(
+    db: &Database,
+    asked: &mut std::collections::HashMap<String, crate::OverdueCheck>,
+    overdue: iso8601_timestamp::Duration,
+    end: Timestamp,
+    order_id: Option<&str>,
+    subscription_id: &str,
+) -> Result<bool> {
+    let now = Timestamp::now_utc();
+    if end + overdue > now {
+        return Ok(false);
+    }
+    let answer = match asked.get(subscription_id) {
+        Some(answer) => *answer,
+        None => {
+            let answer = crate::check_overdue(db, order_id, subscription_id).await?;
+            asked.insert(subscription_id.to_string(), answer);
+            answer
+        }
+    };
+    Ok(match answer {
+        // the caller looks at its end again
+        crate::OverdueCheck::Synced | crate::OverdueCheck::Gone => true,
+        crate::OverdueCheck::OutOfReach => {
+            end + overdue + iso8601_timestamp::Duration::days(OUT_OF_REACH_DAYS) <= now
+        }
+    })
 }
 
 /// Renew or end subscriptions and supercharges whose period is over.
@@ -380,11 +433,20 @@ pub async fn process_lapsed_billing(db: &Database) -> Result<()> {
     let now = Timestamp::now_utc();
     let simulated = billing.mode() == revolt_config::BillingMode::InternalTest;
 
+    let overdue = provider_overdue(&billing);
+    let mut asked = std::collections::HashMap::new();
+
     for mut sub in db.fetch_lapsed_plus_subscriptions(now).await? {
-        if sub.provider_subscription_id.is_some()
-            && sub.current_period_end + provider_overdue(&billing) > now
-        {
-            continue;
+        if let Some(id) = &sub.provider_subscription_id {
+            let order_id = sub.order_id.as_deref();
+            if !may_end(db, &mut asked, overdue, sub.current_period_end, order_id, id).await? {
+                continue;
+            }
+            // as the provider sees it now: renewed, ended, or really overdue
+            match db.fetch_plus_by_provider_subscription(id).await? {
+                Some(fresh) if fresh.current_period_end + overdue <= now => sub = fresh,
+                _ => continue,
+            }
         }
         let renew = simulated
             && sub.provider_subscription_id.is_none()
@@ -409,12 +471,17 @@ pub async fn process_lapsed_billing(db: &Database) -> Result<()> {
         .await?;
 
     for mut item in db.fetch_lapsed_supercharges(now).await? {
-        if item.provider_subscription_id.is_some()
-            && item
-                .current_period_end
-                .is_some_and(|end| end + provider_overdue(&billing) > now)
-        {
-            continue;
+        if let (Some(id), Some(end)) = (&item.provider_subscription_id, item.current_period_end) {
+            if !may_end(db, &mut asked, overdue, end, item.order_id.as_deref(), id).await? {
+                continue;
+            }
+            // as the provider sees it now: renewed, ended, or really overdue
+            match db.fetch_supercharge(&item.id).await {
+                Ok(fresh) if fresh.current_period_end.is_none_or(|end| end + overdue <= now) => {
+                    item = fresh
+                }
+                _ => continue,
+            }
         }
         if simulated
             && item.source == SuperchargeSource::Purchase
