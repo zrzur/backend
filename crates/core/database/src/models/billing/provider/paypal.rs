@@ -211,6 +211,26 @@ impl PayPalProvider {
         Some((unit * quantity as i64, price["currency_code"].as_str()?.to_lowercase()))
     }
 
+    /// The first monthly payment of a subscription (PayPal names it only in
+    /// the list of its transactions); needed to refund it
+    async fn first_payment(&self, id: &str, value: &Value) -> Option<String> {
+        let start = value["create_time"].as_str()?;
+        // in the address: nothing but a plain time
+        parse_time(Some(start))?;
+        if !start.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '.')) {
+            return None;
+        }
+        let end = crate::from_epoch_ms(now_s() * 1000);
+        let list = self
+            .get(&format!(
+                "/v1/billing/subscriptions/{}/transactions?start_time={start}&end_time={end}",
+                id_segment(id).ok()?
+            ))
+            .await
+            .ok()?;
+        first_paid_transaction(&list)
+    }
+
     fn session_from_order(&self, value: &Value) -> Result<CheckoutSession> {
         let id = value["id"]
             .as_str()
@@ -271,6 +291,7 @@ impl PayPalProvider {
             .plan_amount(value["plan_id"].as_str().unwrap_or_default(), quantity)
             .await;
         let created = parse_time(value["create_time"].as_str()).unwrap_or_else(now_s);
+        let payment = if paid { self.first_payment(&id, value).await } else { None };
         Ok(CheckoutSession {
             url: approval_link(value, "approve"),
             status: match status {
@@ -289,7 +310,7 @@ impl PayPalProvider {
             amount_total: plan.as_ref().map(|(amount, _)| *amount),
             currency: plan.map(|(_, currency)| currency),
             customer,
-            payment_intent: None,
+            payment_intent: payment,
             subscription: Some(id.clone()),
             invoice: None,
             livemode: self.livemode,
@@ -928,6 +949,23 @@ fn subscription_from(value: &Value, livemode: bool, now: i64) -> ProviderSubscri
         order_id,
         quantity: quantity_of(value),
     }
+}
+
+/// The oldest transaction of a subscription that took money
+fn first_paid_transaction(list: &Value) -> Option<String> {
+    list["transactions"]
+        .as_array()?
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry["status"].as_str(),
+                Some("COMPLETED" | "PARTIALLY_REFUNDED" | "REFUNDED")
+            )
+        })
+        .min_by_key(|entry| parse_time(entry["time"].as_str()).unwrap_or(i64::MAX))?["id"]
+        .as_str()
+        .filter(|id| id_segment(id).is_ok())
+        .map(String::from)
 }
 
 fn payment_status(capture_status: &str) -> &'static str {

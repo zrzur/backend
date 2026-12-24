@@ -950,6 +950,9 @@ fn apply_changes(order: &mut BillingOrder, changes: &OrderChanges) {
     if c.dispute_status.is_some() {
         order.dispute_status = c.dispute_status;
     }
+    if let Some(length) = c.gift_ms {
+        order.gift_ms = Some(length);
+    }
     if let Some(refunded) = c.amount_refunded {
         order.amount_refunded = refunded;
     }

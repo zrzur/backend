@@ -1,6 +1,6 @@
-# Zrzur 27 — release 27.0.0
+# Zrzur 27 — release 27.0.2
 
-This repository is one component of Zrzur. The shared product version is **27.0.0**, the official release for everyone, on **main** (tag `v27.0.0`). The previous official release is 26.5.0 (tag `v26.5.0`). Original dependency, SDK and protocol versions remain compatibility identifiers.
+This repository is one component of Zrzur. The shared product version is **27.0.2**, the official release for everyone, on **main** (tag `v27.0.2`). The previous official release is 27.0.0 (tag `v27.0.0`). Original dependency, SDK and protocol versions remain compatibility identifiers.
 
 | Component | Source |
 |---|---|
@@ -13,7 +13,7 @@ This repository is one component of Zrzur. The shared product version is **27.0.
 
 Upstream licences, copyright notices and attribution are retained (see NOTICE). Git history was not carried over: this repository starts with a single initial commit.
 
-## Known limits of 27.0.0
+## Known limits of 27.0.2
 
 - The desktop app is now the native Zrzur app. The 26.x desktop app cannot update itself (it was built without an updater): inside it, the web app tells people about the new app and links to https://zrzur.com/download. The new installer replaces the old app and takes over its shortcuts, start with the system and `zrzur://` links; people sign in once more.
 - The desktop installers are not code-signed yet. On Windows, SmartScreen shows "Windows protected your PC" before the first start: choose **More info**, then **Run anyway**. On macOS, the app comes from an "unidentified developer": open it the first time with Control-click (or right-click) › **Open**, or allow it in System Settings › Privacy & Security › **Open Anyway**. Each platform's `SHA256SUMS.txt` on the release page lets you check the download.

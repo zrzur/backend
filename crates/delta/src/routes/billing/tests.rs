@@ -47,6 +47,8 @@ struct MockState {
     requests: Vec<(String, String, HashMap<String, String>)>,
     /// Idempotency keys seen with the object they made
     idempotent: HashMap<String, Value>,
+    /// Ending a subscription answers with a server error
+    cancel_broken: bool,
 }
 
 #[derive(Clone)]
@@ -133,6 +135,9 @@ impl MockState {
                 }
                 None => (404, json!({ "error": {} })),
             },
+            ("DELETE", ["v1", "subscriptions", _]) if self.cancel_broken => {
+                (500, json!({ "error": { "type": "api_error" } }))
+            }
             ("DELETE", ["v1", "subscriptions", id]) => match self.subscriptions.get_mut(*id) {
                 Some(sub) => {
                     sub["status"] = json!("canceled");
@@ -1713,6 +1718,27 @@ impl PayPalState {
                 order["purchase_units"][0]["payments"]["captures"] = json!([capture]);
                 (201, order.clone())
             }
+            // monthly payments are "sales": unknown as captures, and without a
+            // total of what was given back
+            (_, ["v2", "payments", "captures", id, ..])
+                if self.captures.get(*id).is_some_and(|payment| payment["subscription"].is_string()) =>
+            {
+                missing()
+            }
+            ("GET", ["v1", "payments", "sale", id]) => match self.captures.get(*id) {
+                Some(sale) => (200, json!({ "id": id, "state": sale["state"].as_str().unwrap_or("completed"),
+                    "amount": { "total": sale["amount"]["value"], "currency": sale["amount"]["currency_code"] } })),
+                None => missing(),
+            },
+            ("POST", ["v1", "payments", "sale", id, "refund"]) => match self.captures.get_mut(*id) {
+                Some(sale) => {
+                    let part = body["amount"]["total"].as_str();
+                    let all = part.is_none_or(|part| sale["amount"]["value"] == part);
+                    sale["state"] = json!(if all { "refunded" } else { "partially_refunded" });
+                    (200, json!({ "id": "REFUND-SALE", "state": "completed", "sale_id": id }))
+                }
+                None => missing(),
+            },
             ("GET", ["v2", "payments", "captures", id]) => match self.captures.get(*id) {
                 Some(capture) => (200, capture.clone()),
                 None => missing(),
@@ -1728,14 +1754,16 @@ impl PayPalState {
                     "amount": { "value": value, "currency_code": "USD" },
                     "links": [{ "rel": "up", "href": format!("https://api-m.sandbox.paypal.com/v2/payments/captures/{id}") }] });
                 self.refunds.insert(refund_id, refund.clone());
-                let order_id = capture["supplementary_data"]["related_ids"]["order_id"].as_str().unwrap().to_string();
+                // a monthly payment belongs to no order
+                let order_id = capture["supplementary_data"]["related_ids"]["order_id"].as_str().map(String::from);
                 let capture = self.captures.get_mut(*id).unwrap();
                 capture["status"] = json!(if value == total { "REFUNDED" } else { "PARTIALLY_REFUNDED" });
-                let order = self.orders.get_mut(&order_id).unwrap();
-                order["purchase_units"][0]["payments"]["refunds"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(refund.clone());
+                if let Some(order) = order_id.and_then(|id| self.orders.get_mut(&id)) {
+                    order["purchase_units"][0]["payments"]["refunds"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(refund.clone());
+                }
                 (201, refund)
             }
             ("GET", ["v2", "payments", "refunds", id]) => match self.refunds.get(*id) {
@@ -1766,6 +1794,15 @@ impl PayPalState {
                 Some(_) => unprocessable(),
                 None => missing(),
             },
+            ("GET", ["v1", "billing", "subscriptions", id, "transactions"]) => {
+                let taken: Vec<Value> = self
+                    .captures
+                    .values()
+                    .filter(|capture| capture["subscription"] == *id)
+                    .map(|capture| json!({ "id": capture["id"], "status": capture["status"], "time": capture["create_time"] }))
+                    .collect();
+                (200, json!({ "transactions": taken }))
+            }
             ("GET", ["v1", "billing", "plans", id]) => match pp_plan(id) {
                 Some(plan) => (200, plan),
                 None => missing(),
@@ -1877,6 +1914,12 @@ impl MockPayPal {
             "last_payment": { "time": pp_time(now_s()), "amount": { "value": amount, "currency_code": "USD" } },
             "next_billing_time": pp_time(now_s() + 30 * 86_400)
         });
+        let payment = state.id("PAY");
+        state.captures.insert(
+            payment.clone(),
+            json!({ "id": payment, "status": "COMPLETED", "create_time": pp_time(now_s()),
+                "amount": { "value": amount, "currency_code": "USD" }, "subscription": sub_id }),
+        );
     }
 
     fn edit_subscription(&self, id: &str, change: impl FnOnce(&mut Value)) {
@@ -2901,4 +2944,723 @@ async fn regional_country_header_needs_cloudflare() {
     let plans: Value = serde_json::from_str(&response.into_string().await.unwrap()).unwrap();
     assert_eq!(plans["price_percent"], 100);
     assert_eq!(plans["plus_price"], 499);
+}
+
+// --- payments review, 2026-12-23 ---
+
+/// Buy something at the mock Stripe and have it delivered: the order id and
+/// the provider's subscription id (empty for one-time products)
+async fn bought(
+    harness: &TestHarness,
+    mock: &MockStripe,
+    session: &revolt_database::Session,
+    product: Value,
+    event: &str,
+) -> (String, String) {
+    let (status, checkout) = buy(harness, session, product).await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let session_id = session_id_of(&checkout);
+    mock.pay(&session_id);
+    webhook(harness, event, "checkout.session.completed", &session_id).await;
+    settle(harness).await;
+    let order = harness.db.fetch_order(&order_id).await.unwrap();
+    assert_eq!(order.status, OrderStatus::Paid);
+    (order_id, order.provider_subscription_id.unwrap_or_default())
+}
+
+impl MockStripe {
+    fn edit_subscription(&self, id: &str, change: impl FnOnce(&mut Value)) {
+        change(self.state.lock().unwrap().subscriptions.get_mut(id).unwrap());
+    }
+
+    fn subscription_status(&self, id: &str) -> String {
+        self.state.lock().unwrap().subscriptions[id]["status"].as_str().unwrap().to_string()
+    }
+
+    /// A failed renewal that goes through on a later try
+    fn retry_succeeds(&self, invoice: &str, sub_id: &str) {
+        let mut state = self.state.lock().unwrap();
+        let entry = state.invoices.get_mut(invoice).unwrap();
+        entry["status"] = json!("paid");
+        entry["amount_paid"] = entry["amount_due"].clone();
+        state.subscriptions.get_mut(sub_id).unwrap()["status"] = json!("active");
+    }
+
+    fn cancel_out_of_reach(&self, broken: bool) {
+        self.state.lock().unwrap().cancel_broken = broken;
+    }
+}
+
+/// A server its owner is a member of, to put Wings on
+async fn own_server(harness: &TestHarness, user: &User) -> revolt_database::Server {
+    let (server, _) = harness.new_server(user).await;
+    Member::create(&harness.db, &server, user, None).await.unwrap();
+    server
+}
+
+async fn wings_of(harness: &TestHarness, user: &User) -> Vec<revolt_database::Supercharge> {
+    harness
+        .db
+        .fetch_supercharges_by_user(&user.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|wing| wing.source == v0::SuperchargeSource::Purchase)
+        .collect()
+}
+
+async fn issue(harness: &TestHarness, kind: &str, resolved: bool) -> bool {
+    harness
+        .db
+        .fetch_reconciliation_issues(resolved, 50)
+        .await
+        .unwrap()
+        .iter()
+        .any(|issue| issue.kind == kind)
+}
+
+fn days_left(sub: &revolt_database::PlusSubscription) -> f64 {
+    (epoch_ms(sub.current_period_end) - epoch_ms(Timestamp::now_utc())) as f64 / 86_400_000.0
+}
+
+/// A renewal extends what was bought. One that failed first and was paid on
+/// a later try must not be delivered as if it were a new purchase.
+#[rocket::async_test]
+async fn a_renewal_paid_on_a_later_try_gives_no_second_wings() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let server = own_server(&harness, &user).await;
+    let (_, sub_id) = bought(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "quantity": 2 }),
+        "evt_bought",
+    )
+    .await;
+
+    let invoice = mock.renew(&sub_id, false);
+    webhook(&harness, "evt_failed", "invoice.payment_failed", &invoice).await;
+    settle(&harness).await;
+    mock.retry_succeeds(&invoice, &sub_id);
+    webhook(&harness, "evt_retried", "invoice.paid", &invoice).await;
+    settle(&harness).await;
+    revolt_database::reconcile(&harness.db).await.unwrap();
+
+    assert_eq!(wings_of(&harness, &user).await.len(), 2);
+    let renewal = harness.db.fetch_order(&format!("stripe:{invoice}")).await.unwrap();
+    assert_eq!(renewal.status, OrderStatus::Paid);
+    assert_eq!(renewal.fulfilment, revolt_database::Fulfilment::Done);
+}
+
+/// The same for Plus: staff were told a paid renewal could not be delivered
+#[rocket::async_test]
+async fn a_plus_renewal_paid_on_a_later_try_is_no_failed_delivery() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let (_, sub_id) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_bought").await;
+    let invoice = mock.renew(&sub_id, false);
+    webhook(&harness, "evt_failed", "invoice.payment_failed", &invoice).await;
+    settle(&harness).await;
+    mock.retry_succeeds(&invoice, &sub_id);
+    webhook(&harness, "evt_retried", "invoice.paid", &invoice).await;
+    settle(&harness).await;
+    for _ in 0..9 {
+        revolt_database::reconcile(&harness.db).await.unwrap();
+    }
+    assert!(has_plus(&harness, &user).await);
+    assert!(!issue(&harness, "paid_not_delivered", false).await);
+}
+
+/// Stripe may deliver "payment failed" late, after the retry was paid
+#[rocket::async_test]
+async fn a_late_failure_event_never_marks_a_paid_renewal_failed() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (_, sub_id) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_bought").await;
+    let invoice = mock.renew(&sub_id, true);
+    webhook(&harness, "evt_failed_late", "invoice.payment_failed", &invoice).await;
+    settle(&harness).await;
+    let renewal = harness.db.fetch_order(&format!("stripe:{invoice}")).await.unwrap();
+    assert_eq!(renewal.status, OrderStatus::Paid);
+    assert_eq!(renewal.amount, 299);
+}
+
+/// Gift time added to a running subscription is kept when the subscription
+/// ends at the provider
+#[rocket::async_test]
+async fn gift_time_outlives_the_subscription_it_was_added_to() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, giver, giver_user) = harness.new_user().await;
+    let (_, session, user) = harness.new_user().await;
+    let (_, sub_id) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_bought").await;
+    let (code, gift_order) =
+        bought_gift_code(&harness, &mock, &giver, json!({ "type": "Plus", "months": 1 }), "evt_gift").await;
+    let (status, body) = redeem_gift(&harness, &session, &code).await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    // the paid month is over and the provider ended the subscription
+    mock.edit_subscription(&sub_id, |sub| {
+        sub["status"] = json!("canceled");
+        sub["current_period_end"] = json!(now_s());
+    });
+    webhook(&harness, "evt_ended", "customer.subscription.deleted", &sub_id).await;
+    settle(&harness).await;
+
+    assert!(has_plus(&harness, &user).await, "the gifted month is still theirs");
+    let sub = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+    assert!((days_left(&sub) - 30.0).abs() < 0.1, "{}", days_left(&sub));
+    assert!(sub.provider_subscription_id.is_none());
+    assert!(matches!(&sub.source, v0::PlusSource::Gift { from, .. } if *from == giver_user.id));
+
+    // and the gift can still be taken back by a refund
+    revolt_database::request_refund(&harness.db, &gift_order, None, None, "staff", "refund").await.unwrap();
+    assert!(!has_plus(&harness, &user).await);
+}
+
+/// Withdrawing from Plus gives back what was bought, not what was gifted
+#[rocket::async_test]
+async fn withdrawing_from_plus_keeps_gifted_time() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, giver, _) = harness.new_user().await;
+    let (_, session, user) = harness.new_user().await;
+    let (order_id, _) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_bought").await;
+    let (code, _) =
+        bought_gift_code(&harness, &mock, &giver, json!({ "type": "Plus", "months": 3 }), "evt_gift").await;
+    redeem_gift(&harness, &session, &code).await;
+
+    let (status, body) =
+        post_json(&harness, &session, &format!("/billing/orders/{order_id}/withdraw"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(has_plus(&harness, &user).await);
+    let sub = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+    assert!((days_left(&sub) - 90.0).abs() < 0.1, "{}", days_left(&sub));
+}
+
+/// Staff end what staff gave, not a gift someone paid for
+#[rocket::async_test]
+async fn ending_a_grant_keeps_a_bought_gift() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, giver, _) = harness.new_user().await;
+    let (_, session, user) = harness.new_user().await;
+    revolt_database::grant_plus(&harness.db, "staff", &user.id, 10, "contest").await.unwrap();
+    let (code, _) =
+        bought_gift_code(&harness, &mock, &giver, json!({ "type": "Plus", "months": 1 }), "evt_gift").await;
+    let (status, body) = redeem_gift(&harness, &session, &code).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    revolt_database::end_grant(&harness.db, "staff", &user.id, None, "mistake").await.unwrap();
+    assert!(has_plus(&harness, &user).await);
+    let sub = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+    assert!((days_left(&sub) - 30.0).abs() < 0.1, "{}", days_left(&sub));
+    // nothing of the grant is left to end
+    assert!(revolt_database::end_grant(&harness.db, "staff", &user.id, None, "again").await.is_err());
+}
+
+/// Nobody is charged for an account that no longer exists
+#[rocket::async_test]
+async fn deleting_an_account_stops_its_subscriptions() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, mut user) = harness.new_user().await;
+    let (_, _, owner) = harness.new_user().await;
+    let server = own_server(&harness, &owner).await;
+    Member::create(&harness.db, &server, &user, None).await.unwrap();
+    let (_, plus) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_plus").await;
+    let (_, wings) = bought(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "quantity": 2 }),
+        "evt_wings",
+    )
+    .await;
+
+    user.delete(&harness.db).await.unwrap();
+
+    assert_eq!(mock.subscription_status(&plus), "canceled");
+    assert_eq!(mock.subscription_status(&wings), "canceled");
+}
+
+/// When the provider can't be reached the subscription is stopped later,
+/// and staff see it until then
+#[rocket::async_test]
+async fn a_subscription_that_could_not_be_stopped_is_tried_again() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let (order_id, sub_id) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_plus").await;
+
+    mock.cancel_out_of_reach(true);
+    let (status, body) =
+        post_json(&harness, &session, &format!("/billing/orders/{order_id}/withdraw"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(mock.subscription_status(&sub_id), "active");
+    assert!(issue(&harness, "renewal_not_stopped", false).await);
+
+    // still out of reach: still open, and no perks meanwhile
+    revolt_database::reconcile(&harness.db).await.unwrap();
+    webhook(&harness, "evt_sub_update", "customer.subscription.updated", &sub_id).await;
+    settle(&harness).await;
+    assert!(issue(&harness, "renewal_not_stopped", false).await);
+    assert!(!has_plus(&harness, &user).await);
+
+    mock.cancel_out_of_reach(false);
+    revolt_database::reconcile(&harness.db).await.unwrap();
+    assert_eq!(mock.subscription_status(&sub_id), "canceled");
+    assert!(!issue(&harness, "renewal_not_stopped", false).await);
+    assert!(issue(&harness, "renewal_not_stopped", true).await);
+}
+
+/// The store was closed for a while (or webhooks were lost) while the
+/// provider kept renewing: what is paid stays, where it was placed
+#[rocket::async_test]
+async fn paid_wings_are_checked_with_the_provider_before_they_lapse() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let server = own_server(&harness, &user).await;
+    let other = own_server(&harness, &user).await;
+    let (_, sub_id) = bought(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "quantity": 2 }),
+        "evt_wings",
+    )
+    .await;
+    // moved since they were bought
+    let wing = wings_of(&harness, &user).await[0].clone();
+    let (status, body) = post_json(
+        &harness,
+        &session,
+        "/billing/supercharges",
+        json!({ "server": other.id, "supercharge": wing.id }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    // our copy is ten days behind, the provider renewed
+    let past = epoch_ms(Timestamp::now_utc()) - 10 * 86_400_000;
+    harness.db.set_supercharges_provider_state(&sub_id, past, false).await.unwrap();
+    revolt_database::process_lapsed_billing(&harness.db).await.unwrap();
+    let kept = wings_of(&harness, &user).await;
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|wing| wing.current_period_end.unwrap() > Timestamp::now_utc()));
+    assert!(kept.iter().any(|wing| wing.server_id.as_deref() == Some(other.id.as_str())));
+
+    // really over at the provider: they end
+    harness.db.set_supercharges_provider_state(&sub_id, past, false).await.unwrap();
+    mock.edit_subscription(&sub_id, |sub| sub["status"] = json!("canceled"));
+    revolt_database::process_lapsed_billing(&harness.db).await.unwrap();
+    assert!(wings_of(&harness, &user).await.is_empty());
+}
+
+/// A renewal paid after the grace period (Stripe retries for weeks): the
+/// money was taken, so what it pays for comes back
+#[rocket::async_test]
+async fn a_payment_after_the_grace_period_brings_perks_back() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let server = own_server(&harness, &user).await;
+    let (_, plus_sub) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_plus").await;
+    let (_, wings_sub) = bought(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "quantity": 2 }),
+        "evt_wings",
+    )
+    .await;
+
+    let mut invoices = vec![];
+    for sub_id in [&plus_sub, &wings_sub] {
+        // ten days into a month that was not paid
+        mock.edit_subscription(sub_id, |sub| sub["current_period_end"] = json!(now_s() - 10 * 86_400));
+        let invoice = mock.renew(sub_id, false);
+        webhook(&harness, &format!("evt_failed_{sub_id}"), "invoice.payment_failed", &invoice).await;
+        invoices.push(invoice);
+    }
+    settle(&harness).await;
+    revolt_database::process_lapsed_billing(&harness.db).await.unwrap();
+    assert!(!has_plus(&harness, &user).await);
+    assert!(wings_of(&harness, &user).await.is_empty());
+
+    for (invoice, sub_id) in invoices.iter().zip([&plus_sub, &wings_sub]) {
+        mock.retry_succeeds(invoice, sub_id);
+        webhook(&harness, &format!("evt_paid_{sub_id}"), "invoice.paid", invoice).await;
+        webhook(&harness, &format!("evt_paid_again_{sub_id}"), "invoice.payment_succeeded", invoice).await;
+    }
+    settle(&harness).await;
+    assert!(has_plus(&harness, &user).await);
+    let wings = wings_of(&harness, &user).await;
+    assert_eq!(wings.len(), 2);
+    assert!(wings.iter().all(|wing| wing.server_id.as_deref() == Some(server.id.as_str())));
+    assert_eq!(harness.db.fetch_server(&server.id).await.unwrap().supercharge.unwrap().count, 2);
+}
+
+/// A bank transfer on its way for days is still an order that will be paid
+#[rocket::async_test]
+async fn plus_is_not_sold_twice_while_a_bank_transfer_is_on_its_way() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (_, checkout) = buy(&harness, &session, json!({ "type": "Plus" })).await;
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let session_id = session_id_of(&checkout);
+    mock.pay(&session_id);
+    mock.edit_session(&session_id, |session| session["payment_status"] = json!("unpaid"));
+    webhook(&harness, "evt_completed", "checkout.session.completed", &session_id).await;
+    settle(&harness).await;
+    assert_eq!(order_status(&harness, &order_id).await, OrderStatus::Processing);
+    // the checkout page is long closed
+    harness
+        .db
+        .update_order(
+            &order_id,
+            &revolt_database::OrderChanges {
+                checkout_expires_at: Some(epoch_ms(Timestamp::now_utc()) - 3_600_000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (status, body) = buy(&harness, &session, json!({ "type": "Plus" })).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+
+    // the money arrives
+    mock.edit_session(&session_id, |session| session["payment_status"] = json!("paid"));
+    webhook(&harness, "evt_async", "checkout.session.async_payment_succeeded", &session_id).await;
+    settle(&harness).await;
+    assert_eq!(order_status(&harness, &order_id).await, OrderStatus::Paid);
+}
+
+/// PayPal could not open its page: the buyer picks Stripe instead, now
+#[rocket::async_test]
+async fn a_checkout_that_never_opened_does_not_block_another_way_to_pay() {
+    let paypal = MockPayPal::start().await;
+    set_paypal_env();
+    let paypal_base = paypal.base.clone();
+    let (harness, _stripe) = sandbox(move |config| {
+        let mut entry = paypal_entry(&paypal_base);
+        entry.plus_price_id = String::new();
+        config.features.billing.providers = vec![entry];
+    })
+    .await;
+    let (_, session, user) = harness.new_user().await;
+    let (status, _) = buy_with(&harness, &session, json!({ "type": "Plus" }), "paypal").await;
+    assert!(status.code >= 400);
+    let (status, checkout) = buy_with(&harness, &session, json!({ "type": "Plus" }), "stripe").await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    // one order that can be paid, not two
+    let open = harness
+        .db
+        .fetch_orders_by_user(&user.id, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|order| order.status.is_open())
+        .count();
+    assert_eq!(open, 1);
+}
+
+/// The old billing route let staff refund their own purchase (the staff
+/// console refuses it)
+#[rocket::async_test]
+async fn staff_cannot_refund_their_own_order() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (staff, _, ticket) = staff_session(&harness).await;
+    let (order_id, _) = bought(&harness, &mock, &staff, json!({ "type": "Plus" }), "evt_plus").await;
+    let status = harness
+        .client
+        .post(format!("/billing/admin/orders/{order_id}/refund"))
+        .header(auth(&staff))
+        .header(Header::new("x-mfa-ticket", ticket))
+        .header(ContentType::JSON)
+        .body(json!({ "reason": "for myself" }).to_string())
+        .dispatch()
+        .await
+        .status();
+    assert_eq!(status, Status::Forbidden);
+    assert_eq!(order_status(&harness, &order_id).await, OrderStatus::Paid);
+    assert!(mock.requests("/v1/refunds").is_empty());
+}
+
+/// Two clicks on Withdraw: one refund
+#[rocket::async_test]
+async fn withdrawing_twice_at_once_refunds_once() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (order_id, _) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_plus").await;
+    let path = format!("/billing/orders/{order_id}/withdraw");
+    let (first, second) = futures::join!(
+        post_json(&harness, &session, &path, json!({})),
+        post_json(&harness, &session, &path, json!({})),
+    );
+    let ok = [&first, &second].iter().filter(|(status, _)| *status == Status::Ok).count();
+    assert_eq!(ok, 1, "{first:?} {second:?}");
+    assert_eq!(mock.requests("/v1/refunds").len(), 1);
+}
+
+/// A refund the bank sent back: the buyer has no money, staff must know
+#[rocket::async_test]
+async fn a_failed_refund_is_shown_to_staff() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, _) = harness.new_user().await;
+    let (order_id, _) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_plus").await;
+    revolt_database::request_refund(&harness.db, &order_id, None, None, "staff", "asked").await.unwrap();
+    let refund = {
+        let mut state = mock.state.lock().unwrap();
+        let id = state.refunds.keys().next().unwrap().clone();
+        state.refunds.get_mut(&id).unwrap()["status"] = json!("failed");
+        for charge in state.charges.values_mut() {
+            charge["amount_refunded"] = json!(0);
+        }
+        id
+    };
+    webhook(&harness, "evt_refund_failed", "refund.failed", &refund).await;
+    settle(&harness).await;
+    assert!(issue(&harness, "refund_failed", false).await);
+}
+
+/// A gift link refunded in the same moment it is redeemed: never both the
+/// money back and the gift kept
+#[rocket::async_test]
+async fn a_gift_refunded_while_it_is_redeemed_is_not_kept() {
+    let (harness, _mock) = sandbox(|_| {}).await;
+    let (_, _, buyer) = harness.new_user().await;
+    for round in 0..60 {
+        let (_, _, friend) = harness.new_user().await;
+        let code = revolt_database::new_gift_code();
+        let mut order = revolt_database::BillingOrder::new(
+            format!("{}-gift{round}", buyer.id),
+            buyer.id.clone(),
+            v0::OrderProduct::GiftCode { item: v0::GiftItem::Plus { months: 1 }, note: None },
+            499,
+            "USD".to_string(),
+            "test",
+            true,
+        );
+        order.status = OrderStatus::Paid;
+        order.fulfilment = revolt_database::Fulfilment::Done;
+        harness.db.insert_order(&order).await.unwrap();
+        harness
+            .db
+            .insert_gift_code(&revolt_database::GiftCode {
+                id: code.clone(),
+                order_id: order.id.clone(),
+                from: buyer.id.clone(),
+                item: v0::GiftItem::Plus { months: 1 },
+                note: None,
+                created_at: 0,
+                redeemed_by: None,
+                redeemed_at: None,
+                revoked: false,
+                test: true,
+            })
+            .await
+            .unwrap();
+        let refund = async {
+            tokio::time::sleep(std::time::Duration::from_micros(round * 100)).await;
+            revolt_database::request_refund(&harness.db, &order.id, None, None, "staff", "race").await
+        };
+        let (_, refunded) = futures::join!(revolt_database::redeem_gift_code(&harness.db, &friend, &code), refund);
+        refunded.unwrap();
+        assert!(!has_plus(&harness, &friend).await, "round {round}");
+    }
+}
+
+/// PayPal's monthly payments have their own id, which the subscription does
+/// not carry: without it nobody could withdraw or be refunded
+#[rocket::async_test]
+async fn paypal_plus_can_be_withdrawn_from() {
+    let (harness, mock) = paypal_sandbox().await;
+    let (_, session, user) = harness.new_user().await;
+    let (_, checkout) = buy_with(&harness, &session, json!({ "type": "Plus" }), "paypal").await;
+    let order_id = checkout["order"]["_id"].as_str().unwrap().to_string();
+    let sub_id = checkout_id(&harness, &order_id).await;
+    mock.activate(&sub_id, "4.99");
+    paypal_webhook(&harness, "WH-ACT", "BILLING.SUBSCRIPTION.ACTIVATED", json!({ "id": sub_id }), PP_GOOD_SIG, now_s()).await;
+    settle(&harness).await;
+    assert!(has_plus(&harness, &user).await);
+
+    let (status, body) =
+        post_json(&harness, &session, &format!("/billing/orders/{order_id}/withdraw"), json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(mock.count("POST", "/refund"), 1);
+    assert_eq!(mock.count("POST", "/cancel"), 1);
+    let order = harness.db.fetch_order(&order_id).await.unwrap();
+    assert!(order.revoked);
+    assert!(order.amount_refunded >= 498, "{}", order.amount_refunded);
+    assert!(!has_plus(&harness, &user).await);
+    // PayPal still calls the month paid for: nothing comes back
+    paypal_webhook(&harness, "WH-CAN", "BILLING.SUBSCRIPTION.CANCELLED", json!({ "id": sub_id }), PP_GOOD_SIG, now_s()).await;
+    settle(&harness).await;
+    assert!(!has_plus(&harness, &user).await);
+}
+
+/// A gift adds its months (a year is 365 days) and withdrawing it takes
+/// exactly that off again, however it was given
+#[rocket::async_test]
+async fn a_withdrawn_gift_leaves_the_time_before_it_unchanged() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, giver, _) = harness.new_user().await;
+    for (months, days) in [(1, 30.0), (3, 90.0), (12, 365.0)] {
+        for link in [false, true] {
+            let (_, session, user) = harness.new_user().await;
+            revolt_database::grant_plus(&harness.db, "staff", &user.id, 10, "contest").await.unwrap();
+            let before = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+            let event = format!("evt_{months}_{link}");
+            let order_id = if link {
+                let (code, order_id) =
+                    bought_gift_code(&harness, &mock, &giver, json!({ "type": "Plus", "months": months }), &event).await;
+                let (status, body) = redeem_gift(&harness, &session, &code).await;
+                assert_eq!(status, Status::Ok, "{body}");
+                order_id
+            } else {
+                bought(&harness, &mock, &giver, json!({ "type": "PlusGift", "user": user.id, "months": months }), &event)
+                    .await
+                    .0
+            };
+            let with = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+            let added = epoch_ms(with.current_period_end) - epoch_ms(before.current_period_end);
+            assert_eq!(added as f64 / 86_400_000.0, days, "{months} months, link {link}");
+
+            let (status, body) =
+                post_json(&harness, &giver, &format!("/billing/orders/{order_id}/withdraw"), json!({})).await;
+            assert_eq!(status, Status::Ok, "{body}");
+            let after = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+            assert_eq!(epoch_ms(after.current_period_end), epoch_ms(before.current_period_end));
+            assert_eq!(after.extra_ms, before.extra_ms);
+        }
+    }
+}
+
+/// A year gifted before it was 365 days gave 360: taking it back takes 360
+#[rocket::async_test]
+async fn a_year_gifted_at_360_days_is_taken_back_at_360() {
+    let (harness, _mock) = sandbox(|_| {}).await;
+    let (_, _, giver) = harness.new_user().await;
+    let (_, _, user) = harness.new_user().await;
+    revolt_database::grant_plus(&harness.db, "staff", &user.id, 10, "contest").await.unwrap();
+    let before = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+    let mut order = revolt_database::BillingOrder::new(
+        format!("{}-old", giver.id),
+        giver.id.clone(),
+        v0::OrderProduct::PlusGift { user: user.id.clone(), months: 12, note: None },
+        4499,
+        "USD".to_string(),
+        "test",
+        true,
+    );
+    order.status = OrderStatus::Paid;
+    order.fulfilment = revolt_database::Fulfilment::Done;
+    harness.db.insert_order(&order).await.unwrap();
+    assert!(harness.db.add_plus_time(&before.id, &order.id, 360 * 86_400_000).await.unwrap());
+    revolt_database::request_refund(&harness.db, &order.id, None, None, "staff", "refund").await.unwrap();
+    let after = harness.db.fetch_plus_subscription(&user.id).await.unwrap().unwrap();
+    assert_eq!(epoch_ms(after.current_period_end), epoch_ms(before.current_period_end));
+}
+
+/// Two people open the same gift link at the same moment: one gets it
+#[rocket::async_test]
+async fn one_gift_link_goes_to_one_of_two_people_at_once() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, giver, _) = harness.new_user().await;
+    let (_, first, first_user) = harness.new_user().await;
+    let (_, second, second_user) = harness.new_user().await;
+    let (code, _) =
+        bought_gift_code(&harness, &mock, &giver, json!({ "type": "Plus", "months": 1 }), "evt_gift").await;
+    let (a, b) = futures::join!(redeem_gift(&harness, &first, &code), redeem_gift(&harness, &second, &code));
+    let ok = [&a, &b].iter().filter(|(status, _)| *status == Status::Ok).count();
+    assert_eq!(ok, 1, "{a:?} {b:?}");
+    let with_plus = has_plus(&harness, &first_user).await as u8 + has_plus(&harness, &second_user).await as u8;
+    assert_eq!(with_plus, 1);
+}
+
+/// Nobody can withdraw from, cancel or use what someone else bought
+#[rocket::async_test]
+async fn what_someone_else_bought_is_out_of_reach() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let (_, stranger, stranger_user) = harness.new_user().await;
+    let server = own_server(&harness, &user).await;
+    let theirs = own_server(&harness, &stranger_user).await;
+    let (order_id, _) = bought(
+        &harness,
+        &mock,
+        &session,
+        json!({ "type": "Supercharge", "server": server.id, "quantity": 1 }),
+        "evt_wings",
+    )
+    .await;
+    bought_gift_code(&harness, &mock, &session, json!({ "type": "Plus", "months": 1 }), "evt_gift").await;
+    let wing = wings_of(&harness, &user).await[0].clone();
+
+    let (status, _) =
+        post_json(&harness, &stranger, &format!("/billing/orders/{order_id}/withdraw"), json!({})).await;
+    assert_eq!(status, Status::NotFound);
+    let (status, _) = post_json(
+        &harness,
+        &stranger,
+        "/billing/supercharges",
+        json!({ "server": theirs.id, "supercharge": wing.id }),
+    )
+    .await;
+    assert_eq!(status, Status::NotFound);
+    let (status, _) = patch_json(
+        &harness,
+        &stranger,
+        &format!("/billing/supercharges/{}", wing.id),
+        json!({ "cancel_at_period_end": true }),
+    )
+    .await;
+    assert_eq!(status, Status::NotFound);
+    let (_, gifts) = get_json(&harness, &stranger, "/billing/gifts").await;
+    assert_eq!(gifts, json!([]));
+    let (_, orders) = get_json(&harness, &stranger, "/billing/orders").await;
+    assert!(!orders.to_string().contains(&order_id));
+    assert_eq!(wings_of(&harness, &user).await[0].server_id, Some(server.id));
+}
+
+/// Two clicks on Buy Plus with different keys: one order can be paid
+#[rocket::async_test]
+async fn buying_plus_twice_at_once_opens_one_checkout() {
+    let (harness, _mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    futures::join!(
+        buy(&harness, &session, json!({ "type": "Plus" })),
+        buy(&harness, &session, json!({ "type": "Plus" })),
+        buy(&harness, &session, json!({ "type": "Plus" })),
+    );
+    let open = harness
+        .db
+        .fetch_orders_by_user(&user.id, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|order| order.status.is_open())
+        .count();
+    assert_eq!(open, 1);
+}
+
+/// The Wing that comes with Plus is one, stays one when moved, and goes
+/// with Plus
+#[rocket::async_test]
+async fn the_included_wing_comes_and_goes_with_plus() {
+    let (harness, mock) = sandbox(|_| {}).await;
+    let (_, session, user) = harness.new_user().await;
+    let first = own_server(&harness, &user).await;
+    let second = own_server(&harness, &user).await;
+    let (order_id, _) = bought(&harness, &mock, &session, json!({ "type": "Plus" }), "evt_plus").await;
+    for server in [&first, &second] {
+        let id = revolt_database::included_supercharge_id(&user.id, 0);
+        let (status, body) =
+            post_json(&harness, &session, "/billing/supercharges", json!({ "server": server.id, "supercharge": id })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+    let count = |id: String| {
+        let db = harness.db.clone();
+        async move { db.fetch_server(&id).await.unwrap().supercharge.unwrap_or_default().count }
+    };
+    assert_eq!((count(first.id.clone()).await, count(second.id.clone()).await), (0, 1));
+    revolt_database::request_refund(&harness.db, &order_id, None, None, "staff", "asked").await.unwrap();
+    assert_eq!(count(second.id.clone()).await, 0);
+    assert!(harness.db.fetch_supercharges_by_user(&user.id).await.unwrap().is_empty());
 }

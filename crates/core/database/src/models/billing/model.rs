@@ -183,6 +183,11 @@ auto_derived!(
         /// Country of the billing address the provider took, after payment
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub billing_country: Option<String>,
+        /// How long the gift it bought was given for (milliseconds), so
+        /// taking it back takes exactly that. Missing on gifts given before
+        /// a gifted year became 365 days: those got 30 days a month.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub gift_ms: Option<i64>,
     }
 
     /// Delivery of an order
@@ -301,6 +306,7 @@ impl BillingOrder {
             revoked: false,
             dispute_status: None,
             synced_at: None,
+            gift_ms: None,
             country: None,
             price_percent: None,
             billing_country: None,

@@ -1423,6 +1423,10 @@ pub struct FeaturesBilling {
     /// Mode worked out when the config was loaded
     #[serde(skip)]
     pub resolved_mode: BillingMode,
+    /// The store runs for its listed testers only (the sandbox on a
+    /// production server); worked out when the config was loaded
+    #[serde(skip)]
+    pub testers_only: bool,
     /// ISO currency code shown with prices
     #[serde(default)]
     pub currency: String,
@@ -1707,6 +1711,13 @@ impl FeaturesBilling {
     /// `mode().checkout_open()` as well.
     pub fn available(&self) -> bool {
         self.resolved_mode.active()
+    }
+
+    /// Whether the store is open to members. Not while it only runs for its
+    /// testers: one tester never changes what everyone else's servers and
+    /// teams get.
+    pub fn open_to_members(&self) -> bool {
+        self.available() && !self.testers_only
     }
 
     pub fn mode(&self) -> BillingMode {
@@ -2012,7 +2023,7 @@ impl FeaturesBilling {
     /// (self-hosted, or billing off) every server gets level 3: limits are
     /// there to sell Wings, not to hold back self-hosters.
     pub fn server_limits(&self, level: usize) -> (usize, PerkLimits) {
-        if !self.available() {
+        if !self.open_to_members() {
             let top = self.levels.len().max(3);
             (3, self.limits_at(top))
         } else {
@@ -2032,7 +2043,7 @@ impl FeaturesBilling {
 
     /// Emoji slots of a server at this level
     pub fn server_emoji(&self, level: usize, global: usize) -> usize {
-        if !self.available() {
+        if !self.open_to_members() {
             // store off: a level reached with staff-given feathers still
             // raises the slots, never lowers them
             return match self.perks(level) {
@@ -2298,7 +2309,7 @@ impl FeaturesTeams {
     /// gets the top level, as every server gets level 3.
     pub fn team_limits(&self, billing: &FeaturesBilling, level: usize) -> (usize, PerkLimits) {
         let top = self.top_level(billing);
-        if !billing.available() && self.level_3_when_store_closed {
+        if !billing.open_to_members() && self.level_3_when_store_closed {
             (top, self.limits_at(top))
         } else {
             let level = level.min(top);
@@ -3414,6 +3425,8 @@ pub fn resolve_billing(config: &mut Settings) {
         config.production,
         &config.features.legal_links,
     );
+    config.features.billing.testers_only =
+        config.production && config.features.billing.resolved_mode == BillingMode::Sandbox;
 }
 
 #[cached(time = 30)]
@@ -4062,6 +4075,31 @@ mod billing_mode_tests {
         // live mode is never narrowed
         billing.resolved_mode = BillingMode::LiveEnabled;
         assert_eq!(billing.mode_for(true, "01SOMEONE"), BillingMode::LiveEnabled);
+    }
+
+    #[test]
+    fn a_production_sandbox_keeps_everyone_elses_limits() {
+        let mut billing = stripe("sp4", "sandbox", Some("sk_test_abc"), true);
+        billing.free_server_emoji = 50;
+        let closed = (billing.server_limits(0), billing.server_emoji(0, 250));
+        let teams = FeaturesTeams::default();
+        let closed_team = teams.team_limits(&billing, 0);
+        assert_eq!(closed.0 .0, 3);
+        assert_eq!(closed.1, 250);
+
+        // a tester is listed: the store runs, nobody else loses anything
+        billing.resolved_mode = BillingMode::Sandbox;
+        billing.testers_only = true;
+        assert!(billing.available());
+        assert!(!billing.open_to_members());
+        assert_eq!((billing.server_limits(0), billing.server_emoji(0, 250)), closed);
+        assert_eq!(teams.team_limits(&billing, 0), closed_team);
+
+        // open to all (staging, or live): levels decide
+        billing.testers_only = false;
+        assert_eq!(billing.server_limits(0).0, 0);
+        assert_eq!(billing.server_emoji(0, 250), 50);
+        assert_eq!(teams.team_limits(&billing, 0).0, 0);
     }
 
     #[test]

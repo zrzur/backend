@@ -100,7 +100,8 @@ const UNOPENED_ORDER_MS: i64 = 60 * 60_000;
 
 /// This person's orders that may still be paid: open, and their checkout
 /// not expired (an order whose checkout never opened: made in the last
-/// hour). Counted with what they already hold, so orders made one after
+/// hour), or paid with the money still on its way (a bank transfer takes
+/// days, long after the checkout page closed). Counted with what they already hold, so orders made one after
 /// the other can't together buy past a limit before any is paid.
 async fn payable_orders(db: &Database, user: &User) -> Result<Vec<BillingOrder>> {
     let now = epoch_ms(Timestamp::now_utc());
@@ -115,8 +116,8 @@ async fn payable_orders(db: &Database, user: &User) -> Result<Vec<BillingOrder>>
         .await?
         .into_iter()
         .filter(|order| {
-            order.status.is_open()
-                && match order.checkout_expires_at {
+            order.status == OrderStatus::Processing
+                || order.status.is_open() && match order.checkout_expires_at {
                     Some(expires) => expires > now,
                     None => order.created_at > now - UNOPENED_ORDER_MS,
                 }
@@ -132,6 +133,7 @@ async fn check(
     user: &User,
     product: &OrderProduct,
     billing: &FeaturesBilling,
+    provider_name: &str,
 ) -> Result<Priced> {
     let priced = price_of(product, billing)?;
     match product {
@@ -152,11 +154,28 @@ async fn check(
             }
             // another Plus checkout that may still be paid (a second tab,
             // or one with another provider): one subscription only
-            if payable_orders(db, user)
-                .await?
-                .iter()
-                .any(|order| order.product == OrderProduct::Plus)
-            {
+            for order in payable_orders(db, user).await? {
+                if order.product != OrderProduct::Plus {
+                    continue;
+                }
+                // its payment page never opened and the buyer now picks
+                // another way to pay: closed for good, so it can't open
+                // later and be paid as well
+                if order.status == OrderStatus::Created
+                    && order.provider != provider_name
+                    && db
+                        .move_order(
+                            &order.id,
+                            OrderStatus::Cancelled,
+                            &OrderChanges {
+                                failure: Some("checkout_not_opened".to_string()),
+                                ..Default::default()
+                            },
+                        )
+                        .await?
+                {
+                    continue;
+                }
                 return Err(create_error!(InvalidOperation));
             }
         }
@@ -309,7 +328,7 @@ async fn place_order(
 ) -> Result<Option<(Priced, BillingOrder)>> {
     // prices by country (P7-06): fixed on the order now, charged as is
     let (country, percent) = share;
-    let priced = check(db, user, &product, billing).await?;
+    let priced = check(db, user, &product, billing, provider_name).await?;
     // gifts and Discover places: always the base price
     let percent = if revolt_database::regional_share_applies(&priced.product_id) {
         percent
@@ -609,7 +628,12 @@ pub async fn withdraw_order(db: &State<Database>, user: User, id: &str) -> Resul
     if user.bot.is_some() {
         return Err(create_error!(IsBot));
     }
-    Ok(Json(revolt_database::withdraw_order(db, &user.id, id).await?.into()))
+    // one at a time: the unused share changes with the clock, so two
+    // clicks could ask the provider for two different refunds
+    let lock = crate::util::redis_lock::take_strict(format!("billing-order:{}", user.id), 60).await?;
+    let withdrawn = revolt_database::withdraw_order(db, &user.id, id).await;
+    crate::util::redis_lock::release(lock).await;
+    Ok(Json(withdrawn?.into()))
 }
 
 /// # Billing history

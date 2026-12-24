@@ -209,6 +209,19 @@ pub fn check_colour(colour: &str) -> Result<String> {
     Ok(colour.to_lowercase())
 }
 
+/// The symbol without its writing: `name-de.fr` is `name-de`. Only names have one.
+fn crest_name(symbol: &str) -> &str {
+    match symbol.split_once('.') {
+        Some((base, writing))
+            if (base.starts_with("name-") || base.starts_with("word-"))
+                && v0::TEAM_CREST_WRITINGS.contains(&writing) =>
+        {
+            base
+        }
+        _ => symbol,
+    }
+}
+
 /// A crest: a shape, a symbol (a badge or a drawn figure), a colour and an
 /// optional second colour, each from its fixed list (`TeamInvalid` with
 /// `crest.shape`, `crest.symbol`, `crest.colour` or `crest.accent` and
@@ -224,7 +237,7 @@ pub fn check_crest(crest: &v0::TeamCrest) -> Result<v0::TeamCrest> {
     };
     Ok(v0::TeamCrest {
         shape: pick("crest.shape", &crest.shape, v0::TEAM_CREST_SHAPES)?,
-        symbol: if v0::TEAM_CREST_FIGURES.contains(&crest.symbol.trim()) {
+        symbol: if v0::TEAM_CREST_FIGURES.contains(&crest_name(crest.symbol.trim())) {
             crest.symbol.trim().to_string()
         } else {
             pick("crest.symbol", &crest.symbol, v0::TEAM_BADGES)?
@@ -297,6 +310,27 @@ mod tests {
         assert!(check_crest(&crest("shield", "wolf", "raspberry")).is_ok());
         assert!(check_crest(&crest("blade", "khatam", "obsidian")).is_ok());
         assert!(check_crest(&crest("roundel", "crossed-swords", "aurum")).is_ok());
+        // the larger library
+        assert!(check_crest(&crest("arch", "zenobia", "raspberry")).is_ok());
+        assert!(check_crest(&crest("heater", "flag-sy", "obsidian")).is_ok());
+        assert!(check_crest(&crest("blade", "word-douma", "obsidian")).is_ok());
+        assert!(check_crest(&crest("blade", "name-ps", "obsidian")).is_ok());
+        // a name in another writing is kept as it was sent
+        for name in ["name-de.en", "name-de.own", "word-douma.ru"] {
+            assert_eq!(check_crest(&crest("blade", name, "obsidian")).unwrap().symbol, name);
+        }
+        for unknown in [
+            "word-unknown", "word-asad", "flag-il", "name-il", "name-il.en", "name-de.xx", "name-de.", "name-de.en.en",
+            "flag-de.en", "wolf.en",
+        ] {
+            assert!(check_crest(&crest("blade", unknown, "obsidian")).is_err());
+        }
+        // a symbol has one meaning: no id twice, none shared with a badge
+        let mut ids: Vec<_> = v0::TEAM_CREST_FIGURES.iter().chain(v0::TEAM_BADGES).collect();
+        let all = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all);
         // the first drawn figures are gone
         assert!(check_crest(&crest("blade", "samurai", "obsidian")).is_err());
         let with_accent = |accent: &str| v0::TeamCrest {

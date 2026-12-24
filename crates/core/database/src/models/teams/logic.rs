@@ -872,7 +872,7 @@ pub async fn reconcile_team_levels(db: &Database) -> Result<()> {
     let billing = &config.features.billing;
     let teams = &config.features.teams;
     let top = teams.top_level(billing) as u32;
-    let all_at = if !billing.available() && teams.level_3_when_store_closed {
+    let all_at = if !billing.open_to_members() && teams.level_3_when_store_closed {
         Some(top)
     } else if !billing.perks_on() {
         Some(0)

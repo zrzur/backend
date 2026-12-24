@@ -19,9 +19,9 @@ use iso8601_timestamp::{Duration, Timestamp};
 use revolt_config::{config, FeaturesBilling};
 use revolt_models::v0::{
     self, CatalogProduct, GiftItem, OrderKind, OrderProduct, OrderStatus, PlusSource,
-    ProductBilling, SubscriptionStatus, SuperchargeSource,
+    ProductBilling, SubscriptionStatus, SuperchargeSource, UserFlags,
 };
-use revolt_result::{create_error, Result};
+use revolt_result::{create_error, ErrorType, Result};
 use ulid::Ulid;
 
 use crate::{
@@ -49,6 +49,9 @@ const FULFILMENT_LEASE_MS: i64 = 5 * 60_000;
 pub const MAX_FULFILMENT_ATTEMPTS: u32 = 8;
 const WEBHOOK_LEASE_MS: i64 = 2 * 60_000;
 const MAX_WEBHOOK_ATTEMPTS: u32 = 12;
+/// Issue: a subscription that must not charge again could not be stopped
+/// at the provider; `reconcile` tries again
+const RENEWAL_NOT_STOPPED: &str = "renewal_not_stopped";
 
 fn now_ms() -> i64 {
     epoch_ms(Timestamp::now_utc())
@@ -346,11 +349,63 @@ pub fn gift_price(item: &GiftItem, billing: &FeaturesBilling) -> Result<Priced> 
     }
 }
 
+/// How long a gift of so many months lasts (milliseconds): a year is a
+/// whole year, like a year of Plus; shorter ones are 30 days a month
+pub fn gift_length_ms(months: u32) -> i64 {
+    match months {
+        12 => YEAR_MS,
+        months => MONTH_MS * months as i64,
+    }
+}
+
 /// How long a gift lasts once redeemed (milliseconds)
 pub fn gift_period_ms(item: &GiftItem) -> i64 {
     match item {
-        GiftItem::Plus { months } | GiftItem::Wings { months, .. } => MONTH_MS * *months as i64,
+        GiftItem::Plus { months } | GiftItem::Wings { months, .. } => gift_length_ms(*months),
     }
+}
+
+/// Months of the gift an order bought, if it bought one
+fn gift_months(product: &OrderProduct) -> Option<u32> {
+    match product {
+        OrderProduct::PlusGift { months, .. }
+        | OrderProduct::GiftCode {
+            item: GiftItem::Plus { months } | GiftItem::Wings { months, .. },
+            ..
+        } => Some(*months),
+        _ => None,
+    }
+}
+
+/// How long what an order bought lasts for the person who has it. For a
+/// gift that was given: as long as it was given for then, not as long as
+/// one given today.
+async fn given_period_ms(
+    db: &Database,
+    order: &BillingOrder,
+    billing: &FeaturesBilling,
+) -> Result<i64> {
+    let Some(months) = gift_months(&order.product) else {
+        return Ok(service_period_ms(&order.product, billing));
+    };
+    // as it is now: it may have been given since `order` was read
+    let order = db.fetch_order(&order.id).await?;
+    if let Some(given) = order.gift_ms {
+        return Ok(given);
+    }
+    let given = match &order.product {
+        OrderProduct::GiftCode { .. } => db
+            .fetch_gift_code_by_order(&order.id)
+            .await?
+            .is_some_and(|code| code.redeemed_by.is_some()),
+        _ => order.fulfilment == Fulfilment::Done,
+    };
+    Ok(if given {
+        // before lengths were kept: 30 days a month, a year too
+        MONTH_MS * months as i64
+    } else {
+        gift_length_ms(months)
+    })
 }
 
 /// Who receives what an order buys
@@ -724,6 +779,12 @@ pub async fn fulfil_order(db: &Database, order_id: &str) -> Result<()> {
         db.finish_fulfilment(order_id, true, None).await?;
         return Ok(());
     }
+    if order.kind == OrderKind::Renewal {
+        // a renewal extends what the purchase gave (`sync_subscription`);
+        // delivering it would give a second set
+        db.finish_fulfilment(order_id, true, None).await?;
+        return Ok(());
+    }
     let result = grant(db, &order).await;
     // and a refund that came while this ran: what was just given is taken
     // back at once (revoke looks again after it flags the order, so one of
@@ -884,7 +945,7 @@ async fn grant(db: &Database, order: &BillingOrder) -> Result<()> {
             sync_user_plus(db, &order.user_id).await
         }
         OrderProduct::PlusGift { user: to, months, note } => {
-            let add_ms = MONTH_MS * *months as i64;
+            let add_ms = gift_length_ms(*months);
             let note = note
                 .as_ref()
                 .map(|note| note.trim().to_string())
@@ -997,10 +1058,25 @@ async fn add_plus_for_order(
         return Err(create_error!(UnknownUser));
     }
     for _ in 0..2 {
-        if let Some(sub) = db.fetch_plus_subscription(user_id).await? {
-            if sub.applied_orders.iter().any(|id| id == order_id) {
-                return Ok(());
-            }
+        let sub = db.fetch_plus_subscription(user_id).await?;
+        if sub
+            .as_ref()
+            .is_some_and(|sub| sub.applied_orders.iter().any(|id| id == order_id))
+        {
+            return Ok(());
+        }
+        if matches!(source, PlusSource::Gift { .. }) {
+            // kept before it is given: taking it back takes exactly this
+            db.update_order(
+                order_id,
+                &OrderChanges {
+                    gift_ms: Some(add_ms),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        if let Some(sub) = sub {
             db.add_plus_time(&sub.id, order_id, add_ms).await?;
             return Ok(());
         }
@@ -1160,7 +1236,6 @@ pub async fn revoke(db: &Database, order: &BillingOrder, actor: &str, reason: &s
 /// subscription (once is enough).
 async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool) -> Result<()> {
     let billing = config().await.features.billing;
-    let provider = provider_named(&billing, &order.provider);
     let now = Timestamp::now_utc();
 
     match &order.product {
@@ -1172,23 +1247,19 @@ async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool
                     .await?
                     .filter(|sub| sub.order_id.as_deref() == Some(order.id.as_str())),
             };
-            if let (true, Some(id), Some(provider)) =
-                (cancel_at_provider, &order.provider_subscription_id, &provider)
-            {
+            if cancel_at_provider {
                 // no more charges for a subscription that was refunded
-                if let Err(error) = provider.cancel_subscription_now(id).await {
-                    log::warn!("billing: cancelling {id} after refund failed: {error:?}");
-                }
+                stop_renewal(db, order).await;
             }
             if let Some(sub) = sub {
-                db.end_plus_subscription(&sub).await?;
+                end_plus_keeping_gifts(db, &sub, true).await?;
             }
             sync_user_plus(db, &order.user_id).await?;
         }
         OrderProduct::PlusGift { .. } | OrderProduct::PlusYear => {
             let (to, remove_ms) = match &order.product {
-                OrderProduct::PlusGift { user, months, .. } => {
-                    (user.as_str(), MONTH_MS * *months as i64)
+                OrderProduct::PlusGift { user, .. } => {
+                    (user.as_str(), given_period_ms(db, order, &billing).await?)
                 }
                 _ => (order.user_id.as_str(), YEAR_MS),
             };
@@ -1214,10 +1285,8 @@ async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool
             let mut items = db.fetch_supercharges_by_order(&order.id).await?;
             if let Some(id) = &order.provider_subscription_id {
                 items.extend(db.fetch_supercharges_by_provider_subscription(id).await?);
-                if let (true, Some(provider)) = (cancel_at_provider, &provider) {
-                    if let Err(error) = provider.cancel_subscription_now(id).await {
-                        log::warn!("billing: cancelling {id} after refund failed: {error:?}");
-                    }
+                if cancel_at_provider {
+                    stop_renewal(db, order).await;
                 }
             }
             items.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1252,12 +1321,127 @@ async fn take_back(db: &Database, order: &BillingOrder, cancel_at_provider: bool
     Ok(())
 }
 
+/// Stop the subscription an order started, so nothing is charged for it
+/// again. Returns whether it is stopped; if not (provider out of reach, or
+/// its keys are not on this process) staff see an issue and `reconcile`
+/// tries again until it is.
+pub async fn stop_renewal(db: &Database, order: &BillingOrder) -> bool {
+    let Some(id) = &order.provider_subscription_id else {
+        return true;
+    };
+    let billing = config().await.features.billing;
+    let stopped = match provider_named(&billing, &order.provider) {
+        Some(provider) if order.test != provider.livemode() => {
+            match provider.cancel_subscription_now(id).await {
+                Ok(_) => true,
+                // no such subscription (any more): nothing charges
+                Err(error) if matches!(error.error_type, ErrorType::NotFound) => true,
+                Err(error) => {
+                    log::warn!("billing: stopping {id} failed: {error:?}");
+                    // ended already?
+                    provider
+                        .fetch_subscription(id)
+                        .await
+                        .is_ok_and(|sub| subscription_status(&sub.status) == SubscriptionStatus::Canceled)
+                }
+            }
+        }
+        // a sandbox subscription without its sandbox charges nobody
+        _ => order.test,
+    };
+    if !stopped {
+        save_issue(
+            db,
+            RENEWAL_NOT_STOPPED,
+            Some(order),
+            format!(
+                "{} subscription {id} could not be stopped and may charge again; tried again by itself, else cancel it at the provider",
+                order.provider
+            ),
+            false,
+        )
+        .await;
+    }
+    stopped
+}
+
+/// End a Plus period but keep the time others paid for on top of it (gifts,
+/// a prepaid year): it goes on as a fixed-time Plus of its own. Time staff
+/// gave on top is kept only with `keep_grants`. Returns whether any was
+/// kept.
+async fn end_plus_keeping_gifts(
+    db: &Database,
+    sub: &PlusSubscription,
+    keep_grants: bool,
+) -> Result<bool> {
+    let billing = config().await.features.billing;
+    let now = Timestamp::now_utc();
+    let mut applied = vec![];
+    let mut bought_ms = 0;
+    let mut kept: Option<(PlusSource, bool)> = None;
+    for id in &sub.applied_orders {
+        if sub.order_id.as_ref() == Some(id) {
+            // the period that ends
+            continue;
+        }
+        if id.starts_with(GRANT_PREFIX) {
+            if keep_grants {
+                applied.push(id.clone());
+                kept.get_or_insert((PlusSource::Grant, sub.test));
+            }
+            continue;
+        }
+        let Ok(order) = db.fetch_order(id).await else {
+            continue;
+        };
+        let source = match &order.product {
+            OrderProduct::PlusGift { note, .. }
+            | OrderProduct::GiftCode { item: GiftItem::Plus { .. }, note } => PlusSource::Gift {
+                from: order.user_id.clone(),
+                note: note.clone(),
+            },
+            OrderProduct::PlusYear => PlusSource::Prepaid,
+            _ => continue,
+        };
+        applied.push(id.clone());
+        bought_ms += given_period_ms(db, &order, &billing).await?;
+        kept = Some((source, order.test));
+    }
+    // what is left after the ended period; never more than was added to it
+    let left = epoch_ms(sub.current_period_end) - epoch_ms(now);
+    let keep_ms = left.min(if keep_grants { sub.extra_ms } else { bought_ms });
+
+    db.end_plus_subscription(sub).await?;
+    let Some((source, test)) = kept.filter(|_| keep_ms > 0) else {
+        return Ok(false);
+    };
+    db.insert_plus_subscription(&PlusSubscription {
+        id: sub.user_id.clone(),
+        user_id: sub.user_id.clone(),
+        started_at: now,
+        current_period_end: now + Duration::milliseconds(keep_ms),
+        cancel_at_period_end: false,
+        source,
+        test,
+        ended: false,
+        status: SubscriptionStatus::Active,
+        provider_subscription_id: None,
+        order_id: applied.first().cloned(),
+        applied_orders: applied,
+        extra_ms: 0,
+    })
+    .await?;
+    Ok(true)
+}
+
 /// Take back what a redeemed gift link gave `to` (the order was refunded):
 /// its Plus time, or its Wings
 async fn take_back_gift(db: &Database, order: &BillingOrder, item: &GiftItem, to: &str) -> Result<()> {
     let now = Timestamp::now_utc();
     match item {
         GiftItem::Plus { .. } => {
+            let billing = config().await.features.billing;
+            let remove_ms = given_period_ms(db, order, &billing).await?;
             if let Some(sub) = db.fetch_plus_subscription(to).await? {
                 if sub.order_id.as_deref() == Some(order.id.as_str())
                     && sub.applied_orders.len() <= 1
@@ -1265,7 +1449,7 @@ async fn take_back_gift(db: &Database, order: &BillingOrder, item: &GiftItem, to
                 {
                     db.end_plus_subscription(&sub).await?;
                 } else if db
-                    .remove_plus_time(&sub.id, &order.id, gift_period_ms(item))
+                    .remove_plus_time(&sub.id, &order.id, remove_ms)
                     .await?
                 {
                     if let Some(after) = db.fetch_plus_subscription(to).await? {
@@ -1333,6 +1517,13 @@ pub async fn redeem_gift_code(db: &Database, user: &crate::User, code: &str) -> 
         db.release_gift_code(code, &user.id).await?;
         return Err(error);
     }
+    // refunded while it was being given: the refund may have looked before
+    // there was anything to take back
+    if db.fetch_gift_code(code).await?.is_some_and(|code| code.revoked) {
+        let order = db.fetch_order(&gift.order_id).await?;
+        take_back_gift(db, &order, &gift.item, &user.id).await?;
+        return Err(create_error!(GiftCodeUsed));
+    }
     audit(
         db,
         &user.id,
@@ -1370,7 +1561,16 @@ async fn give_gift(db: &Database, gift: &crate::GiftCode, to: &str) -> Result<()
         }
         GiftItem::Wings { count, .. } => {
             let now = Timestamp::now_utc();
-            let ends = now + Duration::milliseconds(gift_period_ms(&gift.item));
+            let length = gift_period_ms(&gift.item);
+            db.update_order(
+                &gift.order_id,
+                &OrderChanges {
+                    gift_ms: Some(length),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            let ends = now + Duration::milliseconds(length);
             for n in 0..*count {
                 db.ensure_supercharge(&Supercharge {
                     id: format!("{}:{n}", gift.order_id),
@@ -1447,10 +1647,11 @@ pub async fn sync_subscription(
         .fetch_order_by_provider(ProviderRef::Subscription, &sub.id)
         .await?;
 
-    if let Some(plus) = db.fetch_plus_by_provider_subscription(&sub.id).await? {
+    let plus = db.fetch_plus_by_provider_subscription(&sub.id).await?;
+    let has_plus = plus.is_some();
+    if let Some(plus) = plus {
         if status == SubscriptionStatus::Canceled {
-            db.end_plus_subscription(&plus).await?;
-            if !plus.ended {
+            if !end_plus_keeping_gifts(db, &plus, true).await? {
                 crate::util::mail::billing::feather_ended(db, &plus.user_id).await;
             }
             audit(
@@ -1478,7 +1679,13 @@ pub async fn sync_subscription(
     let feathers = db
         .fetch_supercharges_by_provider_subscription(&sub.id)
         .await?;
-    if !feathers.is_empty() {
+    if feathers.is_empty() && !has_plus {
+        if let (SubscriptionStatus::Active, true, Some(order)) =
+            (status, provider_end > now_ms(), &order)
+        {
+            give_back_lapsed(db, order).await?;
+        }
+    } else if !feathers.is_empty() {
         if status == SubscriptionStatus::Canceled {
             for item in feathers {
                 db.delete_supercharge(&item.id).await?;
@@ -1497,6 +1704,109 @@ pub async fn sync_subscription(
     }
 
     Ok(order.map(|order| order.id))
+}
+
+/// The provider says a subscription is paid, but nothing of it is left
+/// here: it lapsed (a renewal paid only after the grace period, or news of
+/// it that came late). The money was taken, so what it pays for is given
+/// again. Never for something refunded, disputed or not delivered yet.
+async fn give_back_lapsed(db: &Database, order: &BillingOrder) -> Result<()> {
+    if order.fulfilment != Fulfilment::Done
+        || !matches!(order.status, OrderStatus::Paid | OrderStatus::PartiallyRefunded)
+    {
+        return Ok(());
+    }
+    // the purchase and every renewal of it
+    let payments = db
+        .search_orders(
+            &OrderSearch {
+                reference: order.provider_subscription_id.clone(),
+                ..Default::default()
+            },
+            500,
+        )
+        .await?;
+    if payments.iter().any(|payment| payment.revoked) {
+        return Ok(());
+    }
+    let deleted = db
+        .fetch_user(&order.user_id)
+        .await?
+        .flags
+        .is_some_and(|flags| flags & UserFlags::Deleted as i32 != 0);
+    if deleted {
+        // nobody left to give it to: stop charging instead
+        stop_renewal(db, order).await;
+        return Ok(());
+    }
+    if let Err(error) = grant(db, order).await {
+        // e.g. they bought Plus again meanwhile: two run at the provider
+        save_issue(
+            db,
+            "paid_not_delivered",
+            Some(order),
+            format!(
+                "a renewal was paid after the perks ended and can't be given again: {:?}; refund it and stop the subscription",
+                error.error_type
+            ),
+            false,
+        )
+        .await;
+        return Ok(());
+    }
+    audit(
+        db,
+        SYSTEM_ACTOR,
+        "order.given_back",
+        Some(&order.id),
+        Some(&order.user_id),
+        Some("paid at the provider after it had lapsed".to_string()),
+    )
+    .await;
+    Ok(())
+}
+
+/// What asking the provider about a subscription that looks overdue found
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverdueCheck {
+    /// Our copy is now the provider's view
+    Synced,
+    /// The provider can't answer right now
+    OutOfReach,
+    /// No such subscription, or its provider doesn't run here any more
+    Gone,
+}
+
+/// Ask the provider before ending something it renews: the renewal may
+/// have been paid without us hearing of it (lost webhooks, store closed)
+pub async fn check_overdue(
+    db: &Database,
+    order_id: Option<&str>,
+    subscription_id: &str,
+) -> Result<OverdueCheck> {
+    let Some(order_id) = order_id else {
+        return Ok(OverdueCheck::Gone);
+    };
+    let order = match db.fetch_order(order_id).await {
+        Ok(order) => order,
+        Err(error) if matches!(error.error_type, ErrorType::NotFound) => {
+            return Ok(OverdueCheck::Gone)
+        }
+        Err(error) => return Err(error),
+    };
+    let billing = config().await.features.billing;
+    let Some(provider) = provider_named(&billing, &order.provider)
+        .filter(|provider| order.test != provider.livemode())
+    else {
+        return Ok(OverdueCheck::Gone);
+    };
+    Ok(
+        match sync_subscription(db, provider.as_ref(), subscription_id).await {
+            Ok(_) => OverdueCheck::Synced,
+            Err(error) if matches!(error.error_type, ErrorType::NotFound) => OverdueCheck::Gone,
+            Err(_) => OverdueCheck::OutOfReach,
+        },
+    )
 }
 
 /// Order a provider object belongs to: by our metadata, else by its id
@@ -1545,6 +1855,9 @@ pub async fn handle_invoice(
         return Ok(Some(purchase.id));
     }
 
+    // events can arrive in any order: a failed try that was paid since is
+    // a paid renewal
+    let paid = paid || invoice.status.as_deref() == Some("paid");
     let renewal_id = format!("{}:{}", provider.name(), invoice.id);
     if invoice.currency != purchase.currency.to_lowercase() {
         save_issue(
@@ -1605,6 +1918,8 @@ pub async fn handle_invoice(
             },
         )
         .await?;
+        // nothing to deliver: marked done
+        fulfil_order(db, &renewal_id).await?;
     }
     audit(
         db,
@@ -1743,10 +2058,7 @@ pub async fn request_refund(
     if order.test == provider.livemode() {
         return Err(create_error!(InvalidOperation));
     }
-    let payment_id = order
-        .provider_payment_id
-        .clone()
-        .ok_or_else(|| create_error!(InvalidOperation))?;
+    let payment_id = payment_of(db, provider.as_ref(), &order).await?;
     let key = format!(
         "zrzur-refund-{}-{}-{}",
         order.id, order.amount_refunded, amount
@@ -1770,7 +2082,57 @@ pub async fn request_refund(
         revoke(db, &order, actor, reason).await?;
     }
     sync_refunds(db, provider.as_ref(), &payment_id).await?;
+    // PayPal gives no total for a partly refunded monthly payment: count
+    // what was just given back ourselves
+    let total = order.amount_refunded + amount;
+    if db.fetch_order(&order.id).await?.amount_refunded < total {
+        let changes = OrderChanges {
+            amount_refunded: Some(total),
+            ..Default::default()
+        };
+        let to = if total >= order.amount {
+            OrderStatus::Refunded
+        } else {
+            OrderStatus::PartiallyRefunded
+        };
+        if !db.move_order(&order.id, to, &changes).await? {
+            db.update_order(&order.id, &changes).await?;
+        }
+        let order = db.fetch_order(&order.id).await?;
+        if total >= order.amount && !order.revoked {
+            revoke(db, &order, actor, reason).await?;
+        }
+    }
     db.fetch_order(&order.id).await
+}
+
+/// The provider's payment of an order. Not every checkout names it, and
+/// looking it up right after paying can fail, so it is asked for again.
+async fn payment_of(
+    db: &Database,
+    provider: &dyn PaymentProvider,
+    order: &BillingOrder,
+) -> Result<String> {
+    if let Some(id) = &order.provider_payment_id {
+        return Ok(id.clone());
+    }
+    let mut found = None;
+    if let Some(invoice_id) = &order.provider_invoice_id {
+        found = provider.fetch_invoice(invoice_id).await?.payment_intent;
+    }
+    if let (None, Some(checkout_id)) = (&found, &order.provider_checkout_id) {
+        found = provider.fetch_checkout(checkout_id).await?.payment_intent;
+    }
+    let id = found.ok_or_else(|| create_error!(InvalidOperation))?;
+    db.update_order(
+        &order.id,
+        &OrderChanges {
+            provider_payment_id: Some(id.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(id)
 }
 
 /// Days of the withdrawal right for purchases at a distance (EU)
@@ -1796,7 +2158,7 @@ pub fn withdraw_until(order: &BillingOrder, now: i64) -> Option<i64> {
 pub fn service_period_ms(product: &OrderProduct, billing: &FeaturesBilling) -> i64 {
     match product {
         OrderProduct::Plus | OrderProduct::Supercharge { .. } => MONTH_MS,
-        OrderProduct::PlusGift { months, .. } => MONTH_MS * (*months).max(1) as i64,
+        OrderProduct::PlusGift { months, .. } => gift_length_ms((*months).max(1)),
         OrderProduct::GiftCode { item, .. } => gift_period_ms(item),
         OrderProduct::PlusYear => YEAR_MS,
         _ => promotion_days_of(product, billing).max(1) as i64 * DAY_MS,
@@ -1840,7 +2202,7 @@ pub async fn withdraw_order(db: &Database, user_id: &str, order_id: &str) -> Res
     } else {
         withdrawal_refund(
             remaining,
-            service_period_ms(&order.product, &billing),
+            given_period_ms(db, &order, &billing).await?,
             paid_at,
             now,
         )
@@ -2158,6 +2520,22 @@ async fn handle_event(
             let Some(payment_id) = refund.payment_intent else {
                 return Ok(EventOutcome::Ignored);
             };
+            if refund.status == "failed" || refund.status == "canceled" {
+                // the bank sent it back: the buyer has nothing yet
+                if let Some(order) = db
+                    .fetch_order_by_provider(ProviderRef::Payment, &payment_id)
+                    .await?
+                {
+                    save_issue(
+                        db,
+                        "refund_failed",
+                        Some(&order),
+                        format!("refund {} did not reach the buyer: pay it back another way", refund.id),
+                        false,
+                    )
+                    .await;
+                }
+            }
             Ok(EventOutcome::Done(sync_refunds(db, provider, &payment_id).await?))
         }
         EventKind::Dispute => Ok(EventOutcome::Done(
@@ -2249,6 +2627,31 @@ pub async fn reconcile(db: &Database) -> Result<ReconcileReport> {
             .iter()
             .find(|provider| provider.name() == order.provider && order.test != provider.livemode())
     };
+
+    // subscriptions that must not charge again but couldn't be stopped
+    for issue in db.fetch_reconciliation_issues(false, 1000).await? {
+        let (RENEWAL_NOT_STOPPED, Some(order_id)) = (issue.kind.as_str(), &issue.order_id) else {
+            continue;
+        };
+        let Ok(order) = db.fetch_order(order_id).await else {
+            continue;
+        };
+        if provider_of(&order).is_none() {
+            continue;
+        }
+        if stop_renewal(db, &order).await {
+            save_issue(
+                db,
+                RENEWAL_NOT_STOPPED,
+                Some(&order),
+                "stopped at the provider on a later try".to_string(),
+                true,
+            )
+            .await;
+        } else {
+            report.errors += 1;
+        }
+    }
 
     // checkouts still open on our side: the webhook may be late or lost
     for order in db.fetch_open_provider_orders(now - 2 * 60_000, 100).await? {
@@ -2358,7 +2761,7 @@ pub async fn grant_plus(
     if user.bot.is_some() {
         return Err(create_error!(IsBot));
     }
-    let id = format!("grant-{}", Ulid::new());
+    let id = format!("{GRANT_PREFIX}{}", Ulid::new());
     add_plus_for_order(
         db,
         user_id,
@@ -2380,6 +2783,9 @@ pub async fn grant_plus(
     .await;
     Ok(id)
 }
+
+/// Start of the ids staff grants key their time with
+const GRANT_PREFIX: &str = "grant-";
 
 /// Most feathers one grant gives (a full server)
 pub const MAX_GRANT_FEATHERS: u32 = 14;
@@ -2443,7 +2849,7 @@ pub async fn grant_feathers(
         }));
     }
 
-    let id = format!("grant-{}", Ulid::new());
+    let id = format!("{GRANT_PREFIX}{}", Ulid::new());
     let now = Timestamp::now_utc();
     let ends = now + Duration::days(days as i64);
     for n in 0..count {
@@ -2538,7 +2944,8 @@ pub async fn end_grant(
             if !matches!(sub.source, PlusSource::Grant) {
                 return Err(create_error!(InvalidOperation));
             }
-            db.end_plus_subscription(&sub).await?;
+            // a gift someone paid for on top of it stays
+            end_plus_keeping_gifts(db, &sub, false).await?;
             sync_user_plus(db, user_id).await?;
             audit(
                 db,
@@ -2685,6 +3092,25 @@ mod tests {
         assert!(priced.unit_amount < 12 * b.plus_price);
         assert!(catalog(&b).iter().any(|p| p.id == "plus.year" && p.days == Some(365)));
         assert_eq!(service_period_ms(&OrderProduct::PlusYear, &b), 365 * DAY_MS);
+    }
+
+    #[test]
+    fn a_gifted_year_is_a_whole_year() {
+        let b = billing();
+        for (months, days) in [(1, 30), (3, 90), (12, 365)] {
+            let direct = OrderProduct::PlusGift {
+                user: "u".into(),
+                months,
+                note: None,
+            };
+            assert_eq!(gift_length_ms(months), days * DAY_MS);
+            assert_eq!(service_period_ms(&direct, &b), days * DAY_MS);
+            for item in [GiftItem::Plus { months }, GiftItem::Wings { count: 2, months }] {
+                assert_eq!(gift_period_ms(&item), days * DAY_MS);
+                let link = OrderProduct::GiftCode { item, note: None };
+                assert_eq!(service_period_ms(&link, &b), days * DAY_MS);
+            }
+        }
     }
 
     #[test]
