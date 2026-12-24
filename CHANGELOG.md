@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- Team crests, a larger library: 587 more symbols (Arabian, Syria, Damascus, the Ghouta, warriors, beasts, legends, the flags and names of 194 countries, a name in Arabic or, as `name-de.fr`, in one of `v0::TEAM_CREST_WRITINGS`) and 8 more frames in `v0::TEAM_CREST_FIGURES` and `v0::TEAM_CREST_SHAPES`. Older clients draw the shield for one they do not know.
+
 ## [27.0.0] - 2026-12-19
 
 ### Added
