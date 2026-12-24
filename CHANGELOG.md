@@ -4,9 +4,16 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [27.0.2] - 2026-12-24
+
 ### Added
 
 - Team crests, a larger library: 587 more symbols (Arabian, Syria, Damascus, the Ghouta, warriors, beasts, legends, the flags and names of 194 countries, a name in Arabic or, as `name-de.fr`, in one of `v0::TEAM_CREST_WRITINGS`) and 8 more frames in `v0::TEAM_CREST_FIGURES` and `v0::TEAM_CREST_SHAPES`. Older clients draw the shield for one they do not know.
+- QR sign-in: a session handoff can be asked for as a QR sign-in, with a two-digit number check. The new session gets a fixed platform name, is approved only once, and always sends the "new sign-in" mail. Used by the desktop app; the phone side comes with the next phone app.
+
+### Security
+
+- Session handoffs refuse names with hidden or direction characters, and names that look like a QR session.
 
 ### Fixed
 
@@ -1323,7 +1330,8 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v27.0.0...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v27.0.2...HEAD
+[27.0.2]: https://github.com/zrzur/backend/releases/tag/v27.0.2
 [27.0.0]: https://github.com/zrzur/backend/releases/tag/v27.0.0
 [26.5.0]: https://github.com/zrzur/backend/releases/tag/v26.5.0
 [26.4.1]: https://github.com/zrzur/backend/releases/tag/v26.4.1
