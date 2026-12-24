@@ -70,6 +70,8 @@ pub struct OrderChanges {
     pub revoked: Option<bool>,
     /// Prices by country (P7-06): the billing address country after payment
     pub billing_country: Option<String>,
+    /// How long the gift was given for (milliseconds)
+    pub gift_ms: Option<i64>,
 }
 
 /// Staff search over orders
