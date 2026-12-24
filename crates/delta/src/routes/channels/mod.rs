@@ -34,6 +34,9 @@ mod permissions_set;
 mod permissions_set_member;
 mod permissions_set_default;
 mod permissions_sync;
+mod room_activity;
+#[cfg(test)]
+mod room_activity_tests;
 mod soundboard_play;
 mod stage;
 mod stream_preview;
@@ -77,6 +80,11 @@ mod invite_defaults_tests;
 #[cfg(test)]
 mod masquerade_member_tests;
 
+/// For the activities service only, not in the API's documentation
+pub fn activity_service_routes() -> Vec<Route> {
+    rocket::routes![room_activity::still_there]
+}
+
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![
         channel_ack::ack,
@@ -117,6 +125,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         soundboard_play::play_sound,
         stream_preview::set_preview,
         stream_preview::fetch_preview,
+        room_activity::fetch_activity,
+        room_activity::join_activity,
+        room_activity::leave_activity,
+        room_activity::steer_watch,
         voice_capture::fetch_capture,
         voice_capture::switch_clips,
         voice_capture::set_consent,

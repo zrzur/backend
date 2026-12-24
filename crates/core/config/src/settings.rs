@@ -2435,6 +2435,10 @@ pub struct Features {
     /// for the same reason as `team_applications`.
     #[serde(default)]
     pub rich_presence: Box<FeaturesRichPresence>,
+    /// Activities in voice rooms: games and watching together. Boxed for the
+    /// same reason as `team_applications`.
+    #[serde(default)]
+    pub room_activities: Box<FeaturesRoomActivities>,
     /// The owner's `/badge` command (off unless both ids are set)
     #[serde(default)]
     pub badge_command: FeaturesBadgeCommand,
@@ -2688,6 +2692,34 @@ pub struct FeaturesBadgeCommand {
 impl FeaturesBadgeCommand {
     pub fn enabled(&self) -> bool {
         !self.owner.trim().is_empty() && !self.bot.trim().is_empty()
+    }
+}
+
+/// Activities people open together in a voice room (proposal 0067). A server
+/// owner has to switch them on too.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct FeaturesRoomActivities {
+    /// The whole feature. Off, nothing of it is offered or answered.
+    pub enabled: bool,
+    /// Watching a video together
+    pub watch: bool,
+    /// "Draw & Guess". Needs `address` and `key`.
+    pub draw: bool,
+    /// Address of the activities service, one host name per activity:
+    /// `{app}` is replaced by its name. Never below the web app's domain.
+    pub address: String,
+    /// Shared with the activities service; at least 32 characters
+    pub key: String,
+}
+
+impl FeaturesRoomActivities {
+    pub fn watch_on(&self) -> bool {
+        self.enabled && self.watch
+    }
+
+    pub fn draw_on(&self) -> bool {
+        self.enabled && self.draw && self.key.len() >= 32 && self.address.contains("{app}")
     }
 }
 
@@ -3125,6 +3157,8 @@ pub struct Sentry {
     pub pushd: String,
     pub crond: String,
     pub gifbox: String,
+    #[serde(default)]
+    pub activities: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]

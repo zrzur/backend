@@ -1100,6 +1100,7 @@ impl crate::Server {
             role_name_styles_disabled: self.role_name_styles_disabled,
             forums_disabled: self.forums_disabled,
             events_enabled: self.events_enabled,
+            activities_enabled: self.activities_enabled,
             media_filter: self.media_filter,
             tournaments: self.tournaments,
             approximate_member_count,
@@ -1152,6 +1153,7 @@ impl From<Server> for crate::Server {
             role_name_styles_disabled: value.role_name_styles_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            activities_enabled: value.activities_enabled,
             media_filter: value.media_filter,
             tournaments: value.tournaments,
         }
@@ -1199,6 +1201,7 @@ impl From<crate::PartialServer> for PartialServer {
             role_name_styles_disabled: value.role_name_styles_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            activities_enabled: value.activities_enabled,
             media_filter: value.media_filter,
             tournaments: value.tournaments,
             approximate_member_count: None,
@@ -1249,6 +1252,7 @@ impl From<PartialServer> for crate::PartialServer {
             role_name_styles_disabled: value.role_name_styles_disabled,
             forums_disabled: value.forums_disabled,
             events_enabled: value.events_enabled,
+            activities_enabled: value.activities_enabled,
             media_filter: value.media_filter,
             tournaments: value.tournaments,
         }

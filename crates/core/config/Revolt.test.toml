@@ -33,6 +33,13 @@ sources = []
 effects_enabled = true
 frames_enabled = true
 
+[features.room_activities]
+enabled = true
+watch = true
+draw = true
+address = "http://{app}.localhost:14710"
+key = "test-activities-key-of-32-characters"
+
 [features.rich_presence]
 enabled = true
 steam_enabled = true

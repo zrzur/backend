@@ -140,6 +140,10 @@ auto_derived_partial!(
         /// (missing = off; events made before stay stored)
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub events_enabled: bool,
+        /// Activities (games and watching together) may be opened in the
+        /// voice rooms of this server (proposal 0067; missing = off)
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub activities_enabled: bool,
         /// Members' apps blur pictures their on-device check flags, also
         /// for members who chose to see them (proposal 0026; missing = off)
         #[serde(skip_serializing_if = "crate::if_false", default)]
@@ -369,6 +373,7 @@ impl Server {
             role_name_styles_disabled: false,
             forums_disabled: false,
             events_enabled: false,
+            activities_enabled: false,
             media_filter: false,
             tournaments: None,
             supercharge: None,
@@ -860,6 +865,7 @@ impl Server {
                 role_name_styles_disabled,
                 forums_disabled,
                 events_enabled,
+                activities_enabled,
                 media_filter,
             )
         );

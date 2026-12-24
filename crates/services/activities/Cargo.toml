@@ -1,0 +1,22 @@
+[package]
+name = "revolt-activities"
+version = "0.16.2"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "sync"] }
+futures = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+axum = { workspace = true, features = ["ws"] }
+rand = { workspace = true }
+tracing = { workspace = true }
+
+revolt-config = { workspace = true }
+revolt-activity-ticket = { workspace = true }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

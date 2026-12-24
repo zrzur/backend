@@ -1,0 +1,14 @@
+[package]
+name = "revolt-activity-ticket"
+version = "0.16.2"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Zrzur: what the API and the activities service tell each other"
+
+[dependencies]
+base64 = "0.22"
+hmac = "0.12"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }

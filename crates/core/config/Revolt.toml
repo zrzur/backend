@@ -730,6 +730,21 @@ max_listeners_total = 500
 # `video: false` and the client subscribes to audio only
 max_screen_viewers_total = 150
 
+[features.room_activities]
+# Activities in voice rooms (proposal 0067): a drawing game and watching a
+# video together. Off by default; a server owner switches them on for the
+# server too (Server.activities_enabled).
+enabled = false
+# Watching together: YouTube videos and videos sent on this host
+watch = false
+# "Draw & Guess": needs the activities service (crates/services/activities)
+draw = false
+# Address of that service, one host name per activity. Use a domain of its own,
+# never one below the web app's. Locally: "http://{app}.localhost:14710"
+address = ""
+# Shared with that service, at least 32 random characters. Keep it secret.
+key = ""
+
 [features.rich_presence]
 # Rich presence: others see what a person is doing right now ("Playing ...",
 # elapsed time, details from the game), in the member list, DMs and profiles.
@@ -1459,6 +1474,7 @@ imprint = ""
 contact = ""
 
 [sentry]
+activities = ""
 # Configuration for Sentry error reporting
 api = ""
 events = ""

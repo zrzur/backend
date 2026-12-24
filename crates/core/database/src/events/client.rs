@@ -636,6 +636,13 @@ pub enum EventV1 {
         id: String,
         data: revolt_models::v0::VoiceCaptureState,
     },
+    /// The activity of a voice room changed (the whole state; none: it ended)
+    RoomActivityUpdate {
+        id: String,
+        activity: Option<revolt_models::v0::RoomActivity>,
+        /// Server time in milliseconds since 1970
+        now: u64,
+    },
     /// Someone played a soundboard sound in a voice channel
     SoundboardPlay {
         channel_id: String,

@@ -18,6 +18,7 @@ redis-kiss = { workspace = true, default-features = false, features = [
 # Utility
 lru = { workspace = true }
 url = { workspace = true }
+url-escape = { workspace = true }
 log = { workspace = true }
 dashmap = { workspace = true }
 linkify = { workspace = true }
@@ -64,6 +65,7 @@ revolt_rocket_okapi = { workspace = true, features = ["swagger"] }
 lapin = { workspace = true, features = ["tokio"] }
 
 # core
+revolt-activity-ticket = { workspace = true }
 revolt-config = { workspace = true }
 revolt-database = { workspace = true, features = [
     "rocket-impl",
