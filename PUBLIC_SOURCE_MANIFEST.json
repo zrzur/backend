@@ -4120,8 +4120,8 @@
     },
     {
       "path": "crates/core/database/src/util/session_handoff.rs",
-      "sha256": "69d3cf01afb2a5109ff7bcb7be96fc293e5c2b49e26c055b117709216d0a270f",
-      "bytes": 10015,
+      "sha256": "349d0e8b7e8a5388dee2836cd98f9f7b3d9faafe16f69079d0bb67af7cee7113",
+      "bytes": 19245,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4654,8 +4654,8 @@
     },
     {
       "path": "crates/core/models/src/v0/sessions.rs",
-      "sha256": "a59394e640e2d285a19999d7f8a8843be0a3859a637414aaff94e2fedb16cff3",
-      "bytes": 6653,
+      "sha256": "852b48971b19c5f0c2babadf559eec713e50b140774cfa5ab894715c0d964e38",
+      "bytes": 8124,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7138,8 +7138,8 @@
     },
     {
       "path": "crates/delta/src/routes/session/handoff.rs",
-      "sha256": "cb2e8221d581c5a86341cbc48f7ee23c366e85dee0d724b72c3882e509c5cb77",
-      "bytes": 13320,
+      "sha256": "17d74f19f9299ae63d9552be02e3ebaf5614e4333156aee68ffc6953d18a3a14",
+      "bytes": 23608,
       "category": "product-source-or-build-manifest"
     },
     {
