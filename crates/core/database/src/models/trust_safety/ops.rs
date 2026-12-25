@@ -51,6 +51,9 @@ pub trait AbstractTrustSafety: Sync + Send {
     /// Distinct reporters with an open case about this target
     async fn count_safety_reporters(&self, kind: SafetyTargetKind, target_id: &str)
         -> Result<usize>;
+    /// People with an account who reported this since then, as whatever kind
+    /// and whatever became of it
+    async fn fetch_safety_reporters_since(&self, target_id: &str, since: i64) -> Result<Vec<String>>;
     /// The reporter's own cases, newest first
     async fn fetch_safety_cases_by_reporter(
         &self,

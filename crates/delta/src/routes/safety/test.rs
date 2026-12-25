@@ -1053,6 +1053,29 @@ async fn a_custom_link_on_a_server_report_is_read_from_our_own_hosts() {
     link_read_from_the_path_on_our_own_hosts("Server").await;
 }
 
+/// Three people within a day call the team; one person three times does not
+#[rocket::async_test]
+async fn an_activity_that_asks_for_passwords() {
+    let harness = TestHarness::new().await;
+    let (_, _, owner) = harness.new_user().await;
+    let (bot, _) = harness.new_bot(&owner).await;
+    let app = revolt_models::v0::RoomApp { state: revolt_models::v0::RoomAppState::Published, revision: 1, ..Default::default() };
+    assert!(harness.db.save_room_app(&bot.id, None, Some(&app)).await.unwrap());
+    let started = revolt_database::safety_now();
+    for n in 1..=3 {
+        let (_, session, _) = harness.new_user().await;
+        let body = serde_json::json!({ "target": { "kind": "Application", "id": bot.id }, "category": "MisleadingApplication", "subcategory": "asks_password" });
+        let (status, said) = post(&harness, &session, "/safety/reports", body.clone()).await;
+        assert_eq!(status, Status::Ok, "{said}");
+        assert_eq!(post(&harness, &session, "/safety/reports", body).await.0, Status::Ok);
+        assert_eq!(harness.db.fetch_safety_reporters_since(&bot.id, started).await.unwrap().len(), n);
+    }
+    assert!(harness.db.fetch_safety_reporters_since(&bot.id, started + 3_600_000).await.unwrap().is_empty());
+    let people = |n: usize| (0..n).map(|n| n.to_string()).collect::<Vec<_>>();
+    let calls = |before: usize, who: &str| super::reports::calls_the_team(&people(before), who);
+    assert!(calls(2, "x") && !calls(1, "x") && !calls(2, "1") && !calls(3, "x"));
+}
+
 #[rocket::async_test]
 async fn owners_are_found_for_listings_and_bots_and_unknown_ones_refuse_an_action() {
     let harness = TestHarness::new().await;

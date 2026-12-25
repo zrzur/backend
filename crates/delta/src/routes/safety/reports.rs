@@ -17,6 +17,16 @@ use super::{clean_text, log, save_case, targets, validate, SYSTEM_ACTOR};
 /// Distinct open reporters that raise a case to High
 const REPORTERS_FOR_HIGH: usize = 3;
 
+/// So many people report one activity within a day: the team looks at once
+const REPORTERS_FOR_ALARM: usize = 3;
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// Whether this report is the one that calls the team. It stops nothing by
+/// itself: a few people could take a game away from everybody else
+pub(super) fn calls_the_team(before: &[String], reporter: &str) -> bool {
+    before.len() + 1 == REPORTERS_FOR_ALARM && !before.iter().any(|id| id == reporter)
+}
+
 pub(crate) fn receipt(case: &SafetyCase, existing: bool) -> SafetyReceipt {
     SafetyReceipt {
         id: case.id.clone(),
@@ -139,6 +149,10 @@ pub(crate) async fn file_report(
         .await?,
     );
 
+    let alarm = matches!(kind, SafetyTargetKind::Application | SafetyTargetKind::Bot | SafetyTargetKind::DiscoverBot)
+        && db.fetch_bot(&resolved.target.id).await.is_ok_and(|bot| bot.room_app.is_some())
+        && calls_the_team(&db.fetch_safety_reporters_since(&resolved.target.id, now - DAY).await?, &user.id);
+
     // Many people reporting the same thing raises its priority, nothing more
     let reporters = db.count_safety_reporters(kind, &resolved.target.id).await? + 1;
     if reporters >= REPORTERS_FOR_HIGH && priority < SafetyPriority::High {
@@ -206,6 +220,19 @@ pub(crate) async fn file_report(
         ),
     )
     .await;
+    if alarm {
+        log::warn!("activity {} was reported by {REPORTERS_FOR_ALARM} people within a day", case.target.id);
+        revolt_database::util::staff_inbox::announce(
+            db,
+            "reports",
+            format!(
+                "🚨 **{REPORTERS_FOR_ALARM} people reported the activity of bot {} within a day.** Please look at it now: open it, and stop it if it is true (Activities, Stop).{}",
+                case.target.id,
+                revolt_database::util::staff_inbox::tag("case", &case.id)
+            ),
+        )
+        .await;
+    }
 
     Ok(receipt(&case, false))
 }
