@@ -891,6 +891,7 @@ async fn a_person_signs_in_to_the_activity() {
     let code = s.code(&s.a.1, &session, Some(CHALLENGE)).await;
     let (_, body) = s.exchange(&code, &[("code_verifier", VERIFIER)]).await;
     let other = body["access_token"].as_str().unwrap().to_string();
+    assert_eq!(s.authenticate(&s.a.1, &session, &token).await.0, Status::NotFound, "still somebody else's");
     let unused = s.code(&s.b.1, &session, Some(CHALLENGE)).await;
     let path = format!("/channels/{}/activity", s.room.id());
     s.call(&s.b.1, Method::Delete, &path, None).await;
