@@ -54,9 +54,19 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
     if !settings.features.room_activities.apps || key.is_empty() {
         return Ok(());
     }
-    for bot in db.fetch_published_room_apps(APPS).await? {
+    let bots = db.fetch_published_room_apps(APPS).await?;
+    let mut there = Vec::with_capacity(bots.len());
+    for bot in &bots {
+        there.push(proofs_there(key, bot).await);
+    }
+    let ours = is_it_us(&there);
+    if ours {
+        log::warn!("not one proof was found today: that is our name resolver or our network, so nobody is told");
+    }
+    for (bot, there) in bots.into_iter().zip(there) {
         // one that fails is looked at again tomorrow
-        if let Err(error) = look_at(db, key, &bot, now).await {
+        if ours {
+        } else if let Err(error) = settle(db, &bot, &there, now).await {
             log::warn!("the proofs of {} could not be looked at: {error:?}", bot.id);
         }
         // a server that is down today is no news
@@ -68,8 +78,17 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
     Ok(())
 }
 
-pub async fn look_at(db: &Database, key: &str, bot: &Bot, now: i64) -> Result<()> {
-    let Some(app) = &bot.room_app else { return Ok(()) };
+/// Whether each proof is there
+type There = HashMap<String, bool>;
+
+/// Several hosts, and not one proof: they did not all go on the same day
+pub fn is_it_us(there: &[There]) -> bool {
+    let hosts: HashMap<&String, bool> = there.iter().flatten().map(|(host, there)| (host, *there)).collect();
+    hosts.len() > 1 && !hosts.values().any(|there| *there)
+}
+
+pub async fn proofs_there(key: &str, bot: &Bot) -> There {
+    let Some(app) = &bot.room_app else { return There::new() };
     let proof = host_proof(key, &bot.id, &bot.owner);
     let mut there = HashMap::new();
     for host in used(app) {
@@ -87,12 +106,17 @@ pub async fn look_at(db: &Database, key: &str, bot: &Bot, now: i64) -> Result<()
         }
         there.insert(host, found);
     }
+    there
+}
+
+pub async fn settle(db: &Database, bot: &Bot, there: &There, now: i64) -> Result<()> {
+    let Some(app) = &bot.room_app else { return Ok(()) };
     let Some((next, seen)) = proofs_seen(app, |host| there.get(host).copied(), now) else { return Ok(()) };
     // changed meanwhile: tomorrow again
     if !db.save_room_app(&bot.id, Some(app.revision), Some(&next)).await? {
         return Ok(());
     }
-    let name = db.fetch_user(&bot.id).await.map(|user| user.username).unwrap_or_default();
+    let name = official::bot_name(db, &bot.id).await;
     match seen {
         ProofsSeen::Quiet => {}
         ProofsSeen::Away(hosts) => official::bot(db, &bot.owner, "bot.activity_proof_away", &name, Some(&hosts.join(", "))).await,

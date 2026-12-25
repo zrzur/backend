@@ -89,7 +89,7 @@
   },
   "bot.activity_returned": {
     "title": "✏️ Your activity needs changes",
-    "body": "The team tried “{name}” and asks for changes before it can be published:\n{note}\n\nOpen the Developer Portal → your bot → Activities, make the changes and send it in again. There is no waiting time."
+    "body": "The team tried “{name}” and asks for changes before it can be published:\n{note}\n\nOpen the Developer Portal → your bot → Activity, make the changes and send it in again. There is no waiting time."
   },
   "bot.activity_look_approved": {
     "title": "✅ The new name of your activity is approved",
@@ -101,11 +101,11 @@
   },
   "bot.activity_proof_away": {
     "title": "⚠️ A proof for your activity is missing",
-    "body": "We can no longer find the proof that {note} is yours. “{name}” goes on for seven days. Put the record or the file back; you find it in the Developer Portal → your bot → Activities. You don't have to tell us, we look again every day."
+    "body": "We can no longer find the proof that {note} is yours. “{name}” goes on for seven days. Put the record or the file back; you find it in the Developer Portal → your bot → Activity. You don't have to tell us, we look again every day."
   },
   "bot.activity_proof_over": {
     "title": "⏸️ Your activity is paused",
-    "body": "The proof that {note} is yours has been missing for seven days, so “{name}” is paused. Prove it again in the Developer Portal → your bot → Activities, then switch the activity on. It needs no new review."
+    "body": "The proof that {note} is yours has been missing for seven days, so “{name}” is paused. Prove it again in the Developer Portal → your bot → Activity, then switch the activity on. It needs no new review."
   },
   "bot.activity_stopped": {
     "title": "⛔ We stopped one of your activities",

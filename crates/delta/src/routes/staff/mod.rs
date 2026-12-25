@@ -18,7 +18,7 @@ mod content;
 mod creators;
 mod data;
 mod deletion;
-mod desk;
+pub(crate) mod desk;
 mod detail;
 mod discover;
 mod emails;

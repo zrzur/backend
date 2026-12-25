@@ -276,7 +276,7 @@ pub async fn take_up(db: &State<Database>, staff: StaffContext, id: &str, data: 
 }
 
 async fn tell(db: &Database, bot: &Bot, key: &str, note: Option<&str>) {
-    let name = db.fetch_user(&bot.id).await.map(|u| u.username).unwrap_or_default();
+    let name = crate::util::official::bot_name(db, &bot.id).await;
     // the team's words arrive as they were written, not as formatting
     let note = note.map(super::desk::view::escape_markdown);
     crate::util::official::bot(db, &bot.owner, key, &name, note.as_deref()).await;

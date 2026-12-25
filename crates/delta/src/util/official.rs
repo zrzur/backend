@@ -1188,6 +1188,12 @@ pub async fn notice(db: &Database, user_id: &str, title: &HashMap<String, String
     deliver(db, OfficialAccount::Updates, user_id, content).await;
 }
 
+/// The name people see a bot by, as plain words in a message
+pub async fn bot_name(db: &Database, bot_id: &str) -> String {
+    let name = db.fetch_user(bot_id).await.map(|user| user.display_name.unwrap_or(user.username)).unwrap_or_default();
+    crate::routes::staff::desk::view::escape_markdown(&name)
+}
+
 pub async fn bot(db: &Database, owner_id: &str, key: &str, name: &str, note: Option<&str>) {
     send(db, owner_id, key, &[("name", name), ("note", note.unwrap_or_default())]).await;
     if key == "bot.verified" {

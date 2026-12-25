@@ -120,7 +120,7 @@ async fn a_host_has_to_be_proved_before_anybody_opens_it() {
 /// A domain that ran out: seven days, then a pause, and back with a new proof
 #[rocket::async_test]
 async fn the_proof_is_looked_for_every_day() {
-    use crate::util::{activity_upkeep::look_at, ownership_probe::set_test_answer};
+    use crate::util::{activity_upkeep::{is_it_us, proofs_there, settle}, ownership_probe::set_test_answer};
     use revolt_models::v0::{RoomAppProof, RoomAppState, RoomAppVerifiedHost};
     const DAY: i64 = 24 * 60 * 60 * 1000;
     let s = setup().await;
@@ -138,7 +138,15 @@ async fn the_proof_is_looked_for_every_day() {
     let now = async || s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
     // one round is this for every published one; here only for ours
     let key = revolt_config::config().await.features.room_activities.key;
-    let look = async |at: i64| look_at(&s.h.db, &key, &s.h.db.fetch_bot(&s.bot.id).await.unwrap(), at).await.unwrap();
+    let look = async |at: i64| {
+        let bot = s.h.db.fetch_bot(&s.bot.id).await.unwrap();
+        settle(&s.h.db, &bot, &proofs_there(&key, &bot).await, at).await.unwrap()
+    };
+    // nothing at all found on two hosts is our own fault; on one it is not
+    let found = |hosts: &[(&str, bool)]| hosts.iter().map(|(host, there)| (host.to_string(), *there)).collect();
+    assert!(is_it_us(&[found(&[("a", false)]), found(&[("b", false)])]));
+    assert!(!is_it_us(&[found(&[("a", false)]), found(&[("b", true)])]));
+    assert!(!is_it_us(&[found(&[("a", false)]), found(&[("a", false)])]) && !is_it_us(&[]));
     let dns = format!("dns:_zrzur-verification.{host}");
     // there, the other way round than it was proved: nothing changes
     set_test_answer(&dns, vec![proof.clone()]);

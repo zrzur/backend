@@ -89,7 +89,7 @@
   },
   "bot.activity_returned": {
     "title": "✏️ Deine Aktivität braucht Änderungen",
-    "body": "Das Team hat „{name}“ ausprobiert und bittet um Änderungen, bevor sie veröffentlicht werden kann:\n{note}\n\nÖffne das Entwicklerportal → deinen Bot → Aktivitäten, nimm die Änderungen vor und sende sie erneut ein. Es gibt keine Wartezeit."
+    "body": "Das Team hat „{name}“ ausprobiert und bittet um Änderungen, bevor sie veröffentlicht werden kann:\n{note}\n\nÖffne das Entwicklerportal → deinen Bot → Aktivität, nimm die Änderungen vor und sende sie erneut ein. Es gibt keine Wartezeit."
   },
   "bot.activity_look_approved": {
     "title": "✅ Der neue Name deiner Aktivität ist freigegeben",
@@ -101,11 +101,11 @@
   },
   "bot.activity_proof_away": {
     "title": "⚠️ Ein Nachweis für deine Aktivität fehlt",
-    "body": "Wir finden den Nachweis nicht mehr, dass {note} dir gehört. „{name}“ läuft noch sieben Tage weiter. Stelle den Eintrag oder die Datei wieder her; du findest sie im Entwicklerportal → dein Bot → Aktivitäten. Du musst uns nichts sagen, wir sehen jeden Tag nach."
+    "body": "Wir finden den Nachweis nicht mehr, dass {note} dir gehört. „{name}“ läuft noch sieben Tage weiter. Stelle den Eintrag oder die Datei wieder her; du findest sie im Entwicklerportal → dein Bot → Aktivität. Du musst uns nichts sagen, wir sehen jeden Tag nach."
   },
   "bot.activity_proof_over": {
     "title": "⏸️ Deine Aktivität ist pausiert",
-    "body": "Der Nachweis, dass {note} dir gehört, fehlt seit sieben Tagen. Deshalb ist „{name}“ pausiert. Weise es im Entwicklerportal → dein Bot → Aktivitäten erneut nach und schalte die Aktivität dann ein. Eine neue Prüfung ist nicht nötig."
+    "body": "Der Nachweis, dass {note} dir gehört, fehlt seit sieben Tagen. Deshalb ist „{name}“ pausiert. Weise es im Entwicklerportal → dein Bot → Aktivität erneut nach und schalte die Aktivität dann ein. Eine neue Prüfung ist nicht nötig."
   },
   "bot.activity_stopped": {
     "title": "⛔ Wir haben eine deiner Aktivitäten gestoppt",

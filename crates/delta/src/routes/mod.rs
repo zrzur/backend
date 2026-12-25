@@ -29,7 +29,7 @@ mod root;
 pub(crate) mod safety;
 mod servers;
 mod soundboard_library;
-mod staff;
+pub(crate) mod staff;
 mod support;
 mod sync;
 pub(crate) mod teams;
