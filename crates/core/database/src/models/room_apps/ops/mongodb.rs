@@ -97,6 +97,17 @@ impl AbstractRoomApps for MongoDb {
             .map_err(|_| create_database_error!("find_one", CONSENTS))
     }
 
+    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String]) -> Result<Vec<RoomAppConsent>> {
+        let ids: Vec<String> = user_ids.iter().map(|user| RoomAppConsent::key(user, app_id)).collect();
+        self.col::<RoomAppConsent>(CONSENTS)
+            .find(doc! { "_id": { "$in": ids } })
+            .await
+            .map_err(|_| create_database_error!("find", CONSENTS))?
+            .try_collect()
+            .await
+            .map_err(|_| create_database_error!("find", CONSENTS))
+    }
+
     async fn fetch_room_app_consents(&self, user_id: &str) -> Result<Vec<RoomAppConsent>> {
         self.col::<RoomAppConsent>(CONSENTS)
             .find(doc! { "user": user_id })

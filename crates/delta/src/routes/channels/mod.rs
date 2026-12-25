@@ -147,6 +147,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         room_apps::fetch_room_apps,
         room_apps::open_room_app,
         room_apps::fresh_launch_token,
+        room_apps::friends,
         room_app_sign_in::authorize_in_room_app,
         room_app_sign_in::authenticate_in_room_app,
         voice_capture::fetch_capture,

@@ -213,8 +213,13 @@ pub struct Gate {
 fn wrapper(guest: &Guest) -> Page {
     let nonce = secret();
     let word = |text: &str| text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>();
+    let plain = |text: &str| text.chars().filter(|c| c.is_ascii_alphanumeric() || "._~-".contains(*c)).collect::<String>();
+    let link: String = [("custom_id", &guest.ticket.custom_id), ("referrer_id", &guest.ticket.referrer_id)]
+        .into_iter()
+        .filter_map(|(name, value)| Some(format!("&amp;{name}={}", plain(value.as_ref()?))))
+        .collect();
     let body = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?frame_id={}&amp;instance_id={}&amp;platform={}&amp;channel_id={}&amp;guild_id={}&amp;lang={}"></iframe><script nonce="{nonce}">
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?frame_id={}&amp;instance_id={}&amp;platform={}&amp;channel_id={}&amp;guild_id={}&amp;lang={}{link}"></iframe><script nonce="{nonce}">
 const app=window.chrome&&window.chrome.webview,f=document.getElementById('f');
 addEventListener('message',e=>{{if(e.source===f.contentWindow&&e.origin===location.origin&&app)app.postMessage(JSON.stringify(e.data))}});
 if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,location.origin));

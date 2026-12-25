@@ -26,6 +26,8 @@ pub trait AbstractRoomApps: Sync + Send {
 
     async fn save_room_app_consent(&self, consent: &RoomAppConsent) -> Result<()>;
     async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<Option<RoomAppConsent>>;
+    /// Of these people, what each allowed this one activity
+    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String]) -> Result<Vec<RoomAppConsent>>;
     async fn fetch_room_app_consents(&self, user_id: &str) -> Result<Vec<RoomAppConsent>>;
     async fn delete_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<()>;
 

@@ -63,6 +63,11 @@ impl AbstractRoomApps for ReferenceDb {
         Ok(self.room_app_consents.lock().await.get(&RoomAppConsent::key(user_id, app_id)).cloned())
     }
 
+    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String]) -> Result<Vec<RoomAppConsent>> {
+        let all = self.room_app_consents.lock().await;
+        Ok(user_ids.iter().filter_map(|user| all.get(&RoomAppConsent::key(user, app_id)).cloned()).collect())
+    }
+
     async fn fetch_room_app_consents(&self, user_id: &str) -> Result<Vec<RoomAppConsent>> {
         let all = self.room_app_consents.lock().await;
         let mut found: Vec<RoomAppConsent> = all.values().filter(|c| c.user == user_id).cloned().collect();

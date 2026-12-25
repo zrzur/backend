@@ -175,7 +175,12 @@ pub(super) async fn may_start(room: &Room, user: &User) -> Result<()> {
     if room.place.is_none() || running.is_some_and(|a| goes_on(&room.available, room.place, &a)) {
         return Ok(());
     }
-    let key = format!("room_activity:starts:{}", user.id);
+    a_few("starts", &user.id, STARTS_A_MINUTE).await
+}
+
+/// So many of one kind in a minute, and no more
+pub(super) async fn a_few(what: &str, user: &str, most: i64) -> Result<()> {
+    let key = format!("room_activity:{what}:{user}");
     let mut conn = get_connection().await.map_err(|_| create_error!(InternalError))?.into_inner();
     // both in one step, so that the count always ends
     let (starts, left): (i64, u64) = redis::pipe()
@@ -186,7 +191,7 @@ pub(super) async fn may_start(room: &Room, user: &User) -> Result<()> {
         .query_async(&mut conn)
         .await
         .map_err(|_| create_error!(InternalError))?;
-    if starts > STARTS_A_MINUTE {
+    if starts > most {
         return Err(create_error!(RateLimited { retry_after: left * 1000, global: false }));
     }
     Ok(())
@@ -308,6 +313,8 @@ async fn page_address(db: &Database, room: &Room, user: &User, session: &str) ->
             name,
             id: Ulid::new().to_string(),
             expires: room_clock() / 1000 + TICKET_SECONDS,
+            custom_id: None,
+            referrer_id: None,
         },
     );
     format!(

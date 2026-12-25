@@ -139,6 +139,72 @@ impl Setup {
     }
 }
 
+/// Friends as numbers, only those who play too and only for who allowed it
+#[rocket::async_test]
+async fn friends_who_play_it_too() {
+    let mut s = Setup::new(RoomAppState::Published).await;
+    s.set(|app| app.permissions = vec![RoomAppPermissionAsk { id: RoomAppPermission::FriendsRead, reason: "To play together".into() }]).await;
+    s.switch(json!({ "enabled": true })).await;
+    let (_, c_session, mut c) = s.h.new_user().await;
+    let (_, _, mut d) = s.h.new_user().await;
+    for other in [&mut s.b.0, &mut c, &mut d] {
+        let mut me = s.h.db.fetch_user(&s.a.0.id).await.unwrap();
+        other.add_friend(&s.h.db, &s.h.amqp, &mut me).await.unwrap();
+        *other = s.h.db.fetch_user(&other.id).await.unwrap();
+        me = s.h.db.fetch_user(&me.id).await.unwrap();
+        me.add_friend(&s.h.db, &s.h.amqp, other).await.unwrap();
+    }
+    s.sit(&s.a.0).await;
+    s.sit(&s.b.0).await;
+    // c opened it before and allowed it, d opened it and did not
+    for (who, allowed) in [(&c, vec![RoomAppPermission::FriendsRead]), (&d, vec![])] {
+        let consent = revolt_database::RoomAppConsent {
+            id: revolt_database::RoomAppConsent::key(&who.id, &s.bot.id), user: who.id.clone(), app: s.bot.id.clone(), allowed,
+            asked: vec![RoomAppPermission::FriendsRead], developer: "Bird Games".into(), signed_in: vec![], at: 1,
+        };
+        s.h.db.save_room_app_consent(&consent).await.unwrap();
+    }
+    let ask = async |who: &Session, session: &str| s.call(who, Method::Get, &format!("/channels/{}/room_apps/{}/friends?session={session}", s.room.id(), s.bot.id), None).await;
+    let (_, body) = s.open(&s.a.1, json!({ "consents": ["friends.read"] })).await;
+    let session = body["session"]["_id"].as_str().unwrap().to_owned();
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["result"], "opened");
+    let (status, body) = ask(&s.a.1, &session).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let friends = body["friends"].as_array().unwrap();
+    let number = |user: &User| revolt_activity_ticket::person_number(KEY, &s.bot.id, &user.id);
+    assert_eq!((friends.len(), &friends[0]["id"], &friends[0]["here"]), (2, &json!(number(&s.b.0)), &json!(true)), "{body}");
+    assert_eq!((&friends[1]["id"], &friends[1]["here"]), (&json!(number(&c)), &json!(false)));
+    for user in [&s.a.0, &s.b.0, &c, &d] {
+        assert!(!body.to_string().contains(&user.id), "a real id: {body}");
+    }
+    // who allowed nothing, another session, somebody who is not in it
+    assert_eq!(ask(&s.b.1, &session).await.0, Status::Forbidden);
+    assert_eq!(ask(&s.a.1, "01JAAAAAAAAAAAAAAAAAAAAAAA").await.0, Status::NotFound);
+    assert_ne!(ask(&c_session, &session).await.0, Status::Ok);
+    for _ in 0..4 {
+        assert_eq!(ask(&s.a.1, &session).await.0, Status::Ok);
+    }
+    assert_eq!(ask(&s.a.1, &session).await.0, Status::TooManyRequests);
+}
+
+/// A shared link's words reach the page's ticket, and only plain ones
+#[rocket::async_test]
+async fn a_shared_link_carries_two_words() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    s.sit(&s.a.0).await;
+    let long = "x".repeat(65);
+    for bad in [json!({ "custom_id": "" }), json!({ "custom_id": long }), json!({ "custom_id": "a b" }), json!({ "custom_id": "a&lang=x" }), json!({ "referrer_id": s.b.0.id }), json!({ "referrer_id": "12" })] {
+        let mut data = bad.clone();
+        data["consents"] = json!([]);
+        assert_eq!(s.open(&s.a.1, data).await.1["type"], "InvalidProperty", "{bad}");
+    }
+    let (_, body) = s.open(&s.a.1, json!({ "consents": [], "custom_id": "level_7.a~b-c", "referrer_id": "123456789012345678" })).await;
+    let ticket = body["open"].as_str().unwrap().split("ticket=").nth(1).unwrap().split('&').next().unwrap();
+    let ticket = revolt_activity_ticket::open_ticket(KEY, ticket, room_clock() / 1000).unwrap();
+    assert_eq!((ticket.custom_id.as_deref(), ticket.referrer_id.as_deref()), (Some("level_7.a~b-c"), Some("123456789012345678")));
+}
+
 #[rocket::async_test]
 async fn asked_first_then_opened_and_joined() {
     let s = Setup::new(RoomAppState::Published).await;

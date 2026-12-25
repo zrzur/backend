@@ -450,7 +450,7 @@ mod tests {
         Arc::new(Service::new("http://{app}.localhost:14710", "http://127.0.0.1:9", KEY))
     }
     fn ticket(id: &str, person: &str) -> Ticket {
-        Ticket { app: APP.into(), channel: "c".into(), session: "s".into(), person: person.into(), name: "Lina".into(), id: id.into(), expires: now() + 30 }
+        Ticket { app: APP.into(), channel: "c".into(), session: "s".into(), person: person.into(), name: "Lina".into(), id: id.into(), expires: now() + 30, custom_id: None, referrer_id: None }
     }
     async fn get(s: &S, path: &str, headers: &[(&str, &str)]) -> Page {
         let mut r = axum::http::Request::builder().uri(path);

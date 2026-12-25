@@ -33,6 +33,9 @@ auto_derived! {
         /// Show on the person's profile what they are playing
         #[cfg_attr(feature = "serde", serde(rename = "presence.write"))]
         PresenceWrite,
+        /// Which friends of the person play it too, as numbers
+        #[cfg_attr(feature = "serde", serde(rename = "friends.read"))]
+        FriendsRead,
     }
 
     #[derive(Copy, Hash)]
@@ -436,6 +439,27 @@ auto_derived! {
         /// The person's language, such as `ar` or `zh-Hans`: the page hears it
         #[cfg_attr(feature = "serde", serde(default))]
         pub lang: Option<String>,
+        /// From a shared link: the developer's own word, 1 to 64 of
+        /// `A-Za-z0-9._~-`. The page hears it as `custom_id`; nothing keeps it
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub custom_id: Option<String>,
+        /// Whose link it was: that person's number in this activity, never
+        /// their id. The page hears it as `referrer_id`
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub referrer_id: Option<String>,
+    }
+
+    /// Friends of a person as one activity knows them
+    pub struct RoomAppFriends {
+        pub friends: Vec<RoomAppFriend>,
+    }
+
+    pub struct RoomAppFriend {
+        /// Their number in this activity
+        pub id: String,
+        pub name: String,
+        /// In the same session now
+        pub here: bool,
     }
 
     /// The answer to a person who wants to open an activity

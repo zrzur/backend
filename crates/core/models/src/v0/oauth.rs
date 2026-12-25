@@ -145,6 +145,10 @@ auto_derived!(
         pub display_name: Option<String>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub avatar: Option<File>,
+        /// With a token from inside an activity: the person's number there, as
+        /// in the launch token and the list of participants
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub activity_user_id: Option<String>,
     }
 
     /// An application the user authorized

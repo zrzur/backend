@@ -182,7 +182,7 @@ impl World {
 
     fn ticket(&self, id: &str, person: &str, session: &str) -> String {
         let of = |text: &str| text.to_owned();
-        seal_ticket(KEY, &Ticket { app: of(APP_ID), channel: of("ROOM"), session: of(session), person: of(person), name: of("Lina"), id: of(id), expires: now() + 30 })
+        seal_ticket(KEY, &Ticket { app: of(APP_ID), channel: of("ROOM"), session: of(session), person: of(person), name: of("Lina"), id: of(id), expires: now() + 30, custom_id: (person == "8").then(|| "level_7.a~b-c\"><i>".into()), referrer_id: (person == "8").then(|| "123456789012345678".into()) })
     }
 
     fn ask(&self, app: &str, method: &str, path: &str, headers: &[(&str, &str)]) -> reqwest::RequestBuilder {
@@ -263,6 +263,11 @@ async fn the_way_in() {
         assert!(frame.contains(part), "{part}: {frame}");
     }
     assert!(!frame.contains(seat.split('=').nth(1).unwrap()));
+    // from a shared link, and nothing of it can leave its place
+    assert!(!frame.contains("custom_id") && !frame.contains("referrer_id"));
+    let linked = w.sit("link", "8").await;
+    let frame = w.get("/.zrzur/frame", &[("cookie", &linked)]).await.text().await.unwrap();
+    assert!(frame.contains("&amp;custom_id=level_7.a~b-ci&amp;referrer_id=123456789012345678\"></iframe>"), "{frame}");
     // a private chat: its number, and nothing of the chat itself
     let start = format!("/.zrzur/start?ticket={}", w.ticket("9", "7", "private"));
     let r = w.get(&start, &[]).await;

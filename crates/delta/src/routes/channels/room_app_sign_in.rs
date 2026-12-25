@@ -8,6 +8,7 @@ use iso8601_timestamp::Timestamp;
 use revolt_config::config;
 use revolt_database::{hash_secret, in_seconds, util::reference::Reference, Database, OAuthCode, OAuthSession, User};
 use revolt_models::v0::{
+    self,
     oauth_limits, oauth_scopes, DataRoomAppAuthenticate, DataRoomAppAuthorize, RoomAppAuthenticated, RoomAppAuthorized,
 };
 use revolt_result::{create_error, Result};
@@ -16,7 +17,7 @@ use rocket::{serde::json::Json, State};
 use super::{room_activity::room_of, room_apps::seat_in};
 use crate::routes::{
     bots::room_app::apps_on,
-    oauth::{invalid, resources::shown, session_holds},
+    oauth::{invalid, resources::{number, shown}, session_holds},
 };
 
 /// # Authorize In An Activity
@@ -128,8 +129,10 @@ pub async fn authenticate_in_room_app(
     if !session_holds(db, app, &user.id, &here, &token.scopes).await? {
         return Err(create_error!(NotFound));
     }
+    let number = number(app, &user.id).await;
+    let user = token.scopes.iter().any(|scope| scope == oauth_scopes::IDENTIFY).then(|| shown(user));
     Ok(Json(RoomAppAuthenticated {
-        user: token.scopes.iter().any(|scope| scope == oauth_scopes::IDENTIFY).then(|| shown(user)),
+        user: user.map(|user| v0::OAuthUser { activity_user_id: Some(number), ..user }),
         expires_at: token.access_expires_at.duration_since(Timestamp::UNIX_EPOCH).whole_milliseconds() as i64,
         scopes: token.scopes,
     }))

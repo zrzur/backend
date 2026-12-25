@@ -17,10 +17,10 @@ use revolt_database::{
     bot_may_act, bot_may_receive, room_app_age_ok, room_app_open_to, seen_look,
     util::{age, permissions::perms, reference::Reference},
     voice::{change_room_activity, get_room_activity, join_app, leave_all, leave_room_activity, reviewing, room_clock},
-    Bot, Channel, Database, Member, RoomAppConsent, Server, User,
+    Bot, Channel, Database, Member, RelationshipStatus, RoomAppConsent, Server, User,
 };
 use revolt_models::v0::{
-    AgeBand, ApplicationCommand, DataRoomAppLaunchToken, DataStartRoomApp, RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp, RoomAppAge, RoomAppCard, RoomAppList,
+    AgeBand, ApplicationCommand, DataRoomAppLaunchToken, DataStartRoomApp, RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp, RoomAppAge, RoomAppCard, RoomAppFriend, RoomAppFriends, RoomAppList,
     RoomAppLaunchToken, RoomAppPermission, RoomAppPerson, RoomAppPlace, RoomAppPlatform, RoomAppStarted, RoomAppState,
 };
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
@@ -28,7 +28,7 @@ use revolt_result::{create_error, ErrorType, Result};
 use rocket::{http::ContentType, serde::json::Json, State};
 use ulid::Ulid;
 
-use super::room_activity::{came_in, chat_of_people, goes_on, may_start, place_of, require_in_room, right_in, room_of, shown, Room};
+use super::room_activity::{a_few, came_in, chat_of_people, goes_on, may_start, place_of, require_in_room, right_in, room_of, shown, Room};
 use crate::routes::bots::room_app::apps_on;
 
 /// Whether a bot has an activity that somebody may open in this server. Says
@@ -338,7 +338,7 @@ fn known_room(key: &str, app: &str, channel: &Channel) -> Option<String> {
 }
 
 /// The page's address for this person, good once
-fn page_address(features: &FeaturesRoomActivities, app: &str, room: &str, session: &str, person: &RoomAppPerson) -> String {
+fn page_address(features: &FeaturesRoomActivities, app: &str, room: &str, session: &str, person: &RoomAppPerson, link: [&Option<String>; 2]) -> String {
     let ticket = Ticket {
         app: app.to_string(),
         channel: room.to_string(),
@@ -347,6 +347,8 @@ fn page_address(features: &FeaturesRoomActivities, app: &str, room: &str, sessio
         name: person.name.clone(),
         id: Ulid::new().to_string(),
         expires: room_clock() / 1000 + TICKET_SECONDS,
+        custom_id: link[0].clone(),
+        referrer_id: link[1].clone(),
     };
     format!(
         "{}/.zrzur/start?ticket={}",
@@ -415,6 +417,51 @@ pub async fn fresh_launch_token(
     Ok(Json(RoomAppLaunchToken { launch_token }))
 }
 
+/// Friends one activity is told about at most
+const FRIENDS: usize = 100;
+const FRIENDS_A_MINUTE: i64 = 5;
+
+/// # Friends In Room App
+///
+/// Which of your friends are in this session, or opened this activity before
+/// and allowed it `friends.read` themselves. As the numbers it knows them by.
+/// Only while you are in the session and allow it; five times a minute.
+#[openapi(tag = "Voice")]
+#[get("/<target>/room_apps/<app>/friends?<session>")]
+pub async fn friends(db: &State<Database>, user: User, target: Reference<'_>, app: &str, session: &str) -> Result<Json<RoomAppFriends>> {
+    if user.bot.is_some() {
+        return Err(create_error!(IsBot));
+    }
+    let settings = config().await;
+    let features = apps_on(&settings)?;
+    let room = room_of(db, &user, &target).await?;
+    seat_in(db, features, &user, &room, app, session).await?;
+    let may = |consent: &RoomAppConsent| consent.allowed.contains(&RoomAppPermission::FriendsRead);
+    if !db.fetch_room_app_consent(&user.id, app).await?.is_some_and(|consent| may(&consent)) {
+        return Err(create_error!(NotPrivileged));
+    }
+    a_few("friends", &user.id, FRIENDS_A_MINUTE).await?;
+    let is_friend = |one: &User, id: &str| one.relationship_with(id) == RelationshipStatus::Friend;
+    let ids: Vec<String> = user.relations.iter().flatten().map(|r| r.id.clone()).filter(|id| is_friend(&user, id)).collect();
+    let here = get_room_activity(room.channel.id()).await?.filter(|a| a.id == session).and_then(|a| a.app).map(|a| a.known_as).unwrap_or_default();
+    let known: Vec<String> = db.fetch_room_app_consents_of(app, &ids).await?.into_iter().filter(may).map(|c| c.user).collect();
+    let ids: Vec<String> = ids.into_iter().filter(|id| here.contains_key(id) || known.contains(id)).collect();
+    let mut friends: Vec<RoomAppFriend> = db
+        .fetch_users(&ids)
+        .await?
+        .iter()
+        // both of them say so
+        .filter(|friend| is_friend(friend, &user.id))
+        .map(|friend| match here.get(&friend.id) {
+            Some(person) => RoomAppFriend { id: person.id.clone(), name: person.name.clone(), here: true },
+            None => RoomAppFriend { id: person_number(&features.key, app, &friend.id), name: shown_name(friend), here: false },
+        })
+        .collect();
+    friends.sort_by_key(|friend| (!friend.here, friend.name.to_lowercase()));
+    friends.truncate(FRIENDS);
+    Ok(Json(RoomAppFriends { friends }))
+}
+
 /// # Open Room App
 ///
 /// Open the activity of a bot in the voice room you are in or in a chat you
@@ -460,6 +507,12 @@ pub async fn open_room_app(
     }
     let lang = data.lang.as_deref().unwrap_or("en");
     if !(2..=12).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(create_error!(InvalidProperty));
+    }
+    let plain = |word: &str| (1..=64).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b));
+    // a number of 18 digits; a real id is no number
+    let number = |word: &str| word.len() == 18 && word.bytes().all(|b| b.is_ascii_digit());
+    if data.custom_id.as_deref().is_some_and(|word| !plain(word)) || data.referrer_id.as_deref().is_some_and(|word| !number(word)) {
         return Err(create_error!(InvalidProperty));
     }
     if data.platform.is_some_and(|platform| !app.platforms.contains(&platform)) {
@@ -532,7 +585,7 @@ pub async fn open_room_app(
     Ok(Json(RoomAppStarted::Opened {
         open: format!(
             "{}&platform={}&lang={lang}",
-            page_address(features, &bot.id, channel, &session.id, &person),
+            page_address(features, &bot.id, channel, &session.id, &person, [&data.custom_id, &data.referrer_id]),
             // Discord's words for it
             if data.platform == Some(RoomAppPlatform::Phone) { "mobile" } else { "desktop" }
         ),

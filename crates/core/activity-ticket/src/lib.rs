@@ -31,6 +31,12 @@ pub struct Ticket {
     pub id: String,
     /// Seconds since 1970
     pub expires: u64,
+    /// From a shared link, for the page only: the developer's own word, and
+    /// the number of whose link it was
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referrer_id: Option<String>,
 }
 
 /// The service's question: who is still in these sessions?
@@ -144,6 +150,8 @@ mod tests {
             name: "Lina".into(),
             id: "x".into(),
             expires: 1030,
+            custom_id: None,
+            referrer_id: None,
         }
     }
 
