@@ -51,6 +51,24 @@ auto_derived!(
     }
 );
 
+auto_derived!(
+    /// How an activity did on one day (`room_app_days`): no people, no rooms
+    pub struct RoomAppDayCount {
+        /// `{bot}:{day}`
+        #[serde(rename = "_id")]
+        pub id: String,
+        pub app: String,
+        /// Such as `2026-12-25` (UTC)
+        pub day: String,
+        #[serde(default)]
+        pub started: i64,
+        #[serde(default)]
+        pub joined: i64,
+        #[serde(default)]
+        pub most_people: i64,
+    }
+);
+
 pub(super) fn seen_word(what: RoomAppAdSeen) -> &'static str {
     match what {
         RoomAppAdSeen::Shown => "shown",

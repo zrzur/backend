@@ -14,7 +14,7 @@ use revolt_activity_ticket::{
 };
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
-    bot_may_act, bot_may_receive, room_app_age_ok, room_app_open_to, seen_look,
+    bot_may_act, bot_may_receive, room_app_ad_day_before, room_app_age_ok, room_app_open_to, seen_look,
     util::{age, permissions::perms, reference::Reference},
     voice::{change_room_activity, get_room_activity, join_app, leave_all, leave_room_activity, reviewing, room_clock},
     Bot, Channel, Database, Member, RelationshipStatus, RoomAppConsent, Server, User,
@@ -554,6 +554,7 @@ pub async fn open_room_app(
     if data.join.is_none() {
         may_start(&room, &user).await?;
     }
+    let before = get_room_activity(channel).await?;
     let session = change_room_activity(channel, |before| {
         // one that was switched off meanwhile does not stand in the way
         let before = before.filter(|a| goes_on(&room.available, room.place, a));
@@ -577,6 +578,14 @@ pub async fn open_room_app(
     }
 
     came_in(&room, &user, &session).await?;
+    // how often, never who; opening it again is not another one
+    let before = before.filter(|a| a.id == session.id);
+    if app.state == RoomAppState::Published && !before.as_ref().is_some_and(|a| a.people.contains(&user.id)) {
+        let day = room_app_ad_day_before(room_clock() as i64, 1);
+        if let Err(error) = db.count_room_app_day(&bot.id, &day, before.is_none(), session.people.len() as i64).await {
+            log::warn!("a start was not counted: {error:?}");
+        }
+    }
 
     let now = room_clock() / 1000;
     let sharer = data.referrer_id.as_deref().and_then(|sealed| open_referrer(&features.key, &bot.id, sealed, now));

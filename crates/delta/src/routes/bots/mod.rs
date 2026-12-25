@@ -43,6 +43,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         official_server::set_official_server,
         official_server::remove_official_server,
         room_app::fetch_room_app,
+        room_app::room_app_days,
         room_app::set_room_app,
         room_app::delete_room_app,
         room_app::verify_host,

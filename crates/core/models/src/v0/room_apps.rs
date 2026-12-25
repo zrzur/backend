@@ -454,6 +454,22 @@ auto_derived! {
         pub referrer_id: Option<String>,
     }
 
+    /// How an activity did, day by day. Never who: only how often
+    pub struct RoomAppDays {
+        pub days: Vec<RoomAppDay>,
+    }
+
+    pub struct RoomAppDay {
+        /// Such as `2026-12-25` (UTC); a day without a start is left out
+        pub day: String,
+        /// Sessions that began
+        pub started: i64,
+        /// How often somebody went in, who began one included
+        pub joined: i64,
+        /// Most people in one session at once
+        pub most_people: i64,
+    }
+
     /// Friends of a person as one activity knows them
     pub struct RoomAppFriends {
         pub friends: Vec<RoomAppFriend>,

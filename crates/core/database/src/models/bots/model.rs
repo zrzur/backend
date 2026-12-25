@@ -344,6 +344,7 @@ impl Bot {
             db.mark_attachment_as_deleted(&id).await?;
         }
         db.delete_room_app_consents(&self.id).await?;
+        db.delete_room_app_days(&self.id).await?;
         db.delete_bot(&self.id).await?;
         // its Verified Bot application ends, and the owner's Verified Bot
         // Developer badge follows (through the badge gate)

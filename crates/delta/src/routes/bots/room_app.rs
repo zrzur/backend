@@ -4,14 +4,14 @@
 use revolt_activity_ticket::host_proof;
 use revolt_config::{config, FeaturesRoomActivities, Settings};
 use revolt_database::{
-    change_room_app, ensure_entry_command, events::client::told, look_changed, look_of, missing_in_room_app, pause_room_app, room_app_files,
+    change_room_app, ensure_entry_command, events::client::told, look_changed, look_of, missing_in_room_app, pause_room_app, room_app_ad_day_before, room_app_files,
     room_app_refused, submit_room_app, unproved_hosts,
     util::reference::Reference,
     voice::end_app_sessions,
     Bot, Database, File, Metadata, RoomAppRules, User, DNS_RECORD_PREFIX, WEBSITE_PATH,
 };
 use revolt_models::v0::{
-    DataPauseRoomApp, DataRoomApp, DataVerifyRoomAppHost, RoomApp, RoomAppOwned, RoomAppProof, RoomAppState, RoomAppVerifiedHost,
+    DataPauseRoomApp, DataRoomApp, DataVerifyRoomAppHost, RoomApp, RoomAppDay, RoomAppDays, RoomAppOwned, RoomAppProof, RoomAppState, RoomAppVerifiedHost,
 };
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -314,6 +314,21 @@ pub async fn pause_room_app_route(
     answer(db, features, &bot, app).await
 }
 
+/// # Fetch Bot Activity Days
+///
+/// How often your published activity was started and joined on each of the
+/// last days, 90 at most. Never by whom or where. Tests do not count.
+#[openapi(tag = "Bot Activities")]
+#[get("/<target>/room_app/days?<days>")]
+pub async fn room_app_days(db: &State<Database>, user: User, target: Reference<'_>, days: Option<i64>) -> Result<Json<RoomAppDays>> {
+    let bot = owned(db, &user, &target).await?;
+    bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
+    let from = room_app_ad_day_before(revolt_database::safety_now(), days.unwrap_or(30).clamp(1, 90));
+    let days = db.fetch_room_app_days(&bot.id, &from).await?;
+    let days = days.into_iter().map(|d| RoomAppDay { day: d.day, started: d.started, joined: d.joined, most_people: d.most_people }).collect();
+    Ok(Json(RoomAppDays { days }))
+}
+
 /// # Remove Bot Activity
 ///
 /// The activity ends everywhere, and what people allowed it is forgotten.
@@ -335,6 +350,7 @@ pub async fn delete_room_app(db: &State<Database>, user: User, target: Reference
         return Err(overtaken());
     }
     db.delete_room_app_consents(&bot.id).await?;
+    db.delete_room_app_days(&bot.id).await?;
     for entry in db.fetch_entry_commands(std::slice::from_ref(&bot.id)).await? {
         db.delete_application_command(&entry.id).await?;
         told(crate::routes::applications::commands::notify(db, &bot.id, None)).await;

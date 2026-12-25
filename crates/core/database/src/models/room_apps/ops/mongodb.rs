@@ -7,12 +7,13 @@ use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomA
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
-use crate::{Bot, MongoDb, RoomAppAdCount, RoomAppConsent};
+use crate::{Bot, MongoDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount};
 
 static BOTS: &str = "bots";
 static CONSENTS: &str = "room_app_consents";
 static ADS: &str = "room_app_ads";
 static AD_DAYS: &str = "room_app_ad_days";
+static DAYS: &str = "room_app_days";
 /// Bots one person tests at most
 const TESTING: i64 = 100;
 
@@ -194,6 +195,42 @@ impl AbstractRoomApps for MongoDb {
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("update_one", AD_DAYS))
+    }
+
+    async fn count_room_app_day(&self, app: &str, day: &str, began: bool, people: i64) -> Result<()> {
+        self.col::<Document>(DAYS)
+            .update_one(
+                doc! { "_id": format!("{app}:{day}") },
+                doc! {
+                    "$inc": { "started": began as i64, "joined": 1_i64 },
+                    "$max": { "most_people": people },
+                    "$setOnInsert": { "app": app, "day": day },
+                },
+            )
+            .upsert(true)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", DAYS))
+    }
+
+    async fn fetch_room_app_days(&self, app: &str, from: &str) -> Result<Vec<RoomAppDayCount>> {
+        self.col::<RoomAppDayCount>(DAYS)
+            // the id says both, so it needs no index of its own
+            .find(doc! { "_id": { "$gte": format!("{app}:{from}"), "$lt": format!("{app};") } })
+            .sort(doc! { "_id": 1_i32 })
+            .await
+            .map_err(|_| create_database_error!("find", DAYS))?
+            .try_collect()
+            .await
+            .map_err(|_| create_database_error!("find", DAYS))
+    }
+
+    async fn delete_room_app_days(&self, app: &str) -> Result<()> {
+        self.col::<Document>(DAYS)
+            .delete_many(doc! { "_id": { "$gte": format!("{app}:"), "$lt": format!("{app};") } })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_many", DAYS))
     }
 
     async fn fetch_room_app_ad_days(&self, ad: &str, from: &str) -> Result<Vec<RoomAppAdCount>> {

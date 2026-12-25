@@ -1,7 +1,7 @@
 use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppState};
 use revolt_result::Result;
 
-use crate::{Bot, RoomAppAdCount, RoomAppConsent};
+use crate::{Bot, RoomAppAdCount, RoomAppConsent, RoomAppDayCount};
 
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -32,6 +32,11 @@ pub trait AbstractRoomApps: Sync + Send {
     async fn delete_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<()>;
 
     /// An activity is gone: what people allowed it
+    /// Somebody went in: began it, or not; so many are in it now
+    async fn count_room_app_day(&self, app: &str, day: &str, began: bool, people: i64) -> Result<()>;
+    async fn fetch_room_app_days(&self, app: &str, from: &str) -> Result<Vec<RoomAppDayCount>>;
+    async fn delete_room_app_days(&self, app: &str) -> Result<()>;
+
     async fn delete_room_app_consents(&self, app_id: &str) -> Result<()>;
 
     /// A person is gone: what they allowed, and their places as a tester

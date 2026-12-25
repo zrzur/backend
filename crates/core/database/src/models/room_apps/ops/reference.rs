@@ -2,7 +2,7 @@ use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomA
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
-use crate::{room_app_ad_state, Bot, ReferenceDb, RoomAppAdCount, RoomAppConsent};
+use crate::{room_app_ad_state, Bot, ReferenceDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount};
 
 #[async_trait]
 impl AbstractRoomApps for ReferenceDb {
@@ -141,6 +141,35 @@ impl AbstractRoomApps for ReferenceDb {
             RoomAppAdSeen::Opened => count.opened += 1,
             RoomAppAdSeen::Pressed => count.pressed += 1,
         }
+        Ok(())
+    }
+
+    async fn count_room_app_day(&self, app: &str, day: &str, began: bool, people: i64) -> Result<()> {
+        let mut days = self.room_app_days.lock().await;
+        let id = format!("{app}:{day}");
+        let count = days.entry(id.clone()).or_insert_with(|| RoomAppDayCount {
+            id,
+            app: app.to_string(),
+            day: day.to_string(),
+            started: 0,
+            joined: 0,
+            most_people: 0,
+        });
+        count.started += began as i64;
+        count.joined += 1;
+        count.most_people = count.most_people.max(people);
+        Ok(())
+    }
+
+    async fn fetch_room_app_days(&self, app: &str, from: &str) -> Result<Vec<RoomAppDayCount>> {
+        let days = self.room_app_days.lock().await;
+        let mut found: Vec<RoomAppDayCount> = days.values().filter(|d| d.app == app && d.day.as_str() >= from).cloned().collect();
+        found.sort_by(|a, b| a.day.cmp(&b.day));
+        Ok(found)
+    }
+
+    async fn delete_room_app_days(&self, app: &str) -> Result<()> {
+        self.room_app_days.lock().await.retain(|_, d| d.app != app);
         Ok(())
     }
 

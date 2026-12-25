@@ -219,6 +219,32 @@ async fn a_shared_link_carries_two_words() {
     assert_eq!((ticket.custom_id.as_deref(), ticket.referrer_id.as_deref()), (Some("level_7.a~b-c"), shared["person"].as_str()));
 }
 
+/// The owner sees how often, and nobody sees who
+#[rocket::async_test]
+async fn the_owner_sees_how_often_it_was_played() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    s.sit(&s.a.0).await;
+    s.sit(&s.b.0).await;
+    for who in [&s.a.1, &s.b.1, &s.b.1] {
+        assert_eq!(s.open(who, json!({ "consents": [] })).await.1["result"], "opened");
+    }
+    let path = format!("/bots/{}/room_app/days", s.bot.id);
+    let (status, body) = s.call(&s.a.1, Method::Get, &path, None).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let days = body["days"].as_array().unwrap();
+    assert_eq!((days.len(), &days[0]["started"], &days[0]["joined"], &days[0]["most_people"]), (1, &json!(1), &json!(2), &json!(2)), "{body}");
+    assert!(![&s.a.0.id, &s.b.0.id, &s.server.id].iter().any(|id| body.to_string().contains(id.as_str())));
+    assert_eq!(s.call(&s.b.1, Method::Get, &path, None).await.0, Status::NotFound);
+    // a test does not count
+    s.set(|app| app.state = RoomAppState::Testing).await;
+    revolt_database::voice::leave_room_activity(s.room.id(), &s.a.0.id).await.unwrap();
+    s.open(&s.a.1, json!({ "consents": [] })).await;
+    assert_eq!(s.call(&s.a.1, Method::Get, &path, None).await.1, body);
+    s.h.db.delete_room_app_days(&s.bot.id).await.unwrap();
+    assert_eq!(s.call(&s.a.1, Method::Get, &path, None).await.1["days"], json!([]));
+}
+
 #[rocket::async_test]
 async fn asked_first_then_opened_and_joined() {
     let s = Setup::new(RoomAppState::Published).await;
