@@ -56,13 +56,13 @@ const MAX_SOCKETS: usize = 4;
 /// No byte for this long: over
 const STALLED: Duration = Duration::from_secs(15);
 
-/// Requests a minute of a person, a session and an activity
-/// (a game in hundreds of small files loads at once)
 /// Largest file a fingerprint is made of
 const PRINTED: usize = 20 << 20;
+/// Requests a minute of a person, a session and an activity
+/// (a game in hundreds of small files loads at once)
 const REQUESTS: [u32; 3] = [1500, 30_000, 120_000];
 
-/// How much may pass, in bytes. The host sets these three; everything is
+/// How much may pass, in bytes. The host sets these; everything is
 /// counted on its way, whatever an answer says about its length.
 #[derive(Clone, Copy)]
 pub struct Limits {
@@ -73,16 +73,23 @@ pub struct Limits {
     person: u64,
     /// one activity in an hour, everywhere
     app: u64,
+    /// all activities of this host in an hour; without a limit unless set
+    host: u64,
 }
 
 impl Limits {
-    /// `ACTIVITIES_FILE_MB`, `ACTIVITIES_PERSON_MB`, `ACTIVITIES_APP_GB`
+    /// `ACTIVITIES_FILE_MB`, `ACTIVITIES_PERSON_MB`, `ACTIVITIES_APP_GB`,
+    /// `ACTIVITIES_HOST_GB`
     pub fn read(value: impl Fn(&str) -> Option<String>) -> Self {
         let of = |name, usual: u64, most: u64| value(name).and_then(|v| v.trim().parse().ok()).filter(|n| (1..=most).contains(n)).unwrap_or(usual);
         Self {
             file: of("ACTIVITIES_FILE_MB", 200, 2048) << 20,
             person: of("ACTIVITIES_PERSON_MB", 1024, 100 << 10) << 20,
-            app: of("ACTIVITIES_APP_GB", 400, 100 << 10) << 30,
+            app: of("ACTIVITIES_APP_GB", 20, 100 << 10) << 30,
+            host: match of("ACTIVITIES_HOST_GB", 0, 1 << 20) {
+                0 => u64::MAX,
+                gb => gb << 30,
+            },
         }
     }
 
@@ -123,9 +130,9 @@ impl Spent {
     }
 }
 
-/// The three a person's traffic counts for: their own first
+/// What a person's traffic counts for: their own first, the host last
 #[derive(Clone)]
-struct Purse([Arc<Spent>; 3]);
+struct Purse([Arc<Spent>; 4]);
 
 /// Questions about who is still there: whole sessions, each question with
 /// about as much work for the API
@@ -421,6 +428,7 @@ impl Gate {
                 of(format!("p:{app}:{}", ticket.person), (REQUESTS[0], self.limits.person)),
                 of(format!("s:{}", ticket.session), (REQUESTS[1], self.limits.session())),
                 of(format!("a:{app}"), (REQUESTS[2], self.limits.app)),
+                of("host".to_owned(), (u32::MAX, self.limits.host)),
             ])
         };
         let lang = of("lang").filter(|l| (2..=12).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));

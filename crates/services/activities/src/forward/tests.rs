@@ -678,12 +678,24 @@ async fn the_mouse_and_nothing_else() {
 #[test]
 fn the_host_sets_the_limits() {
     let of = |file: &'static str| Limits::read(move |name| (name == "ACTIVITIES_FILE_MB").then(|| file.to_owned()));
-    assert_eq!((of("50").file, of("50").person, of("50").app), (50 << 20, 1 << 30, 400 << 30));
+    assert_eq!((of("50").file, of("50").person, of("50").app), (50 << 20, 1 << 30, 20 << 30));
     // nonsense switches nothing off
     for odd in ["", "0", "-1", "all", "99999999999"] {
         assert_eq!(of(odd).file, 200 << 20, "{odd}");
     }
-    assert_eq!(of("50").session(), 25 << 30);
+    assert_eq!(of("50").session(), 20 << 30);
+    // the whole host: only if it says so
+    let host = |gb: &'static str| Limits::read(move |name| (name == "ACTIVITIES_HOST_GB").then(|| gb.to_owned())).host;
+    assert_eq!((host("100"), host(""), host("0"), host("no")), (100 << 30, u64::MAX, u64::MAX, u64::MAX));
+}
+
+/// Two activities, each far below its own limit: together too much
+#[tokio::test]
+async fn the_whole_host_has_a_limit() {
+    let host = Arc::new(Spent::new((u32::MAX, 10)));
+    let purse = || Purse([0; 3].map(|_| Arc::new(Spent::new((100, 100)))).into_iter().chain([host.clone()]).collect::<Vec<_>>().try_into().ok().unwrap());
+    let (one, two) = (purse(), purse());
+    assert!(one.take(1, 6) && !two.take(1, 6) && !one.take(1, 0));
 }
 
 /// Bytes of memory of this program
