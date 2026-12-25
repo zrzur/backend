@@ -241,6 +241,18 @@ async fn a_timeout_ends_it_for_that_person() {
 }
 
 #[rocket::async_test]
+async fn a_closed_room_ends_it() {
+    let s = setup(true).await;
+    let id = s.room.id().to_string();
+    let seat = sit(&s.room, &s.b.0).await;
+    call(&s.h, &s.b.1, "PUT", &format!("/channels/{id}/activity/watch"), None).await.unwrap();
+    let mut heard = PubSubTestHelper::new(&id).await;
+    revolt_database::voice::delete_channel_voice_state(&seat, std::slice::from_ref(&s.b.0.id)).await.unwrap();
+    heard.wait_for_event(|e| matches!(e, EventV1::RoomActivityUpdate { activity: None, .. })).await;
+    assert!(get_room_activity(&id).await.unwrap().is_none());
+}
+
+#[rocket::async_test]
 async fn nothing_on_a_stage() {
     let mut s = setup(true).await;
     let stage = voice_channel(&s.h, &mut s.server, true).await;
