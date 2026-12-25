@@ -165,6 +165,8 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
         verified_hosts: old.verified_hosts.clone(),
         paused_from: old.paused_from,
         stopped: old.stopped,
+        note: old.note.clone(),
+        submitted_at: old.submitted_at,
         revision: old.revision + 1,
     };
     // a proof goes with the address it was made for
@@ -195,6 +197,82 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
         }
     }
     Ok(app)
+}
+
+/// The next revision, with another state
+fn moved(app: &RoomApp, state: RoomAppState) -> RoomApp {
+    RoomApp { state, revision: app.revision + 1, ..app.clone() }
+}
+
+/// Send the activity in for review. `local`: this host is one computer, where
+/// an activity may point at it. The addresses of its rules and of a contact
+/// are the bot's own and checked by the caller.
+pub fn submit_room_app(app: &RoomApp, local: bool, now: i64) -> Result<RoomApp> {
+    match app.state {
+        RoomAppState::Review => return Ok(app.clone()),
+        RoomAppState::Testing => {}
+        _ if app.stopped => return Err(create_error!(NotPrivileged)),
+        _ => return Err(wrong("state")),
+    }
+    ready_for_all(app, local)?;
+    if app.description.is_empty() {
+        return Err(wrong("description"));
+    }
+    Ok(RoomApp { note: None, submitted_at: Some(now), ..moved(app, RoomAppState::Review) })
+}
+
+/// Its addresses are good enough for everybody
+fn ready_for_all(app: &RoomApp, local: bool) -> Result<()> {
+    if !unproved_hosts(app).is_empty() {
+        return Err(wrong("unproved_hosts"));
+    }
+    if !local && app.mappings.iter().any(|m| clean_target(&m.target, true).is_none_or(|t| t.is_local())) {
+        return Err(wrong("target"));
+    }
+    Ok(())
+}
+
+/// The owner switches it off for everybody, or on again
+pub fn pause_room_app(app: &RoomApp, paused: bool) -> Result<RoomApp> {
+    match (app.state, paused) {
+        (RoomAppState::Paused, true) => Ok(app.clone()),
+        (RoomAppState::Paused, false) if app.stopped => Err(create_error!(NotPrivileged)),
+        (RoomAppState::Paused, false) => Ok(back_on(app)),
+        (RoomAppState::Draft, _) => Err(wrong("state")),
+        (_, false) => Ok(app.clone()),
+        (state, true) => Ok(RoomApp { paused_from: Some(state), ..moved(app, RoomAppState::Paused) }),
+    }
+}
+
+/// Where it was before the pause, as far as that still holds
+fn back_on(app: &RoomApp) -> RoomApp {
+    let before = app.paused_from.unwrap_or_default();
+    let state = if unproved_hosts(app).is_empty() { before } else { RoomAppState::Draft };
+    RoomApp { paused_from: None, ..moved(app, state) }
+}
+
+/// A reviewer's word: published, or back to the owner with a note
+pub fn decide_room_app(app: &RoomApp, approve: bool, note: Option<String>, local: bool) -> Result<RoomApp> {
+    if app.state != RoomAppState::Review {
+        return Err(wrong("state"));
+    }
+    if approve {
+        ready_for_all(app, local)?;
+    }
+    let state = if approve { RoomAppState::Published } else { RoomAppState::Testing };
+    Ok(RoomApp { note, ..moved(app, state) })
+}
+
+/// The platform stops it (its owner cannot start it again), or lifts that
+pub fn stop_room_app(app: &RoomApp, stop: bool, note: Option<String>) -> Result<RoomApp> {
+    match (stop, app.stopped) {
+        (true, true) | (false, false) => Err(wrong("state")),
+        (true, false) => {
+            let before = if app.state == RoomAppState::Paused { app.paused_from } else { Some(app.state) };
+            Ok(RoomApp { stopped: true, note, paused_from: before, ..moved(app, RoomAppState::Paused) })
+        }
+        (false, true) => Ok(RoomApp { stopped: false, note: None, ..back_on(app) }),
+    }
 }
 
 /// Whether this person may open the activity as far as its state goes, and
@@ -302,6 +380,60 @@ mod tests {
             assert_eq!(refused(|d| d.state = Some(state)), "state");
         }
         assert_eq!(refused(|d| d.state = Some(RoomAppState::Testing)), "unproved_hosts");
+    }
+
+    #[test]
+    fn from_testing_to_everybody_and_back() {
+        let error = |result: Result<RoomApp>| match result.unwrap_err().error_type {
+            ErrorType::FailedValidation { error, .. } => error,
+            other => format!("{other:?}"),
+        };
+        let app = proved(RoomAppState::Testing);
+        let sent = submit_room_app(&app, false, 5).unwrap();
+        assert_eq!((sent.state, sent.submitted_at, sent.revision), (RoomAppState::Review, Some(5), app.revision + 1));
+        assert_eq!(submit_room_app(&sent, false, 9).unwrap(), sent, "twice is once");
+        for state in [RoomAppState::Draft, RoomAppState::Published, RoomAppState::Paused] {
+            assert_eq!(error(submit_room_app(&proved(state), false, 5)), "state");
+        }
+        assert_eq!(error(submit_room_app(&RoomApp { verified_hosts: vec![], ..app.clone() }, false, 5)), "unproved_hosts");
+        assert_eq!(error(submit_room_app(&RoomApp { description: "".into(), ..app.clone() }, false, 5)), "description");
+        let mut home = app.clone();
+        home.mappings[0].target = "http://localhost:3000".into();
+        assert_eq!(error(submit_room_app(&home, false, 5)), "target");
+        assert!(submit_room_app(&home, true, 5).is_ok(), "all on one computer");
+
+        // the reviewer
+        let live = decide_room_app(&sent, true, None, false).unwrap();
+        assert_eq!(live.state, RoomAppState::Published);
+        let back = decide_room_app(&sent, false, Some("no sound".into()), false).unwrap();
+        assert_eq!((back.state, back.note.as_deref()), (RoomAppState::Testing, Some("no sound")));
+        assert_eq!(submit_room_app(&back, false, 6).unwrap().note, None);
+        assert_eq!(error(decide_room_app(&live, true, None, false)), "state");
+        assert_eq!(error(decide_room_app(&app, true, None, false)), "state", "never without being sent in");
+
+        // the owner's pause keeps where it was
+        let off = pause_room_app(&live, true).unwrap();
+        assert_eq!((off.state, off.paused_from), (RoomAppState::Paused, Some(RoomAppState::Published)));
+        assert_eq!(pause_room_app(&off, true).unwrap(), off);
+        assert_eq!(pause_room_app(&off, false).unwrap().state, RoomAppState::Published);
+        assert_eq!(pause_room_app(&live, false).unwrap(), live);
+        assert_eq!(error(pause_room_app(&proved(RoomAppState::Draft), true)), "state");
+        // another address while it is paused: not back to everybody
+        let mut d = data();
+        d.mappings[0].target = "https://draw.birds.org/new".into();
+        assert_eq!(pause_room_app(&change(Some(&off), &d).unwrap(), false).unwrap().state, RoomAppState::Testing);
+
+        // the platform's stop: over every other state, and not the owner's to lift
+        for (state, then) in [(&live, RoomAppState::Published), (&off, RoomAppState::Published), (&sent, RoomAppState::Review), (&app, RoomAppState::Testing)] {
+            let stopped = stop_room_app(state, true, Some("asks for passwords".into())).unwrap();
+            assert_eq!((stopped.state, stopped.stopped), (RoomAppState::Paused, true));
+            assert_eq!(error(pause_room_app(&stopped, false)), "NotPrivileged");
+            assert_eq!(error(submit_room_app(&stopped, false, 5)), "NotPrivileged");
+            assert_eq!(error(stop_room_app(&stopped, true, None)), "state");
+            let again = stop_room_app(&stopped, false, None).unwrap();
+            assert_eq!((again.state, again.stopped, again.note, again.paused_from), (then, false, None, None));
+        }
+        assert_eq!(error(stop_room_app(&live, false, None)), "state");
     }
 
     #[test]

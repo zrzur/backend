@@ -37,6 +37,7 @@ mod policies;
 mod ranks;
 mod review;
 mod room;
+mod room_apps;
 mod safety;
 mod security;
 mod server_content;
@@ -182,6 +183,10 @@ pub fn routes() -> Vec<Route> {
         bots::verifications,
         bots::decide_verification,
         bots::unverify,
+        room_apps::list,
+        room_apps::decide,
+        room_apps::stop,
+        room_apps::resume,
         bots::delete,
         deletion::delete_owned,
         deletion::delete_request,

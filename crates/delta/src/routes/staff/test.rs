@@ -3625,3 +3625,6 @@ mod player_teams_tests;
 
 #[path = "test_leagues.rs"]
 mod leagues_tests;
+
+#[path = "test_room_apps.rs"]
+mod room_apps_tests;

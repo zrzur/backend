@@ -46,6 +46,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         room_app::set_room_app,
         room_app::delete_room_app,
         room_app::verify_host,
+        room_app::submit_room_app_route,
+        room_app::pause_room_app_route,
     ]
 }
 

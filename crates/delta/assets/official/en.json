@@ -83,6 +83,22 @@
     "title": "🤖 We disabled one of your bots",
     "body": "“{name}” can't sign in for now.\n{note}"
   },
+  "bot.activity_published": {
+    "title": "🎮 Your activity is published",
+    "body": "“{name}” can be opened by everybody now, on servers that allow activities."
+  },
+  "bot.activity_returned": {
+    "title": "✏️ Your activity needs changes",
+    "body": "The team tried “{name}” and asks for changes before it can be published:\n{note}\n\nOpen the Developer Portal → your bot → Activities, make the changes and send it in again. There is no waiting time."
+  },
+  "bot.activity_stopped": {
+    "title": "⛔ We stopped one of your activities",
+    "body": "“{name}” can't be opened for now, and it ended where it was running.\n{note}"
+  },
+  "bot.activity_resumed": {
+    "title": "🎮 Your activity may run again",
+    "body": "“{name}” is back where it was before we stopped it."
+  },
   "bot.deleted": {
     "title": "🗑️ We deleted one of your bots",
     "body": "“{name}” was deleted at the platform team's decision. It has left every server and can't sign in again.\n{note}"

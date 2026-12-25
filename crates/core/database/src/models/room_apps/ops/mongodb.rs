@@ -3,7 +3,7 @@ use mongodb::{
     bson::{to_bson, Document},
     options::ReplaceOptions,
 };
-use revolt_models::v0::RoomApp;
+use revolt_models::v0::{RoomApp, RoomAppState};
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
@@ -56,6 +56,14 @@ impl AbstractRoomApps for MongoDb {
 
     async fn fetch_published_room_apps(&self, limit: i64) -> Result<Vec<Bot>> {
         self.find_room_apps(doc! { "room_app.state": "published" }, limit).await
+    }
+
+    async fn fetch_room_apps(&self, state: Option<RoomAppState>, after: Option<&str>, limit: i64) -> Result<Vec<Bot>> {
+        let state = match state {
+            Some(state) => to_bson(&state).map_err(|_| create_error!(InternalError))?,
+            None => doc! { "$exists": true }.into(),
+        };
+        self.find_room_apps(doc! { "room_app.state": state, "_id": { "$gt": after.unwrap_or_default() } }, limit).await
     }
 
     async fn fetch_room_apps_in_testing(&self, user_id: &str) -> Result<Vec<Bot>> {

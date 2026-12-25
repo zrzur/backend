@@ -85,7 +85,7 @@ mod masquerade_member_tests;
 
 /// For the activities service only, not in the API's documentation
 pub fn activity_service_routes() -> Vec<Route> {
-    rocket::routes![room_activity::still_there, room_apps::place, room_apps::launch_keys]
+    rocket::routes![room_activity::still_there, room_apps::place, room_apps::avatar, room_apps::launch_keys]
 }
 
 pub fn routes() -> (Vec<Route>, OpenApi) {

@@ -185,3 +185,49 @@ async fn what_people_allowed_goes_with_the_person_and_with_the_bot() {
     let left = s.h.db.fetch_room_app_consents(&other.id).await.unwrap();
     assert_eq!(left.iter().map(|c| c.app.as_str()).collect::<Vec<_>>(), [second.id.as_str()]);
 }
+
+#[rocket::async_test]
+async fn sent_in_when_it_is_complete() {
+    use revolt_database::PartialBot;
+    let s = setup().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let send = format!("/bots/{}/room_app/submit", s.bot.id);
+    let submit = || call(&s.h, &s.session.token, Method::Post, &send, None);
+    async fn error(answer: impl std::future::Future<Output = (Status, Value)>) -> String {
+        let (status, body) = answer.await;
+        assert_ne!(status, Status::Ok);
+        body["error"].as_str().unwrap_or(body["type"].as_str().unwrap_or_default()).to_string()
+    }
+    assert_eq!(submit().await.0, Status::NotFound);
+    call(&s.h, &s.session.token, Method::Put, &path, Some(activity("in.birds.org"))).await;
+    assert_eq!(error(submit()).await, "state", "a draft was tried by nobody");
+    let mut app = s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    let before = app.revision;
+    app.state = revolt_models::v0::RoomAppState::Testing;
+    app.revision += 1;
+    app.verified_hosts.push(revolt_models::v0::RoomAppVerifiedHost { host: "in.birds.org".into(), method: revolt_models::v0::RoomAppProof::Dns, at: 1 });
+    assert!(s.h.db.save_room_app(&s.bot.id, Some(before), Some(&app)).await.unwrap());
+    let link = |field: &str| Some(format!("https://birds.org/{field}"));
+    for (field, partial) in [
+        ("terms_of_service_url", PartialBot { terms_of_service_url: link("terms"), ..Default::default() }),
+        ("privacy_policy_url", PartialBot { privacy_policy_url: link("privacy"), ..Default::default() }),
+        ("support_url", PartialBot { support_url: link("help"), ..Default::default() }),
+    ] {
+        assert_eq!(error(submit()).await, field);
+        s.h.db.update_bot(&s.bot.id, &partial, vec![]).await.unwrap();
+    }
+    let (_, stranger, _) = s.h.new_user().await;
+    assert_eq!(call(&s.h, &stranger.token, Method::Post, &send, None).await.0, Status::NotFound);
+    let (status, body) = submit().await;
+    assert_eq!((status, &body["app"]["state"]), (Status::Ok, &json!("review")), "{body}");
+    assert!(body["app"]["submitted_at"].as_i64().unwrap() > 0 && body["proof"].is_string());
+    assert_eq!(submit().await.1, body, "twice is once");
+    // nobody publishes alone
+    let mut data = activity("in.birds.org");
+    data["state"] = json!("published");
+    assert_eq!(call(&s.h, &s.session.token, Method::Put, &path, Some(data.clone())).await.0, Status::BadRequest);
+    // taken back
+    data["state"] = json!("testing");
+    let (_, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data)).await;
+    assert_eq!(body["app"]["state"], "testing", "{body}");
+}

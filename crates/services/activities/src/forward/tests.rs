@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use axum::{extract::{FromRequestParts as _, State, WebSocketUpgrade}, response::IntoResponse, routing::{any, post}, Router};
 use futures::SinkExt as _;
-use revolt_activity_ticket::{open_ask, seal_ticket};
+use revolt_activity_ticket::{open_ask, open_ask_face, seal_ticket};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{client_async, tungstenite::{client::IntoClientRequest as _, Message}, WebSocketStream};
 
@@ -107,7 +107,21 @@ impl World {
             let people = api.people.lock().unwrap().clone();
             axum::Json(Answer { sessions: ask.sessions.into_iter().map(|(_, s)| (s, people.clone())).collect() }).into_response()
         }
-        let inside = up(Router::new().route("/activities/place", post(place)).route("/activities/still_there", post(still)).with_state(api.clone())).await;
+        async fn avatar(State(api): State<Arc<Api>>, ask: String) -> axum::response::Response {
+            let ask = open_ask_face(KEY, &ask, now()).expect("ours");
+            assert_eq!((ask.app.as_str(), ask.channel.as_str()), (APP_ID, "ROOM"));
+            if !api.up.load(Relaxed) {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let (kind, size) = match ask.person.as_str() {
+                "7" => ("image/webp", 900),
+                "8" => ("text/html", 10),
+                "9" => ("image/webp", FACE_BYTES + 1),
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            ([("content-type", kind)], vec![1u8; size]).into_response()
+        }
+        let inside = up(Router::new().route("/activities/avatar", post(avatar)).route("/activities/place", post(place)).route("/activities/still_there", post(still)).with_state(api.clone())).await;
         let mut s = Service::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY);
         s.gate = Arc::new(Gate::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY, true));
         let s = Arc::new(s);
@@ -297,6 +311,28 @@ async fn odd_requests() {
         }
     };
     assert!(cut && got <= MAX_ANSWER, "{got}");
+}
+
+#[tokio::test]
+async fn pictures_of_people() {
+    let w = World::new().await;
+    let r = w.ask(APP_ID, "GET", "/.zrzur/avatar/7", &[]).send().await.unwrap();
+    assert_eq!(r.status(), 403, "no seat, no picture");
+    let cookie = w.sit("t1", "7").await;
+    let of = |path: &'static str, more: &[(&str, &str)]| w.ask(APP_ID, "GET", path, more).header("cookie", &cookie).send();
+    let r = of("/.zrzur/avatar/7", &[("sec-fetch-site", "same-origin")]).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "image/webp");
+    assert_eq!(r.headers()["cache-control"], "private, max-age=300");
+    assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(r.bytes().await.unwrap().len(), 900);
+    // no picture, a page instead of one, one that is too large, no number
+    for path in ["/.zrzur/avatar/5", "/.zrzur/avatar/8", "/.zrzur/avatar/9", "/.zrzur/avatar/", "/.zrzur/avatar/7/x", "/.zrzur/avatar/01KUSER", "/.zrzur/avatar/123456789012345678901"] {
+        assert_eq!(of(path, &[]).await.unwrap().status(), 404, "{path}");
+    }
+    assert_eq!(of("/.zrzur/avatar/7", &[("sec-fetch-site", "cross-site")]).await.unwrap().status(), 403);
+    w.api.up.store(false, Relaxed);
+    assert_eq!(of("/.zrzur/avatar/7", &[]).await.unwrap().status(), 502);
 }
 
 #[tokio::test]

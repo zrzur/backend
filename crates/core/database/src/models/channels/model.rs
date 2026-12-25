@@ -1476,6 +1476,13 @@ impl Channel {
 
     /// Delete a channel
     pub async fn delete(&self, db: &Database) -> Result<()> {
+        // what runs in the room is over at once, whatever LiveKit says
+        #[cfg(feature = "voice")]
+        if self.voice().is_some() {
+            if let Err(error) = crate::voice::end_all_in(&[self.id().to_string()]).await {
+                log::error!("ending the activity of room {}: {error:?}", self.id());
+            }
+        }
         // a channel's threads (and forum posts) go with it
         if let Channel::TextChannel { parent: None, .. } = self {
             for archived in [false, true] {

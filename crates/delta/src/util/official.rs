@@ -196,7 +196,7 @@ fn sender_of(key: &str) -> OfficialAccount {
         ("action", _) | ("appeal", _) | ("report", _) | ("reporter", _) | ("auto", _) => OfficialAccount::Safety,
         (
             _,
-            "bot.disabled" | "bot.unverified" | "plugin.revoked" | "plugin.suspended" | "plugin.removed"
+            "bot.disabled" | "bot.activity_stopped" | "bot.unverified" | "plugin.revoked" | "plugin.suspended" | "plugin.removed"
             | "publisher.suspended" | "creator.suspended" | "creator.revoked" | "discover.removed"
             | "server.unverified" | "server.nsfw" | "sessions.ended",
         ) => OfficialAccount::Safety,

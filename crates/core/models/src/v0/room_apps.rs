@@ -149,9 +149,20 @@ auto_derived! {
         /// Paused by the platform: only the platform can start it again
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
         pub stopped: bool,
+        /// What the platform wrote when it sent the activity back or stopped it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub note: Option<String>,
+        /// When it was last sent in for review, in milliseconds since 1970
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub submitted_at: Option<i64>,
         /// Goes up by one with every change
         #[cfg_attr(feature = "serde", serde(default))]
         pub revision: i64,
+    }
+
+    pub struct DataPauseRoomApp {
+        /// `false`: go on where it was before
+        pub paused: bool,
     }
 
     /// The activity as its owner sees it

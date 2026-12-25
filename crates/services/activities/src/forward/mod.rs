@@ -20,7 +20,7 @@ use axum::{
 };
 use futures::StreamExt as _;
 use revolt_activity_ticket::{
-    open_ticket, passing_key, seal_ask, Answer, Ask, LaunchKey, Passed, Place, Ticket, ASK_MAX, PASSED_SECONDS,
+    open_ticket, passing_key, seal_ask, seal_ask_face, Answer, Ask, AskFace, LaunchKey, Passed, Place, Ticket, ASK_MAX, FACE_BYTES, PASSED_SECONDS,
 };
 use tokio::sync::{watch, Semaphore};
 
@@ -253,6 +253,51 @@ impl Gate {
         }
     }
 
+    /// The picture of a person in the same session
+    async fn face(&self, guest: &Guest, person: &str) -> Page {
+        let nobody = || plain(StatusCode::NOT_FOUND, "no picture");
+        if person.is_empty() || person.len() > 20 || !person.bytes().all(|b| b.is_ascii_digit()) {
+            return nobody();
+        }
+        if !guest.purse.take(1, 0) {
+            return plain(StatusCode::TOO_MANY_REQUESTS, "too much at once");
+        }
+        let Ok(_place) = guest.requests.clone().try_acquire_owned() else { return plain(StatusCode::TOO_MANY_REQUESTS, "too much at once") };
+        let ticket = &guest.ticket;
+        let ask = AskFace {
+            app: ticket.app.clone(),
+            channel: ticket.channel.clone(),
+            session: ticket.session.clone(),
+            person: person.to_owned(),
+            expires: now() + 30,
+        };
+        let sent = self.inside.post(format!("{}/activities/avatar", self.api)).body(seal_ask_face(&self.key, &ask)).send().await;
+        let mut r = match sent {
+            Ok(r) if r.status().as_u16() == 200 => r,
+            Ok(r) if matches!(r.status().as_u16(), 400..=499) => return nobody(),
+            _ => return plain(StatusCode::BAD_GATEWAY, "try again"),
+        };
+        let kind = match r.headers().get("content-type").and_then(|v| v.to_str().ok()) {
+            Some("image/webp") => "image/webp",
+            Some("image/png") => "image/png",
+            Some("image/jpeg") => "image/jpeg",
+            _ => return nobody(),
+        };
+        let mut bytes = vec![];
+        while let Ok(Some(part)) = r.chunk().await {
+            if bytes.len() + part.len() > FACE_BYTES {
+                return nobody();
+            }
+            bytes.extend_from_slice(&part);
+        }
+        if !guest.purse.take(0, bytes.len() as u64) {
+            return plain(StatusCode::TOO_MANY_REQUESTS, "too much at once");
+        }
+        let mut page = page(StatusCode::OK, kind, bytes, "default-src 'none'; sandbox");
+        page.headers_mut().insert("cache-control", HeaderValue::from_static("private, max-age=300"));
+        page
+    }
+
     /// Takes a ticket for a seat
     async fn sit(&self, app: &str, query: &str) -> Result<String, Page> {
         let of = |name: &str| query.split('&').find_map(|part| part.strip_prefix(name)?.strip_prefix('='));
@@ -420,6 +465,12 @@ impl Gate {
         let Some(guest) = self.guest(&app, &headers) else { return plain(StatusCode::FORBIDDEN, "no seat in this session") };
         if path == "/.zrzur/frame" && method == Method::GET {
             return wrapper(&guest);
+        }
+        if let Some(person) = path.strip_prefix("/.zrzur/avatar/") {
+            if method != Method::GET || text(&headers, "sec-fetch-site").is_some_and(|site| site != "same-origin") {
+                return plain(StatusCode::FORBIDDEN, "only for the page itself");
+            }
+            return self.face(&guest, person).await;
         }
         if path == "/.zrzur" || path.starts_with("/.zrzur/") {
             return plain(StatusCode::NOT_FOUND, "nothing here");

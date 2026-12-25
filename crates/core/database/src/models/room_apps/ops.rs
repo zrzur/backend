@@ -1,4 +1,4 @@
-use revolt_models::v0::RoomApp;
+use revolt_models::v0::{RoomApp, RoomAppState};
 use revolt_result::Result;
 
 use crate::{Bot, RoomAppConsent};
@@ -16,6 +16,9 @@ pub trait AbstractRoomApps: Sync + Send {
 
     /// Bots whose activity everybody may open, by id
     async fn fetch_published_room_apps(&self, limit: i64) -> Result<Vec<Bot>>;
+
+    /// Activities for the platform's team, by the bot's id: in one state, or all
+    async fn fetch_room_apps(&self, state: Option<RoomAppState>, after: Option<&str>, limit: i64) -> Result<Vec<Bot>>;
 
     /// Bots whose activity is being tried and this person owns or tests
     async fn fetch_room_apps_in_testing(&self, user_id: &str) -> Result<Vec<Bot>>;

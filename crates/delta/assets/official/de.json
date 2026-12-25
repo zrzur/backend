@@ -83,6 +83,22 @@
     "title": "🤖 Wir haben einen deiner Bots deaktiviert",
     "body": "„{name}“ kann sich vorerst nicht anmelden.\n{note}"
   },
+  "bot.activity_published": {
+    "title": "🎮 Deine Aktivität ist veröffentlicht",
+    "body": "„{name}“ können jetzt alle öffnen, auf Servern, die Aktivitäten erlauben."
+  },
+  "bot.activity_returned": {
+    "title": "✏️ Deine Aktivität braucht Änderungen",
+    "body": "Das Team hat „{name}“ ausprobiert und bittet um Änderungen, bevor sie veröffentlicht werden kann:\n{note}\n\nÖffne das Entwicklerportal → deinen Bot → Aktivitäten, nimm die Änderungen vor und sende sie erneut ein. Es gibt keine Wartezeit."
+  },
+  "bot.activity_stopped": {
+    "title": "⛔ Wir haben eine deiner Aktivitäten gestoppt",
+    "body": "„{name}“ lässt sich vorerst nicht öffnen und wurde überall beendet, wo sie lief.\n{note}"
+  },
+  "bot.activity_resumed": {
+    "title": "🎮 Deine Aktivität darf wieder laufen",
+    "body": "„{name}“ ist wieder so weit wie vor dem Stopp."
+  },
   "bot.deleted": {
     "title": "🗑️ Wir haben einen deiner Bots gelöscht",
     "body": "„{name}“ wurde auf Entscheidung des Plattform-Teams gelöscht. Er hat alle Server verlassen und kann sich nicht mehr anmelden.\n{note}"

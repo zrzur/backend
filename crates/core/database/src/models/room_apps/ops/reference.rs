@@ -25,6 +25,19 @@ impl AbstractRoomApps for ReferenceDb {
         Ok(found)
     }
 
+    async fn fetch_room_apps(&self, state: Option<RoomAppState>, after: Option<&str>, limit: i64) -> Result<Vec<Bot>> {
+        let bots = self.bots.lock().await;
+        let mut found: Vec<Bot> = bots
+            .values()
+            .filter(|b| b.id.as_str() > after.unwrap_or_default())
+            .filter(|b| b.room_app.as_ref().is_some_and(|a| state.is_none_or(|state| a.state == state)))
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        found.truncate(limit.max(0) as usize);
+        Ok(found)
+    }
+
     async fn fetch_room_apps_in_testing(&self, user_id: &str) -> Result<Vec<Bot>> {
         let bots = self.bots.lock().await;
         let mut found: Vec<Bot> = bots

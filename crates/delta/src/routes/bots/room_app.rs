@@ -4,13 +4,13 @@
 use revolt_activity_ticket::host_proof;
 use revolt_config::{config, FeaturesRoomActivities, Settings};
 use revolt_database::{
-    change_room_app, unproved_hosts,
+    change_room_app, pause_room_app, submit_room_app, unproved_hosts,
     util::reference::Reference,
     voice::end_app_sessions,
     Bot, Database, File, RoomAppRules, User, DNS_RECORD_PREFIX, WEBSITE_PATH,
 };
 use revolt_models::v0::{
-    DataRoomApp, DataVerifyRoomAppHost, RoomApp, RoomAppOwned, RoomAppProof, RoomAppVerifiedHost,
+    DataPauseRoomApp, DataRoomApp, DataVerifyRoomAppHost, RoomApp, RoomAppOwned, RoomAppProof, RoomAppState, RoomAppVerifiedHost,
 };
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -153,6 +153,73 @@ fn same_for_players(old: &RoomApp, new: &RoomApp) -> bool {
         && old.permissions == new.permissions
         && old.age == new.age
         && old.developer == new.developer
+}
+
+/// Store what became of it; pages that are open now end if its state is
+/// another one for players
+async fn store(db: &Database, bot: &Bot, old: &RoomApp, new: &RoomApp) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    if !db.save_room_app(&bot.id, Some(old.revision), Some(new)).await? {
+        return Err(overtaken());
+    }
+    if new.state == RoomAppState::Paused {
+        end_app_sessions(&bot.id).await?;
+    }
+    Ok(())
+}
+
+/// # Submit Bot Activity
+///
+/// Send it to the platform's team. It has to be in `testing`, with a
+/// description, and the bot needs its terms, privacy and support addresses.
+/// You and your testers can go on using it meanwhile; `note` in the activity
+/// says why it came back.
+#[openapi(tag = "Bot Activities")]
+#[post("/<target>/room_app/submit")]
+pub async fn submit_room_app_route(db: &State<Database>, user: User, target: Reference<'_>) -> Result<Json<RoomAppOwned>> {
+    let settings = config().await;
+    let features = apps_on(&settings)?;
+    let bot = owned(db, &user, &target).await?;
+    if !revolt_database::bot_may_receive(db, &bot).await {
+        return Err(create_error!(InvalidOperation));
+    }
+    let old = bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
+    let app = submit_room_app(old, features.local_targets(), revolt_database::voice::room_clock() as i64)?;
+    for (field, address) in [
+        ("terms_of_service_url", &bot.terms_of_service_url),
+        ("privacy_policy_url", &bot.privacy_policy_url),
+        ("support_url", &bot.support_url),
+    ] {
+        if address.is_empty() {
+            return Err(wrong(field));
+        }
+    }
+    store(db, &bot, old, &app).await?;
+    Ok(answer(features, &bot, app))
+}
+
+/// # Pause Bot Activity
+///
+/// Switch it off for everybody at once, also where it runs now, or on again
+/// where it was before. What the platform stopped only the platform can
+/// start again.
+#[openapi(tag = "Bot Activities")]
+#[post("/<target>/room_app/pause", data = "<data>")]
+pub async fn pause_room_app_route(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    data: Json<DataPauseRoomApp>,
+) -> Result<Json<RoomAppOwned>> {
+    let settings = config().await;
+    let features = apps_on(&settings)?;
+    let bot = owned(db, &user, &target).await?;
+    let old = bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
+    let app = pause_room_app(old, data.paused)?;
+    store(db, &bot, old, &app).await?;
+    Ok(answer(features, &bot, app))
 }
 
 /// # Remove Bot Activity

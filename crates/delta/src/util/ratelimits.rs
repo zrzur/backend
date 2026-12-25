@@ -243,7 +243,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("teams", _, _) | ("team-requests", _, _) => ("teams", None),
                 // our own service asks for everybody at once; every question is
                 // sealed with its key, and a wrong one costs nothing
-                ("activities", Some("still_there" | "place"), Method::Post) => ("activities_service", None),
+                ("activities", Some("still_there" | "place" | "avatar"), Method::Post) => ("activities_service", None),
                 _ => ("any_dlta", None),
             }
         } else {

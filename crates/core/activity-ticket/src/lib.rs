@@ -50,8 +50,23 @@ pub struct Answer {
 
 pub const ASK_MAX: usize = 200;
 
+/// The service's question for the picture of a person in a session
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AskFace {
+    pub app: String,
+    pub channel: String,
+    pub session: String,
+    /// The person's number in this activity
+    pub person: String,
+    pub expires: u64,
+}
+
+/// Largest picture of a person that is passed on
+pub const FACE_BYTES: usize = 256 * 1024;
+
 const TICKET: &str = "zrzur-activity-ticket-v1";
 const ASK: &str = "zrzur-activity-ask-v1";
+const FACE: &str = "zrzur-activity-face-v1";
 
 fn mac(key: &str, kind: &str, text: &str) -> Hmac<Sha256> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("any length");
@@ -95,6 +110,14 @@ pub fn open_ask(key: &str, sealed: &str, now: u64) -> Option<Ask> {
     open::<Ask>(key, ASK, sealed).filter(|a| a.expires > now && a.sessions.len() <= ASK_MAX)
 }
 
+pub fn seal_ask_face(key: &str, ask: &AskFace) -> String {
+    seal(key, FACE, ask)
+}
+
+pub fn open_ask_face(key: &str, sealed: &str, now: u64) -> Option<AskFace> {
+    open::<AskFace>(key, FACE, sealed).filter(|a| a.expires > now)
+}
+
 /// The number an activity knows a person by. Digits only: Discord's library
 /// and samples read ids as numbers.
 pub fn person_number(key: &str, app: &str, user: &str) -> String {
@@ -130,6 +153,11 @@ mod tests {
         assert!(open_ticket("another-key-for-tests-32-characters", &sealed, 1000).is_none());
         assert!(open_ticket("", &seal_ticket("", &ticket()), 1000).is_none(), "no key set");
         assert!(open_ask(KEY, &sealed, 1000).is_none(), "another kind");
+        assert!(open_ask_face(KEY, &sealed, 1000).is_none(), "another kind");
+        let ask = AskFace { app: "draw".into(), channel: "c".into(), session: "s".into(), person: "1".into(), expires: 1030 };
+        let ask = seal_ask_face(KEY, &ask);
+        assert!(open_ask_face(KEY, &ask, 1000).is_some() && open_ask_face(KEY, &ask, 1030).is_none());
+        assert!(open_ask(KEY, &ask, 1000).is_none() && open_ticket(KEY, &ask, 1000).is_none());
         let (_, tag) = sealed.split_once('.').unwrap();
         let mut other = ticket();
         other.name = "Omar".into();

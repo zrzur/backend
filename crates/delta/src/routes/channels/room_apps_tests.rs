@@ -3,13 +3,13 @@
 //! that takes a right away also ends the session. Seats are written straight
 //! into Redis, the way voice-ingress records them.
 //! Runs on REFERENCE and MONGODB (TEST_DB).
-use revolt_activity_ticket::{open_ticket, person_number, seal_ask, Answer, Ask, LaunchKey, Place};
+use revolt_activity_ticket::{open_ticket, person_number, seal_ask, seal_ask_face, Answer, Ask, AskFace, LaunchKey, Place};
 use revolt_config::config;
 use revolt_database::{
     events::client::EventV1,
     iso8601_timestamp::Timestamp,
     voice::{create_voice_state, delete_voice_state, get_room_activity, room_clock, UserVoiceChannel},
-    AccountAge, Bot, Channel, Member, PartialChannel, Server, Session, User,
+    AccountAge, Bot, Channel, Member, PartialChannel, PartialUser, Server, Session, User,
 };
 use revolt_models::v0::{
     self, RoomApp, RoomAppAge, RoomAppMapping, RoomAppPermission, RoomAppPermissionAsk, RoomAppPlace, RoomAppPlatform,
@@ -480,5 +480,80 @@ async fn only_as_many_as_it_takes() {
     assert_eq!(s.open(&s.a.1, json!({ "consents": [] })).await.1["type"], "GroupTooLarge");
     assert_eq!(s.open(&s.b.1, json!({})).await.1["result"], "opened", "who is in it may open it again");
     delete_voice_state(&seat, &s.a.0.id).await.unwrap();
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn it_ends_with_its_room_and_its_server() {
+    for whole_server in [false, true] {
+        let s = Setup::new(RoomAppState::Published).await;
+        s.switch(json!({ "enabled": true })).await;
+        let seat = s.sit(&s.b.0).await;
+        assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+        let mut bot = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+        let mut room = PubSubTestHelper::new(s.room.id()).await;
+        if whole_server {
+            s.h.db.fetch_server(&s.server.id).await.unwrap().delete(&s.h.db).await.unwrap();
+        } else {
+            s.room.delete(&s.h.db).await.unwrap();
+        }
+        // at once, not when the service asks the next time
+        assert!(!s.running().await);
+        bot.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionEnd { .. })).await;
+        room.wait_for_event(|e| matches!(e, EventV1::RoomActivityUpdate { activity: None, .. })).await;
+        assert_eq!(s.still_there().await, 0);
+        assert_ne!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+        delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+    }
+}
+
+#[rocket::async_test]
+async fn the_owner_pauses_it() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+    let path = format!("/bots/{}/room_app/pause", s.bot.id);
+    assert_eq!(s.call(&s.b.1, Method::Post, &path, Some(json!({ "paused": true }))).await.0, Status::NotFound, "not theirs");
+    assert!(s.running().await);
+    let mut bot = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let (status, body) = s.call(&s.a.1, Method::Post, &path, Some(json!({ "paused": true }))).await;
+    assert_eq!((status, &body["app"]["state"]), (Status::Ok, &json!("paused")), "{body}");
+    assert!(!s.running().await);
+    bot.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionEnd { .. })).await;
+    for who in [&s.a.1, &s.b.1] {
+        assert_eq!(s.open(who, json!({ "consents": [] })).await.0, Status::NotFound);
+        assert_eq!(s.list(who).await["apps"], json!([]));
+    }
+    let (_, body) = s.call(&s.a.1, Method::Post, &path, Some(json!({ "paused": false }))).await;
+    assert_eq!(body["app"]["state"], "published", "{body}");
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn pictures_only_of_people_in_the_session() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    let (_, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+    let session = body["session"]["_id"].as_str().unwrap().to_string();
+    let ask = |key: &'static str, session: &str, person: String| {
+        let ask = AskFace { app: s.bot.id.clone(), channel: s.room.id().into(), session: session.into(), person, expires: room_clock() / 1000 + 30 };
+        let sealed = seal_ask_face(key, &ask);
+        async { s.h.client.post("/activities/avatar").body(sealed).dispatch().await.status() }
+    };
+    let number = |user: &User| person_number(KEY, &s.bot.id, &user.id);
+    assert_eq!(ask("another-key-for-tests-32-characters", &session, number(&s.b.0)).await, Status::Unauthorized);
+    assert_eq!(ask(KEY, "over", number(&s.b.0)).await, Status::NotFound);
+    assert_eq!(ask(KEY, &session, number(&s.a.0)).await, Status::NotFound, "on the server, not in the session");
+    assert_eq!(ask(KEY, &session, number(&s.b.0)).await, Status::NotFound, "has no picture");
+    // with one it is fetched (there is no file server here), but not any more
+    // when the person takes their yes back
+    let avatar = Some(TestHarness::listing_picture("avatars"));
+    s.b.0.clone().update(&s.h.db, PartialUser { avatar, ..Default::default() }, vec![]).await.unwrap();
+    assert_ne!(ask(KEY, &session, number(&s.b.0)).await, Status::NotFound);
+    s.h.db.delete_room_app_consent(&s.b.0.id, &s.bot.id).await.unwrap();
+    assert_eq!(ask(KEY, &session, number(&s.b.0)).await, Status::NotFound, "no consent, no picture");
     delete_voice_state(&seat, &s.b.0.id).await.unwrap();
 }

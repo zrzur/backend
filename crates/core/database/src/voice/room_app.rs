@@ -185,6 +185,17 @@ pub async fn end_apps_in(channels: &[String], over: impl Fn(&str) -> bool + Sync
     Ok(())
 }
 
+/// The rooms are gone: everything that runs in them is over
+pub async fn end_all_in(channels: &[String]) -> Result<()> {
+    for channel in channels {
+        change_room_activity(channel, |before| {
+            Ok(if before.is_some() { ActivityChange::To(None) } else { ActivityChange::Same })
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 /// Take one person out of every session of this app: they took back what
 /// they had allowed
 pub async fn leave_app(app_id: &str, user_id: &str) -> Result<()> {

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use revolt_activity_ticket::{
-    open_ask, person_number, seal_ticket, Launch, LaunchKey, Place, Ticket, LAUNCH_SECONDS, TICKET_SECONDS,
+    open_ask, open_ask_face, person_number, seal_ticket, Launch, LaunchKey, Place, Ticket, FACE_BYTES, LAUNCH_SECONDS, TICKET_SECONDS,
 };
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
@@ -24,7 +24,7 @@ use revolt_models::v0::{
 };
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{create_error, ErrorType, Result};
-use rocket::{serde::json::Json, State};
+use rocket::{http::ContentType, serde::json::Json, State};
 use ulid::Ulid;
 
 use super::room_activity::{require_in_room, room_of, Room};
@@ -413,6 +413,62 @@ pub async fn place(db: &State<Database>, ask: String) -> Result<Json<Place>> {
         None => app.mappings.into_iter().map(|way| (way.prefix, way.target)).collect(),
     };
     Ok(Json(Place { server: running.server, ways }))
+}
+
+/// The small picture of a person in a session, for the page they are in
+/// together: the one they show on this server. Asked by the service, sealed
+/// like `still_there`; nobody learns whose it is from the address.
+#[post("/avatar", data = "<ask>")]
+pub async fn avatar(db: &State<Database>, ask: String) -> Result<(ContentType, Vec<u8>)> {
+    let settings = config().await;
+    let features = apps_on(&settings)?;
+    let ask = open_ask_face(&features.key, &ask, room_clock() / 1000).ok_or_else(|| create_error!(InvalidCredentials))?;
+    let none = || create_error!(NotFound);
+    let running = get_room_activity(&ask.channel).await?.filter(|a| a.id == ask.session).and_then(|a| a.app);
+    let running = running.filter(|app| app.app_id == ask.app).ok_or_else(none)?;
+    let user_id = running.known_as.iter().find(|(_, p)| p.id == ask.person).map(|(id, _)| id).ok_or_else(none)?;
+    // the same yes as for their name: they read the card and came in
+    if db.fetch_room_app_consent(user_id, &ask.app).await?.is_none() {
+        return Err(none());
+    }
+    let here = db.fetch_member(&running.server, user_id).await.ok().and_then(|member| member.avatar);
+    let file = match here {
+        Some(file) => file,
+        None => db.fetch_user(user_id).await?.avatar.ok_or_else(none)?,
+    };
+    fetch_small(&settings.hosts.autumn, &file.tag, &file.id).await
+}
+
+/// A small still picture from the file server
+async fn fetch_small(files: &str, tag: &str, id: &str) -> Result<(ContentType, Vec<u8>)> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client")
+    });
+    let fault = |_| create_error!(ProxyError);
+    let address = format!("{}/{tag}/{id}?size=small", files.trim_end_matches('/'));
+    let mut r = CLIENT.get(address).send().await.map_err(fault)?;
+    let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let kind = match kind {
+        "image/webp" => ContentType::WEBP,
+        "image/png" => ContentType::PNG,
+        "image/jpeg" => ContentType::JPEG,
+        _ => return Err(create_error!(NotFound)),
+    };
+    if !r.status().is_success() {
+        return Err(create_error!(NotFound));
+    }
+    let mut bytes = vec![];
+    while let Some(part) = r.chunk().await.map_err(fault)? {
+        if bytes.len() + part.len() > FACE_BYTES {
+            return Err(create_error!(NotFound));
+        }
+        bytes.extend_from_slice(&part);
+    }
+    Ok((kind, bytes))
 }
 
 async fn may_be_in(db: &Database, bot: &Bot, channel: &Channel, user_id: &str) -> Result<bool> {

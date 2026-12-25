@@ -819,6 +819,11 @@ impl Server {
         // match and commentary rooms are its channels and go below)
         crate::delete_tournaments_of_server(db, &self.id).await?;
         db.delete_server(&self.id).await?;
+        // activities in its voice rooms; a room without one costs one look
+        #[cfg(feature = "voice")]
+        if let Err(error) = crate::voice::end_all_in(&self.channels).await {
+            log::error!("ending the activities of server {}: {error:?}", self.id);
+        }
         // its Partner and Verified Server programs end (no owner badge
         // follows: Verified Server Owner was cancelled, holders keep it)
         crate::server_programs_gone(db, &self.id).await;

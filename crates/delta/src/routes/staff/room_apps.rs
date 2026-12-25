@@ -1,0 +1,214 @@
+//! Activities of bots in the admin console (proposal 0067): nobody publishes
+//! one alone, and a bad one is off at once.
+//!
+//! - `platform.servers.read`: the list
+//! - `platform.reviews.bots`: publish one, or send it back with a note
+//! - `platform.reports.resolve`: stop one (it ends in every room) and lift
+//!   that again
+//!
+//! Nobody decides about their own. Every change is in the platform audit log.
+
+use revolt_database::{
+    decide_room_app, stop_room_app, voice::end_app_sessions, Bot, Database, StaffPermission,
+};
+use revolt_models::v0::{RoomApp, RoomAppState};
+use revolt_result::{create_error, Result};
+use rocket::{serde::json::Json, State};
+use serde::{Deserialize, Serialize};
+
+use super::{audited::audited, reason, StaffContext};
+
+const PAGE: i64 = 50;
+
+#[derive(Serialize)]
+pub struct ActivityEntry {
+    pub bot_id: String,
+    pub name: String,
+    pub owner_id: String,
+    pub owner_username: Option<String>,
+    pub terms_of_service_url: String,
+    pub privacy_policy_url: String,
+    pub support_url: String,
+    /// All of it: addresses, proofs, what it asks for, `revision`
+    pub activity: RoomApp,
+}
+
+async fn entries(db: &Database, bots: Vec<Bot>) -> Result<Vec<ActivityEntry>> {
+    let ids: Vec<String> = bots.iter().flat_map(|b| [b.id.clone(), b.owner.clone()]).collect();
+    let users = db.fetch_users(&ids).await?;
+    let find = |id: &str| users.iter().find(|u| u.id == id);
+    Ok(bots
+        .into_iter()
+        .filter_map(|bot| {
+            let user = find(&bot.id);
+            Some(ActivityEntry {
+                name: user.map(|u| u.display_name.clone().unwrap_or_else(|| u.username.clone())).unwrap_or_default(),
+                owner_username: find(&bot.owner).map(|u| u.username.clone()),
+                activity: bot.room_app?,
+                bot_id: bot.id,
+                owner_id: bot.owner,
+                terms_of_service_url: bot.terms_of_service_url,
+                privacy_policy_url: bot.privacy_policy_url,
+                support_url: bot.support_url,
+            })
+        })
+        .collect())
+}
+
+async fn entry(db: &Database, bot: Bot) -> Result<Json<ActivityEntry>> {
+    entries(db, vec![bot]).await?.pop().map(Json).ok_or_else(|| create_error!(NotFound))
+}
+
+/// # Activities of bots
+///
+/// `state` is review (default), published, paused, testing, draft or all;
+/// 50 at a time, by the bot's id. `activity.stopped` tells a stop by the
+/// platform from the owner's own pause.
+#[get("/room-apps?<state>&<after>")]
+pub async fn list(
+    db: &State<Database>,
+    staff: StaffContext,
+    state: Option<&str>,
+    after: Option<&str>,
+) -> Result<Json<Vec<ActivityEntry>>> {
+    staff.require(db, StaffPermission::ServersRead).await?;
+    let state = match state {
+        None | Some("review") => Some(RoomAppState::Review),
+        Some("published") => Some(RoomAppState::Published),
+        Some("paused") => Some(RoomAppState::Paused),
+        Some("testing") => Some(RoomAppState::Testing),
+        Some("draft") => Some(RoomAppState::Draft),
+        Some("all") => None,
+        _ => return Err(create_error!(InvalidOperation)),
+    };
+    entries(db, db.fetch_room_apps(state, after, PAGE).await?).await.map(Json)
+}
+
+#[derive(Deserialize)]
+pub struct DataDecide {
+    pub approve: bool,
+    /// The `revision` the reviewer looked at: only that one is published
+    pub revision: i64,
+    /// Shown to the owner; required to send it back
+    pub note: Option<String>,
+}
+
+/// # Decide about an activity
+#[post("/room-apps/<id>", data = "<data>")]
+pub async fn decide(
+    db: &State<Database>,
+    staff: StaffContext,
+    id: &str,
+    data: Json<DataDecide>,
+) -> Result<Json<ActivityEntry>> {
+    staff.require(db, StaffPermission::ReviewsBots).await?;
+    let note = match data.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(note) => Some(reason(note)?),
+        None if data.approve => None,
+        None => {
+            return Err(revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("note", "required")]));
+        }
+    };
+    let mut bot = db.fetch_bot(id).await?;
+    if bot.owner == staff.user.id {
+        return Err(create_error!(NotPrivileged));
+    }
+    let old = bot.room_app.clone().ok_or_else(|| create_error!(NotFound))?;
+    if old.revision != data.revision {
+        return Err(create_error!(OperationFailed));
+    }
+    if data.approve && !revolt_database::bot_may_receive(db, &bot).await {
+        return Err(create_error!(InvalidOperation));
+    }
+    let local = revolt_config::config().await.features.room_activities.local_targets();
+    // a note to an approval is for the log only
+    let app = decide_room_app(&old, data.approve, note.clone().filter(|_| !data.approve), local)?;
+    let mut record = staff.record("staff.room_app.review", Some(StaffPermission::ReviewsBots));
+    record.target_kind = Some("bot".to_string());
+    record.target_id = Some(bot.id.clone());
+    record.reason = note.clone();
+    record.summary = Some(format!("{} revision={}", if data.approve { "approve" } else { "send back" }, old.revision));
+    audited(db, record, async {
+        if db.save_room_app(&bot.id, Some(old.revision), Some(&app)).await? {
+            Ok(())
+        } else {
+            Err(create_error!(OperationFailed))
+        }
+    })
+    .await?;
+    // open pages were a tester's, with the test address
+    end_app_sessions(&bot.id).await?;
+    bot.room_app = Some(app);
+    let key = if data.approve { "bot.activity_published" } else { "bot.activity_returned" };
+    tell(db, &bot, key, note.as_deref()).await;
+    entry(db, bot).await
+}
+
+async fn tell(db: &Database, bot: &Bot, key: &str, note: Option<&str>) {
+    let name = db.fetch_user(&bot.id).await.map(|u| u.username).unwrap_or_default();
+    crate::util::official::bot(db, &bot.owner, key, &name, note).await;
+}
+
+#[derive(Deserialize)]
+pub struct DataReason {
+    /// Shown to the owner when it is stopped
+    pub reason: String,
+}
+
+/// # Stop an activity
+///
+/// Nobody can open it any more and it ends in every room at once. Works in
+/// every state, also with the feature switched off.
+#[post("/room-apps/<id>/stop", data = "<data>")]
+pub async fn stop(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataReason>) -> Result<Json<ActivityEntry>> {
+    switch(db, &staff, id, &data.reason, true).await
+}
+
+/// # Lift the stop of an activity
+///
+/// It is back where it was before; what its owner changed meanwhile needs a
+/// new review.
+#[post("/room-apps/<id>/resume", data = "<data>")]
+pub async fn resume(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataReason>) -> Result<Json<ActivityEntry>> {
+    switch(db, &staff, id, &data.reason, false).await
+}
+
+async fn switch(db: &Database, staff: &StaffContext, id: &str, why: &str, stop: bool) -> Result<Json<ActivityEntry>> {
+    staff.require(db, StaffPermission::ReportsResolve).await?;
+    let why = reason(why)?;
+    let mut bot = db.fetch_bot(id).await?;
+    if bot.owner == staff.user.id && !stop {
+        return Err(create_error!(NotPrivileged));
+    }
+    let change = |app: Option<&RoomApp>| {
+        let app = app.ok_or_else(|| create_error!(NotFound))?;
+        Ok::<_, revolt_result::Error>((app.revision, stop_room_app(app, stop, Some(why.clone()).filter(|_| stop))?))
+    };
+    // refused before it is written down
+    change(bot.room_app.as_ref())?;
+    let mut record = staff.record(
+        if stop { "staff.room_app.stop" } else { "staff.room_app.resume" },
+        Some(StaffPermission::ReportsResolve),
+    );
+    record.target_kind = Some("bot".to_string());
+    record.target_id = Some(bot.id.clone());
+    record.reason = Some(why.clone());
+    record.summary = Some(format!("owner={}", bot.owner));
+    let app = audited(db, record, async {
+        // an owner who saves again and again does not keep it running
+        for _ in 0..10 {
+            let (revision, app) = change(db.fetch_bot(id).await?.room_app.as_ref())?;
+            if db.save_room_app(id, Some(revision), Some(&app)).await? {
+                return Ok(app);
+            }
+        }
+        Err(create_error!(OperationFailed))
+    })
+    .await?;
+    bot.room_app = Some(app);
+    if stop {
+        end_app_sessions(&bot.id).await?;
+    }
+    tell(db, &bot, if stop { "bot.activity_stopped" } else { "bot.activity_resumed" }, Some(&why).filter(|_| stop).map(String::as_str)).await;
+    entry(db, bot).await
+}
