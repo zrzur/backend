@@ -643,6 +643,16 @@ pub enum EventV1 {
         /// Server time in milliseconds since 1970
         now: u64,
     },
+    /// Only to the owner and the testers of a published activity: its test
+    /// version in this room changed (none: it ended). It runs beside what
+    /// `RoomActivityUpdate` tells of, one for each app
+    RoomTestActivityUpdate {
+        id: String,
+        app_id: String,
+        activity: Option<revolt_models::v0::RoomActivity>,
+        /// Server time in milliseconds since 1970
+        now: u64,
+    },
     /// To a bot only: its activity was opened in a room
     RoomAppSessionStart {
         session: revolt_models::v0::RoomAppSession,

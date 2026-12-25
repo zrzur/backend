@@ -31,6 +31,105 @@ pub(crate) fn activity_key(channel_id: &str) -> String {
     format!("room_activity:{channel_id}")
 }
 
+/// Where the test version of a published activity runs: beside the room's
+/// activity, one for each app, under a name of its own. Everything that
+/// takes "the channel" of a state takes this as well
+pub fn test_slot(channel_id: &str, app_id: &str) -> String {
+    format!("{channel_id}~{app_id}")
+}
+
+/// The app whose test version this is
+pub fn tested_app(slot: &str) -> Option<&str> {
+    slot.split_once('~').map(|(_, app)| app)
+}
+
+/// The channel, whether this is one or a test version in it
+pub fn room_of_slot(slot: &str) -> &str {
+    slot.split_once('~').map_or(slot, |(channel, _)| channel)
+}
+
+fn slots_key(channel_id: &str) -> String {
+    format!("room_activity:tests:{channel_id}")
+}
+
+fn watchers_key(slot: &str) -> String {
+    format!("room_activity:tests:{slot}:watchers")
+}
+
+/// Before a test version is opened: `watchers` hear of it, nobody else does
+pub async fn test_opens(slot: &str, watchers: &[String]) -> Result<()> {
+    let (slots, heard) = (slots_key(room_of_slot(slot)), watchers_key(slot));
+    let mut pipe = redis_kiss::redis::pipe();
+    pipe.atomic().sadd(&slots, slot).ignore().expire(&slots, 7 * KEEP_SECONDS).ignore().del(&heard).ignore();
+    if !watchers.is_empty() {
+        pipe.sadd(&heard, watchers).ignore().expire(&heard, 7 * KEEP_SECONDS).ignore();
+    }
+    pipe.query_async(&mut get_connection().await?.into_inner()).await.to_internal_error()
+}
+
+/// They hear of this test version no longer
+pub(super) async fn stop_watching(slot: &str, user_id: &str) -> Result<()> {
+    get_connection().await?.srem::<_, _, ()>(watchers_key(slot), user_id).await.to_internal_error()
+}
+
+/// Test versions that may run in this channel
+async fn test_slots(channel_id: &str) -> Result<Vec<String>> {
+    get_connection().await?.smembers(slots_key(channel_id)).await.to_internal_error()
+}
+
+/// The channel's own state and those of the test versions in it
+pub(super) async fn all_slots(channel_id: &str) -> Result<Vec<String>> {
+    let mut slots = test_slots(channel_id).await?;
+    slots.insert(0, channel_id.to_string());
+    Ok(slots)
+}
+
+/// The test versions running in this channel, each with where it runs. Ask
+/// first who may see them
+pub async fn get_test_activities(channel_id: &str) -> Result<Vec<(String, RoomActivity)>> {
+    let mut found = vec![];
+    for slot in test_slots(channel_id).await? {
+        if let Some(activity) = get_room_activity(&slot).await? {
+            found.push((slot, activity));
+        }
+    }
+    Ok(found)
+}
+
+/// This session in this channel, the public one or a test version, and where
+/// it runs
+pub async fn find_session(channel_id: &str, session: &str) -> Result<Option<(String, RoomActivity)>> {
+    if let Some(activity) = get_room_activity(channel_id).await?.filter(|a| a.id == session) {
+        return Ok(Some((channel_id.to_string(), activity)));
+    }
+    Ok(get_test_activities(channel_id).await?.into_iter().find(|(_, a)| a.id == session))
+}
+
+/// A test version changed: only those who may try it hear so, and whoever was
+/// in it until now
+async fn tell_testers(slot: &str, app: &str, before: Option<&RoomActivity>, after: Option<&RoomActivity>) {
+    let watchers: Result<Vec<String>> = async { get_connection().await?.smembers(watchers_key(slot)).await.to_internal_error() }.await;
+    let mut others = watchers.unwrap_or_else(|error| {
+        log::error!("nobody hears of a test version: {error:?}");
+        vec![]
+    });
+    let inside = after.map(|a| a.people.clone()).unwrap_or_default();
+    others.extend(before.iter().flat_map(|a| a.people.clone()));
+    others.retain(|id| !inside.contains(id));
+    others.sort();
+    others.dedup();
+    let event = |activity| EventV1::RoomTestActivityUpdate {
+        id: room_of_slot(slot).to_string(),
+        app_id: app.to_string(),
+        activity,
+        now: room_clock(),
+    };
+    told(event(after.map(|a| for_outsiders(a.clone()))).private_broadcast(others)).await;
+    if let Some(after) = after {
+        told(event(Some(after.clone())).private_broadcast(inside)).await;
+    }
+}
+
 /// Milliseconds since 1970
 pub fn room_clock() -> u64 {
     std::time::SystemTime::now()
@@ -118,6 +217,11 @@ pub async fn change_room_activity(
             .await
             .to_internal_error()?;
         if done == 1 {
+            if let Some(app) = tested_app(channel_id) {
+                told(tell_testers(channel_id, app, before.as_ref(), after.as_ref())).await;
+                told(super::room_app::tell_app(channel_id, before.as_ref(), after.as_ref())).await;
+                return Ok(after);
+            }
             let event = |activity| EventV1::RoomActivityUpdate {
                 id: channel_id.to_string(),
                 activity,
@@ -195,15 +299,26 @@ pub fn leave(before: Option<RoomActivity>, user_id: &str) -> ActivityChange {
     ActivityChange::To(Some(activity))
 }
 
+/// Out of whatever runs in this channel
 pub async fn leave_room_activity(channel_id: &str, user_id: &str) -> Result<()> {
-    change_room_activity(channel_id, |before| Ok(leave(before, user_id))).await?;
+    for slot in all_slots(channel_id).await? {
+        leave_slot(&slot, user_id).await?;
+    }
+    Ok(())
+}
+
+/// Out of this one alone: the channel's own, or one test version
+pub async fn leave_slot(slot: &str, user_id: &str) -> Result<()> {
+    change_room_activity(slot, |before| Ok(leave(before, user_id))).await?;
     Ok(())
 }
 
 /// Out of the voice room, and so of what runs in it. One in a private chat
 /// goes on: it has nothing to do with the call there.
 pub async fn leave_voice_activity(channel_id: &str, user_id: &str) -> Result<()> {
-    change_room_activity(channel_id, |before| Ok(leave(before.filter(|a| a.place.is_none()), user_id))).await?;
+    for slot in all_slots(channel_id).await? {
+        change_room_activity(&slot, |before| Ok(leave(before.filter(|a| a.place.is_none()), user_id))).await?;
+    }
     Ok(())
 }
 

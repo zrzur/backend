@@ -221,6 +221,10 @@ auto_derived! {
         /// What is open there now
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub activity: Option<RoomActivity>,
+        /// Test versions of published activities that run here and that this
+        /// person may try; each beside `activity`, never in it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub tests: Vec<RoomActivity>,
         /// In a new chance order every time. Show the first two that the
         /// person did not hide
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]

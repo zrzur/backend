@@ -7,7 +7,7 @@ use revolt_database::{
     change_room_app, ensure_entry_command, events::client::told, look_changed, look_of, missing_in_room_app, pause_room_app, room_app_ad_day_before, room_app_files,
     room_app_refused, submit_room_app, unproved_hosts,
     util::reference::Reference,
-    voice::end_app_sessions,
+    voice::{end_app_sessions, end_app_tests, leave_app_tests},
     Bot, Database, File, Metadata, RoomAppRules, User, DNS_RECORD_PREFIX, WEBSITE_PATH,
 };
 use revolt_models::v0::{
@@ -228,7 +228,15 @@ pub async fn set_room_app(
         Err(error) => log::error!("the entry command of {} was not made: {error:?}", bot.id),
     }
     // open pages know the old addresses and the old rules
-    if old.is_some_and(|o| !same_for_players(o, &app)) {
+    if let Some(old) = old.filter(|o| o.state == RoomAppState::Published && same_for_everybody(o, &app)) {
+        // only what its owner and testers try beside it is another one
+        if old.test_target != app.test_target {
+            end_app_tests(&bot.id).await?;
+        }
+        for id in old.testers.iter().filter(|id| !app.testers.contains(id) && **id != bot.owner) {
+            leave_app_tests(&bot.id, id).await?;
+        }
+    } else if old.is_some_and(|o| !same_for_players(o, &app)) {
         end_app_sessions(&bot.id).await?;
     }
     answer(db, features, &bot, app).await
@@ -236,10 +244,13 @@ pub async fn set_room_app(
 
 /// Whether a running session can go on after this change
 fn same_for_players(old: &RoomApp, new: &RoomApp) -> bool {
+    same_for_everybody(old, new) && old.test_target == new.test_target && old.testers == new.testers
+}
+
+/// The same for sessions of the published one: they never see its test address
+fn same_for_everybody(old: &RoomApp, new: &RoomApp) -> bool {
     old.state == new.state
         && old.mappings == new.mappings
-        && old.test_target == new.test_target
-        && old.testers == new.testers
         && old.permissions == new.permissions
         && old.age == new.age
         && old.developer == new.developer

@@ -241,6 +241,28 @@ pub fn unproved_hosts(app: &RoomApp) -> Vec<String> {
     hosts
 }
 
+/// What everybody opens leads only to proved hosts. The address of its test
+/// version does not count: it is closed until its host is proved
+fn ways_proved(app: &RoomApp) -> bool {
+    unproved_hosts(&RoomApp { test_target: None, ..app.clone() }).is_empty()
+}
+
+/// Whether its proofs are enough for this state
+fn proved_for(app: &RoomApp, state: RoomAppState) -> bool {
+    if state == RoomAppState::Published { ways_proved(app) } else { unproved_hosts(app).is_empty() }
+}
+
+/// Whether this person may open the test version beside the published
+/// activity: its owner and testers, while its address is set and proved
+pub fn room_app_test_open_to(bot: &Bot, user: &str) -> bool {
+    bot.room_app.as_ref().is_some_and(|app| {
+        app.state == RoomAppState::Published
+            && app.test_target.is_some()
+            && (bot.owner == user || app.testers.iter().any(|id| id == user))
+            && unproved_hosts(app).is_empty()
+    })
+}
+
 /// How long a proof may be away before its host counts as not proved
 pub const PROOF_AWAY: i64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -261,15 +283,23 @@ pub enum ProofsSeen {
 pub fn proofs_seen(app: &RoomApp, there: impl Fn(&str) -> Option<bool>, now: i64) -> Option<(RoomApp, ProofsSeen)> {
     let (mut away, mut over) = (vec![], vec![]);
     let mut next = app.clone();
+    // the host of nothing but the test version beside a published activity:
+    // without its proof only that is closed, and the public one goes on
+    let ways: Vec<String> = app.mappings.iter().filter_map(|m| clean_target(&m.target, true)).map(|t| t.host).collect();
+    let aside = |host: &String| app.state == RoomAppState::Published && !ways.contains(host);
     next.verified_hosts.retain_mut(|host| {
         match (there(&host.host), host.lost_at) {
             (Some(true), _) => host.lost_at = None,
             (Some(false), None) => {
                 host.lost_at = Some(now);
-                away.push(host.host.clone());
+                if !aside(&host.host) {
+                    away.push(host.host.clone());
+                }
             }
             (Some(false), Some(since)) if now - since >= PROOF_AWAY => {
-                over.push(host.host.clone());
+                if !aside(&host.host) {
+                    over.push(host.host.clone());
+                }
                 return false;
             }
             _ => {}
@@ -413,7 +443,7 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
     };
     if app.state != RoomAppState::Paused {
         app.paused_from = None;
-        if !proved {
+        if !proved_for(&app, app.state) {
             app.state = RoomAppState::Draft;
         }
     }
@@ -511,7 +541,7 @@ pub fn pause_room_app(app: &RoomApp, paused: bool) -> Result<RoomApp> {
 /// Where it was before the pause, as far as that still holds
 fn back_on(app: &RoomApp) -> RoomApp {
     let before = app.paused_from.unwrap_or_default();
-    let state = if unproved_hosts(app).is_empty() { before } else { RoomAppState::Draft };
+    let state = if proved_for(app, before) { before } else { RoomAppState::Draft };
     RoomApp { paused_from: None, ..moved(app, state) }
 }
 
@@ -618,6 +648,46 @@ mod tests {
 
     fn look() -> RoomAppLook {
         RoomAppLook { name: "Birds".into(), icon: None, avatar: Some("one".into()) }
+    }
+
+    /// A new version beside the published one: setting it up changes nothing
+    /// for everybody else
+    #[test]
+    fn a_test_version_beside_the_published_one() {
+        let mut live = proved(RoomAppState::Published);
+        let mut d = data();
+        d.testers = vec!["tester".into()];
+        live.testers = d.testers.clone();
+        let bot = |app: &RoomApp| Bot { id: "bot".into(), owner: "owner".into(), room_app: Some(app.clone()), ..Default::default() };
+        assert!(!room_app_test_open_to(&bot(&live), "owner"), "no address yet");
+        d.test_target = Some("https://try.birds.org".into());
+        let next = change(Some(&live), &d).unwrap();
+        // published as before; the new address waits for its proof
+        assert_eq!((next.state, unproved_hosts(&next)), (RoomAppState::Published, vec!["try.birds.org".to_string()]));
+        assert!(!room_app_test_open_to(&bot(&next), "owner"), "not proved");
+        assert_eq!(room_app_open_to(&bot(&next), "anyone"), Some(false));
+        let mut good = next.clone();
+        good.verified_hosts.push(RoomAppVerifiedHost { host: "try.birds.org".into(), method: RoomAppProof::Dns, at: 1, lost_at: None });
+        let open = |app: &RoomApp| ["owner", "tester", "anyone"].map(|id| room_app_test_open_to(&bot(app), id));
+        assert_eq!(open(&good), [true, true, false]);
+        for state in [RoomAppState::Draft, RoomAppState::Testing, RoomAppState::Review, RoomAppState::Paused] {
+            assert_eq!(open(&RoomApp { state, ..good.clone() }), [false; 3], "{state:?}");
+        }
+        // paused and on again with an address that is not proved: still published
+        let paused = pause_room_app(&next, true).unwrap();
+        assert_eq!(pause_room_app(&paused, false).unwrap().state, RoomAppState::Published);
+        // without the proof of a public address it is not
+        let bare = RoomApp { verified_hosts: vec![], ..paused };
+        assert_eq!(pause_room_app(&bare, false).unwrap().state, RoomAppState::Draft);
+        // its proof goes: only the test version closes, and nobody is told
+        let gone = |host: &str| Some(host != "try.birds.org");
+        let (away, seen) = proofs_seen(&good, gone, 1).unwrap();
+        assert_eq!((away.state, seen), (RoomAppState::Published, ProofsSeen::Quiet));
+        let (over, seen) = proofs_seen(&away, gone, 1 + PROOF_AWAY).unwrap();
+        assert_eq!((over.state, seen, open(&over)), (RoomAppState::Published, ProofsSeen::Quiet, [false; 3]));
+        // while it is no more than tried, its address counts like any other
+        let (_, seen) = proofs_seen(&RoomApp { state: RoomAppState::Testing, ..good }, gone, 1).unwrap();
+        assert_eq!(seen, ProofsSeen::Away(vec!["try.birds.org".into()]));
     }
 
     /// The approved name and picture stay until somebody looked at the new ones

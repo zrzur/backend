@@ -332,7 +332,7 @@ async fn a_reviewer_of_bots_reaches_these_only() {
         // these look for the thing before they ask who it is
         "POST /badges/requests/<id>/refuse", "POST /notices/<id>/withdraw",
         "POST /bot-verifications/<id>",
-        "GET /room-apps", "GET /room-apps/<id>", "POST /room-apps/<id>", "POST /room-apps/<id>/take-up",
+        "GET /room-apps", "GET /room-apps/changes", "GET /room-apps/<id>", "POST /room-apps/<id>", "POST /room-apps/<id>/take-up",
     ];
     open.retain(|name| !known.contains(&name.as_str()));
     assert!(open.is_empty(), "a reviewer of bots reaches more than before: {open:?}");

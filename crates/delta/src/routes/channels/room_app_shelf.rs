@@ -4,7 +4,7 @@
 use rand::seq::SliceRandom;
 use revolt_config::{config, Settings};
 use revolt_database::{
-    bot_may_receive, count_room_app_ad, room_app_ad_host, room_app_ad_words,
+    bot_may_receive, count_room_app_ad, room_app_ad_host, room_app_ad_words, room_app_test_open_to,
     util::{age::assert_can_view_channel, permissions::perms, reference::Reference},
     voice::{get_room_activity, room_clock},
     Channel, Database, User,
@@ -20,7 +20,7 @@ use rocket_empty::EmptyResponse;
 
 use super::{
     room_activity::{place_of, require_in_room, room_of, shown},
-    room_apps::{card, listed, open_to, server_of, there, Ages},
+    room_apps::{card, listed, open_to, server_of, tests_for, there, Ages},
 };
 use crate::routes::bots::room_app::apps_on;
 
@@ -107,7 +107,7 @@ pub async fn fetch_shelf(
     let channel = target.as_channel(db).await?;
     let place = place_of(&channel);
     let mut shelf =
-        RoomAppShelf { place, can_start: false, ours: vec![], apps: vec![], testing: vec![], activity: None, ads: vec![] };
+        RoomAppShelf { place, can_start: false, ours: vec![], apps: vec![], testing: vec![], activity: None, tests: vec![], ads: vec![] };
     let saved = matches!(channel, Channel::SavedMessages { .. });
     if place == RoomAppPlace::Voice || (settings.features.room_activities.chats_on() && !saved) {
         let room = room_of(db, &user, &target).await?;
@@ -123,6 +123,7 @@ pub async fn fetch_shelf(
             (shelf.testing, shelf.apps) = apps.into_iter().partition(|app| app.test);
         }
         shelf.activity = shown(&room, get_room_activity(room.channel.id()).await?, &user);
+        shelf.tests = tests_for(db, &room, &user).await?;
     } else {
         // nothing is started in chats on this host; the same look as for a room
         let mut query = perms(db, &user).channel(&channel);
@@ -155,7 +156,8 @@ pub async fn fetch_card(db: &State<Database>, user: User, app: String) -> Result
     if !Ages::anywhere(db, &user).await?.enough(app.age) || !bot_may_receive(db, &bot).await {
         return Err(none());
     }
-    Ok(Json(card(&bot, app, &db.fetch_user(&bot.id).await?, test, false)))
+    let card = card(&bot, app, &db.fetch_user(&bot.id).await?, test, false);
+    Ok(Json(RoomAppCard { can_test: room_app_test_open_to(&bot, &user.id), ..card }))
 }
 
 /// # Count Ad

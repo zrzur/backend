@@ -1,6 +1,7 @@
 //! Activities in text channels and private chats (proposal 0072): who may
 //! start one, that nothing is posted, one at a time, and that a developer learns nothing
 //! about a private chat. The seats themselves are tested in the database crate.
+use iso8601_timestamp::{Duration, Timestamp};
 use revolt_activity_ticket::{seal_ask, Ask, LaunchKey, Place};
 use revolt_config::config;
 use revolt_database::{
@@ -8,7 +9,7 @@ use revolt_database::{
     voice::{change_room_activity, get_room_activity, leave_activity_in, room_clock, sweep_activity_seats, ActivityChange},
     Channel, MessageFilter, MessageQuery, MessageTimePeriod, PartialChannel,
 };
-use revolt_models::v0::{RoomAppPlace, RoomAppState};
+use revolt_models::v0::{self, RoomAppPlace, RoomAppState};
 use rocket::http::{Method, Status};
 use serde_json::{json, Value};
 use ulid::Ulid;
@@ -243,7 +244,7 @@ async fn one_at_a_time_and_out_when_kicked() {
     // a timeout, then a kick
     let member = format!("/servers/{}/members/{}", c.s.server.id, me.0.id);
     assert_eq!(c.draw(&me.1, &c.text).await.0, Status::Ok);
-    let until = json!({ "timeout": "2099-01-01T00:00:00Z" });
+    let until = json!({ "timeout": Timestamp::now_utc() + Duration::hours(1) });
     let (status, body) = c.s.call(&them.1, Method::Patch, &member, Some(until)).await;
     assert_eq!(status, Status::Ok, "{body}");
     assert!(c.people(&c.text).await.is_empty());
@@ -252,4 +253,31 @@ async fn one_at_a_time_and_out_when_kicked() {
     assert_eq!(c.draw(&me.1, &c.text).await.0, Status::Ok);
     assert_eq!(c.s.call(&them.1, Method::Delete, &member, None).await.0, Status::NoContent);
     assert!(c.people(&c.text).await.is_empty());
+}
+
+/// A test version in a chat: the same sign of life keeps the seat, and
+/// without it the seat runs out
+#[rocket::async_test]
+async fn a_test_version_in_a_chat_needs_a_sign_of_life() {
+    use revolt_database::voice::{still_here, test_slot};
+    let c = chats().await;
+    c.s.set(|app| {
+        app.test_target = Some("https://try.birds.org".into());
+        app.verified_hosts.push(v0::RoomAppVerifiedHost { host: "try.birds.org".into(), method: v0::RoomAppProof::Dns, at: 1, lost_at: None });
+    })
+    .await;
+    let (status, body) = c.play(&c.s.a.1, &c.text, json!({ "test": true, "consents": [] })).await;
+    assert_eq!((status, &body["session"]["app"]["test"], &body["session"]["place"]), (Status::Ok, &json!(true), &json!("chat")), "{body}");
+    let (session, slot) = (body["session"]["_id"].as_str().unwrap().to_string(), test_slot(c.text.id(), &c.s.bot.id));
+    let people = async || get_room_activity(&slot).await.unwrap().map(|a| a.people.len());
+    let start = room_clock();
+    // the app says the channel, as ever; it counts for where the person is
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    still_here(c.text.id(), &session, &c.s.a.0.id).await.unwrap();
+    sweep_activity_seats(start + 76_000).await.unwrap();
+    assert_eq!(people().await, Some(1));
+    sweep_activity_seats(room_clock() + 76_000).await.unwrap();
+    assert_eq!(people().await, Some(0));
+    assert_eq!(get_room_activity(c.text.id()).await.unwrap(), None);
+    c.nothing_posted(&c.text).await;
 }

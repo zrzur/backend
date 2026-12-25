@@ -16,7 +16,7 @@ use redis_kiss::{redis::cmd, AsyncCommands};
 use revolt_models::v0::RoomActivity;
 use revolt_result::{create_error, Result, ToRevoltError};
 
-use super::{change_room_activity, get_connection, leave, leave_room_activity, room_clock, ActivityChange};
+use super::{change_room_activity, get_connection, leave, leave_slot, room_clock, room_of_slot, ActivityChange};
 
 pub(super) const SEATS: &str = "room_activity:seats";
 /// A seat lasts this long after a sign of life
@@ -87,12 +87,16 @@ pub async fn still_here(channel_id: &str, session: &str, user_id: &str) -> Resul
     if session.len() != 26 || !session.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(create_error!(InvalidProperty));
     }
+    let mut conn = get_connection().await?.into_inner();
+    // it may be the test version that they are in
+    let slot: Option<String> = cmd("GET").arg(of_key(user_id)).query_async(&mut conn).await.to_internal_error()?;
+    let slot = slot.filter(|slot| room_of_slot(slot) == channel_id);
     cmd("ZADD")
         .arg(SEATS)
         .arg("XX")
         .arg(room_clock() + SEAT_MS)
-        .arg(seat(channel_id, session, user_id))
-        .query_async(&mut get_connection().await?.into_inner())
+        .arg(seat(slot.as_deref().unwrap_or(channel_id), session, user_id))
+        .query_async(&mut conn)
         .await
         .to_internal_error()
 }
@@ -114,7 +118,7 @@ pub async fn only_here(channel_id: &str, user_id: &str) -> Result<()> {
         .await
         .to_internal_error()?;
     match before.filter(|before| before != channel_id) {
-        Some(before) => leave_room_activity(&before, user_id).await,
+        Some(before) => leave_slot(&before, user_id).await,
         None => Ok(()),
     }
 }
@@ -123,8 +127,8 @@ pub async fn only_here(channel_id: &str, user_id: &str) -> Result<()> {
 /// were kicked, banned, blocked, or may not write for a while
 pub async fn leave_activity_in(channels: &[String], user_id: &str) -> Result<()> {
     let here: Option<String> = get_connection().await?.get(of_key(user_id)).await.to_internal_error()?;
-    match here.filter(|here| channels.contains(here)) {
-        Some(here) => leave_room_activity(&here, user_id).await,
+    match here.filter(|here| channels.iter().any(|channel| channel == room_of_slot(here))) {
+        Some(here) => leave_slot(&here, user_id).await,
         None => Ok(()),
     }
 }
@@ -271,7 +275,7 @@ mod tests {
     async fn an_empty_one_waits_a_little() {
         let chat = id();
         let one = change_room_activity(&chat, |now| join(now, Watch, CHAT, "a")).await.unwrap().unwrap();
-        leave_room_activity(&chat, "a").await.unwrap();
+        leave_slot(&chat, "a").await.unwrap();
         let waits = seat(&chat, &one.id, EMPTY);
         let empty = get_room_activity(&chat).await.unwrap().unwrap();
         assert!(empty.people.is_empty() && empty.ends_at.unwrap() <= room_clock() + EMPTY_MS);
@@ -284,7 +288,7 @@ mod tests {
         come_due(&waits, room_clock() + 10 * EMPTY_MS).await.unwrap();
         assert!(get_room_activity(&chat).await.unwrap().is_some());
 
-        leave_room_activity(&chat, "b").await.unwrap();
+        leave_slot(&chat, "b").await.unwrap();
         come_due(&waits, room_clock()).await.unwrap();
         assert!(get_room_activity(&chat).await.unwrap().is_some(), "not before its time");
         come_due(&waits, room_clock() + EMPTY_MS + 1).await.unwrap();

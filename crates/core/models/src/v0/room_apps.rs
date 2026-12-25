@@ -413,6 +413,10 @@ auto_derived! {
         /// Being tried by its owner and testers: not reviewed yet
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
         pub test: bool,
+        /// Published, and this person may start its test version beside it
+        /// (`test` of `DataStartRoomApp`)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub can_test: bool,
         /// Its bot is on this server
         pub installed: bool,
     }
@@ -426,10 +430,18 @@ auto_derived! {
         /// What is open there now
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub activity: Option<RoomActivity>,
+        /// Test versions of published activities that run here and that this
+        /// person may try; each beside `activity`, never in it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub tests: Vec<RoomActivity>,
     }
 
     #[derive(Default)]
     pub struct DataStartRoomApp {
+        /// The test version of a published activity: from its `test_target`,
+        /// in a session of its own, only for its owner and testers
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub test: bool,
         /// What the person allows, after they were shown the card (it may be
         /// nothing). Left out: use what they allowed before, or ask
         #[cfg_attr(feature = "serde", serde(default))]
@@ -577,6 +589,9 @@ auto_derived! {
         pub people: Vec<RoomAppPerson>,
         /// Goes up with every change; an older one is never applied
         pub revision: u64,
+        /// Its owner and testers try it: not the one everybody opens
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub test: bool,
     }
 
     /// Activities of bots on a server

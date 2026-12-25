@@ -18,7 +18,7 @@ use axum::{
     http::{header::HeaderName, HeaderMap, HeaderValue, Method, StatusCode},
 };
 use futures::StreamExt as _;
-use revolt_activity_ticket::{fingerprint, open_ask_print, Print, AWAY, RESTLESS, 
+use revolt_activity_ticket::{beside, fingerprint, open_ask_print, Print, AWAY, RESTLESS, 
     open_ticket, passing_key, seal_ask, seal_ask_face, Answer, Ask, AskFace, LaunchKey, Passed, Place, Ticket, FACE_BYTES, PASSED_SECONDS,
 };
 use tokio::sync::{watch, Semaphore};
@@ -633,6 +633,12 @@ impl Gate {
             let mut r = page(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "", "default-src 'none'; sandbox");
             r.headers_mut().insert("location", HeaderValue::from_static("/.zrzur/frame"));
             r.headers_mut().insert("set-cookie", HeaderValue::from_str(&rules::seat_cookie(&id)).expect("plain text"));
+            let test = self.seats.lock().unwrap().get(&id).is_some_and(|seat| beside(&seat.guest.ticket.channel));
+            if test {
+                // the same origin as the published one: no file of that may
+                // be taken for one of the new version
+                r.headers_mut().insert("clear-site-data", HeaderValue::from_static("\"cache\""));
+            }
             return r;
         }
         if path == "/.zrzur/print" && method == Method::POST {
@@ -707,7 +713,9 @@ impl Gate {
             let Some(to) = to.and_then(|to| HeaderValue::from_str(&to).ok()) else { return plain(StatusCode::BAD_GATEWAY, "it leads outside") };
             back.insert("location", to);
         }
-        back.insert("cache-control", rules::kept_by_nobody_else(r.headers()));
+        // and none of the new version for one of the published one
+        let kept = if beside(&guest.ticket.channel) { HeaderValue::from_static("no-store") } else { rules::kept_by_nobody_else(r.headers()) };
+        back.insert("cache-control", kept);
         back.insert("vary", rules::by_person(r.headers()));
         for name in rules::PASS_BACK {
             if let Some(value) = r.headers().get(name) {

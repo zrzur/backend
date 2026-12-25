@@ -610,6 +610,7 @@ async fn only_our_service_learns_where_it_leads() {
     assert_ne!(ask("another-key-for-tests-32-characters", &s.bot.id, &session).await.status(), Status::Ok);
     assert_eq!(ask(KEY, &s.bot.id, "over").await.status(), Status::NotFound);
     assert_eq!(ask(KEY, &s.a.0.id, &session).await.status(), Status::NotFound, "another activity");
+    let files = place.files;
     // a test address counts only while it is tried
     s.set(|app| app.test_target = Some("https://try.birds.org".into())).await;
     let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
@@ -617,6 +618,7 @@ async fn only_our_service_learns_where_it_leads() {
     s.set(|app| app.state = RoomAppState::Testing).await;
     let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
     assert_eq!(place.ways, [("/".to_string(), "https://try.birds.org".to_string())]);
+    assert!(files.len() == 32 && place.files != files, "other files now");
     // in review everybody sees what would be published
     s.set(|app| app.state = RoomAppState::Review).await;
     let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
@@ -832,6 +834,252 @@ async fn a_reviewer_opens_what_they_took_up() {
 }
 
 /// A name or a picture they do not show here does not get out by a fault
+/// The data of the published activity, as its owner sends it
+fn as_sent(testers: &[&str], test_target: Option<&str>) -> Value {
+    json!({
+        "developer": "Bird Games", "description": "Draw together", "max_people": 8,
+        "mappings": [{ "prefix": "/", "target": "https://draw.birds.org" }],
+        "platforms": ["desktop"], "places": ["voice", "chat"], "testers": testers, "test_target": test_target,
+        "permissions": [{ "id": "voice.read", "reason": "Shows who talks" }],
+    })
+}
+
+/// Published, with a new version at an address of its own that `a` (its owner)
+/// and `b` may try
+async fn with_a_test_version() -> Setup {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let b = s.b.0.id.clone();
+    s.set(|app| {
+        app.places = vec![RoomAppPlace::Voice, RoomAppPlace::Chat];
+        app.testers = vec![b];
+        app.test_target = Some("https://try.birds.org".into());
+        app.verified_hosts.push(RoomAppVerifiedHost { host: "try.birds.org".into(), method: RoomAppProof::Dns, at: 1, lost_at: None });
+    })
+    .await;
+    for user in [&s.a.0, &s.b.0] {
+        s.sit(user).await;
+    }
+    s
+}
+
+impl Setup {
+    /// A member who is no tester, in the same room
+    async fn stranger(&self) -> (User, Session) {
+        let (_, session, user) = self.h.new_user().await;
+        Member::create(&self.h.db, &self.server, &user, None).await.expect("member");
+        self.sit(&user).await;
+        (user, session)
+    }
+
+    async fn tests(&self, who: &Session) -> Value {
+        self.list(who).await.get("tests").cloned().unwrap_or(json!([]))
+    }
+
+    async fn ask_place(&self, slot: &str, session: &str) -> (Status, Option<Place>) {
+        let ask = Ask { app: self.bot.id.clone(), sessions: vec![(slot.into(), session.into())], expires: room_clock() / 1000 + 30 };
+        let r = self.h.client.post("/activities/place").body(seal_ask(KEY, &ask)).dispatch().await;
+        (r.status(), r.into_json().await)
+    }
+
+    async fn stays(&self, slot: &str, session: &str) -> usize {
+        let ask = Ask { app: self.bot.id.clone(), sessions: vec![(slot.into(), session.into())], expires: room_clock() / 1000 + 30 };
+        let r = self.h.client.post("/activities/still_there").body(seal_ask(KEY, &ask)).dispatch().await;
+        r.into_json::<Answer>().await.unwrap().sessions.first().map_or(0, |(_, people)| people.len())
+    }
+}
+
+/// A new version is tried beside the published one: who may, what they get,
+/// and that neither ever is the other
+#[rocket::async_test]
+async fn a_test_version_runs_beside_the_published_one() {
+    let s = with_a_test_version().await;
+    let (c, c_session) = s.stranger().await;
+    let key = LaunchKey::read(&config().await.features.room_activities.launch_key).unwrap();
+    let slot = format!("{}~{}", s.room.id(), s.bot.id);
+
+    // who may see that there is one
+    for (who, may) in [(&s.a.1, true), (&s.b.1, true), (&c_session, false)] {
+        let list = s.list(who).await;
+        assert_eq!((list["apps"][0].get("can_test"), list["apps"].as_array().unwrap().len()), (may.then_some(&json!(true)), 1), "{list}");
+        assert!(list["apps"][0].get("test").is_none(), "{list}");
+        let (_, card) = s.call(who, Method::Get, &format!("/room_apps/{}", s.bot.id), None).await;
+        assert_eq!(card.get("can_test"), may.then_some(&json!(true)), "{card}");
+    }
+    assert_eq!(s.open(&c_session, json!({ "test": true, "consents": [] })).await.0, Status::NotFound);
+
+    // everybody's, and the owner tries the new one, at once in one room
+    let (_, public) = s.open(&c_session, json!({ "consents": [] })).await;
+    let mut of_c = PubSubTestHelper::new(&format!("{}!", c.id)).await;
+    let mut of_b = PubSubTestHelper::new(&format!("{}!", s.b.0.id)).await;
+    let mut of_bot = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let mut of_room = PubSubTestHelper::new(s.room.id()).await;
+    let (_, asked) = s.open(&s.a.1, json!({ "test": true })).await;
+    assert_eq!((&asked["result"], &asked["app"]["test"]), (&json!("consent_needed"), &json!(true)), "{asked}");
+    let (status, test) = s.open(&s.a.1, json!({ "test": true, "consents": [] })).await;
+    assert_eq!((status, &test["session"]["app"]["test"]), (Status::Ok, &json!(true)), "{test}");
+    let id = |body: &Value| body["session"]["_id"].as_str().unwrap().to_owned();
+    let (public_id, test_id) = (id(&public), id(&test));
+    assert_ne!(public_id, test_id);
+    assert_eq!(get_room_activity(s.room.id()).await.unwrap().unwrap().people, [c.id.clone()]);
+
+    // the word in the launch token, and the room by its real name
+    let of = |body: &Value| key.open(body["launch_token"].as_str().unwrap()).unwrap();
+    assert_eq!((of(&public).test, of(&test).test), (false, true));
+    assert_eq!((of(&test).room.as_str(), of(&public).room.as_str()), (s.room.id(), s.room.id()));
+    let again = format!("/channels/{}/room_apps/{}/launch_token", s.room.id(), s.bot.id);
+    let (_, fresh) = s.call(&s.a.1, Method::Post, &again, Some(json!({ "session": test_id }))).await;
+    assert_eq!((of(&fresh).test, of(&fresh).session), (true, test_id.clone()));
+    let (_, fresh) = s.call(&c_session, Method::Post, &again, Some(json!({ "session": public_id }))).await;
+    assert!(!of(&fresh).test);
+    assert_eq!(s.call(&c_session, Method::Post, &again, Some(json!({ "session": test_id }))).await.0, Status::NotFound);
+
+    // where each of them leads
+    let (_, place) = s.ask_place(&slot, &test_id).await;
+    let place = place.unwrap();
+    assert_eq!((place.ways[0].1.as_str(), place.room.as_deref()), ("https://try.birds.org", Some(s.room.id())));
+    let (_, open) = s.ask_place(s.room.id(), &public_id).await;
+    let open = open.unwrap();
+    assert_eq!((open.ways[0].1.as_str(), open.room), ("https://draw.birds.org", None));
+    assert_ne!(open.files, place.files);
+    assert_eq!(s.ask_place(s.room.id(), &test_id).await.0, Status::NotFound);
+    assert_eq!(s.ask_place(&slot, &public_id).await.0, Status::NotFound);
+
+    // who hears of it: the other tester at once, the bot, and nobody else
+    let event = of_b.wait_for_event(|e| matches!(e, EventV1::RoomTestActivityUpdate { .. })).await;
+    let EventV1::RoomTestActivityUpdate { id: channel, app_id, activity: Some(seen), .. } = event else { panic!("{event:?}") };
+    assert_eq!((channel.as_str(), &app_id, seen.id.as_str()), (s.room.id(), &s.bot.id, test_id.as_str()));
+    assert!(seen.app.unwrap().known_as.is_empty(), "not in it yet: no numbers");
+    let event = of_bot.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionStart { .. })).await;
+    let EventV1::RoomAppSessionStart { session } = event else { unreachable!() };
+    assert_eq!((session.test, session.channel_id.as_str()), (true, s.room.id()));
+    assert_eq!((s.tests(&s.b.1).await[0]["_id"].clone(), s.tests(&c_session).await), (json!(test_id), json!([])));
+    let (_, info) = s.call(&s.b.1, Method::Get, &format!("/channels/{}/activity", s.room.id()), None).await;
+    assert_eq!((&info["activity"]["_id"], &info["tests"][0]["_id"]), (&json!(public_id), &json!(test_id)), "{info}");
+
+    // the tester joins; a stranger does not, also not with its id
+    let (status, body) = s.open(&s.b.1, json!({ "test": true, "join": test_id, "consents": [] })).await;
+    assert_eq!((status, id(&body)), (Status::Ok, test_id.clone()), "{body}");
+    for body in [json!({ "test": true, "join": test_id, "consents": [] }), json!({ "join": test_id, "consents": [] })] {
+        assert_eq!(s.open(&c_session, body).await.0, Status::NotFound);
+    }
+    assert_eq!((s.stays(&slot, &test_id).await, s.stays(s.room.id(), &public_id).await), (2, 1));
+    // one activity at a time: over to the public one, out of the other
+    let (_, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+    assert_eq!((id(&body), s.stays(&slot, &test_id).await, s.stays(s.room.id(), &public_id).await), (public_id.clone(), 1, 2));
+
+    // counted is only what everybody opens
+    let (_, days) = s.call(&s.a.1, Method::Get, &format!("/bots/{}/room_app/days", s.bot.id), None).await;
+    assert_eq!((&days["days"][0]["started"], &days["days"][0]["joined"]), (&json!(1), &json!(2)), "{days}");
+
+    // leaving works as ever, and the last one ends it
+    s.call(&s.a.1, Method::Delete, &format!("/channels/{}/activity", s.room.id()), None).await;
+    of_b.wait_for_event(|e| matches!(e, EventV1::RoomTestActivityUpdate { activity: None, .. })).await;
+    assert_eq!((s.tests(&s.a.1).await, s.running().await), (json!([]), true));
+    // neither the room nor the stranger heard a word of it
+    of_room.wait_for_event(|e| {
+        assert!(!format!("{e:?}").contains(&test_id), "{e:?}");
+        matches!(e, EventV1::RoomActivityUpdate { activity: Some(a), .. } if a.people.len() == 2)
+    }).await;
+    s.call(&c_session, Method::Delete, &format!("/channels/{}/activity", s.room.id()), None).await;
+    s.open(&c_session, json!({ "consents": [] })).await;
+    of_c.wait_for_event(|e| {
+        assert!(!matches!(e, EventV1::RoomTestActivityUpdate { .. }), "{e:?}");
+        matches!(e, EventV1::RoomActivityUpdate { activity: Some(a), .. } if a.people.last() == Some(&c.id))
+    }).await;
+}
+
+/// What takes the right to it away also ends it, and leaves the published one
+/// alone wherever that may go on
+#[rocket::async_test]
+async fn a_test_version_ends_with_its_right() {
+    let s = with_a_test_version().await;
+    let (_, c_session) = s.stranger().await;
+    let slot = format!("{}~{}", s.room.id(), s.bot.id);
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let try_it = async || {
+        s.open(&c_session, json!({ "consents": [] })).await;
+        let (status, body) = s.open(&s.a.1, json!({ "test": true, "consents": [] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        s.open(&s.b.1, json!({ "test": true, "consents": [] })).await;
+        let id = body["session"]["_id"].as_str().unwrap().to_owned();
+        assert_eq!(s.stays(&slot, &id).await, 2);
+        id
+    };
+    let public = async || get_room_activity(s.room.id()).await.unwrap().map(|a| a.id);
+
+    // no tester any more, in the middle of it: out at once, the owner goes on
+    let id = try_it().await;
+    let before = public().await;
+    assert!(before.is_some());
+    let (status, body) = s.call(&s.a.1, Method::Put, &path, Some(as_sent(&[], Some("https://try.birds.org")))).await;
+    assert_eq!((status, &body["app"]["state"]), (Status::Ok, &json!("published")), "{body}");
+    assert_eq!(get_room_activity(&slot).await.unwrap().unwrap().people, [s.a.0.id.clone()]);
+    assert_eq!(s.open(&s.b.1, json!({ "test": true, "consents": [] })).await.0, Status::NotFound);
+    assert_eq!((public().await, s.tests(&s.b.1).await), (before.clone(), json!([])));
+    // the same if nobody said so but the gateway asks
+    let b = s.b.0.id.clone();
+    s.set(|app| app.testers = vec![b]).await;
+    s.open(&s.b.1, json!({ "test": true, "consents": [] })).await;
+    s.set(|app| app.testers = vec![]).await;
+    assert_eq!(s.stays(&slot, &id).await, 1);
+
+    // another address: over, also the page; the public one goes on
+    let (_, body) = s.call(&s.a.1, Method::Put, &path, Some(as_sent(&[], Some("https://new.birds.org")))).await;
+    assert_eq!((&body["app"]["state"], &body["unproved_hosts"]), (&json!("published"), &json!(["new.birds.org"])), "{body}");
+    assert_eq!((get_room_activity(&slot).await.unwrap(), s.ask_place(&slot, &id).await.0), (None, Status::NotFound));
+    // not proved: no test version, and the published one opens as ever
+    assert_eq!(s.open(&s.a.1, json!({ "test": true, "consents": [] })).await.0, Status::NotFound);
+    assert_eq!(public().await, before);
+
+    let again = async || {
+        let b = s.b.0.id.clone();
+        s.set(|app| {
+            app.state = RoomAppState::Published;
+            app.testers = vec![b];
+            app.test_target = Some("https://try.birds.org".into());
+            app.verified_hosts = ["draw.birds.org", "try.birds.org"].map(|host| RoomAppVerifiedHost { host: host.into(), method: RoomAppProof::Dns, at: 1, lost_at: None }).into();
+        })
+        .await;
+    };
+    // the team stops it: both are over, and neither opens
+    again().await;
+    let id = try_it().await;
+    s.set(|app| {
+        app.stopped = true;
+        app.state = RoomAppState::Paused;
+    })
+    .await;
+    assert_eq!(s.stays(&slot, &id).await, 0);
+    for test in [true, false] {
+        assert_eq!(s.open(&s.a.1, json!({ "test": test, "consents": [] })).await.0, Status::NotFound);
+    }
+    s.set(|app| app.stopped = false).await;
+    // its owner pauses it
+    again().await;
+    try_it().await;
+    s.call(&s.a.1, Method::Post, &format!("{path}/pause"), Some(json!({ "paused": true }))).await;
+    assert_eq!((get_room_activity(&slot).await.unwrap(), public().await), (None, None));
+    // the server blocks it
+    again().await;
+    try_it().await;
+    s.switch(json!({ "blocked": [s.bot.id] })).await;
+    assert_eq!((get_room_activity(&slot).await.unwrap(), public().await), (None, None));
+    s.switch(json!({ "blocked": [] })).await;
+    // out of the call, out of it
+    try_it().await;
+    for user in [&s.a.0, &s.b.0] {
+        delete_voice_state(&UserVoiceChannel::from_channel(&s.room), &user.id).await.unwrap();
+    }
+    assert_eq!((get_room_activity(&slot).await.unwrap(), public().await.is_some()), (None, true));
+    // the room is deleted
+    s.sit(&s.a.0).await;
+    s.open(&s.a.1, json!({ "test": true, "consents": [] })).await;
+    assert!(get_room_activity(&slot).await.unwrap().is_some());
+    s.room.delete(&s.h.db).await.unwrap();
+    assert_eq!((get_room_activity(&slot).await.unwrap(), public().await), (None, None));
+}
+
 #[rocket::async_test]
 async fn a_fault_shows_no_other_name() {
     use super::room_apps::own_here;

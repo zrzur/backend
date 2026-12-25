@@ -34,6 +34,10 @@ pub struct Launch {
     /// Different for every token: a server that accepts each once is safe
     /// from one that was copied
     pub jti: String,
+    /// Its owner and testers try it; missing in what everybody opens. The
+    /// room is the same one as of the public session beside it
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub test: bool,
 }
 
 pub struct LaunchKey(pub(crate) SigningKey);
@@ -110,7 +114,11 @@ mod tests {
             iat: 1,
             exp: 121,
             jti: "J".into(),
+            test: false,
         };
+        // public ones look as if there were no such word
+        assert!(!serde_json::to_string(&launch).unwrap().contains("test"));
+        assert!(serde_json::to_string(&Launch { test: true, ..launch.clone() }).unwrap().ends_with(r#""test":true}"#));
         let token = key.sign(&launch);
         // the way a developer does it: nothing but the token and the key set
         let jwk = key.jwks()["keys"][0].clone();

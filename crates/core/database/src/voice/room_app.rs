@@ -11,7 +11,7 @@ use revolt_models::v0::{RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp
 use revolt_result::{create_error, Result, ToRevoltError};
 use ulid::Ulid;
 
-use super::{change_room_activity, get_connection, get_room_activity, leave, ActivityChange};
+use super::{activity::all_slots, room_of_slot, tested_app, change_room_activity, get_connection, get_room_activity, leave, leave_slot, stop_watching, ActivityChange};
 use crate::events::client::EventV1;
 
 /// Longer than any room's state is kept
@@ -89,7 +89,7 @@ pub fn app_session(channel_id: &str, activity: &RoomActivity) -> Option<RoomAppS
         id: activity.id.clone(),
         app_id: app.app_id.clone(),
         // never the id of a private chat
-        channel_id: app.room.clone().unwrap_or_else(|| channel_id.to_string()),
+        channel_id: app.room.clone().unwrap_or_else(|| room_of_slot(channel_id).to_string()),
         server_id: app.server.clone(),
         started_at: Ulid::from_string(&activity.id).map(|id| id.timestamp_ms() as i64).unwrap_or_default(),
         people: activity.people.iter().filter_map(|user| app.known_as.get(user))
@@ -97,6 +97,7 @@ pub fn app_session(channel_id: &str, activity: &RoomActivity) -> Option<RoomAppS
             .map(|person| RoomAppPerson { voice: false, ..person.clone() })
             .collect(),
         revision: activity.revision,
+        test: app.test,
     })
 }
 
@@ -219,10 +220,31 @@ pub async fn end_app_sessions(app_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// End the test version of a published activity: it runs from another address
+/// now, or from none
+pub async fn end_app_tests(app_id: &str) -> Result<()> {
+    for slot in rooms_of(app_id).await?.iter().filter(|slot| tested_app(slot).is_some()) {
+        end_in(slot, &|id| id == app_id).await?;
+    }
+    Ok(())
+}
+
+/// No tester any more: out of its test version wherever they are, and
+/// they hear of it no longer
+pub async fn leave_app_tests(app_id: &str, user_id: &str) -> Result<()> {
+    for slot in rooms_of(app_id).await?.iter().filter(|slot| tested_app(slot).is_some()) {
+        leave_slot(slot, user_id).await?;
+        stop_watching(slot, user_id).await?;
+    }
+    Ok(())
+}
+
 /// End apps in some rooms: a server blocked them or switched them off
 pub async fn end_apps_in(channels: &[String], over: impl Fn(&str) -> bool + Sync) -> Result<()> {
     for channel in channels {
-        end_in(channel, &over).await?;
+        for slot in all_slots(channel).await? {
+            end_in(&slot, &over).await?;
+        }
     }
     Ok(())
 }
@@ -230,10 +252,12 @@ pub async fn end_apps_in(channels: &[String], over: impl Fn(&str) -> bool + Sync
 /// The rooms are gone: everything that runs in them is over
 pub async fn end_all_in(channels: &[String]) -> Result<()> {
     for channel in channels {
-        change_room_activity(channel, |before| {
-            Ok(if before.is_some() { ActivityChange::To(None) } else { ActivityChange::Same })
-        })
-        .await?;
+        for slot in all_slots(channel).await? {
+            change_room_activity(&slot, |before| {
+                Ok(if before.is_some() { ActivityChange::To(None) } else { ActivityChange::Same })
+            })
+            .await?;
+        }
     }
     Ok(())
 }

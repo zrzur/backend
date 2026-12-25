@@ -562,11 +562,13 @@ pub async fn delete_channel_voice_state(
 
     // its activity is over, and everybody in it hears so; after the seats, so
     // that somebody joining at this moment finds no seat any more
-    change_room_activity(&channel.id, |before| {
-        // one in a private chat has nothing to do with the call there
-        Ok(if before.is_some_and(|a| a.place.is_none()) { ActivityChange::To(None) } else { ActivityChange::Same })
-    })
-    .await?;
+    for slot in activity::all_slots(&channel.id).await? {
+        change_room_activity(&slot, |before| {
+            // one in a private chat has nothing to do with the call there
+            Ok(if before.is_some_and(|a| a.place.is_none()) { ActivityChange::To(None) } else { ActivityChange::Same })
+        })
+        .await?;
+    }
     Ok(())
 }
 

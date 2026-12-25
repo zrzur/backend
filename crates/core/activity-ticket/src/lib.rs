@@ -144,6 +144,12 @@ pub fn open_ticket(key: &str, sealed: &str, now: u64) -> Option<Ticket> {
     open::<Ticket>(key, TICKET, sealed).filter(|t| t.expires > now && t.expires <= now + 2 * TICKET_SECONDS)
 }
 
+/// Whether a session with this channel is the test version beside a published
+/// activity: the API names its place `<channel>~<app>`
+pub fn beside(channel: &str) -> bool {
+    channel.contains('~')
+}
+
 pub fn seal_ask(key: &str, ask: &Ask) -> String {
     seal(key, ASK, ask)
 }

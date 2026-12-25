@@ -120,9 +120,10 @@ async fn a_host_has_to_be_proved_before_anybody_opens_it() {
 /// A domain that ran out: seven days, then a pause, and back with a new proof
 #[rocket::async_test]
 async fn the_proof_is_looked_for_every_day() {
-    use crate::util::{activity_upkeep::{is_it_us, proofs_there, settle}, ownership_probe::set_test_answer};
+    use crate::util::{activity_upkeep::look_at_proofs, ownership_probe::set_test_answer};
     use revolt_models::v0::{RoomAppProof, RoomAppState, RoomAppVerifiedHost};
     const DAY: i64 = 24 * 60 * 60 * 1000;
+    const OWN: &str = "http://own.proofs.test:14702";
     let s = setup().await;
     let path = format!("/bots/{}/room_app", s.bot.id);
     let host = format!("{}.birds.org", s.bot.id.to_lowercase());
@@ -140,13 +141,8 @@ async fn the_proof_is_looked_for_every_day() {
     let key = revolt_config::config().await.features.room_activities.key;
     let look = async |at: i64| {
         let bot = s.h.db.fetch_bot(&s.bot.id).await.unwrap();
-        settle(&s.h.db, &bot, &proofs_there(&key, &bot).await, at).await.unwrap()
+        look_at_proofs(&s.h.db, &key, OWN, &[bot], at).await
     };
-    // nothing at all found on two hosts is our own fault; on one it is not
-    let found = |hosts: &[(&str, bool)]| hosts.iter().map(|(host, there)| (host.to_string(), *there)).collect();
-    assert!(is_it_us(&[found(&[("a", false)]), found(&[("b", false)])]));
-    assert!(!is_it_us(&[found(&[("a", false)]), found(&[("b", true)])]));
-    assert!(!is_it_us(&[found(&[("a", false)]), found(&[("a", false)])]) && !is_it_us(&[]));
     let dns = format!("dns:_zrzur-verification.{host}");
     // there, the other way round than it was proved: nothing changes
     set_test_answer(&dns, vec![proof.clone()]);
@@ -174,6 +170,49 @@ async fn the_proof_is_looked_for_every_day() {
     assert_eq!(call(&s.h, &s.session.token, Method::Post, &format!("{path}/verify_host"), Some(json!({ "host": host, "method": "dns" }))).await.0, Status::Ok);
     let (status, body) = call(&s.h, &s.session.token, Method::Post, &format!("{path}/pause"), Some(json!({ "paused": false }))).await;
     assert_eq!((status, &body["app"]["state"]), (Status::Ok, &json!("published")), "{body}");
+}
+
+/// Whose fault a missing proof is: only if our resolver answers nothing at
+/// all it is ours, however few developers there are
+#[rocket::async_test]
+async fn a_missing_proof_is_theirs_while_our_resolver_answers() {
+    use crate::util::{activity_upkeep::look_at_proofs, ownership_probe::set_test_answer};
+    use revolt_models::v0::{RoomAppProof, RoomAppState, RoomAppVerifiedHost};
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let s = setup().await;
+    let name = s.bot.id.to_lowercase();
+    // two hosts of one developer are all there is on this platform
+    let hosts = [format!("one.{name}.birds.org"), format!("two.{name}.birds.org")];
+    let mut data = activity(&hosts[0]);
+    data["mappings"] = json!([{ "prefix": "/", "target": format!("https://{}", hosts[0]) }, { "prefix": "/two", "target": format!("https://{}", hosts[1]) }]);
+    let (status, body) = call(&s.h, &s.session.token, Method::Put, &format!("/bots/{}/room_app", s.bot.id), Some(data)).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let proof = body["proof"].as_str().unwrap().to_owned();
+    let mut app = s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    app.state = RoomAppState::Published;
+    app.verified_hosts = hosts.iter().map(|host| RoomAppVerifiedHost { host: host.clone(), method: RoomAppProof::Dns, at: 1, lost_at: None }).collect();
+    app.revision += 1;
+    assert!(s.h.db.save_room_app(&s.bot.id, Some(app.revision - 1), Some(&app)).await.unwrap());
+    let key = revolt_config::config().await.features.room_activities.key;
+    let own = format!("own.{name}.test");
+    let look = async |at: i64| {
+        let bot = s.h.db.fetch_bot(&s.bot.id).await.unwrap();
+        look_at_proofs(&s.h.db, &key, &format!("https://{own}/api"), &[bot], at).await;
+        let app = s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+        (app.state, app.verified_hosts.iter().map(|host| host.lost_at).collect::<Vec<_>>())
+    };
+    // no name server says anything, not even about ourselves: ours, for as
+    // long as it lasts
+    assert_eq!(look(DAY).await, (RoomAppState::Published, vec![None, None]));
+    assert_eq!(look(30 * DAY).await, (RoomAppState::Published, vec![None, None]));
+    // it answers about us, so the silence about them is their own
+    set_test_answer(&format!("dns:{own}"), vec![]);
+    assert_eq!(look(31 * DAY).await, (RoomAppState::Published, vec![Some(31 * DAY); 2]));
+    // one of them is back; a clear answer without the proof about the other
+    set_test_answer(&format!("dns:_zrzur-verification.{}", hosts[0]), vec![proof]);
+    set_test_answer(&format!("dns:_zrzur-verification.{}", hosts[1]), vec!["v=spf1 -all".into()]);
+    assert_eq!(look(32 * DAY).await, (RoomAppState::Published, vec![None, Some(31 * DAY)]));
+    assert_eq!(look(38 * DAY).await, (RoomAppState::Paused, vec![None]));
 }
 
 #[rocket::async_test]

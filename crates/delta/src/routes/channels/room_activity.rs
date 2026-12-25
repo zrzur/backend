@@ -199,8 +199,8 @@ pub(super) async fn a_few(what: &str, user: &str, most: i64) -> Result<()> {
 
 /// Somebody went into an activity: they are out of any other one, and
 /// in a chat they have a seat
-pub(super) async fn came_in(room: &Room, user: &User, activity: &RoomActivity) -> Result<()> {
-    only_here(room.channel.id(), &user.id).await?;
+pub(super) async fn came_in(room: &Room, slot: &str, user: &User, activity: &RoomActivity) -> Result<()> {
+    only_here(slot, &user.id).await?;
     if room.place.is_some() {
         still_here(room.channel.id(), &activity.id, &user.id).await?;
     }
@@ -228,6 +228,7 @@ pub async fn fetch_activity(
     let room = room_of(db, &user, &target).await?;
     let activity = shown(&room, get_room_activity(room.channel.id()).await?, &user);
     Ok(Json(RoomActivityInfo {
+        tests: super::room_apps::tests_for(db, &room, &user).await?,
         available: room.available,
         activity,
         open: None,
@@ -273,7 +274,7 @@ pub async fn join_activity(
         return Err(error);
     }
     if let Some(activity) = &activity {
-        came_in(&room, &user, activity).await?;
+        came_in(&room, id, &user, activity).await?;
     }
 
     let open = match (&activity, kind) {
@@ -285,6 +286,7 @@ pub async fn join_activity(
     Ok(Json(RoomActivityInfo {
         available: room.available,
         activity,
+        tests: vec![],
         open,
         now: room_clock(),
     }))
@@ -375,6 +377,7 @@ pub async fn steer_watch(
     })
     .await?;
     Ok(Json(RoomActivityInfo {
+        tests: vec![],
         available: room.available,
         activity,
         open: None,

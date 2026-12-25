@@ -8,7 +8,7 @@
 //! on the rest of the API, so scopes cannot bypass any permission.
 
 use revolt_database::{
-    util::permissions::DatabasePermissionQuery, voice::get_room_activity, Bot, Database, Member, OAuthSession, Server, User,
+    util::permissions::DatabasePermissionQuery, voice::find_session, Bot, Database, Member, OAuthSession, Server, User,
 };
 use revolt_models::v0::{parse_scopes, oauth_limits, oauth_scopes, OAuthServer};
 use revolt_permissions::{calculate_server_permissions, ChannelPermission};
@@ -69,9 +69,8 @@ pub async fn oauth_server(
 /// it these scopes there. Their other rights in the room are looked at all the
 /// time while pages are open, and whoever loses one is taken out of it.
 pub async fn session_holds(db: &Database, app_id: &str, user_id: &str, session: &OAuthSession, scopes: &[String]) -> Result<bool> {
-    let Some(activity) = get_room_activity(&session.channel_id).await? else { return Ok(false) };
-    if activity.id != session.id
-        || activity.app.as_ref().is_none_or(|app| app.app_id != app_id)
+    let Some((_, activity)) = find_session(&session.channel_id, &session.id).await? else { return Ok(false) };
+    if activity.app.as_ref().is_none_or(|app| app.app_id != app_id)
         || !activity.people.iter().any(|id| id == user_id)
     {
         return Ok(false);

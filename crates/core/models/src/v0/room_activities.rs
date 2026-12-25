@@ -97,6 +97,10 @@ auto_derived! {
         pub available: Vec<RoomActivityKind>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub activity: Option<RoomActivity>,
+        /// Test versions of published activities that run here and that this
+        /// person may try; each beside `activity`, never in it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub tests: Vec<RoomActivity>,
         /// Address to open once, only for the person who asked and only for
         /// half a minute (activities that are a page)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
