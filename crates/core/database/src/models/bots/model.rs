@@ -340,8 +340,8 @@ impl Bot {
         if self.room_app.is_some() {
             crate::voice::end_app_sessions(&self.id).await?;
         }
-        if let Some(cover) = self.room_app.as_ref().and_then(|app| app.cover.as_ref()) {
-            db.mark_attachment_as_deleted(&cover.id).await?;
+        for id in self.room_app.iter().flat_map(crate::room_app_files) {
+            db.mark_attachment_as_deleted(&id).await?;
         }
         db.delete_room_app_consents(&self.id).await?;
         db.delete_bot(&self.id).await?;

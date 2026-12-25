@@ -4,7 +4,8 @@
 use revolt_activity_ticket::host_proof;
 use revolt_config::{config, FeaturesRoomActivities, Settings};
 use revolt_database::{
-    change_room_app, ensure_entry_command, events::client::told, pause_room_app, submit_room_app, unproved_hosts,
+    change_room_app, ensure_entry_command, events::client::told, look_changed, look_of, missing_in_room_app, pause_room_app, room_app_files,
+    room_app_refused, submit_room_app, unproved_hosts,
     util::reference::Reference,
     voice::end_app_sessions,
     Bot, Database, File, Metadata, RoomAppRules, User, DNS_RECORD_PREFIX, WEBSITE_PATH,
@@ -16,24 +17,27 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 
-use crate::util::ownership_probe;
+use crate::{routes::channels::room_apps::there, util::ownership_probe};
 
 /// Smallest cover, in pixels: it fills the start card on a big screen
 const COVER: (isize, isize) = (1280, 720);
 
 fn wrong(what: &str) -> revolt_result::Error {
-    create_error!(FailedValidation {
-        error: what.to_string()
-    })
+    room_app_refused(&[(what.to_owned(), None)])
 }
 
 /// Whether an uploaded file is their own and big enough for its place;
 /// `what` is said if it is too small
 pub(crate) async fn fits(db: &Database, by: &str, tag: &str, id: &str, what: &str) -> Result<()> {
     let least = if tag == "icons" { (1, 1) } else { COVER };
-    let file = db.fetch_attachment(tag, id).await?;
+    let gone = || wrong(match tag {
+        "previews" => "preview_gone",
+        "icons" => "icon_gone",
+        _ => "cover_gone",
+    });
+    let file = there(db.fetch_attachment(tag, id).await)?.ok_or_else(gone)?;
     if file.uploader_id.as_deref() != Some(by) {
-        return Err(create_error!(NotFound));
+        return Err(gone());
     }
     match file.metadata {
         Metadata::Image { width, height, .. } if width >= least.0 && height >= least.1 => Ok(()),
@@ -43,18 +47,31 @@ pub(crate) async fn fits(db: &Database, by: &str, tag: &str, id: &str, what: &st
     }
 }
 
-/// Everybody can read its rules and reach somebody
-pub(crate) fn addresses_given(bot: &Bot) -> Result<()> {
-    for (field, address) in [
-        ("terms_of_service_url", &bot.terms_of_service_url),
-        ("privacy_policy_url", &bot.privacy_policy_url),
-        ("support_url", &bot.support_url),
-    ] {
-        if address.is_empty() {
-            return Err(wrong(field));
-        }
+/// It says what it is, everybody can read its rules and reach somebody. All
+/// that is missing at once
+pub(crate) fn complete(app: &RoomApp, bot: &Bot) -> Result<()> {
+    let missing = missing_in_room_app(app, bot);
+    if missing.is_empty() { Ok(()) } else { Err(room_app_refused(&missing)) }
+}
+
+/// Files nothing points at any more go
+async fn drop_files(db: &Database, before: &RoomApp, after: Option<&RoomApp>) -> Result<()> {
+    let kept = after.map(room_app_files).unwrap_or_default();
+    for id in room_app_files(before).iter().filter(|id| !kept.contains(id)) {
+        db.mark_attachment_as_deleted(id).await?;
     }
     Ok(())
+}
+
+/// Save it, and delete the files that are not used any more: the old ones, or
+/// the new ones if it was not saved
+pub(crate) async fn keep(db: &Database, bot: &str, before: &RoomApp, after: &RoomApp) -> Result<()> {
+    let saved = db.save_room_app(bot, Some(before.revision), Some(after)).await;
+    if !matches!(saved, Ok(true)) {
+        drop_files(db, after, Some(before)).await?;
+        return Err(saved.err().unwrap_or_else(overtaken));
+    }
+    drop_files(db, before, Some(after)).await
 }
 
 /// The host has activities of bots switched on
@@ -97,17 +114,23 @@ async fn owned(db: &Database, user: &User, target: &Reference<'_>) -> Result<Bot
     Ok(bot)
 }
 
-fn answer(features: &FeaturesRoomActivities, bot: &Bot, app: RoomApp) -> Json<RoomAppOwned> {
-    Json(RoomAppOwned {
+async fn answer(db: &Database, features: &FeaturesRoomActivities, bot: &Bot, app: RoomApp) -> Result<Json<RoomAppOwned>> {
+    Ok(Json(RoomAppOwned {
         unproved_hosts: unproved_hosts(&app),
         proof: host_proof(&features.key, &bot.id, &bot.owner),
+        look_changed: look_changed(&app, &look_of(&db.fetch_user(&bot.id).await?)),
         app,
-    })
+    }))
+}
+
+/// A bot the platform or its owner's suspension switched off changes nothing
+async fn awake(db: &Database, bot: &Bot) -> Result<()> {
+    if revolt_database::bot_may_receive(db, bot).await { Ok(()) } else { Err(wrong("bot_off")) }
 }
 
 /// Somebody else (another window, or the platform) changed it meanwhile
 fn overtaken() -> revolt_result::Error {
-    create_error!(OperationFailed)
+    wrong("changed_meanwhile")
 }
 
 /// # Fetch Bot Activity
@@ -121,7 +144,7 @@ pub async fn fetch_room_app(db: &State<Database>, user: User, target: Reference<
     let features = apps_on(&settings)?;
     let bot = owned(db, &user, &target).await?;
     let app = bot.room_app.clone().ok_or_else(|| create_error!(NotFound))?;
-    Ok(answer(features, &bot, app))
+    answer(db, features, &bot, app).await
 }
 
 /// # Set Bot Activity
@@ -142,9 +165,7 @@ pub async fn set_room_app(
     let settings = config().await;
     let features = apps_on(&settings)?;
     let bot = owned(db, &user, &target).await?;
-    if !revolt_database::bot_may_receive(db, &bot).await {
-        return Err(create_error!(InvalidOperation));
-    }
+    awake(db, &bot).await?;
     let data = data.into_inner();
     let blocked = own_hosts(&settings);
     let rules = RoomAppRules { local: features.local_targets(), blocked: &blocked };
@@ -190,6 +211,12 @@ pub async fn set_room_app(
     }
     .await;
     // what nothing points at any more goes: the old ones, or the new ones
+    if stored.is_ok() {
+        // a name and a picture that waited, too
+        for icon in old.iter().filter(|_| app.new_look.is_none()).filter_map(|o| o.new_look.as_ref()?.icon.as_ref()) {
+            left.push(icon.id.clone());
+        }
+    }
     for id in if stored.is_ok() { left } else { taken } {
         db.mark_attachment_as_deleted(&id).await?;
     }
@@ -204,7 +231,7 @@ pub async fn set_room_app(
     if old.is_some_and(|o| !same_for_players(o, &app)) {
         end_app_sessions(&bot.id).await?;
     }
-    Ok(answer(features, &bot, app))
+    answer(db, features, &bot, app).await
 }
 
 /// Whether a running session can go on after this change
@@ -224,9 +251,7 @@ async fn store(db: &Database, bot: &Bot, old: &RoomApp, new: &RoomApp) -> Result
     if old == new {
         return Ok(());
     }
-    if !db.save_room_app(&bot.id, Some(old.revision), Some(new)).await? {
-        return Err(overtaken());
-    }
+    keep(db, &bot.id, old, new).await?;
     // sent in: pages of the test address are not what is reviewed
     if new.state == RoomAppState::Paused || new.state == RoomAppState::Review && new.test_target.is_some() {
         end_app_sessions(&bot.id).await?;
@@ -237,23 +262,34 @@ async fn store(db: &Database, bot: &Bot, old: &RoomApp, new: &RoomApp) -> Result
 /// # Submit Bot Activity
 ///
 /// Send it to the platform's team. It has to be in `testing`, with a
-/// description, and the bot needs its terms, privacy and support addresses.
-/// You and your testers can go on using it meanwhile; `note` in the activity
-/// says why it came back.
+/// description, and the bot needs its terms, privacy and support addresses;
+/// `fields` of a refusal names all that is missing. You and your testers can
+/// go on using it meanwhile; `note` and `returned_for` in the activity say why
+/// it came back.
+///
+/// People see the name and the picture the bot had when it was sent in. After
+/// you change them (`look_changed`), send it in again: it stays published with
+/// the old ones until the new ones are looked at.
 #[openapi(tag = "Bot Activities")]
 #[post("/<target>/room_app/submit")]
 pub async fn submit_room_app_route(db: &State<Database>, user: User, target: Reference<'_>) -> Result<Json<RoomAppOwned>> {
     let settings = config().await;
     let features = apps_on(&settings)?;
     let bot = owned(db, &user, &target).await?;
-    if !revolt_database::bot_may_receive(db, &bot).await {
-        return Err(create_error!(InvalidOperation));
-    }
+    awake(db, &bot).await?;
     let old = bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
-    let app = submit_room_app(old, features.local_targets(), revolt_database::voice::room_clock() as i64)?;
-    addresses_given(&bot)?;
+    if old.state == RoomAppState::Testing {
+        complete(old, &bot)?;
+    }
+    let bot_user = db.fetch_user(&bot.id).await?;
+    let mut app = submit_room_app(old, features.local_targets(), revolt_database::voice::room_clock() as i64, &look_of(&bot_user))?;
+    if app.new_look != old.new_look
+        && let (Some(look), Some(avatar)) = (&mut app.new_look, &bot_user.avatar)
+    {
+        look.icon = Some(File::copy_room_app_icon(db, avatar, &bot.id).await?.into());
+    }
     store(db, &bot, old, &app).await?;
-    Ok(answer(features, &bot, app))
+    answer(db, features, &bot, app).await
 }
 
 /// # Pause Bot Activity
@@ -275,7 +311,7 @@ pub async fn pause_room_app_route(
     let old = bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
     let app = pause_room_app(old, data.paused)?;
     store(db, &bot, old, &app).await?;
-    Ok(answer(features, &bot, app))
+    answer(db, features, &bot, app).await
 }
 
 /// # Remove Bot Activity
@@ -304,9 +340,7 @@ pub async fn delete_room_app(db: &State<Database>, user: User, target: Reference
         told(crate::routes::applications::commands::notify(db, &bot.id, None)).await;
     }
     end_app_sessions(&bot.id).await?;
-    for file in app.cover.iter().chain(&app.preview) {
-        db.mark_attachment_as_deleted(&file.id).await?;
-    }
+    drop_files(db, app, None).await?;
     if !db.save_room_app(&bot.id, Some(closed.revision), None).await? {
         return Err(overtaken());
     }
@@ -332,7 +366,7 @@ pub async fn verify_host(
     let mut app = bot.room_app.clone().ok_or_else(|| create_error!(NotFound))?;
     let host = data.host.trim().to_ascii_lowercase();
     if app.verified_hosts.iter().any(|v| v.host == host) {
-        return Ok(answer(features, &bot, app));
+        return answer(db, features, &bot, app).await;
     }
     // only hosts it uses: this is no tool to look at other people's hosts
     if !unproved_hosts(&app).contains(&host) {
@@ -344,7 +378,13 @@ pub async fn verify_host(
     };
     let proof = host_proof(&features.key, &bot.id, &bot.owner);
     if !found.iter().any(|line| line.trim() == proof) {
-        return Err(wrong("proof_not_found"));
+        let help = match (data.method, found.is_empty()) {
+            (RoomAppProof::Dns, true) => format!("There is no TXT record at {DNS_RECORD_PREFIX}.{host} yet. Add one with the value {proof} at your domain's DNS. A new record is often seen after minutes, at some providers after hours: then try again."),
+            (RoomAppProof::Dns, false) => format!("The TXT record at {DNS_RECORD_PREFIX}.{host} has another value. It has to be exactly {proof}. A change may take as long as the record's TTL."),
+            (RoomAppProof::Website, true) => format!("https://{host}{WEBSITE_PATH} gave no text. The file has to be there without a redirect or a sign-in, answer with status 200 and hold the line {proof}."),
+            (RoomAppProof::Website, false) => format!("https://{host}{WEBSITE_PATH} is there, without the line {proof}. Put it on a line of its own."),
+        };
+        return Err(room_app_refused(&[("proof_not_found".to_owned(), Some(help))]));
     }
     let revision = app.revision;
     app.verified_hosts.push(RoomAppVerifiedHost { host, method: data.method, at: revolt_database::safety_now() });
@@ -352,5 +392,5 @@ pub async fn verify_host(
     if !db.save_room_app(&bot.id, Some(revision), Some(&app)).await? {
         return Err(overtaken());
     }
-    Ok(answer(features, &bot, app))
+    answer(db, features, &bot, app).await
 }

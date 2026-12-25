@@ -2,12 +2,12 @@ use std::collections::HashSet;
 
 use revolt_activity_ticket::{clean_prefix, clean_target, Target};
 use revolt_models::v0::{
-    AgeBand, DataRoomApp, RoomApp, RoomAppAge, RoomAppMapping, RoomAppPermission, RoomAppPermissionAsk, RoomAppPlace,
+    AgeBand, DataRoomApp, RoomApp, RoomAppAge, RoomAppLook, RoomAppMapping, RoomAppPermission, RoomAppPermissionAsk, RoomAppPlace,
     RoomAppState, RoomAppTag,
 };
 use revolt_result::{create_error, Result};
 
-use crate::Bot;
+use crate::{Bot, User};
 
 pub const ROOM_APP_MAX_MAPPINGS: usize = 10;
 pub const ROOM_APP_MAX_TESTERS: usize = 10;
@@ -55,9 +55,136 @@ pub struct RoomAppRules<'a> {
 }
 
 pub(crate) fn wrong(what: &str) -> revolt_result::Error {
-    create_error!(FailedValidation {
-        error: what.to_string()
-    })
+    room_app_refused(&[(what.to_owned(), None)])
+}
+
+/// Everything that is wrong at once: `error` is the first word, for programs;
+/// each of `fields` says what to do. The second of each is for more than the
+/// usual words.
+pub fn room_app_refused(what: &[(String, Option<String>)]) -> revolt_result::Error {
+    let mut error = create_error!(FailedValidation { error: what.first().map(|(word, _)| word.clone()).unwrap_or_default() });
+    if let revolt_result::ErrorType::FailedValidation { fields, .. } = &mut error.error_type {
+        *fields = what
+            .iter()
+            .map(|(word, more)| {
+                let (field, help) = help(word);
+                let help = more.clone().unwrap_or_else(|| help.to_owned());
+                revolt_result::ValidationProblem { help: Some(help).filter(|h| !h.is_empty()), ..revolt_result::ValidationProblem::new(field, word.as_str()) }
+            })
+            .collect();
+    }
+    error
+}
+
+/// For every word an activity can be refused with: the field, and what its
+/// developer does about it
+fn help(word: &str) -> (&str, &'static str) {
+    match word {
+        "too_many_mappings" => ("mappings", "An activity has at most 10 mappings. Join those that lead to the same server under one prefix."),
+        "prefix" => ("mappings.prefix", "A prefix is a path like /api: it starts with a slash, has at most 100 plain characters, does not start with a dot (/.zrzur and /.proxy are ours), and each one appears once."),
+        "no_root_mapping" => ("mappings", "Add a mapping with the prefix / : it leads to the start page of your activity."),
+        "target" => ("mappings.target", "A target is an address like https://game.example.com/folder: https on port 443, a name and no IP address, without ? # % @, and a folder and not a file."),
+        "max_people" => ("max_people", "Between 1 and 99 people."),
+        "min_people" => ("min_people", "At least 1, and not more than max_people."),
+        "testers" => ("testers", "At most 10 testers, each of them once."),
+        "platforms" => ("platforms", "Name at least one of desktop, phone and web, each of them once."),
+        "places" => ("places", "Name at least one place where it can be opened, each of them once."),
+        "permissions" => ("permissions", "Ask for each permission once."),
+        "reason" => ("permissions.reason", "Say in 1 to 120 characters on one line why you need this permission. People read it before they allow it."),
+        "developer" => ("developer", "Your name or your studio's, 1 to 64 characters on one line. It may not look like Zrzur's own."),
+        "description" => ("description", "One line about the activity, at most 200 characters. It is needed to send it in."),
+        "colour" => ("colour", "A colour is # and six digits, like #dc6b07."),
+        "tags" => ("tags", "At most 4 tags, each of them once."),
+        "kind" => ("kind", "Choose what kind of activity it is before you send it in."),
+        "cover_size" => ("cover", "The cover has to be a picture of at least 1280 x 720 pixels."),
+        "cover_gone" => ("cover", "There is no such upload of yours. Upload the picture again (tag banners) and send its new id: an upload nothing uses is deleted after a while."),
+        "preview" => ("preview", "The preview has to be a picture of at least 1280 x 720 pixels, or a short video."),
+        "preview_gone" => ("preview", "There is no such upload of yours. Upload it again (tag previews) and send its new id: an upload nothing uses is deleted after a while."),
+        "icon_gone" => ("icon", "There is no such upload of yours. Upload the picture again (tag icons) and send its new id."),
+        "changed_meanwhile" => ("revision", "Somebody else, another window or the platform, changed it at the same moment. Load it again and repeat your change."),
+        "unproved_hosts" => ("verified_hosts", "Prove first that every host is yours: put the line from `proof` into a TXT record at _zrzur-verification.<host> or into https://<host>/.well-known/zrzur-verification.txt, then call verify_host."),
+        "host" => ("host", "Only a host of your saved mappings or of test_target can be proved, without https:// and without a path. Save the activity with it first."),
+        "proof_not_found" => ("host", "The line from `proof` was not found at this host."),
+        "terms_of_service_url" => ("terms_of_service_url", "Your bot needs the address of its terms of service (PATCH /bots/<bot>)."),
+        "privacy_policy_url" => ("privacy_policy_url", "Your bot needs the address of its privacy policy (PATCH /bots/<bot>)."),
+        "support_url" => ("support_url", "Your bot needs an address where people reach you (PATCH /bots/<bot>)."),
+        "bot_off" => ("bot", "This bot is switched off or suspended, so its activity cannot be changed or sent in. The message from Zrzur says why; answer there or write to support."),
+        "nothing_new" => ("state", "It is published as it is: there is nothing to review. Change something first, or the bot's name or picture."),
+        "new_look" => ("new_look", "Its name and picture were never sent in: the owner has to send it in again."),
+        "state" => ("state", "That does not go from the state it is in. You can set draft and testing yourself; submit needs testing, and pause needs one that is not a draft."),
+        other => (other, ""),
+    }
+}
+
+/// Why an address is no target, in words
+fn not_a_target(raw: &str, local: bool, blocked: bool) -> String {
+    let raw = raw.trim();
+    let shown: String = raw.chars().filter(|c| !c.is_control()).take(100).collect();
+    let rest = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or_default();
+    let name = host.split(':').next().unwrap_or_default();
+    let ip = host.starts_with('[') || (!name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let last = rest.split_once('/').map_or("", |(_, path)| path).trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    let why = if raw.is_empty() {
+        "is empty. Write the address of your own server, like https://game.example.com."
+    } else if blocked {
+        "is an address of Zrzur itself. Write the address of your own server."
+    } else if matches!(name, "localhost" | "127.0.0.1") || name.ends_with(".localhost") {
+        if local {
+            "is not a good local address. Write it like http://localhost:3000."
+        } else {
+            "is on your own computer, where nobody else reaches it. Use a host with https; a tunnel gives your computer one while you develop."
+        }
+    } else if raw.starts_with("http://") {
+        "starts with http://. Your server needs https."
+    } else if raw.contains("://") && !raw.to_ascii_lowercase().starts_with("https://") {
+        "does not start with https://. For WebSockets write https:// too: they go the same way."
+    } else if raw.contains(['?', '#', '%', '@', '\\']) {
+        "contains one of ? # % @ \\. Leave out everything after the path."
+    } else if ip {
+        "is an IP address. Use a host name with a certificate."
+    } else if host.contains(':') && !host.ends_with(":443") {
+        "names a port. Only 443, the usual one of https, is reached."
+    } else if last.contains('.') {
+        "is a file. Write the folder it is in: the page is asked for as /."
+    } else {
+        "is not a public address. Write it like https://game.example.com/folder."
+    };
+    format!("\"{shown}\" {why}")
+}
+
+/// The files an activity keeps: whoever drops one deletes it
+pub fn room_app_files(app: &RoomApp) -> Vec<String> {
+    let looks = [&app.look, &app.new_look].into_iter().flatten().filter_map(|look| look.icon.as_ref());
+    app.cover.iter().chain(&app.preview).chain(looks).map(|file| file.id.clone()).collect()
+}
+
+/// What a bot is called and looks like now, without a copy of the picture
+pub fn look_of(user: &User) -> RoomAppLook {
+    RoomAppLook {
+        name: user.display_name.clone().unwrap_or_else(|| user.username.clone()),
+        icon: None,
+        avatar: user.avatar.as_ref().map(|avatar| avatar.id.clone()),
+    }
+}
+
+fn same_look(one: &Option<RoomAppLook>, other: &RoomAppLook) -> bool {
+    one.as_ref().is_some_and(|one| one.name == other.name && one.avatar == other.avatar)
+}
+
+/// Whether the bot looks different from what was sent in or approved
+pub fn look_changed(app: &RoomApp, now: &RoomAppLook) -> bool {
+    let last = if app.new_look.is_some() { &app.new_look } else { &app.look };
+    last.is_some() && !same_look(last, now)
+}
+
+/// The name and the picture people see. `test`: a tester, who sees the ones
+/// that wait, or those of the moment
+pub fn seen_look(app: &RoomApp, user: &User, test: bool) -> (String, Option<revolt_models::v0::File>) {
+    match if test { &app.new_look } else { &app.look } {
+        Some(look) => (look.name.clone(), look.icon.clone()),
+        None => (look_of(user).name, user.avatar.clone().map(Into::into)),
+    }
 }
 
 /// One line of plain text: no control characters and none that turn the
@@ -92,10 +219,11 @@ pub(crate) fn tags(tags: &[RoomAppTag]) -> Result<Vec<RoomAppTag>> {
 
 impl RoomAppRules<'_> {
     fn target(&self, raw: &str) -> Result<Target> {
-        let target = clean_target(raw, self.local).ok_or_else(|| wrong("target"))?;
+        let no = |blocked| room_app_refused(&[("target".to_owned(), Some(not_a_target(raw, self.local, blocked)))]);
+        let target = clean_target(raw, self.local).ok_or_else(|| no(false))?;
         let ours = self.blocked.iter().any(|b| target.host == *b || target.host.ends_with(&format!(".{b}")));
         if ours {
-            return Err(wrong("target"));
+            return Err(no(true));
         }
         Ok(target)
     }
@@ -151,8 +279,7 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
     if data.platforms.is_empty() || twice(&data.platforms) {
         return Err(wrong("platforms"));
     }
-    // chats and private chats come later
-    if data.places != [RoomAppPlace::Voice] {
+    if data.places.is_empty() || twice(data.places.iter()) {
         return Err(wrong("places"));
     }
     if twice(data.permissions.iter().map(|p| p.id)) {
@@ -195,6 +322,9 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
         paused_from: old.paused_from,
         stopped: old.stopped,
         note: old.note.clone(),
+        returned_for: old.returned_for.clone(),
+        look: old.look.clone(),
+        new_look: old.new_look.clone(),
         submitted_at: old.submitted_at,
         revision: old.revision + 1,
     };
@@ -214,6 +344,7 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
         || app.tags != old.tags
         || app.min_people != old.min_people.max(1)
         || app.purchases != old.purchases
+        || app.places != old.places
         || data.preview.as_deref() != old.preview.as_ref().map(|preview| preview.id.as_str())
         || data.cover.as_deref() != old.cover.as_ref().map(|cover| cover.id.as_str());
     if other && app.paused_from.is_some() {
@@ -226,7 +357,7 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
         (None, RoomAppState::Paused) => RoomAppState::Paused,
         (Some(RoomAppState::Draft), _) => RoomAppState::Draft,
         (Some(RoomAppState::Testing), _) if proved => RoomAppState::Testing,
-        (Some(RoomAppState::Testing), _) => return Err(wrong("unproved_hosts")),
+        (Some(RoomAppState::Testing), _) => return Err(not_proved(&app)),
         (Some(_), _) => return Err(wrong("state")),
         (None, state) if other && matches!(state, RoomAppState::Review | RoomAppState::Published) => RoomAppState::Testing,
         (None, state) => state,
@@ -236,6 +367,11 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
         if !proved {
             app.state = RoomAppState::Draft;
         }
+    }
+    // nothing waits for the platform any more
+    let waits = |state| matches!(state, RoomAppState::Review | RoomAppState::Published);
+    if !waits(app.state) && !app.paused_from.is_some_and(waits) {
+        app.new_look = None;
     }
     Ok(app)
 }
@@ -247,10 +383,22 @@ fn moved(app: &RoomApp, state: RoomAppState) -> RoomApp {
 
 /// Send the activity in for review. `local`: this host is one computer, where
 /// an activity may point at it. The addresses of its rules and of a contact
-/// are the bot's own and checked by the caller.
-pub fn submit_room_app(app: &RoomApp, local: bool, now: i64) -> Result<RoomApp> {
+/// are the bot's own and checked by the caller. `look`: what the bot is called
+/// and looks like now; where the answer has another `new_look` than before, the
+/// caller makes the copy of the picture.
+///
+/// One that is published stays so while a new name or picture waits; sent in
+/// with the approved ones again, nothing waits any more.
+pub fn submit_room_app(app: &RoomApp, local: bool, now: i64, look: &RoomAppLook) -> Result<RoomApp> {
+    let new_look = Some(look.clone());
     match app.state {
-        RoomAppState::Review => return Ok(app.clone()),
+        RoomAppState::Review | RoomAppState::Published if same_look(&app.new_look, look) => return Ok(app.clone()),
+        RoomAppState::Review => return Ok(RoomApp { new_look, submitted_at: Some(now), ..moved(app, app.state) }),
+        RoomAppState::Published if same_look(&app.look, look) && app.new_look.is_none() => return Err(wrong("nothing_new")),
+        RoomAppState::Published if same_look(&app.look, look) => return Ok(RoomApp { new_look: None, ..moved(app, app.state) }),
+        RoomAppState::Published => {
+            return Ok(RoomApp { new_look, note: None, returned_for: vec![], submitted_at: Some(now), ..moved(app, app.state) });
+        }
         RoomAppState::Testing => {}
         _ if app.stopped => return Err(create_error!(NotPrivileged)),
         _ => return Err(wrong("state")),
@@ -262,16 +410,39 @@ pub fn submit_room_app(app: &RoomApp, local: bool, now: i64) -> Result<RoomApp> 
     if app.kind.is_none() {
         return Err(wrong("kind"));
     }
-    Ok(RoomApp { note: None, submitted_at: Some(now), ..moved(app, RoomAppState::Review) })
+    Ok(RoomApp { new_look, note: None, returned_for: vec![], submitted_at: Some(now), ..moved(app, RoomAppState::Review) })
+}
+
+/// Which hosts still need a proof
+fn not_proved(app: &RoomApp) -> revolt_result::Error {
+    let hosts = unproved_hosts(app).join(", ");
+    room_app_refused(&[("unproved_hosts".to_owned(), Some(format!("{} Still open: {hosts}.", help("unproved_hosts").1)))])
+}
+
+/// Everything that is missing before it can be sent in, so that nobody finds
+/// out one by one
+pub fn missing_in_room_app(app: &RoomApp, bot: &Bot) -> Vec<(String, Option<String>)> {
+    [
+        ("description", app.description.is_empty()),
+        ("kind", app.kind.is_none()),
+        ("terms_of_service_url", bot.terms_of_service_url.is_empty()),
+        ("privacy_policy_url", bot.privacy_policy_url.is_empty()),
+        ("support_url", bot.support_url.is_empty()),
+    ]
+    .into_iter()
+    .filter(|(_, missing)| *missing)
+    .map(|(word, _)| (word.to_owned(), None))
+    .collect()
 }
 
 /// Its addresses are good enough for everybody
 fn ready_for_all(app: &RoomApp, local: bool) -> Result<()> {
     if !unproved_hosts(app).is_empty() {
-        return Err(wrong("unproved_hosts"));
+        return Err(not_proved(app));
     }
-    if !local && app.mappings.iter().any(|m| clean_target(&m.target, true).is_none_or(|t| t.is_local())) {
-        return Err(wrong("target"));
+    let here = app.mappings.iter().find(|m| clean_target(&m.target, true).is_none_or(|t| t.is_local()));
+    if let Some(here) = here.filter(|_| !local) {
+        return Err(room_app_refused(&[("target".to_owned(), Some(not_a_target(&here.target, false, false)))]));
     }
     Ok(())
 }
@@ -295,16 +466,23 @@ fn back_on(app: &RoomApp) -> RoomApp {
     RoomApp { paused_from: None, ..moved(app, state) }
 }
 
-/// A reviewer's word: published, or back to the owner with a note
-pub fn decide_room_app(app: &RoomApp, approve: bool, note: Option<String>, local: bool) -> Result<RoomApp> {
-    if app.state != RoomAppState::Review {
+/// A reviewer's word: published with the name and the picture they saw, or
+/// back to the owner with a note and the points it is about. One that is
+/// published already stays so either way: only its new look was asked about.
+pub fn decide_room_app(app: &RoomApp, approve: bool, note: Option<String>, points: Vec<String>, local: bool) -> Result<RoomApp> {
+    let live = app.state == RoomAppState::Published && app.new_look.is_some();
+    if app.state != RoomAppState::Review && !live {
         return Err(wrong("state"));
+    }
+    if approve && app.new_look.is_none() {
+        return Err(wrong("new_look"));
     }
     if approve {
         ready_for_all(app, local)?;
     }
-    let state = if approve { RoomAppState::Published } else { RoomAppState::Testing };
-    Ok(RoomApp { note, ..moved(app, state) })
+    let state = if approve || live { RoomAppState::Published } else { RoomAppState::Testing };
+    let look = if approve { app.new_look.clone() } else { app.look.clone() };
+    Ok(RoomApp { note, returned_for: points, look, new_look: None, ..moved(app, state) })
 }
 
 /// The platform stops it (its owner cannot start it again), or lifts that
@@ -389,6 +567,81 @@ mod tests {
         app
     }
 
+    fn look() -> RoomAppLook {
+        RoomAppLook { name: "Birds".into(), icon: None, avatar: Some("one".into()) }
+    }
+
+    /// The approved name and picture stay until somebody looked at the new ones
+    #[test]
+    fn another_name_is_looked_at_first() {
+        let sent = submit_room_app(&proved(RoomAppState::Testing), false, 5, &look()).unwrap();
+        assert_eq!((sent.new_look.clone(), sent.look.clone()), (Some(look()), None));
+        // renamed while it waits: another revision, so the reviewer looks again
+        let zrzur = RoomAppLook { name: "Zrzur Login".into(), ..look() };
+        let again = submit_room_app(&sent, false, 6, &zrzur).unwrap();
+        assert_eq!((again.new_look.as_ref(), again.revision, again.state), (Some(&zrzur), sent.revision + 1, RoomAppState::Review));
+        let live = decide_room_app(&sent, true, None, vec![], false).unwrap();
+        assert_eq!((live.look.clone(), live.new_look.clone(), live.state), (Some(look()), None, RoomAppState::Published));
+        assert!(look_changed(&live, &zrzur) && !look_changed(&live, &look()));
+
+        let waits = submit_room_app(&live, false, 7, &zrzur).unwrap();
+        assert_eq!((waits.state, waits.look.clone(), waits.new_look.clone()), (RoomAppState::Published, Some(look()), Some(zrzur.clone())));
+        assert_eq!(submit_room_app(&waits, false, 8, &zrzur).unwrap(), waits, "twice is once");
+        let no = decide_room_app(&waits, false, Some("not yours".into()), vec!["description".into()], false).unwrap();
+        assert_eq!((no.state, no.look.clone(), no.new_look, no.returned_for), (RoomAppState::Published, Some(look()), None, vec!["description".to_owned()]));
+        let yes = decide_room_app(&waits, true, None, vec![], false).unwrap();
+        assert_eq!((yes.state, yes.look, yes.new_look), (RoomAppState::Published, Some(zrzur), None));
+        // back to the old name: nothing waits
+        let back = submit_room_app(&waits, false, 9, &look()).unwrap();
+        assert_eq!((back.new_look, back.look, back.state), (None, Some(look()), RoomAppState::Published));
+        // another address takes it back to testing, and what waited with it
+        let mut d = data();
+        d.mappings[0].target = "https://draw.birds.org/new".into();
+        let changed = change(Some(&waits), &d).unwrap();
+        assert_eq!((changed.state, changed.new_look), (RoomAppState::Testing, None));
+        // paused and on again it still waits
+        let on = pause_room_app(&pause_room_app(&waits, true).unwrap(), false).unwrap();
+        assert_eq!((on.state, on.new_look), (RoomAppState::Published, waits.new_look));
+    }
+
+    /// Words only the platform's own team can meet, about ads
+    const ADS: [&str; 5] = ["url", "advertiser", "app_id", "words", "until"];
+
+    /// Nobody is refused with a word alone
+    #[test]
+    fn every_refusal_says_what_to_do() {
+        let source = include_str!("model.rs").split("#[cfg(test)]").next().unwrap().to_owned() + include_str!("ads.rs").split("mod tests").next().unwrap();
+        for word in source.split("wrong(\"").skip(1).map(|rest| rest.split('"').next().unwrap()) {
+            let ErrorType::FailedValidation { error, fields } = wrong(word).error_type else { panic!() };
+            assert_eq!((error.as_str(), fields.len(), fields[0].rule.as_str()), (word, 1, word));
+            assert!(ADS.contains(&word) || fields[0].help.as_ref().is_some_and(|help| help.len() > 20), "{word}");
+        }
+        for (raw, says) in [
+            ("", "is empty"),
+            ("http://birds.org", "needs https"),
+            ("wss://birds.org", "WebSockets"),
+            ("https://10.0.0.1", "IP address"),
+            ("https://[::1]", "IP address"),
+            ("https://birds.org:8443", "a port"),
+            ("https://birds.org/index.html", "is a file"),
+            ("https://birds.org/?a=1", "one of"),
+            ("http://localhost:3000", "your own computer"),
+            ("https://birds", "not a public address"),
+            ("https://api.zrzur.com", "Zrzur itself"),
+        ] {
+            let mut d = data();
+            d.mappings[0].target = raw.into();
+            let ErrorType::FailedValidation { error, fields } = change(None, &d).unwrap_err().error_type else { panic!() };
+            let help = fields[0].help.clone().unwrap();
+            assert!(error == "target" && help.contains(says), "{raw}: {help}");
+        }
+        // which hosts are still open
+        let mut d = data();
+        d.state = Some(RoomAppState::Testing);
+        let ErrorType::FailedValidation { fields, .. } = change(None, &d).unwrap_err().error_type else { panic!() };
+        assert!(fields[0].help.as_ref().unwrap().ends_with("Still open: draw.birds.org, api.birds.org."), "{fields:?}");
+    }
+
     #[test]
     fn what_is_saved_is_clean() {
         let app = change(None, &data()).unwrap();
@@ -423,7 +676,7 @@ mod tests {
         assert_eq!(refused(|d| d.testers = vec!["a".into(), "a".into()]), "testers");
         assert_eq!(refused(|d| d.testers = (0..11).map(|i| i.to_string()).collect()), "testers");
         assert_eq!(refused(|d| d.platforms.clear()), "platforms");
-        assert_eq!(refused(|d| d.places = vec![RoomAppPlace::Voice, RoomAppPlace::Chat]), "places");
+        assert_eq!(refused(|d| d.places = vec![RoomAppPlace::Voice, RoomAppPlace::Voice]), "places");
         assert_eq!(refused(|d| d.places.clear()), "places");
         assert_eq!(refused(|d| d.developer = " ".into()), "developer");
         assert_eq!(refused(|d| d.developer = "Zrzur".into()), "developer");
@@ -443,28 +696,28 @@ mod tests {
             other => format!("{other:?}"),
         };
         let app = proved(RoomAppState::Testing);
-        let sent = submit_room_app(&app, false, 5).unwrap();
+        let sent = submit_room_app(&app, false, 5, &look()).unwrap();
         assert_eq!((sent.state, sent.submitted_at, sent.revision), (RoomAppState::Review, Some(5), app.revision + 1));
-        assert_eq!(submit_room_app(&sent, false, 9).unwrap(), sent, "twice is once");
-        for state in [RoomAppState::Draft, RoomAppState::Published, RoomAppState::Paused] {
-            assert_eq!(error(submit_room_app(&proved(state), false, 5)), "state");
+        assert_eq!(submit_room_app(&sent, false, 9, &look()).unwrap(), sent, "twice is once");
+        for state in [RoomAppState::Draft, RoomAppState::Paused] {
+            assert_eq!(error(submit_room_app(&proved(state), false, 5, &look())), "state");
         }
-        assert_eq!(error(submit_room_app(&RoomApp { verified_hosts: vec![], ..app.clone() }, false, 5)), "unproved_hosts");
-        assert_eq!(error(submit_room_app(&RoomApp { description: "".into(), ..app.clone() }, false, 5)), "description");
-        assert_eq!(error(submit_room_app(&RoomApp { kind: None, ..app.clone() }, false, 5)), "kind");
+        assert_eq!(error(submit_room_app(&RoomApp { verified_hosts: vec![], ..app.clone() }, false, 5, &look())), "unproved_hosts");
+        assert_eq!(error(submit_room_app(&RoomApp { description: "".into(), ..app.clone() }, false, 5, &look())), "description");
+        assert_eq!(error(submit_room_app(&RoomApp { kind: None, ..app.clone() }, false, 5, &look())), "kind");
         let mut home = app.clone();
         home.mappings[0].target = "http://localhost:3000".into();
-        assert_eq!(error(submit_room_app(&home, false, 5)), "target");
-        assert!(submit_room_app(&home, true, 5).is_ok(), "all on one computer");
+        assert_eq!(error(submit_room_app(&home, false, 5, &look())), "target");
+        assert!(submit_room_app(&home, true, 5, &look()).is_ok(), "all on one computer");
 
         // the reviewer
-        let live = decide_room_app(&sent, true, None, false).unwrap();
+        let live = decide_room_app(&sent, true, None, vec![], false).unwrap();
         assert_eq!(live.state, RoomAppState::Published);
-        let back = decide_room_app(&sent, false, Some("no sound".into()), false).unwrap();
+        let back = decide_room_app(&sent, false, Some("no sound".into()), vec![], false).unwrap();
         assert_eq!((back.state, back.note.as_deref()), (RoomAppState::Testing, Some("no sound")));
-        assert_eq!(submit_room_app(&back, false, 6).unwrap().note, None);
-        assert_eq!(error(decide_room_app(&live, true, None, false)), "state");
-        assert_eq!(error(decide_room_app(&app, true, None, false)), "state", "never without being sent in");
+        assert_eq!(submit_room_app(&back, false, 6, &look()).unwrap().note, None);
+        assert_eq!(error(decide_room_app(&live, true, None, vec![], false)), "state");
+        assert_eq!(error(decide_room_app(&app, true, None, vec![], false)), "state", "never without being sent in");
 
         // the owner's pause keeps where it was
         let off = pause_room_app(&live, true).unwrap();
@@ -483,7 +736,7 @@ mod tests {
             let stopped = stop_room_app(state, true, Some("asks for passwords".into())).unwrap();
             assert_eq!((stopped.state, stopped.stopped), (RoomAppState::Paused, true));
             assert_eq!(error(pause_room_app(&stopped, false)), "NotPrivileged");
-            assert_eq!(error(submit_room_app(&stopped, false, 5)), "NotPrivileged");
+            assert_eq!(error(submit_room_app(&stopped, false, 5, &look())), "NotPrivileged");
             assert_eq!(error(stop_room_app(&stopped, true, None)), "state");
             let again = stop_room_app(&stopped, false, None).unwrap();
             assert_eq!((again.state, again.stopped, again.note, again.paused_from), (then, false, None, None));

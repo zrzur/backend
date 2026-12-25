@@ -2,7 +2,7 @@
 use super::*;
 use super::super::{room_apps::{may_look, CHECKS}, routes, StaffContext};
 use revolt_database::{voice::reviewing, OfficialAccount, PartialBot, StaffPermission};
-use revolt_models::v0::{RoomApp, RoomAppMapping, RoomAppPlace, RoomAppPlatform, RoomAppProof, RoomAppState, RoomAppVerifiedHost};
+use revolt_models::v0::{RoomApp, RoomAppKind, RoomAppLook, RoomAppMapping, RoomAppPlace, RoomAppPlatform, RoomAppProof, RoomAppState, RoomAppVerifiedHost};
 use rocket::http::Method::{Get, Post};
 
 fn sent_in() -> RoomApp {
@@ -15,6 +15,8 @@ fn sent_in() -> RoomApp {
         platforms: vec![RoomAppPlatform::Desktop],
         places: vec![RoomAppPlace::Voice],
         verified_hosts: vec![RoomAppVerifiedHost { host: "draw.birds.org".into(), method: RoomAppProof::Dns, at: 1 }],
+        kind: Some(RoomAppKind::Drawing),
+        new_look: Some(RoomAppLook { name: "Birds".into(), icon: None, avatar: None }),
         submitted_at: Some(1),
         revision: 3,
         ..Default::default()
@@ -161,6 +163,81 @@ async fn publishing_takes_every_point() {
     let log = audit_entries(&h).await;
     let row = log.iter().find(|e| e.action == "staff.room_app.review" && e.target_id.as_deref() == Some(id.as_str())).unwrap();
     assert_eq!(row.summary.as_deref(), Some("approve revision=3 checks=sign_in,description,age,links,permissions"));
+}
+
+/// A bot that is somebody else after its review stays who it was until the
+/// team has seen it (S9)
+#[rocket::async_test]
+async fn people_see_the_approved_name_and_picture() {
+    let h = TestHarness::new().await;
+    let ts = member(&h, vec![StaffRole::BotReviewer]).await;
+    let token = sign_in(&h, &ts, 0).await;
+    let (_, session, owner) = h.new_user().await;
+    let (_, stranger, _) = h.new_user().await;
+    let (bot, bot_user) = h.new_bot(&owner).await;
+    let mut sent = sent_in();
+    (sent.state, sent.new_look) = (RoomAppState::Testing, None);
+    assert!(h.db.save_room_app(&bot.id, None, Some(&sent)).await.unwrap());
+    let link = || Some("https://birds.org/page".to_string());
+    let links = PartialBot { terms_of_service_url: link(), privacy_policy_url: link(), support_url: link(), ..Default::default() };
+    h.db.update_bot(&bot.id, &links, vec![]).await.unwrap();
+    let looks = async |name: &str| {
+        let mut file = TestHarness::listing_picture("avatars");
+        file.id = ulid::Ulid::new().to_string();
+        file.hash = Some(format!("hash-{}", file.id));
+        file.uploader_id = Some(bot.id.clone());
+        h.db.insert_attachment(&file).await.unwrap();
+        let partial = revolt_database::PartialUser { display_name: Some(name.into()), avatar: Some(file.clone()), ..Default::default() };
+        h.db.update_user(&bot_user.id, &partial, vec![]).await.unwrap();
+        file.id
+    };
+    let gone = async |id: &str| h.db.fetch_attachment("avatars", id).await.map_or(true, |file| file.deleted == Some(true));
+    let own = format!("/bots/{}/room_app", bot.id);
+    let submit = format!("{own}/submit");
+    let one = format!("/staff/room-apps/{}", bot.id);
+    let card = async || as_user(&h, &stranger, Get, &format!("/room_apps/{}", bot.id), json!({})).await.1;
+
+    let first = looks("Birds").await;
+    let (status, body) = as_user(&h, &session, Post, &submit, json!({})).await;
+    assert_eq!((status, &body["app"]["new_look"]["name"]), (Status::Ok, &json!("Birds")), "{body}");
+    let icon = body["app"]["new_look"]["icon"]["_id"].as_str().unwrap().to_owned();
+    assert_ne!(icon, first, "a copy of its own");
+    // renamed after the reviewer opened it: they publish what they saw
+    looks("Zrzur Login").await;
+    let decide = async |approve: bool, revision: &Value| {
+        send(&h, &ts, &token, Post, &one, json!({ "approve": approve, "revision": revision, "checks": if approve { CHECKS.to_vec() } else { vec![] }, "note": "That is not your name", "points": if approve { vec![] } else { vec!["description"] } })).await
+    };
+    let (status, body) = decide(true, &body["app"]["revision"]).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let seen = card().await;
+    assert_eq!((&seen["name"], &seen["icon"]["_id"]), (&json!("Birds"), &json!(icon)), "{seen}");
+    // the old picture of the bot is deleted when it takes another; ours stays
+    h.db.mark_attachment_as_deleted(&first).await.unwrap();
+    assert!(!gone(&icon).await);
+
+    let (_, body) = as_user(&h, &session, Get, &own, json!({})).await;
+    assert_eq!(body["look_changed"], json!(true), "{body}");
+    let (_, body) = as_user(&h, &session, Post, &submit, json!({})).await;
+    assert_eq!((&body["app"]["state"], &body["look_changed"]), (&json!("published"), &json!(false)), "{body}");
+    let second = body["app"]["new_look"]["icon"]["_id"].as_str().unwrap().to_owned();
+    let (_, queue) = get(&h, &ts, &token, "/staff/room-apps").await;
+    let row = queue.as_array().unwrap().iter().find(|e| e["bot_id"] == bot.id.as_str()).expect("it waits");
+    assert_eq!((&row["name"], &row["activity"]["look"]["name"]), (&json!("Zrzur Login"), &json!("Birds")));
+    assert_eq!(card().await["name"], "Birds", "still");
+    let (status, after) = decide(false, &body["app"]["revision"]).await;
+    assert_eq!((status, &after["activity"]["state"], &after["activity"]["returned_for"]), (Status::Ok, &json!("published"), &json!(["description"])), "{after}");
+    assert!(gone(&second).await && !gone(&icon).await);
+    assert!(told(&h, &owner.id).await.contains("That is not your name"));
+    assert_eq!(card().await["name"], "Birds");
+
+    // a good one
+    looks("Birds 2").await;
+    let (_, body) = as_user(&h, &session, Post, &submit, json!({})).await;
+    assert_eq!(decide(true, &body["app"]["revision"]).await.0, Status::Ok);
+    assert_eq!(card().await["name"], "Birds 2");
+    assert!(gone(&icon).await, "nothing uses the first one any more");
+    let (status, body) = as_user(&h, &session, Post, &submit, json!({})).await;
+    assert_eq!((status, &body["error"]), (Status::BadRequest, &json!("nothing_new")), "{body}");
 }
 
 /// Reviewing bots is enough to look at them, without a view of all servers,

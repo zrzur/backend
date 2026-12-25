@@ -48,9 +48,9 @@ auto_derived! {
     pub enum RoomAppPlace {
         /// Voice rooms of servers
         Voice,
-        /// Text channels (not offered yet)
+        /// Text channels
         Chat,
-        /// Direct messages and groups (not offered yet)
+        /// Direct messages and groups
         Private,
     }
 
@@ -157,6 +157,19 @@ auto_derived! {
         pub at: i64,
     }
 
+    /// The name and the picture of a bot as the platform's team saw them.
+    /// People see these, whatever the bot is called meanwhile
+    #[derive(Default)]
+    pub struct RoomAppLook {
+        pub name: String,
+        /// A copy of its own: it stays when the bot changes its picture
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub icon: Option<File>,
+        /// The bot's picture it was made from
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub avatar: Option<String>,
+    }
+
     /// The activity of a bot: a web page people open together in a room
     #[derive(Default)]
     pub struct RoomApp {
@@ -217,6 +230,17 @@ auto_derived! {
         /// What the platform wrote when it sent the activity back or stopped it
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub note: Option<String>,
+        /// The points the platform named when it sent it back: `sign_in`,
+        /// `description`, `age`, `links`, `permissions`
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub returned_for: Vec<String>,
+        /// Name and picture people see: the approved ones
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub look: Option<RoomAppLook>,
+        /// The ones that were sent in and wait for the platform. With
+        /// `state: published` only these wait, and people go on playing
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub new_look: Option<RoomAppLook>,
         /// When it was last sent in for review, in milliseconds since 1970
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub submitted_at: Option<i64>,
@@ -237,6 +261,10 @@ auto_derived! {
         pub unproved_hosts: Vec<String>,
         /// The line that proves a host: as a TXT record or in the file
         pub proof: String,
+        /// The bot has another name or picture than the approved (or waiting)
+        /// ones: `submit` sends them in
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub look_changed: bool,
     }
 
     /// The whole activity; what is left out goes back to nothing
@@ -303,7 +331,13 @@ auto_derived! {
         pub icon: Option<File>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub colour: Option<String>,
-        pub server: String,
+        /// Missing in private chats
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub server: Option<String>,
+        /// The number the activity knows this private chat by, instead of its
+        /// id. Only for the people in it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub room: Option<String>,
         pub max_people: i32,
         /// Being tried by its owner and testers: not reviewed yet
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
@@ -483,8 +517,11 @@ auto_derived! {
         #[cfg_attr(feature = "serde", serde(rename = "_id"))]
         pub id: String,
         pub app_id: String,
+        /// In a private chat a number made for this activity and this chat
         pub channel_id: String,
-        pub server_id: String,
+        /// Missing in private chats
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub server_id: Option<String>,
         /// Milliseconds since 1970
         pub started_at: i64,
         /// Who is in it, in the order they came

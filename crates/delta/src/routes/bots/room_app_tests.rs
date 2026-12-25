@@ -210,6 +210,11 @@ async fn sent_in_when_it_is_complete() {
     app.verified_hosts.push(revolt_models::v0::RoomAppVerifiedHost { host: "in.birds.org".into(), method: revolt_models::v0::RoomAppProof::Dns, at: 1 });
     assert!(s.h.db.save_room_app(&s.bot.id, Some(before), Some(&app)).await.unwrap());
     let link = |field: &str| Some(format!("https://birds.org/{field}"));
+    // everything that is missing at once, and what to do about it
+    let (_, body) = submit().await;
+    let named: Vec<_> = body["fields"].as_array().unwrap().iter().map(|f| f["field"].as_str().unwrap()).collect();
+    assert_eq!(named, ["terms_of_service_url", "privacy_policy_url", "support_url"]);
+    assert!(body["fields"][0]["help"].as_str().unwrap().contains("terms of service"), "{body}");
     for (field, partial) in [
         ("terms_of_service_url", PartialBot { terms_of_service_url: link("terms"), ..Default::default() }),
         ("privacy_policy_url", PartialBot { privacy_policy_url: link("privacy"), ..Default::default() }),

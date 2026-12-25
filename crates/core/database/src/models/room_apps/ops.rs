@@ -17,7 +17,8 @@ pub trait AbstractRoomApps: Sync + Send {
     /// Bots whose activity everybody may open, by id
     async fn fetch_published_room_apps(&self, limit: i64) -> Result<Vec<Bot>>;
 
-    /// Activities for the platform's team, by the bot's id: in one state, or all
+    /// Activities for the platform's team, by the bot's id: in one state, or all.
+    /// Those in review include published ones whose new name or picture waits
     async fn fetch_room_apps(&self, state: Option<RoomAppState>, after: Option<&str>, limit: i64) -> Result<Vec<Bot>>;
 
     /// Bots whose activity is being tried and this person owns or tests

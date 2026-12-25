@@ -91,6 +91,14 @@
     "title": "✏️ Deine Aktivität braucht Änderungen",
     "body": "Das Team hat „{name}“ ausprobiert und bittet um Änderungen, bevor sie veröffentlicht werden kann:\n{note}\n\nÖffne das Entwicklerportal → deinen Bot → Aktivitäten, nimm die Änderungen vor und sende sie erneut ein. Es gibt keine Wartezeit."
   },
+  "bot.activity_look_approved": {
+    "title": "✅ Der neue Name deiner Aktivität ist freigegeben",
+    "body": "„{name}“ zeigt jetzt allen den neuen Namen und das neue Bild."
+  },
+  "bot.activity_look_returned": {
+    "title": "✏️ Der neue Name deiner Aktivität braucht Änderungen",
+    "body": "Das Team hat sich den neuen Namen und das neue Bild von „{name}“ angesehen und bittet um Änderungen:\n{note}\n\nDeine Aktivität bleibt mit den freigegebenen veröffentlicht. Ändere sie und reiche sie noch einmal ein. Es gibt keine Wartezeit."
+  },
   "bot.activity_stopped": {
     "title": "⛔ Wir haben eine deiner Aktivitäten gestoppt",
     "body": "„{name}“ lässt sich vorerst nicht öffnen und wurde überall beendet, wo sie lief.\n{note}"

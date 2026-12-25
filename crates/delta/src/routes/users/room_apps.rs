@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use revolt_database::{voice::leave_app, Database, User};
+use revolt_database::{look_of, voice::leave_app, Database, User};
 use revolt_models::v0::RoomAppAllowed;
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -17,12 +17,13 @@ pub async fn fetch_allowed(db: &State<Database>, user: User) -> Result<Json<Vec<
     }
     let consents = db.fetch_room_app_consents(&user.id).await?;
     let ids: Vec<String> = consents.iter().map(|c| c.app.clone()).collect();
-    let names: HashMap<String, String> = db
-        .fetch_users(&ids)
-        .await?
-        .into_iter()
-        .map(|bot| (bot.id, bot.display_name.unwrap_or(bot.username)))
-        .collect();
+    let mut names: HashMap<String, String> = db.fetch_users(&ids).await?.into_iter().map(|bot| (bot.id.clone(), look_of(&bot).name)).collect();
+    for id in &ids {
+        // the name they saw when they allowed it
+        if let Some(look) = db.fetch_bot(id).await.ok().and_then(|bot| bot.room_app?.look) {
+            names.insert(id.clone(), look.name);
+        }
+    }
     Ok(Json(
         consents
             .into_iter()

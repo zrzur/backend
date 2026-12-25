@@ -91,6 +91,14 @@
     "title": "✏️ Your activity needs changes",
     "body": "The team tried “{name}” and asks for changes before it can be published:\n{note}\n\nOpen the Developer Portal → your bot → Activities, make the changes and send it in again. There is no waiting time."
   },
+  "bot.activity_look_approved": {
+    "title": "✅ The new name of your activity is approved",
+    "body": "“{name}” now shows its new name and picture to everybody."
+  },
+  "bot.activity_look_returned": {
+    "title": "✏️ The new name of your activity needs changes",
+    "body": "The team looked at the new name and picture of “{name}” and asks for changes:\n{note}\n\nYour activity stays published with the approved ones. Change them and send it in again. There is no waiting time."
+  },
   "bot.activity_stopped": {
     "title": "⛔ We stopped one of your activities",
     "body": "“{name}” can't be opened for now, and it ended where it was running.\n{note}"

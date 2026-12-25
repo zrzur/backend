@@ -475,7 +475,7 @@ async fn only_our_service_learns_where_it_leads() {
         s.h.client.post("/activities/place").body(sealed).dispatch()
     };
     let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
-    assert_eq!(place, Place { server: s.server.id.clone(), ways: vec![("/".into(), "https://draw.birds.org".into())] });
+    assert_eq!(place, Place { server: s.server.id.clone(), room: None, ways: vec![("/".into(), "https://draw.birds.org".into())] });
     assert_ne!(ask("another-key-for-tests-32-characters", &s.bot.id, &session).await.status(), Status::Ok);
     assert_eq!(ask(KEY, &s.bot.id, "over").await.status(), Status::NotFound);
     assert_eq!(ask(KEY, &s.a.0.id, &session).await.status(), Status::NotFound, "another activity");
@@ -753,13 +753,14 @@ async fn measure_who_is_still_there() {
             cover: None,
             icon: None,
             colour: None,
-            server: s.server.id.clone(),
+            server: Some(s.server.id.clone()),
+            room: None,
             max_people: 99,
             test: false,
             known_as: part.iter().map(|id| (id.clone(), v0::RoomAppPerson { id: person_number(KEY, &s.bot.id, id), name: "x".into(), voice: false })).collect(),
         };
         let id = ulid::Ulid::new().to_string();
-        let activity = v0::RoomActivity { id: id.clone(), kind: v0::RoomActivityKind::App, host: part[0].clone(), people: part.to_vec(), revision: 0, watch: None, app: Some(app) };
+        let activity = v0::RoomActivity { id: id.clone(), place: None, ends_at: None, kind: v0::RoomActivityKind::App, host: part[0].clone(), people: part.to_vec(), revision: 0, watch: None, app: Some(app) };
         change_room_activity(room.id(), |_| Ok(ActivityChange::To(Some(activity.clone())))).await.unwrap();
         sessions.push((room.id().to_string(), id));
     }

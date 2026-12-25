@@ -12,7 +12,7 @@
 //! the owner is never told who it was.
 
 use revolt_database::{
-    decide_room_app, stop_room_app, voice::{end_app_sessions, take_up_review}, Bot, Database, StaffPermission,
+    decide_room_app, look_of, room_app_refused, stop_room_app, voice::{end_app_sessions, take_up_review}, Bot, Database, StaffPermission,
 };
 use revolt_models::v0::{RoomApp, RoomAppState};
 use revolt_result::{create_error, Result};
@@ -23,6 +23,8 @@ use super::{audited::audited, reason, StaffContext};
 
 const PAGE: i64 = 50;
 
+/// Also used to say what an activity came back for.
+///
 /// What a reviewer looks at and the server cannot see for itself; publishing
 /// takes all of them. The panel has the words for each.
 /// - `sign_in`: people sign in only through Zrzur
@@ -62,6 +64,13 @@ pub struct ActivityEntry {
     pub activity: RoomApp,
 }
 
+/// The name that waits, or the approved one; what the bot is called now only
+/// before it was ever sent in
+fn name_of(app: &RoomApp, user: Option<&revolt_database::User>) -> String {
+    let look = app.new_look.as_ref().or(app.look.as_ref().filter(|_| app.state != RoomAppState::Testing));
+    look.map(|look| look.name.clone()).or_else(|| user.map(|user| look_of(user).name)).unwrap_or_default()
+}
+
 async fn entries(db: &Database, bots: Vec<Bot>) -> Result<Vec<ActivityEntry>> {
     let ids: Vec<String> = bots.iter().flat_map(|b| [b.id.clone(), b.owner.clone()]).collect();
     let users = db.fetch_users(&ids).await?;
@@ -71,7 +80,7 @@ async fn entries(db: &Database, bots: Vec<Bot>) -> Result<Vec<ActivityEntry>> {
         .filter_map(|bot| {
             let user = find(&bot.id);
             Some(ActivityEntry {
-                name: user.map(|u| u.display_name.clone().unwrap_or_else(|| u.username.clone())).unwrap_or_default(),
+                name: name_of(bot.room_app.as_ref()?, user),
                 owner_username: find(&bot.owner).map(|u| u.username.clone()),
                 activity: bot.room_app?,
                 bot_id: bot.id,
@@ -90,7 +99,8 @@ async fn entry(db: &Database, bot: Bot) -> Result<Json<ActivityEntry>> {
 
 /// # Activities of bots
 ///
-/// `state` is review (default), published, paused, testing, draft or all;
+/// `state` is review (default; with published ones whose new name or picture
+/// waits: `activity.new_look`), published, paused, testing, draft or all;
 /// 50 at a time, by the bot's id. `activity.stopped` tells a stop by the
 /// platform from the owner's own pause.
 #[get("/room-apps?<state>&<after>")]
@@ -132,6 +142,10 @@ pub struct DataDecide {
     /// The points of `CHECKS` the reviewer ticked: all of them to publish
     #[serde(default)]
     pub checks: Vec<String>,
+    /// To send it back: the points of `CHECKS` it is about, for the owner to
+    /// read in their language beside the note
+    #[serde(default)]
+    pub points: Vec<String>,
 }
 
 /// # Decide about an activity
@@ -151,6 +165,7 @@ pub async fn decide(
         }
     };
     let ticks = ticked(&CHECKS, &data.checks, data.approve)?;
+    let points = if data.approve { vec![] } else { ticked(&CHECKS, &data.points, false)? };
     let mut bot = db.fetch_bot(id).await?;
     if bot.owner == staff.user.id {
         return Err(create_error!(NotPrivileged));
@@ -160,33 +175,42 @@ pub async fn decide(
         return Err(create_error!(OperationFailed));
     }
     if data.approve && !revolt_database::bot_may_receive(db, &bot).await {
-        return Err(create_error!(InvalidOperation));
+        return Err(room_app_refused(&[("bot_off".to_owned(), None)]));
     }
     if data.approve {
         // its owner may have taken one away since it was sent in
-        crate::routes::bots::room_app::addresses_given(&bot)?;
+        crate::routes::bots::room_app::complete(&old, &bot)?;
     }
     let local = revolt_config::config().await.features.room_activities.local_targets();
     // a note to an approval is for the log only
-    let app = decide_room_app(&old, data.approve, note.clone().filter(|_| !data.approve), local)?;
+    let app = decide_room_app(&old, data.approve, note.clone().filter(|_| !data.approve), points.iter().map(|p| p.to_string()).collect(), local)?;
+    // only its name and picture were asked about: it goes on
+    let live = old.state == RoomAppState::Published;
     let mut record = staff.record("staff.room_app.review", Some(StaffPermission::ReviewsBots));
     record.target_kind = Some("bot".to_string());
     record.target_id = Some(bot.id.clone());
     record.reason = note.clone();
     let what = if data.approve { "approve" } else { "send back" };
-    record.summary = Some(format!("{what} revision={} checks={}", old.revision, ticks.join(",")));
-    audited(db, record, async {
-        if db.save_room_app(&bot.id, Some(old.revision), Some(&app)).await? {
-            Ok(())
-        } else {
-            Err(create_error!(OperationFailed))
-        }
-    })
-    .await?;
+    let mut summary = format!("{what} revision={} checks={}", old.revision, ticks.join(","));
+    if !points.is_empty() {
+        summary.push_str(&format!(" for={}", points.join(",")));
+    }
+    if live {
+        summary += " name and picture only";
+    }
+    record.summary = Some(summary);
+    audited(db, record, crate::routes::bots::room_app::keep(db, &bot.id, &old, &app)).await?;
     // open pages were a tester's, with the test address
-    end_app_sessions(&bot.id).await?;
+    if !live {
+        end_app_sessions(&bot.id).await?;
+    }
     bot.room_app = Some(app);
-    let key = if data.approve { "bot.activity_published" } else { "bot.activity_returned" };
+    let key = match (data.approve, live) {
+        (true, false) => "bot.activity_published",
+        (false, false) => "bot.activity_returned",
+        (true, true) => "bot.activity_look_approved",
+        (false, true) => "bot.activity_look_returned",
+    };
     tell(db, &bot, key, note.as_deref()).await;
     entry(db, bot).await
 }

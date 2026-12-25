@@ -85,6 +85,7 @@ auto_derived!(
         ServerEventCover,
         RoomAppCover,
         RoomAppPreview,
+        RoomAppIcon,
         /// Icon, cover or preview of an ad in the shelf of activities
         RoomAppAd,
         TeamLogo,
@@ -429,6 +430,22 @@ impl File {
                 object_type: FileUsedForType::RoomAppPreview,
             },
             uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// A copy of a bot's picture for its activity. It stays when the bot takes
+    /// another one
+    pub async fn copy_room_app_icon(db: &Database, avatar: &File, bot_id: &str) -> Result<File> {
+        let copy = File::copy_unused(db, avatar, bot_id).await?;
+        db.find_and_use_attachment(
+            &copy.id,
+            &copy.tag,
+            FileUsedFor {
+                id: bot_id.to_owned(),
+                object_type: FileUsedForType::RoomAppIcon,
+            },
+            bot_id.to_owned(),
         )
         .await
     }
