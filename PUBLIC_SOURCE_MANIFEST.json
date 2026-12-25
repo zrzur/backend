@@ -4228,8 +4228,8 @@
     },
     {
       "path": "crates/core/database/src/voice/mod.rs",
-      "sha256": "8552b341db7caf35f285f37dda922d1e9d03eac53408388dc90bf6463b78f528",
-      "bytes": 39722,
+      "sha256": "27ca250e7aa2bc89d906b84b80607c3ac5f700ca2102f9e05217e52c36178102",
+      "bytes": 39846,
       "category": "product-source-or-build-manifest"
     },
     {
