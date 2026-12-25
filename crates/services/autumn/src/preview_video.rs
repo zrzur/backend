@@ -24,6 +24,14 @@ const MAX_SECONDS: f64 = 15.2;
 const WIDTH: std::ops::RangeInclusive<u32> = 640..=1920;
 const MAX_HEIGHT: u32 = 1920;
 const CODECS: [&str; 4] = ["h264", "vp8", "vp9", "av1"];
+/// Their decoders, by all names ffmpeg may choose; no other one is ever opened.
+/// The sound is thrown away, but ffprobe opens its decoder and gives up on the
+/// whole file where it may not: so the usual ones of these containers are here
+const DECODERS: &str = "h264,vp8,libvpx,vp9,libvpx-vp9,av1,libdav1d,libaom-av1,aac,mp3float,mp3,opus,libopus,vorbis,libvorbis";
+/// What a decoder may be told to make: also in the middle of a stream
+const MAX_PIXELS: u32 = 1920 * 1920;
+/// The largest single piece of memory; one picture has under 6 MB
+const MAX_ALLOC_BYTES: u64 = 64 << 20;
 const TIME_LIMIT: Duration = Duration::from_secs(20);
 const MAKE_LIMIT: Duration = Duration::from_secs(60);
 
@@ -87,10 +95,35 @@ fn judge(probe: &str, coming: bool) -> Result<(), PreviewRefusal> {
     }
 }
 
+/// What both programs may do with a stranger's file: the containers and
+/// codecs we take, from this disk, with little memory
+fn reads() -> [String; 10] {
+    let (alloc, pixels) = (MAX_ALLOC_BYTES.to_string(), MAX_PIXELS.to_string());
+    ["-max_alloc", &alloc, "-protocol_whitelist", "file", "-format_whitelist", "matroska,webm,mov,mp4", "-codec_whitelist", DECODERS, "-max_pixels", &pixels]
+        .map(String::from)
+}
+
+fn ffmpeg_args(input: &str, out: &str) -> Vec<String> {
+    let before = ["-nostdin", "-hide_banner", "-loglevel", "error"].map(String::from);
+    // `-reinit_filter 0`: the size of the first picture holds for all of it,
+    // also if a stream says another one in the middle
+    let then = [
+        "-reinit_filter", "0", "-threads", "2", "-i", input,
+        "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+        "-t", "16", "-vf", "scale=trunc(min(iw\\,1920)/2)*2:trunc(min(ih\\,1920)/2)*2,setsar=1", "-fpsmax", "30", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-maxrate", "3500k", "-bufsize", "7000k", "-threads", "2",
+        // the index first: it plays before all of it is there
+        "-movflags", "+faststart", "-f", "mp4", "-y", out,
+    ]
+    .map(String::from);
+    before.into_iter().chain(reads()).chain(then).collect()
+}
+
 async fn probe(path: &str) -> Result<String, PreviewRefusal> {
     let mut command = Command::new("ffprobe");
     command
-        .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "matroska,webm,mov,mp4"])
+        .args(["-v", "error"])
+        .args(reads())
         .args(["-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height:format=duration"])
         .args(["-of", "default=nw=1", path])
         .env_clear()
@@ -121,17 +154,7 @@ pub async fn silent(input: &Path) -> Result<Vec<u8>, PreviewRefusal> {
     judge(&probe(input).await?, true)?;
     let output = tempfile::NamedTempFile::new().map_err(|_| PreviewRefusal::Later)?;
     let out = output.path().to_str().ok_or(PreviewRefusal::Later)?;
-    let args: Vec<String> = [
-        "-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
-        "-format_whitelist", "matroska,webm,mov,mp4", "-threads", "2", "-i", input,
-        "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-        "-t", "16", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1", "-fpsmax", "30", "-pix_fmt", "yuv420p",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-maxrate", "3500k", "-bufsize", "7000k", "-threads", "2",
-        // the index first: it plays before all of it is there
-        "-movflags", "+faststart", "-f", "mp4", "-y", out,
-    ]
-    .map(String::from)
-    .to_vec();
+    let args = ffmpeg_args(input, out);
     run_limited("ffmpeg", &args, MAKE_LIMIT).await.map_err(|refusal| match refusal {
         WebmRefusal::Unreadable => PreviewRefusal::Video,
         WebmRefusal::TooSlow | WebmRefusal::Unavailable => PreviewRefusal::Later,
@@ -168,6 +191,17 @@ mod tests {
         assert!(picture_ok("image/png", 1280, 720) && !picture_ok("image/gif", 1280, 720) && !picture_ok("image/png", 1279, 720));
     }
 
+    #[test]
+    fn both_programs_read_a_strangers_file_with_limits() {
+        let args = ffmpeg_args("/tmp/in", "/tmp/out");
+        let input = args.iter().position(|arg| arg == "-i").unwrap();
+        for name in ["-max_alloc", "-max_pixels", "-codec_whitelist", "-protocol_whitelist", "-format_whitelist", "-reinit_filter"] {
+            assert!(args[..input].iter().any(|arg| arg == name), "{name} counts for what is read only before -i");
+        }
+        assert!(reads().iter().all(|word| args.contains(word)));
+        assert!(CODECS.iter().all(|codec| DECODERS.split(',').any(|decoder| decoder == *codec)));
+    }
+
     /// Made here with ffmpeg; says so where there is none
     #[tokio::test]
     async fn the_sound_is_gone_and_a_long_one_refused() {
@@ -200,10 +234,40 @@ mod tests {
         assert!(probe(clean.to_str().unwrap()).await.unwrap().contains("codec_name=h264"));
         assert_eq!(sounds(&clean), 0);
         assert!(judge(&probe(clean.to_str().unwrap()).await.unwrap(), false).is_ok());
+        // each usual sound: ffprobe opens it too, and must be allowed to
+        for (name, codec) in [
+            ("vorbis.webm", ["-c:v", "libvpx", "-c:a", "libvorbis"]),
+            ("aac.mp4", ["-c:v", "libx264", "-c:a", "aac"]),
+            ("mp3.mp4", ["-c:v", "libx264", "-c:a", "libmp3lame"]),
+        ] {
+            let path = make(name, "1", "640x360", &codec).unwrap();
+            assert!(silent(&path).await.is_ok(), "{name}");
+        }
+        let other = make("other.mp4", "1", "640x360", &["-c:v", "mpeg4", "-c:a", "aac"]).unwrap();
+        assert_eq!(silent(&other).await, Err(PreviewRefusal::Video), "a picture codec we do not take");
         let long = make("b.webm", "17", "640x360", &webm).unwrap();
         assert_eq!(silent(&long).await, Err(PreviewRefusal::Duration));
         let small = make("c.webm", "1", "320x180", &webm).unwrap();
         assert_eq!(silent(&small).await, Err(PreviewRefusal::Resolution));
+        // another size in the middle: a stream that a browser plays as it is
+        let joined = |first: &str, second: &str| {
+            let list = dir.path().join("list.txt");
+            std::fs::write(&list, format!("file '{first}'\nfile '{second}'\n")).unwrap();
+            let path = dir.path().join(format!("{first}-{second}"));
+            let done = std::process::Command::new("ffmpeg").args(["-v", "error", "-f", "concat", "-safe", "0", "-i"]).arg(&list).args(["-c", "copy", "-y"]).arg(&path).status();
+            assert!(done.unwrap().success());
+            path
+        };
+        make("larger.webm", "2", "1280x720", &webm).unwrap();
+        make("giant.webm", "2", "3840x2160", &webm).unwrap();
+        for second in ["larger.webm", "giant.webm"] {
+            let made = silent(&joined("a.webm", second)).await.unwrap_or_else(|error| panic!("{second}: {error:?}"));
+            std::fs::write(&clean, made).unwrap();
+            // every picture, not only what the file says about itself
+            let out = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=width,height", "-of", "csv=p=0"]).arg(&clean).output().unwrap();
+            let sizes: std::collections::BTreeSet<String> = String::from_utf8_lossy(&out.stdout).lines().map(|line| line.trim_end_matches(',').to_owned()).collect();
+            assert_eq!(sizes.into_iter().collect::<Vec<_>>(), ["640,360"], "{second}");
+        }
         std::fs::write(&long, b"\0\0\0\x20ftypisom and nothing more").unwrap();
         assert_eq!(silent(&long).await, Err(PreviewRefusal::Video));
     }
