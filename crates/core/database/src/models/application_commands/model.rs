@@ -1,5 +1,5 @@
 use revolt_models::v0::{
-    validate_command_set, ApplicationCommand, DataApplicationCommand, DataEditApplicationCommand,
+    validate_command_set, ApplicationCommand, ApplicationCommandType, DataApplicationCommand, DataEditApplicationCommand,
 };
 use revolt_result::Result;
 use ulid::Ulid;
@@ -32,6 +32,36 @@ fn invalid(error: String) -> revolt_result::Error {
     create_error!(FailedValidation { error })
 }
 
+/// Nobody makes an entry command by hand
+fn no_entry() -> revolt_result::Error {
+    invalid("the entry command comes with the bot's activity".to_string())
+}
+
+/// The name of a new entry command, until the developer gives it another
+const ENTRY_NAME: &str = "launch";
+const ENTRY_NAMES: [(&str, &str); 6] =
+    [("ar", "تشغيل"), ("de", "starten"), ("fr", "lancer"), ("es", "iniciar"), ("ru", "запустить"), ("zh-Hans", "启动")];
+
+/// The command that opens a bot's activity: made once, kept as it is
+/// afterwards. Whether it is new
+pub async fn ensure_entry_command(db: &Database, application_id: &str) -> Result<bool> {
+    if !db.fetch_entry_commands(Some(&[application_id.to_string()])).await?.is_empty() {
+        return Ok(false);
+    }
+    let data = DataApplicationCommand {
+        kind: ApplicationCommandType::EntryPoint,
+        name: ENTRY_NAME.to_string(),
+        name_localizations: Some(ENTRY_NAMES.iter().map(|(lang, name)| (lang.to_string(), name.to_string())).collect()),
+        ..Default::default()
+    };
+    match db.insert_application_command(&build(Ulid::new().to_string(), application_id, None, data)).await {
+        Ok(()) => Ok(true),
+        // another request was faster
+        Err(error) if matches!(error.error_type, revolt_result::ErrorType::CommandAlreadyExists) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Register one new command in a scope (global when `server_id` is `None`)
 pub async fn create_application_command(
     db: &Database,
@@ -40,6 +70,9 @@ pub async fn create_application_command(
     data: DataApplicationCommand,
 ) -> Result<ApplicationCommand> {
     data.validate_command().map_err(invalid)?;
+    if data.kind == ApplicationCommandType::EntryPoint {
+        return Err(no_entry());
+    }
 
     let existing = db
         .fetch_application_commands(application_id, server_id)
@@ -83,7 +116,8 @@ pub async fn edit_application_command(
 ///
 /// Commands are matched by type and name, so unchanged commands keep their
 /// id and version and edited ones keep their id. The whole list is validated
-/// before anything is written.
+/// before anything is written. The entry command is no part of it: it stays
+/// when the list does not name it, and is changed when it does.
 pub async fn sync_application_commands(
     db: &Database,
     application_id: &str,
@@ -91,6 +125,18 @@ pub async fn sync_application_commands(
     commands: Vec<DataApplicationCommand>,
 ) -> Result<Vec<ApplicationCommand>> {
     validate_command_set(&commands).map_err(invalid)?;
+    let (entry, commands): (Vec<_>, Vec<_>) =
+        commands.into_iter().partition(|command| command.kind == ApplicationCommandType::EntryPoint);
+    let entry = match entry.into_iter().next() {
+        Some(data) => {
+            let stored = match server_id {
+                None => db.fetch_entry_commands(Some(&[application_id.to_string()])).await?,
+                Some(_) => vec![],
+            };
+            Some((stored.into_iter().next().ok_or_else(no_entry)?, data))
+        }
+        None => None,
+    };
 
     let mut existing = db
         .fetch_application_commands(application_id, server_id)
@@ -130,6 +176,15 @@ pub async fn sync_application_commands(
                 db.insert_application_command(&command).await?;
                 result.push(command);
             }
+        }
+    }
+    if let Some((stored, data)) = entry {
+        if DataApplicationCommand::from(stored.clone()) == data {
+            result.push(stored);
+        } else {
+            let updated = build(stored.id, application_id, None, data);
+            db.replace_application_command(&updated).await?;
+            result.push(updated);
         }
     }
 

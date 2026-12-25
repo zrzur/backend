@@ -4,10 +4,10 @@
 use revolt_activity_ticket::host_proof;
 use revolt_config::{config, FeaturesRoomActivities, Settings};
 use revolt_database::{
-    change_room_app, pause_room_app, submit_room_app, unproved_hosts,
+    change_room_app, ensure_entry_command, pause_room_app, submit_room_app, unproved_hosts,
     util::reference::Reference,
     voice::end_app_sessions,
-    Bot, Database, File, RoomAppRules, User, DNS_RECORD_PREFIX, WEBSITE_PATH,
+    Bot, Database, File, Metadata, RoomAppRules, User, DNS_RECORD_PREFIX, WEBSITE_PATH,
 };
 use revolt_models::v0::{
     DataPauseRoomApp, DataRoomApp, DataVerifyRoomAppHost, RoomApp, RoomAppOwned, RoomAppProof, RoomAppState, RoomAppVerifiedHost,
@@ -17,6 +17,9 @@ use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 
 use crate::util::ownership_probe;
+
+/// Smallest cover, in pixels: it fills the start card on a big screen
+const COVER: (isize, isize) = (1280, 720);
 
 fn wrong(what: &str) -> revolt_result::Error {
     create_error!(FailedValidation {
@@ -127,7 +130,14 @@ pub async fn set_room_app(
     let old_cover = old.and_then(|o| o.cover.clone());
     if data.cover != old_cover.as_ref().map(|c| c.id.clone()) {
         app.cover = match &data.cover {
-            Some(id) => Some(File::use_room_app_cover(db, id, &bot.id, &user.id).await?.into()),
+            Some(id) => {
+                // it fills the start card
+                let file = db.fetch_attachment("banners", id).await?;
+                if !matches!(file.metadata, Metadata::Image { width, height, .. } if width >= COVER.0 && height >= COVER.1) {
+                    return Err(wrong("cover_size"));
+                }
+                Some(File::use_room_app_cover(db, id, &bot.id, &user.id).await?.into())
+            }
             None => None,
         };
     }
@@ -139,6 +149,12 @@ pub async fn set_room_app(
     }
     if let Some(cover) = old_cover.filter(|c| Some(&c.id) != app.cover.as_ref().map(|c| &c.id)) {
         db.mark_attachment_as_deleted(&cover.id).await?;
+    }
+    // the activity is saved: without its command it still opens from the room
+    match ensure_entry_command(db, &bot.id).await {
+        Ok(true) => crate::routes::applications::commands::notify(db, &bot.id, None).await,
+        Ok(false) => {}
+        Err(error) => log::error!("the entry command of {} was not made: {error:?}", bot.id),
     }
     // open pages know the old addresses and the old rules
     if old.is_some_and(|o| !same_for_players(o, &app)) {
@@ -246,6 +262,10 @@ pub async fn delete_room_app(db: &State<Database>, user: User, target: Reference
         db.mark_attachment_as_deleted(&cover.id).await?;
     }
     end_app_sessions(&bot.id).await?;
+    for entry in db.fetch_entry_commands(Some(std::slice::from_ref(&bot.id))).await? {
+        db.delete_application_command(&entry.id).await?;
+        crate::routes::applications::commands::notify(db, &bot.id, None).await;
+    }
     db.delete_room_app_consents(&bot.id).await?;
     Ok(EmptyResponse)
 }

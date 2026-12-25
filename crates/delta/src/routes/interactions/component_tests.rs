@@ -6,7 +6,7 @@ use crate::{
     rocket,
     util::test::{PubSubTestHelper, TestHarness},
 };
-use revolt_database::{events::client::EventV1, Bot, Channel, Member, Server, User};
+use revolt_database::{events::client::EventV1, ensure_entry_command, Bot, Channel, Member, PartialServer, Server, User};
 use revolt_models::v0;
 use rocket::http::{ContentType, Header, Status};
 use serde_json::{json, Value};
@@ -1226,4 +1226,101 @@ async fn bot_payloads_never_carry_the_sign_in_or_the_desk_code() {
     // the code is kept on the stored interaction for the desk routes only
     let stored = s.harness.db.fetch_interaction(&submitted.unwrap().id).await.unwrap();
     assert_eq!(stored.modal_fields.len(), 1);
+}
+
+impl Setup {
+    /// The bot gets an activity, and the server lets bots' activities in
+    async fn with_activity(&mut self, state: v0::RoomAppState) {
+        let app = v0::RoomApp {
+            state,
+            developer: "Bird Games".into(),
+            max_people: 8,
+            revision: 1,
+            ..Default::default()
+        };
+        assert!(self.harness.db.save_room_app(&self.bot.id, None, Some(&app)).await.unwrap());
+        assert!(ensure_entry_command(&self.harness.db, &self.bot.id).await.unwrap());
+        self.let_in(json!({ "enabled": true })).await;
+    }
+
+    async fn let_in(&mut self, apps: Value) {
+        let room_apps = Some(serde_json::from_value(apps).unwrap());
+        self.server.update(&self.harness.db, PartialServer { room_apps, ..Default::default() }, vec![]).await.unwrap();
+    }
+
+    async fn listed(&self, query: &str) -> v0::ServerCommands {
+        let path = format!("/servers/{}/commands{query}", self.server.id);
+        let header = Header::new("x-session-token", self.session.clone());
+        self.harness.client.get(path).header(header).dispatch().await.into_json().await.unwrap()
+    }
+}
+
+#[rocket::async_test]
+async fn a_bot_answers_a_press_with_its_activity() {
+    let mut s = setup().await;
+    s.with_activity(v0::RoomAppState::Published).await;
+    let mut bot_events = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let mut user_events = PubSubTestHelper::new(&format!("{}!", s.user.id)).await;
+    let mut other_events = PubSubTestHelper::new(&format!("{}!", s.other.id)).await;
+    let mut room_events = PubSubTestHelper::new(s.channel.id()).await;
+    let message = s.bot_message(buttons()).await;
+    let launch = json!({ "type": "LaunchActivity" });
+
+    let accepted = s.interact(&s.session, s.click(&message.id, "ticket:open", None)).await.1.unwrap();
+    let token = next_interaction(&mut bot_events).await.token.unwrap();
+    // switched off here: refused, and the bot can still answer otherwise
+    s.let_in(json!({ "enabled": true, "blocked": [s.bot.id] })).await;
+    assert_eq!(s.callback(&accepted.id, &token, launch.clone()).await, Status::NotFound);
+    s.let_in(json!({ "enabled": true })).await;
+    assert_eq!(s.callback(&accepted.id, &token, launch.clone()).await, Status::NoContent);
+    let event = user_events.wait_for_event(|e| matches!(e, EventV1::InteractionLaunchActivity { .. })).await;
+    let event = serde_json::to_value(event).unwrap();
+    assert_eq!(
+        event,
+        json!({ "type": "InteractionLaunchActivity", "interaction_id": accepted.id, "channel_id": s.channel.id(), "app_id": s.bot.id })
+    );
+    for others in [&mut other_events, &mut room_events] {
+        assert_silent(others, |e| matches!(e, EventV1::InteractionLaunchActivity { .. })).await;
+    }
+    assert_ne!(s.callback(&accepted.id, &token, launch).await, Status::NoContent, "once");
+}
+
+#[rocket::async_test]
+async fn an_activity_not_open_to_them_is_no_answer() {
+    let mut s = setup().await;
+    // in testing: only its owner and testers may open it
+    s.with_activity(v0::RoomAppState::Testing).await;
+    let mut bot_events = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let message = s.bot_message(buttons()).await;
+    let accepted = s.interact(&s.session, s.click(&message.id, "ticket:open", None)).await.1.unwrap();
+    let token = next_interaction(&mut bot_events).await.token.unwrap();
+    assert_eq!(s.callback(&accepted.id, &token, json!({ "type": "LaunchActivity" })).await, Status::NotFound);
+    assert!(s.listed("?room_apps=true").await.commands.is_empty());
+}
+
+#[rocket::async_test]
+async fn the_entry_command_is_listed_for_those_who_ask() {
+    let mut s = setup().await;
+    s.with_activity(v0::RoomAppState::Published).await;
+    for query in ["", "?room_apps=false"] {
+        let list = s.listed(query).await;
+        assert!(list.commands.is_empty() && list.applications.is_empty(), "{query}");
+    }
+    let list = s.listed(&format!("?channel={}&room_apps=true", s.channel.id())).await;
+    assert_eq!(list.commands.len(), 1);
+    assert_eq!(list.commands[0].kind, v0::ApplicationCommandType::EntryPoint);
+    assert_eq!(list.applications[0].id, s.bot.id);
+
+    // the app opens the card itself: a press never gets to the bot
+    let body = json!({
+        "type": "Command", "channel_id": s.channel.id(), "application_id": s.bot.id,
+        "command_id": list.commands[0].id, "command_version": list.commands[0].version,
+        "nonce": ulid::Ulid::new().to_string(),
+    });
+    assert_eq!(s.interact(&s.session, body).await.0, Status::BadRequest);
+
+    s.let_in(json!({ "enabled": true, "blocked": [s.bot.id] })).await;
+    assert!(s.listed("?room_apps=true").await.commands.is_empty());
+    s.let_in(json!({ "enabled": false })).await;
+    assert!(s.listed("?room_apps=true").await.commands.is_empty());
 }

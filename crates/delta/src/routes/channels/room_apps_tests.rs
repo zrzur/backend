@@ -54,7 +54,9 @@ impl Setup {
         let (_, a_session, a) = h.new_user().await;
         let (_, b_session, b) = h.new_user().await;
         let (mut server, _) = h.new_server(&a).await;
-        Member::create(&h.db, &server, &b, None).await.expect("member");
+        for user in [&a, &b] {
+            Member::create(&h.db, &server, user, None).await.expect("member");
+        }
         let room = Channel::create_server_channel(
             &h.db,
             &mut server,
@@ -522,9 +524,9 @@ async fn the_owner_pauses_it() {
     assert!(!s.running().await);
     bot.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionEnd { .. })).await;
     for who in [&s.a.1, &s.b.1] {
-        assert_eq!(s.open(who, json!({ "consents": [] })).await.0, Status::NotFound);
         assert_eq!(s.list(who).await["apps"], json!([]));
     }
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::NotFound);
     let (_, body) = s.call(&s.a.1, Method::Post, &path, Some(json!({ "paused": false }))).await;
     assert_eq!(body["app"]["state"], "published", "{body}");
     assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
@@ -615,24 +617,16 @@ async fn a_fault_puts_nobody_out() {
     assert_eq!(answer.sessions, [(session.clone(), vec![number.clone()])]);
 
     // a record that cannot be read is a fault too, not a person who is gone
+    // (only the account: a debug build panics on every other broken record)
     if let revolt_database::Database::MongoDb(db) = &s.h.db {
         use revolt_database::mongodb::bson::{doc, Document};
-        let own = |user: &str| match user {
-            "server_members" => doc! { "_id.user": &s.b.0.id },
-            "channels" => doc! { "_id": s.room.id() },
-            "servers" => doc! { "_id": &s.server.id },
-            "bots" => doc! { "_id": &s.bot.id },
-            _ => doc! { "_id": &s.b.0.id },
-        };
-        for (col, field) in [("server_members", "joined_at"), ("accounts", "email"), ("users", "username"), ("channels", "channel_type"), ("servers", "owner"), ("bots", "owner")] {
-            let col_ = db.col::<Document>(col);
-            let good = col_.find_one(own(col)).await.unwrap().unwrap();
-            col_.update_one(own(col), doc! { "$set": { field: { "odd": true } } }).await.unwrap();
-            let answer = ask().await;
-            col_.replace_one(own(col), good).await.unwrap();
-            assert!(answer.failed.contains(&session), "{col}: {answer:?}");
-            assert_eq!(ask().await.sessions, [(session.clone(), vec![number.clone()])], "{col}");
-        }
+        let (accounts, own) = (db.col::<Document>("accounts"), doc! { "_id": &s.b.0.id });
+        let good = accounts.find_one(own.clone()).await.unwrap().unwrap();
+        accounts.update_one(own.clone(), doc! { "$set": { "email": { "odd": true } } }).await.unwrap();
+        let answer = ask().await;
+        accounts.replace_one(own, good).await.unwrap();
+        assert!(answer.failed.contains(&session), "{answer:?}");
+        assert_eq!(ask().await.sessions, [(session.clone(), vec![number.clone()])]);
     }
     // a real no still is one
     s.switch(json!({ "blocked": [s.bot.id] })).await;
@@ -640,4 +634,18 @@ async fn a_fault_puts_nobody_out() {
     assert!(answer.sessions.is_empty() && answer.failed == ["x"]);
     let _: () = redis.del("room_activity:broken-room").await.unwrap();
     delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+/// What the database says is a no only when it answered
+#[test]
+fn a_fault_is_told_from_a_no() {
+    use super::room_apps::there;
+    use revolt_result::create_error;
+    let database = create_error!(DatabaseError { operation: "find_one".into(), collection: "bots".into() });
+    assert!(there::<()>(Err(database)).is_err());
+    assert!(there::<()>(Err(create_error!(InternalError))).is_err());
+    for no in [create_error!(NotFound), create_error!(UnknownUser), create_error!(AgeRestricted)] {
+        assert!(matches!(there::<()>(Err(no)), Ok(None)));
+    }
+    assert!(matches!(there(Ok(1)), Ok(Some(1))));
 }

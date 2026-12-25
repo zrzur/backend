@@ -70,6 +70,16 @@ if ARGV[2] == '' then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1],
 return 1
 ";
 
+/// Tell others about something that is done. Publishing panics when Redis or
+/// (in a debug build) the queue is gone; the one who did it is in already and
+/// has to hear so, not a fault.
+async fn told(news: impl std::future::Future<Output = ()>) {
+    use futures::FutureExt as _;
+    if std::panic::AssertUnwindSafe(news).catch_unwind().await.is_err() {
+        log::error!("an activity changed, but its event was not sent");
+    }
+}
+
 /// Change the room's activity and tell everyone who sees the room. `change`
 /// may run more than once.
 pub async fn change_room_activity(
@@ -111,13 +121,11 @@ pub async fn change_room_activity(
             };
             // what is watched, and the numbers of an app's people, are for the
             // people in it; others see who is there
-            event(after.as_ref().map(|a| for_outsiders(a.clone())))
-                .p(channel_id.to_string())
-                .await;
+            told(event(after.as_ref().map(|a| for_outsiders(a.clone()))).p(channel_id.to_string())).await;
             if let Some(inside) = after.as_ref().filter(|a| a.watch.is_some() || a.app.is_some()) {
-                event(after.clone()).private_broadcast(inside.people.clone()).await;
+                told(event(after.clone()).private_broadcast(inside.people.clone())).await;
             }
-            super::room_app::tell_app(channel_id, before.as_ref(), after.as_ref()).await;
+            told(super::room_app::tell_app(channel_id, before.as_ref(), after.as_ref())).await;
             return Ok(after);
         }
     }
@@ -311,6 +319,21 @@ mod tests {
     fn two() -> Option<RoomActivity> {
         let a = done(join(None, RoomActivityKind::Watch, "a"));
         done(join(a, RoomActivityKind::Watch, "b"))
+    }
+
+    /// This process has no queue at all, so every event fails
+    #[tokio::test]
+    async fn events_that_fail_leave_nobody_half_in() {
+        assert!(crate::amqp::try_get_amqp().is_none());
+        let room = ulid::Ulid::new().to_string();
+        for (count, person) in ["a", "b"].into_iter().enumerate() {
+            let now = change_room_activity(&room, |now| join(now, RoomActivityKind::Watch, person)).await.unwrap().unwrap();
+            assert_eq!(now.people.len(), count + 1);
+            assert_eq!(get_room_activity(&room).await.unwrap(), Some(now));
+        }
+        change_room_activity(&room, |now| Ok(leave(now, "a"))).await.unwrap();
+        assert!(change_room_activity(&room, |now| Ok(leave(now, "b"))).await.unwrap().is_none());
+        assert!(get_room_activity(&room).await.unwrap().is_none());
     }
 
     #[test]

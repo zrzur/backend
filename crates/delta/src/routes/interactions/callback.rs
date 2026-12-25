@@ -11,6 +11,8 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 
+use crate::routes::channels::room_apps::may_launch;
+
 use super::{
     options::invalid,
     respond::{
@@ -78,6 +80,8 @@ fn check_choices(interaction: &Interaction, choices: &[CommandOptionChoice]) -> 
 ///   change the message the component is on, now or later.
 /// - `Modal`: open a form for the user (not as an answer to a form).
 /// - `AutocompleteResult` (autocomplete only): up to 25 suggestions.
+/// - `LaunchActivity`: show the start card of the bot's activity to the person
+///   who pressed. Only they decide whether it opens.
 #[openapi(tag = "Interactions")]
 #[post("/<interaction_id>/<token>/callback", data = "<data>")]
 pub async fn interaction_callback(
@@ -144,6 +148,21 @@ pub async fn answer(
                 id: interaction.id.clone(),
                 channel_id: interaction.channel_id.clone(),
                 modal,
+            }
+            .p(interaction.user_id.clone())
+            .await;
+            state_update(&interaction, InteractionState::Responded, None)
+                .p(interaction.user_id.clone())
+                .await;
+        }
+        InteractionCallbackType::LaunchActivity => {
+            let person = db.fetch_user(&interaction.user_id).await?;
+            may_launch(db, &person, &interaction.application_id, interaction.server_id.as_deref()).await?;
+            claim(db, &interaction, InteractionStatus::Responded, Default::default()).await?;
+            EventV1::InteractionLaunchActivity {
+                interaction_id: interaction.id.clone(),
+                channel_id: interaction.channel_id.clone(),
+                app_id: interaction.application_id.clone(),
             }
             .p(interaction.user_id.clone())
             .await;

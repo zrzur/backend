@@ -35,7 +35,7 @@ mod permissions_set_member;
 mod permissions_set_default;
 mod permissions_sync;
 mod room_activity;
-mod room_apps;
+pub(crate) mod room_apps;
 #[cfg(test)]
 mod room_apps_tests;
 #[cfg(test)]

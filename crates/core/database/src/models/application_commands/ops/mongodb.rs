@@ -10,6 +10,8 @@ use crate::MongoDb;
 use super::{command_permissions_key, AbstractApplicationCommands};
 
 pub(crate) static COL: &str = "application_commands";
+/// The entry command's type as stored
+static ENTRY: &str = "EntryPoint";
 static PERMISSIONS_COL: &str = "command_permissions";
 
 /// One scope of command permission rules as stored
@@ -99,8 +101,8 @@ impl AbstractApplicationCommands for MongoDb {
         server_id: Option<&str>,
     ) -> Result<Vec<ApplicationCommand>> {
         let filter = match server_id {
-            Some(server_id) => doc! { "application_id": application_id, "server_id": server_id },
-            None => doc! { "application_id": application_id, "server_id": { "$exists": false } },
+            Some(server_id) => doc! { "application_id": application_id, "server_id": server_id, "type": { "$ne": ENTRY } },
+            None => doc! { "application_id": application_id, "server_id": { "$exists": false }, "type": { "$ne": ENTRY } },
         };
         self.find_commands(filter).await
     }
@@ -115,6 +117,7 @@ impl AbstractApplicationCommands for MongoDb {
         }
         self.find_commands(doc! {
             "application_id": { "$in": application_ids },
+            "type": { "$ne": ENTRY },
             "$or": [
                 { "server_id": { "$exists": false } },
                 { "server_id": server_id },
@@ -128,7 +131,7 @@ impl AbstractApplicationCommands for MongoDb {
             .col::<ApplicationCommand>(COL)
             .distinct(
                 "application_id",
-                doc! { "$or": [ { "server_id": { "$exists": false } }, { "server_id": server_id } ] },
+                doc! { "type": { "$ne": ENTRY }, "$or": [ { "server_id": { "$exists": false } }, { "server_id": server_id } ] },
             )
             .await
             .map_err(|_| create_database_error!("distinct", COL))?;
@@ -136,6 +139,14 @@ impl AbstractApplicationCommands for MongoDb {
             .into_iter()
             .filter_map(|id| id.as_str().map(str::to_string))
             .collect())
+    }
+
+    async fn fetch_entry_commands(&self, application_ids: Option<&[String]>) -> Result<Vec<ApplicationCommand>> {
+        let mut filter = doc! { "type": ENTRY };
+        if let Some(ids) = application_ids {
+            filter.insert("application_id", doc! { "$in": ids });
+        }
+        self.find_commands(filter).await
     }
 
     async fn replace_application_command(&self, command: &ApplicationCommand) -> Result<()> {

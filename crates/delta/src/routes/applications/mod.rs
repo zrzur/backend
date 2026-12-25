@@ -4,7 +4,7 @@ use revolt_rocket_okapi::revolt_okapi::openapi3::OpenApi;
 use rocket::Route;
 
 pub mod command_permissions;
-mod commands;
+pub(crate) mod commands;
 pub mod install;
 mod oauth_client;
 mod room_sessions;

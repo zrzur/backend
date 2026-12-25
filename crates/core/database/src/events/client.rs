@@ -714,6 +714,13 @@ pub enum EventV1 {
         channel_id: String,
         modal: revolt_models::v0::Modal,
     },
+    /// The bot answered a press with its activity: show its start card (sent
+    /// to the invoking user only). Nothing has started yet
+    InteractionLaunchActivity {
+        interaction_id: String,
+        channel_id: String,
+        app_id: String,
+    },
     /// Suggestions for the option being typed into (sent to the invoking user only)
     InteractionAutocompleteResult {
         id: String,
@@ -782,6 +789,7 @@ impl EventV1 {
             | EphemeralMessageUpdate { .. }
             | EphemeralMessageDelete { .. }
             | InteractionModal { .. }
+            | InteractionLaunchActivity { .. }
             | InteractionAutocompleteResult { .. }
             | ChannelCreate(Channel::DirectMessage { .. } | Channel::Group { .. })
             | ServerCreate { .. } => format!("{channel}!"),

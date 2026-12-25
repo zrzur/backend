@@ -1,9 +1,13 @@
-use revolt_models::v0::{ApplicationCommand, CommandPermissionType, CommandPermissions};
+use revolt_models::v0::{ApplicationCommand, ApplicationCommandType, CommandPermissionType, CommandPermissions};
 use revolt_result::Result;
 
 use crate::ReferenceDb;
 
 use super::{command_permissions_key, AbstractApplicationCommands};
+
+fn is_entry(command: &ApplicationCommand) -> bool {
+    command.kind == ApplicationCommandType::EntryPoint
+}
 
 fn same_slot(a: &ApplicationCommand, b: &ApplicationCommand) -> bool {
     a.id != b.id
@@ -45,7 +49,7 @@ impl AbstractApplicationCommands for ReferenceDb {
             .lock()
             .await
             .values()
-            .filter(|c| c.application_id == application_id && c.server_id.as_deref() == server_id)
+            .filter(|c| !is_entry(c) && c.application_id == application_id && c.server_id.as_deref() == server_id)
             .cloned()
             .collect())
     }
@@ -61,7 +65,8 @@ impl AbstractApplicationCommands for ReferenceDb {
             .await
             .values()
             .filter(|c| {
-                application_ids.contains(&c.application_id)
+                !is_entry(c)
+                    && application_ids.contains(&c.application_id)
                     && c.server_id.as_deref().is_none_or(|id| id == server_id)
             })
             .cloned()
@@ -74,12 +79,18 @@ impl AbstractApplicationCommands for ReferenceDb {
             .lock()
             .await
             .values()
-            .filter(|c| c.server_id.as_deref().is_none_or(|id| id == server_id))
+            .filter(|c| !is_entry(c) && c.server_id.as_deref().is_none_or(|id| id == server_id))
             .map(|c| c.application_id.clone())
             .collect();
         ids.sort();
         ids.dedup();
         Ok(ids)
+    }
+
+    async fn fetch_entry_commands(&self, application_ids: Option<&[String]>) -> Result<Vec<ApplicationCommand>> {
+        let commands = self.application_commands.lock().await;
+        let wanted = |c: &&ApplicationCommand| is_entry(c) && application_ids.is_none_or(|ids| ids.contains(&c.application_id));
+        Ok(commands.values().filter(wanted).cloned().collect())
     }
 
     async fn replace_application_command(&self, command: &ApplicationCommand) -> Result<()> {

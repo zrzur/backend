@@ -425,6 +425,7 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         }
         EphemeralMessageDelete { channel_id, .. }
         | InteractionModal { channel_id, .. }
+        | InteractionLaunchActivity { channel_id, .. }
         | InteractionStateUpdate { channel_id, .. } => Scope::Channel(channel_id),
         EmojiUpdate { id, .. } => Scope::Emoji(id),
         WebhookCreate(webhook) => Scope::Webhooks(&webhook.channel_id),

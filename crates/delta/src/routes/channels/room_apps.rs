@@ -19,7 +19,7 @@ use revolt_database::{
     Bot, Channel, Database, RoomAppConsent, Server, User,
 };
 use revolt_models::v0::{
-    AgeBand, DataRoomAppLaunchToken, DataStartRoomApp, RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp, RoomAppAge, RoomAppCard, RoomAppList,
+    AgeBand, ApplicationCommand, DataRoomAppLaunchToken, DataStartRoomApp, RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp, RoomAppAge, RoomAppCard, RoomAppList,
     RoomAppLaunchToken, RoomAppPermission, RoomAppPerson, RoomAppPlatform, RoomAppStarted, RoomAppState,
 };
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
@@ -29,6 +29,50 @@ use ulid::Ulid;
 
 use super::room_activity::{require_in_room, room_of, shown, Room};
 use crate::routes::bots::room_app::apps_on;
+
+/// Whether this person may be offered an activity in this server: the platform
+/// and the server have it on, it is open to them, and they are old enough.
+/// Opening it looks at all of it again, and at their room.
+async fn offered(db: &Database, user: &User, server: &Server, bot: &Bot) -> Result<bool> {
+    let Some(app) = bot.room_app.as_ref().filter(|_| room_app_open_to(bot, &user.id).is_some()) else {
+        return Ok(false);
+    };
+    if blocked(server, &bot.id) || !bot_may_act(db, bot).await? {
+        return Ok(false);
+    }
+    // the room is not known yet: as if it were one for the person's age
+    let ages = Ages { band: age::owner_band(db, user).await, mature_room: true, mature_person: age::may_open_mature(db, user).await? };
+    Ok(ages.enough(app.age))
+}
+
+/// A bot wants to answer a press with its activity
+pub async fn may_launch(db: &Database, user: &User, app_id: &str, server_id: Option<&str>) -> Result<()> {
+    apps_on(&config().await)?;
+    // there is no voice room in a DM with a bot
+    let server = db.fetch_server(server_id.ok_or_else(|| create_error!(InvalidOperation))?).await?;
+    if !offered(db, user, &server, &db.fetch_bot(app_id).await?).await? {
+        return Err(create_error!(NotFound));
+    }
+    Ok(())
+}
+
+/// The entry commands of the activities this person may open here
+pub async fn entry_commands(db: &Database, user: &User, server: &Server) -> Result<Vec<ApplicationCommand>> {
+    if apps_on(&config().await).is_err() || server.room_apps.as_ref().is_none_or(|apps| !apps.enabled) {
+        return Ok(vec![]);
+    }
+    let entries = db.fetch_entry_commands(None).await?;
+    let ids: Vec<String> = entries.iter().map(|entry| entry.application_id.clone()).collect();
+    let here: Vec<String> = db.fetch_members(&server.id, &ids).await?.into_iter().map(|member| member.id.user).collect();
+    let mut found = vec![];
+    for entry in entries.into_iter().filter(|entry| here.contains(&entry.application_id)) {
+        let Some(bot) = there(db.fetch_bot(&entry.application_id).await)? else { continue };
+        if offered(db, user, server, &bot).await? {
+            found.push(entry);
+        }
+    }
+    Ok(found)
+}
 
 /// Most published activities in one answer
 const LISTED: i64 = 200;

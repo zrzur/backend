@@ -2,7 +2,7 @@
 //! the proof of a host, and that everything goes with the bot or the person.
 //! Runs on REFERENCE and MONGODB (TEST_DB). No network: what a host answers
 //! is set (`set_test_answer`).
-use revolt_database::{Bot, RoomAppConsent, Session, User};
+use revolt_database::{Bot, Metadata, RoomAppConsent, Session, User};
 use revolt_models::v0::RoomAppPermission;
 use rocket::http::{ContentType, Header, Method, Status};
 use serde_json::{json, Value};
@@ -250,4 +250,82 @@ async fn never_on_a_site_of_ours() {
         *field = format!("{scheme}://x.birds-apps.com");
         assert!(super::room_app::apps_on(&other).is_err(), "{i}");
     }
+}
+
+#[rocket::async_test]
+async fn a_cover_is_big_enough() {
+    let s = setup().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let cover = async |metadata: Metadata| {
+        let mut file = TestHarness::listing_picture("banners");
+        file.metadata = metadata;
+        file.uploader_id = Some(s.owner.id.clone());
+        file.hash = Some(format!("hash-{}", file.id));
+        s.h.db.insert_attachment(&file).await.unwrap();
+        let mut data = activity("cover.birds.org");
+        data["cover"] = json!(file.id);
+        call(&s.h, &s.session.token, Method::Put, &path, Some(data)).await
+    };
+    let image = |width, height| Metadata::Image { width, height, thumbhash: None, animated: None };
+    for small in [image(1279, 720), image(1280, 719), image(600, 2000), Metadata::File] {
+        let (status, body) = cover(small).await;
+        assert_eq!((status, body["error"].as_str()), (Status::BadRequest, Some("cover_size")), "{body}");
+    }
+    // nothing was saved by the refused ones
+    assert_eq!(call(&s.h, &s.session.token, Method::Get, &path, None).await.0, Status::NotFound);
+    let (status, body) = cover(image(1280, 720)).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body["app"]["cover"]["_id"].is_string(), "{body}");
+}
+
+/// One command per activity: it comes with it, keeps its new name, is in no
+/// list an old app reads, and goes with it
+#[rocket::async_test]
+async fn the_entry_command_comes_and_goes_with_it() {
+    let s = setup().await;
+    let token = &s.session.token;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let commands = format!("/applications/{}/commands", s.bot.id);
+    let with = format!("{commands}?room_apps=true");
+    let list = async |path: &str| call(&s.h, token, Method::Get, path, None).await.1.as_array().unwrap().clone();
+    let hello = json!({ "name": "hello", "description": "Says hello" });
+    let entry = json!({ "type": "EntryPoint", "name": "play" });
+
+    // none by hand
+    assert_eq!(call(&s.h, token, Method::Post, &commands, Some(entry.clone())).await.0, Status::BadRequest);
+    assert_eq!(call(&s.h, token, Method::Put, &commands, Some(json!([entry]))).await.0, Status::BadRequest);
+    assert!(list(&with).await.is_empty());
+
+    for _ in 0..2 {
+        assert_eq!(call(&s.h, token, Method::Put, &path, Some(activity("entry.birds.org"))).await.0, Status::Ok);
+    }
+    let all = list(&with).await;
+    assert_eq!(all.len(), 1, "one, also after the second time: {all:?}");
+    assert_eq!((&all[0]["type"], &all[0]["name"]), (&json!("EntryPoint"), &json!("launch")));
+    assert_eq!(all[0]["name_localizations"].as_object().unwrap().len(), 6);
+    assert!(list(&commands).await.is_empty(), "only for those who ask");
+    let own = format!("{commands}/{}", all[0]["_id"].as_str().unwrap());
+
+    // it gets another name and stays when the bot sends its list at the start
+    let (status, body) = call(&s.h, token, Method::Patch, &own, Some(json!({ "name": "Play birds" }))).await;
+    assert_eq!((status, &body["name"]), (Status::Ok, &json!("Play birds")), "{body}");
+    let option = json!({ "options": [{ "type": "String", "name": "x", "description": "x" }] });
+    assert_eq!(call(&s.h, token, Method::Patch, &own, Some(option)).await.0, Status::BadRequest);
+    let (_, answer) = call(&s.h, token, Method::Put, &commands, Some(json!([hello]))).await;
+    assert_eq!(answer.as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(list(&with).await.len(), 2);
+    assert_eq!(call(&s.h, token, Method::Put, &commands, Some(json!([]))).await.0, Status::Ok);
+    assert_eq!(list(&with).await[0]["name"], "Play birds");
+    // named in the list, it is changed and keeps its id
+    let (status, answer) = call(&s.h, token, Method::Put, &commands, Some(json!([hello, entry]))).await;
+    assert_eq!(status, Status::Ok, "{answer}");
+    let changed = answer.as_array().unwrap().iter().find(|c| c["type"] == "EntryPoint").unwrap();
+    assert_eq!((&changed["name"], &changed["_id"]), (&json!("play"), &all[0]["_id"]));
+    assert_eq!(call(&s.h, token, Method::Put, &commands, Some(json!([entry, { "type": "EntryPoint", "name": "two" }]))).await.0, Status::BadRequest);
+
+    assert_eq!(call(&s.h, token, Method::Delete, &own, None).await.0, Status::BadRequest);
+    assert_eq!(list(&with).await.len(), 2);
+    assert_eq!(call(&s.h, token, Method::Delete, &path, None).await.0, Status::NoContent);
+    let left = list(&with).await;
+    assert_eq!((left.len(), &left[0]["name"]), (1, &json!("hello")));
 }
