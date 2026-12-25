@@ -8584,8 +8584,8 @@
     },
     {
       "path": "crates/services/activities/draw/game.js",
-      "sha256": "667423d847218cae41819b4ac5568688915f74505f66628e4e6527e5fa50b1ba",
-      "bytes": 11064,
+      "sha256": "06ee14d206e911a1d46220ff3d92e9c94953702da622102e4024c2a2e800a5ce",
+      "bytes": 11016,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8596,8 +8596,8 @@
     },
     {
       "path": "crates/services/activities/draw/style.css",
-      "sha256": "6a92ffac2b6f2cb9fbcf2544901df4f13bfe412245c8df8e394b0748690985cb",
-      "bytes": 4483,
+      "sha256": "16aa7994a713b30b03a99eab7d44696a8454ffcda31b0c5283fd92ea7ee8acb2",
+      "bytes": 5347,
       "category": "product-source-or-build-manifest"
     },
     {
