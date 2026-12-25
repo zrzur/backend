@@ -1,13 +1,15 @@
 //! Activities of bots in the admin console (proposal 0067): nobody publishes
 //! one alone, and a bad one is off at once.
 //!
-//! - `platform.servers.read`: the list
-//! - `platform.reviews.bots`: open one that waits, publish it, or send it
-//!   back with a note
+//! - `platform.servers.read` or `platform.reviews.bots`: the list and one of
+//!   them
+//! - `platform.reviews.bots`: open one that waits, publish it (with every
+//!   point of `CHECKS` ticked), or send it back with a note
 //! - `platform.reports.resolve`: stop one (it ends in every room) and lift
 //!   that again
 //!
-//! Nobody decides about their own. Every change is in the platform audit log.
+//! Nobody decides about their own. Every change is in the platform audit log;
+//! the owner is never told who it was.
 
 use revolt_database::{
     decide_room_app, stop_room_app, voice::{end_app_sessions, take_up_review}, Bot, Database, StaffPermission,
@@ -20,6 +22,32 @@ use serde::{Deserialize, Serialize};
 use super::{audited::audited, reason, StaffContext};
 
 const PAGE: i64 = 50;
+
+/// What a reviewer looks at and the server cannot see for itself; publishing
+/// takes all of them. The panel has the words for each.
+/// - `sign_in`: people sign in only through Zrzur
+/// - `description`: it is what its page says
+/// - `age`: the age fits what is in it
+/// - `links`: terms, privacy and support open and are its own
+/// - `permissions`: everything it asks for has a good reason
+pub const CHECKS: [&str; 5] = ["sign_in", "description", "age", "links", "permissions"];
+
+/// The ticked points in the order of `CHECKS`; one that is not known, or one
+/// that is missing where all are needed, is refused
+fn ticked(checks: &[String], all: bool) -> Result<Vec<&'static str>> {
+    let ticks: Vec<_> = CHECKS.into_iter().filter(|c| checks.iter().any(|t| t == c)).collect();
+    if checks.iter().any(|t| !CHECKS.contains(&t.as_str())) || (all && ticks.len() < CHECKS.len()) {
+        let need = format!("{} of {}", if all { "all" } else { "any" }, CHECKS.join(", "));
+        return Err(revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("checks", &need)]));
+    }
+    Ok(ticks)
+}
+
+/// Who may look: the ones who see servers, and the ones who review bots
+pub(super) async fn may_look(db: &Database, staff: &StaffContext) -> Result<()> {
+    let reviewer = staff.has(StaffPermission::ReviewsBots) && !staff.has(StaffPermission::ServersRead);
+    staff.require(db, if reviewer { StaffPermission::ReviewsBots } else { StaffPermission::ServersRead }).await
+}
 
 #[derive(Serialize)]
 pub struct ActivityEntry {
@@ -72,7 +100,7 @@ pub async fn list(
     state: Option<&str>,
     after: Option<&str>,
 ) -> Result<Json<Vec<ActivityEntry>>> {
-    staff.require(db, StaffPermission::ServersRead).await?;
+    may_look(db, &staff).await?;
     let state = match state {
         None | Some("review") => Some(RoomAppState::Review),
         Some("published") => Some(RoomAppState::Published),
@@ -85,6 +113,15 @@ pub async fn list(
     entries(db, db.fetch_room_apps(state, after, PAGE).await?).await.map(Json)
 }
 
+/// # One activity
+///
+/// Like an entry of the list, in every state.
+#[get("/room-apps/<id>")]
+pub async fn detail(db: &State<Database>, staff: StaffContext, id: &str) -> Result<Json<ActivityEntry>> {
+    may_look(db, &staff).await?;
+    entry(db, db.fetch_bot(id).await?).await
+}
+
 #[derive(Deserialize)]
 pub struct DataDecide {
     pub approve: bool,
@@ -92,6 +129,9 @@ pub struct DataDecide {
     pub revision: i64,
     /// Shown to the owner; required to send it back
     pub note: Option<String>,
+    /// The points of `CHECKS` the reviewer ticked: all of them to publish
+    #[serde(default)]
+    pub checks: Vec<String>,
 }
 
 /// # Decide about an activity
@@ -110,6 +150,7 @@ pub async fn decide(
             return Err(revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("note", "required")]));
         }
     };
+    let ticks = ticked(&data.checks, data.approve)?;
     let mut bot = db.fetch_bot(id).await?;
     if bot.owner == staff.user.id {
         return Err(create_error!(NotPrivileged));
@@ -132,7 +173,8 @@ pub async fn decide(
     record.target_kind = Some("bot".to_string());
     record.target_id = Some(bot.id.clone());
     record.reason = note.clone();
-    record.summary = Some(format!("{} revision={}", if data.approve { "approve" } else { "send back" }, old.revision));
+    let what = if data.approve { "approve" } else { "send back" };
+    record.summary = Some(format!("{what} revision={} checks={}", old.revision, ticks.join(",")));
     audited(db, record, async {
         if db.save_room_app(&bot.id, Some(old.revision), Some(&app)).await? {
             Ok(())
@@ -182,7 +224,9 @@ pub async fn take_up(db: &State<Database>, staff: StaffContext, id: &str, data: 
 
 async fn tell(db: &Database, bot: &Bot, key: &str, note: Option<&str>) {
     let name = db.fetch_user(&bot.id).await.map(|u| u.username).unwrap_or_default();
-    crate::util::official::bot(db, &bot.owner, key, &name, note).await;
+    // the team's words arrive as they were written, not as formatting
+    let note = note.map(super::desk::view::escape_markdown);
+    crate::util::official::bot(db, &bot.owner, key, &name, note.as_deref()).await;
 }
 
 #[derive(Deserialize)]

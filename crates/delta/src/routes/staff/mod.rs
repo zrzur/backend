@@ -184,6 +184,7 @@ pub fn routes() -> Vec<Route> {
         bots::decide_verification,
         bots::unverify,
         room_apps::list,
+        room_apps::detail,
         room_apps::decide,
         room_apps::take_up,
         room_apps::stop,
