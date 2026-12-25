@@ -47,6 +47,10 @@ pub async fn get_room_activity(channel_id: &str) -> Result<Option<RoomActivity>>
 /// The state as somebody sees it who is not in the activity
 pub fn for_outsiders(mut activity: RoomActivity) -> RoomActivity {
     activity.watch = None;
+    // which number a person has in a bot's activity
+    if let Some(app) = &mut activity.app {
+        app.known_as.clear();
+    }
     activity
 }
 
@@ -105,11 +109,12 @@ pub async fn change_room_activity(
                 activity,
                 now: room_clock(),
             };
-            // what is watched is for the people in it; others see who is there
+            // what is watched, and the numbers of an app's people, are for the
+            // people in it; others see who is there
             event(after.as_ref().map(|a| for_outsiders(a.clone())))
                 .p(channel_id.to_string())
                 .await;
-            if let Some(inside) = after.as_ref().filter(|a| a.watch.is_some()) {
+            if let Some(inside) = after.as_ref().filter(|a| a.watch.is_some() || a.app.is_some()) {
                 event(after.clone()).private_broadcast(inside.people.clone()).await;
             }
             super::room_app::tell_app(channel_id, before.as_ref(), after.as_ref()).await;

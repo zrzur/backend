@@ -8,7 +8,6 @@
 //! again.
 use std::{
     collections::{HashMap, HashSet},
-    net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -20,18 +19,20 @@ use axum::{
 };
 use futures::StreamExt as _;
 use revolt_activity_ticket::{
-    open_ticket, passing_key, seal_ask, seal_ask_face, Answer, Ask, AskFace, LaunchKey, Passed, Place, Ticket, ASK_MAX, FACE_BYTES, PASSED_SECONDS,
+    open_ticket, passing_key, seal_ask, seal_ask_face, Answer, Ask, AskFace, LaunchKey, Passed, Place, Ticket, FACE_BYTES, PASSED_SECONDS,
 };
 use tokio::sync::{watch, Semaphore};
 
 use crate::{cookie, now, page, plain, secret, Page};
 
+mod names;
 pub mod patient;
 mod rules;
 mod socket;
 #[cfg(test)]
 mod tests;
 
+use names::Names;
 use rules::Way;
 
 /// How often the API is asked who is still there
@@ -40,6 +41,9 @@ const ASK_EVERY: Duration = Duration::from_secs(4);
 const PATIENCE: Duration = Duration::from_secs(20);
 /// After this the page has to be opened again
 const LONGEST: Duration = Duration::from_secs(4 * 60 * 60);
+/// Sessions in one question, so that one slow one holds up few
+pub const ASK_ABOUT: usize = 20;
+const ASKS_AT_ONCE: usize = 16;
 const MAX_SEATS: usize = 20_000;
 const MAX_BODY: u64 = 5 << 20;
 const MAX_ANSWER: u64 = 25 << 20;
@@ -86,14 +90,14 @@ impl Spent {
     }
 }
 
-/// The three a person's traffic counts for
+/// The three a person's traffic counts for: their own first
 #[derive(Clone)]
 struct Purse([Arc<Spent>; 3]);
 
 impl Purse {
     fn take(&self, requests: u32, bytes: u64) -> bool {
-        // every one counts it, also when another one is empty already
-        self.0.iter().fold(true, |good, spent| spent.take(requests, bytes) && good)
+        // what a person is refused is not taken from the others
+        self.0.iter().all(|spent| spent.take(requests, bytes))
     }
 }
 
@@ -135,34 +139,18 @@ pub struct Gate {
     /// tickets already used, until they are too old anyway
     used: Mutex<HashMap<String, u64>>,
     spent: Mutex<HashMap<String, Arc<Spent>>>,
+    /// where developers' servers are
+    names: Arc<Names>,
+    /// everything the API is asked at once
+    asks: Semaphore,
+    /// sessions the API is being asked about now
+    asking: Mutex<HashSet<String>>,
     /// to the API
     inside: reqwest::Client,
     /// to developers: connects to public addresses only
     outside: reqwest::Client,
 }
 
-/// Names are looked up here, and only public addresses come out; the
-/// connection is made to exactly these.
-struct Names {
-    local: bool,
-}
-
-impl reqwest::dns::Resolve for Names {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let local = self.local && name.as_str() == "localhost";
-        Box::pin(async move {
-            let found: Vec<SocketAddr> = if local {
-                vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))]
-            } else {
-                tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|at| rules::is_public_ip(&at.ip())).collect()
-            };
-            if found.is_empty() {
-                return Err("no public address".into());
-            }
-            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
 
 /// Our page around the developer's page. It passes messages on and holds no
 /// secret: the page inside could reach it, so the app believes neither.
@@ -200,6 +188,7 @@ impl Gate {
         let client = || {
             reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().connect_timeout(Duration::from_secs(5))
         };
+        let names = Arc::new(Names::new(local));
         Self {
             zone,
             secure: address.starts_with("https://"),
@@ -210,9 +199,12 @@ impl Gate {
             seats: Mutex::default(),
             used: Mutex::default(),
             spent: Mutex::default(),
+            names: names.clone(),
+            asks: Semaphore::new(ASKS_AT_ONCE),
+            asking: Mutex::default(),
             inside: client().timeout(Duration::from_secs(5)).build().expect("client"),
             outside: client()
-                .dns_resolver(Arc::new(Names { local }))
+                .dns_resolver(names)
                 .https_only(!local)
                 // sockets need it, and one page can't slow down another
                 .http1_only()
@@ -295,6 +287,7 @@ impl Gate {
         }
         let mut page = page(StatusCode::OK, kind, bytes, "default-src 'none'; sandbox");
         page.headers_mut().insert("cache-control", HeaderValue::from_static("private, max-age=300"));
+        page.headers_mut().insert("vary", HeaderValue::from_static("cookie"));
         page
     }
 
@@ -357,50 +350,71 @@ impl Gate {
         self.seats.lock().unwrap().get(cookie(headers)?).map(|s| s.guest.clone()).filter(|g| g.ticket.app == app)
     }
 
-    /// Takes the seats of those the API does not name any more. Whoever sat
-    /// down after the question was asked is not in the answer yet.
-    fn keep_only(&self, asked: Instant, answers: &HashMap<String, Vec<(String, Vec<String>)>>) {
+    /// Takes the seats of those the API does not name any more in a session
+    /// it was asked about. Whoever sat down after the question was asked is
+    /// not in the answer yet.
+    fn keep_only(&self, app: &str, asked: Instant, about: &[(String, String)], answer: &Answer) {
         self.seats.lock().unwrap().retain(|_, seat| {
             let ticket = &seat.guest.ticket;
-            if seat.since < asked
-                && let Some(sessions) = answers.get(&ticket.app)
-            {
-                if !sessions.iter().any(|(id, people)| *id == ticket.session && people.contains(&ticket.person)) {
-                    return false;
-                }
-                seat.heard = asked;
+            let concerned = ticket.app == app
+                && seat.since < asked
+                && about.iter().any(|(_, session)| *session == ticket.session)
+                && !answer.failed.contains(&ticket.session);
+            if !concerned {
+                return true;
             }
-            seat.heard.elapsed() < PATIENCE && seat.since.elapsed() < LONGEST
+            seat.heard = asked;
+            answer.sessions.iter().any(|(id, people)| *id == ticket.session && people.contains(&ticket.person))
         });
     }
 
+    /// Asks about every session that is not being asked about already; each
+    /// answer counts as soon as it is there
     async fn look(&self) {
-        let asked = Instant::now();
         let mut sessions: HashMap<String, HashSet<(String, String)>> = HashMap::new();
-        for seat in self.seats.lock().unwrap().values() {
-            let ticket = &seat.guest.ticket;
-            sessions.entry(ticket.app.clone()).or_default().insert((ticket.channel.clone(), ticket.session.clone()));
-        }
-        let questions = sessions.into_iter().map(|(app, sessions)| async move {
-            let mut there = vec![];
-            for part in sessions.into_iter().collect::<Vec<_>>().chunks(ASK_MAX) {
-                let answer: Option<Answer> = self.ask("still_there", &app, part.to_vec()).await?;
-                there.extend(answer.unwrap_or_default().sessions);
+        {
+            let mut asking = self.asking.lock().unwrap();
+            for seat in self.seats.lock().unwrap().values() {
+                let ticket = &seat.guest.ticket;
+                if !asking.contains(&ticket.session) {
+                    sessions.entry(ticket.app.clone()).or_default().insert((ticket.channel.clone(), ticket.session.clone()));
+                }
             }
-            Some((app, there))
-        });
-        let answers: Vec<_> = futures::stream::iter(questions).buffer_unordered(8).collect().await;
-        if answers.iter().any(Option::is_none) {
-            println!("the API does not answer");
+            asking.extend(sessions.values().flatten().map(|(_, session)| session.clone()));
         }
-        self.keep_only(asked, &answers.into_iter().flatten().collect());
+        let questions = sessions.into_iter().flat_map(|(app, sessions)| {
+            let sessions: Vec<_> = sessions.into_iter().collect();
+            sessions.chunks(ASK_ABOUT).map(|part| (app.clone(), part.to_vec())).collect::<Vec<_>>()
+        });
+        let questions = questions.map(|(app, about)| async move {
+            let answer = {
+                let _turn = self.asks.acquire().await;
+                let asked = Instant::now();
+                self.ask::<Answer>("still_there", &app, about.clone()).await.map(|answer| (asked, answer))
+            };
+            match answer {
+                // a no to the whole question: nothing of it runs
+                Some((asked, answer)) => self.keep_only(&app, asked, &about, &answer.unwrap_or_default()),
+                None => println!("the API does not answer"),
+            }
+            self.asking.lock().unwrap().retain(|session| !about.iter().any(|(_, s)| s == session));
+        });
+        futures::future::join_all(questions).await;
+    }
+
+    /// Seats nothing good was heard about for too long, and the oldest
+    fn sweep(&self) {
+        self.seats.lock().unwrap().retain(|_, seat| seat.heard.elapsed() < PATIENCE && seat.since.elapsed() < LONGEST);
         self.spent.lock().unwrap().retain(|_, spent| Arc::strong_count(spent) > 1 || !spent.old());
     }
 
     pub async fn watch_seats(self: Arc<Self>) {
         loop {
             tokio::time::sleep(ASK_EVERY).await;
-            self.look().await;
+            self.sweep();
+            // a slow answer does not hold up the next round
+            let gate = self.clone();
+            tokio::spawn(async move { gate.look().await });
         }
     }
 
@@ -502,6 +516,9 @@ impl Gate {
             Ok(length) => length,
             Err(code) => return plain(code, "which length?"),
         };
+        if !self.names.find(&guest.ticket.app, url.host_str().unwrap_or_default()).await {
+            return plain(StatusCode::BAD_GATEWAY, "the activity's server has no address");
+        }
         let mut out = self.outside.request(method.clone(), url.clone()).headers(self.headers(&guest, &method, &url, headers));
         if length.is_some_and(|l| l > 0) || headers.contains_key("transfer-encoding") {
             out = out.body(reqwest::Body::wrap(Alone(Mutex::new(Body::from_stream(limited(body.into_data_stream(), MAX_BODY, &guest))))));
@@ -524,6 +541,8 @@ impl Gate {
             let Some(to) = to.and_then(|to| HeaderValue::from_str(&to).ok()) else { return plain(StatusCode::BAD_GATEWAY, "it leads outside") };
             back.insert("location", to);
         }
+        back.insert("cache-control", rules::kept_by_nobody_else(r.headers()));
+        back.insert("vary", rules::by_person(r.headers()));
         for name in rules::PASS_BACK {
             if let Some(value) = r.headers().get(name) {
                 back.insert(HeaderName::from_static(name), value.clone());
@@ -541,9 +560,6 @@ impl Gate {
         });
         let rules = rules::page_rules(&self.host(&guest.ticket.app), self.secure);
         let mut page = page(status, "application/octet-stream", Body::from_stream(answer), &rules);
-        if !back.contains_key("cache-control") {
-            back.insert("cache-control", HeaderValue::from_static("no-cache"));
-        }
         for name in back.keys() {
             page.headers_mut().remove(name);
         }

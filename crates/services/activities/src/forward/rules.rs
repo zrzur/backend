@@ -2,7 +2,7 @@
 //! the developer's server are both treated as an attacker.
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use revolt_activity_ticket::{clean_prefix, clean_target, Place, Target};
 use reqwest::Url;
 
@@ -25,11 +25,36 @@ pub const PASS_ON: [&str; 13] = [
     "user-agent",
     "x-requested-with",
 ];
+/// What is said about keeping an answer: the developer's words, but never that
+/// anybody besides this person's own browser may keep it
+pub fn kept_by_nobody_else(theirs: &HeaderMap) -> HeaderValue {
+    let theirs = theirs.get_all("cache-control").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(",").to_ascii_lowercase();
+    let known = |word: &&str| {
+        let name = word.split('=').next().unwrap_or_default();
+        let plain = matches!(*word, "no-cache" | "no-store" | "no-transform" | "must-revalidate" | "immutable");
+        let seconds = word.split_once('=').is_some_and(|(_, n)| !n.is_empty() && n.len() < 11 && n.bytes().all(|b| b.is_ascii_digit()));
+        plain || matches!(name, "max-age" | "stale-while-revalidate" | "stale-if-error") && seconds
+    };
+    let mut words: Vec<&str> = theirs.split(',').map(str::trim).filter(known).collect();
+    if words.is_empty() {
+        words.push("no-cache");
+    }
+    HeaderValue::from_str(&format!("private, {}", words.join(", "))).expect("known words")
+}
+
+/// The answer is another one for another person
+pub fn by_person(theirs: &HeaderMap) -> HeaderValue {
+    let theirs = theirs.get_all("vary").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(",").to_ascii_lowercase();
+    let name = |word: &&str| !word.is_empty() && *word != "cookie" && word.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'*'));
+    let mut words = vec!["cookie"];
+    words.extend(theirs.split(',').map(str::trim).filter(name));
+    HeaderValue::from_str(&words.join(", ")).expect("names of headers")
+}
+
 /// Of the developer's answer, these reach the page. Nothing that could make
 /// the browser connect elsewhere or loosen our rules is here.
-pub const PASS_BACK: [&str; 11] = [
+pub const PASS_BACK: [&str; 10] = [
     "accept-ranges",
-    "cache-control",
     "content-encoding",
     "content-language",
     "content-length",

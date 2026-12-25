@@ -13,7 +13,7 @@ use revolt_activity_ticket::{
 };
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
-    bot_may_receive, room_app_age_ok, room_app_open_to,
+    bot_may_act, bot_may_receive, room_app_age_ok, room_app_open_to,
     util::{age, permissions::perms, reference::Reference},
     voice::{change_room_activity, get_room_activity, join_app, leave_room_activity, room_clock},
     Bot, Channel, Database, RoomAppConsent, Server, User,
@@ -27,7 +27,7 @@ use revolt_result::{create_error, ErrorType, Result};
 use rocket::{http::ContentType, serde::json::Json, State};
 use ulid::Ulid;
 
-use super::room_activity::{require_in_room, room_of, Room};
+use super::room_activity::{require_in_room, room_of, shown, Room};
 use crate::routes::bots::room_app::apps_on;
 
 /// Most published activities in one answer
@@ -43,7 +43,11 @@ struct Ages {
 impl Ages {
     async fn of(db: &Database, user: &User, channel: &Channel) -> Result<Self> {
         Ok(Self {
-            band: age::owner_band(db, user).await,
+            // not `owner_band`: it takes a fault for an unknown age
+            band: match &user.bot {
+                Some(_) => AgeBand::AdultDeclared,
+                None => there(db.fetch_account(&user.id).await)?.map_or(AgeBand::Unknown, |account| account.age_band()),
+            },
             mature_room: age::is_mature_channel(db, channel).await?,
             mature_person: age::may_open_mature(db, user).await?,
         })
@@ -131,7 +135,7 @@ pub async fn fetch_room_apps(db: &State<Database>, user: User, target: Reference
     Ok(Json(RoomAppList {
         enabled: true,
         apps,
-        activity: get_room_activity(room.channel.id()).await?.filter(|a| room.available.contains(&a.kind)),
+        activity: shown(&room, get_room_activity(room.channel.id()).await?, &user),
     }))
 }
 
@@ -374,7 +378,7 @@ pub(super) async fn still_in(db: &Database, app_id: &str, channel_id: &str, sess
     for user_id in &activity.people {
         let mut stays = false;
         if let (Some(bot), Some(channel), Some(server)) = (&bot, &channel, &server) {
-            stays = !blocked(server, app_id) && bot_may_receive(db, bot).await && may_be_in(db, bot, channel, user_id).await?;
+            stays = !blocked(server, app_id) && bot_may_act(db, bot).await? && may_be_in(db, bot, server, channel, user_id).await?;
         }
         if !stays {
             leave_room_activity(channel_id, user_id).await?;
@@ -385,12 +389,17 @@ pub(super) async fn still_in(db: &Database, app_id: &str, channel_id: &str, sess
     Ok((!people.is_empty()).then_some(people))
 }
 
+/// The database or Redis did not answer: no answer about anybody's rights
+fn fault(error: &revolt_result::Error) -> bool {
+    matches!(error.error_type, ErrorType::DatabaseError { .. } | ErrorType::InternalError)
+}
+
 /// Deleted is nothing; a fault of ours stays one and takes no right away
-fn there<T>(found: Result<T>) -> Result<Option<T>> {
+pub(super) fn there<T>(found: Result<T>) -> Result<Option<T>> {
     match found {
         Ok(found) => Ok(Some(found)),
-        Err(error) if matches!(error.error_type, ErrorType::NotFound) => Ok(None),
-        Err(error) => Err(error),
+        Err(error) if fault(&error) => Err(error),
+        Err(_) => Ok(None),
     }
 }
 
@@ -471,17 +480,21 @@ async fn fetch_small(files: &str, tag: &str, id: &str) -> Result<(ContentType, V
     Ok((kind, bytes))
 }
 
-async fn may_be_in(db: &Database, bot: &Bot, channel: &Channel, user_id: &str) -> Result<bool> {
+async fn may_be_in(db: &Database, bot: &Bot, server: &Server, channel: &Channel, user_id: &str) -> Result<bool> {
     let Some(app) = bot.room_app.as_ref().filter(|_| room_app_open_to(bot, user_id).is_some()) else {
         return Ok(false);
     };
     let Some(user) = there(db.fetch_user(user_id).await)? else { return Ok(false) };
-    let mut query = perms(db, &user).channel(channel);
+    // read here, because the sums below take a fault for a no
+    let Some(member) = there(db.fetch_member(&server.id, user_id).await)? else { return Ok(false) };
+    // first, because the look at the room below takes a fault for a no
+    let ages = Ages::of(db, &user, channel).await?;
+    let mut query = perms(db, &user).server(server).member(&member).channel(channel);
     let rights = calculate_channel_permissions(&mut query).await;
     Ok(rights.has_channel_permission(ChannelPermission::ViewChannel)
         && rights.has_channel_permission(ChannelPermission::Connect)
-        && age::assert_can_view_channel(db, &user, channel).await.is_ok()
-        && Ages::of(db, &user, channel).await?.enough(app.age))
+        && there(age::assert_can_view_channel(db, &user, channel).await)?.is_some()
+        && ages.enough(app.age))
 }
 
 /// The public half of the key that signs launch tokens, as a JWK set. Always

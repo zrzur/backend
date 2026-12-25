@@ -46,6 +46,9 @@ pub struct Ask {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Answer {
     pub sessions: Vec<(String, Vec<String>)>,
+    /// Sessions nothing can be said about now: not a no
+    #[serde(default)]
+    pub failed: Vec<String>,
 }
 
 pub const ASK_MAX: usize = 200;

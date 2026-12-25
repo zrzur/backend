@@ -557,3 +557,87 @@ async fn pictures_only_of_people_in_the_session() {
     assert_eq!(ask(KEY, &session, number(&s.b.0)).await, Status::NotFound, "no consent, no picture");
     delete_voice_state(&seat, &s.b.0.id).await.unwrap();
 }
+
+/// Which number belongs to whom is for the people in it only
+#[rocket::async_test]
+async fn who_looks_on_gets_no_numbers() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    let mut room = PubSubTestHelper::new(s.room.id()).await;
+    let mut own = PubSubTestHelper::new(&format!("{}!", s.b.0.id)).await;
+    let (_, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+    let number = person_number(KEY, &s.bot.id, &s.b.0.id);
+    assert!(body.to_string().contains(&number));
+    let of = |event: &EventV1| match event {
+        EventV1::RoomActivityUpdate { activity: Some(a), .. } => Some((a.people.clone(), a.app.clone().unwrap().known_as)),
+        _ => None,
+    };
+    let everybody = room.wait_for_event(|e| of(e).is_some()).await;
+    assert!(!serde_json::to_string(&everybody).unwrap().contains(&number));
+    assert_eq!(of(&everybody).unwrap().0, [s.b.0.id.clone()], "who is there is no secret");
+    let inside = own.wait_for_event(|e| of(e).is_some()).await;
+    assert_eq!(of(&inside).unwrap().1[&s.b.0.id].id, number);
+
+    for path in ["activity", "room_apps"] {
+        let path = format!("/channels/{}/{path}", s.room.id());
+        let (_, outside) = s.call(&s.a.1, Method::Get, &path, None).await;
+        assert_eq!(outside["activity"]["app"]["app_id"], json!(s.bot.id), "{outside}");
+        assert!(!outside.to_string().contains(&number), "{path}: {outside}");
+        assert!(s.call(&s.b.1, Method::Get, &path, None).await.1.to_string().contains(&number), "{path}");
+    }
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+/// When the database or Redis fails, nobody loses their place by it
+#[rocket::async_test]
+async fn a_fault_puts_nobody_out() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    let (_, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+    let session = body["session"]["_id"].as_str().unwrap().to_string();
+    let number = person_number(KEY, &s.bot.id, &s.b.0.id);
+    let ask = async || {
+        let sessions = vec![("broken-room".to_string(), "x".to_string()), (s.room.id().to_string(), session.clone())];
+        let ask = Ask { app: s.bot.id.clone(), sessions, expires: room_clock() / 1000 + 30 };
+        let r = s.h.client.post("/activities/still_there").body(seal_ask(KEY, &ask)).dispatch().await;
+        assert_eq!(r.status(), Status::Ok);
+        r.into_json::<Answer>().await.unwrap()
+    };
+    // Redis has something else where the first room's state should be
+    use redis_kiss::AsyncCommands as _;
+    let mut redis = redis_kiss::get_connection().await.unwrap().into_inner();
+    let _: () = redis.del("room_activity:broken-room").await.unwrap();
+    let _: () = redis.lpush("room_activity:broken-room", "odd").await.unwrap();
+    let answer = ask().await;
+    assert_eq!(answer.failed, ["x"]);
+    assert_eq!(answer.sessions, [(session.clone(), vec![number.clone()])]);
+
+    // a record that cannot be read is a fault too, not a person who is gone
+    if let revolt_database::Database::MongoDb(db) = &s.h.db {
+        use revolt_database::mongodb::bson::{doc, Document};
+        let own = |user: &str| match user {
+            "server_members" => doc! { "_id.user": &s.b.0.id },
+            "channels" => doc! { "_id": s.room.id() },
+            "servers" => doc! { "_id": &s.server.id },
+            "bots" => doc! { "_id": &s.bot.id },
+            _ => doc! { "_id": &s.b.0.id },
+        };
+        for (col, field) in [("server_members", "joined_at"), ("accounts", "email"), ("users", "username"), ("channels", "channel_type"), ("servers", "owner"), ("bots", "owner")] {
+            let col_ = db.col::<Document>(col);
+            let good = col_.find_one(own(col)).await.unwrap().unwrap();
+            col_.update_one(own(col), doc! { "$set": { field: { "odd": true } } }).await.unwrap();
+            let answer = ask().await;
+            col_.replace_one(own(col), good).await.unwrap();
+            assert!(answer.failed.contains(&session), "{col}: {answer:?}");
+            assert_eq!(ask().await.sessions, [(session.clone(), vec![number.clone()])], "{col}");
+        }
+    }
+    // a real no still is one
+    s.switch(json!({ "blocked": [s.bot.id] })).await;
+    let answer = ask().await;
+    assert!(answer.sessions.is_empty() && answer.failed == ["x"]);
+    let _: () = redis.del("room_activity:broken-room").await.unwrap();
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}

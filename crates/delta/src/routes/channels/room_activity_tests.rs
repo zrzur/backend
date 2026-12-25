@@ -230,9 +230,18 @@ async fn a_timeout_ends_it_for_that_person() {
         let r = call(&s.h, &s.b.1, "POST", &format!("{base}/watch"), Some(json!({ "do": "pause", "position_ms": 1 }))).await;
         assert!(matches!(r, Err(ErrorType::MissingPermission { .. })), "{r:?}");
         if kind == "draw" {
-            let ask = seal_ask(KEY, &Ask { app: "draw".into(), sessions: vec![(id.clone(), running.id.clone())], expires: room_clock() / 1000 + 30 });
+            let ask = seal_ask(KEY, &Ask { app: "draw".into(), sessions: vec![("broken-draw".into(), "x".into()), (id.clone(), running.id.clone())], expires: room_clock() / 1000 + 30 });
+            // Redis has something else where the first room's state should
+            // be: nothing is said about that one, the other is answered
+            use redis_kiss::AsyncCommands as _;
+            let mut redis = redis_kiss::get_connection().await.unwrap().into_inner();
+            let _: () = redis.del("room_activity:broken-draw").await.unwrap();
+            let _: () = redis.lpush("room_activity:broken-draw", "odd").await.unwrap();
             let r = s.h.client.post("/activities/still_there").body(ask).dispatch().await;
-            assert_eq!(r.into_json::<Answer>().await.unwrap().sessions[0].1.len(), 1);
+            let _: () = redis.del("room_activity:broken-draw").await.unwrap();
+            let answer = r.into_json::<Answer>().await.unwrap();
+            assert_eq!(answer.sessions[0].1.len(), 1);
+            assert_eq!(answer.failed, ["x"]);
         }
         for who in [&s.a.0, &s.b.0] {
             delete_voice_state(&seat, &who.id).await.unwrap();

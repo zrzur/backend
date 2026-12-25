@@ -1,6 +1,6 @@
 //! The laboratory's attacks (proposal 7.3) against the real service over real
 //! connections, with an API and a developer's server of our own beside it.
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::{net::SocketAddr, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
 use axum::{extract::{FromRequestParts as _, State, WebSocketUpgrade}, response::IntoResponse, routing::{any, post}, Router};
 use futures::SinkExt as _;
@@ -19,6 +19,10 @@ struct Api {
     people: Mutex<Vec<String>>,
     up: AtomicBool,
     ways: Mutex<Vec<(String, String)>>,
+    /// sessions it can say nothing about
+    broken: Mutex<Vec<String>>,
+    /// how many sessions each question was about
+    asked: Mutex<Vec<usize>>,
 }
 
 struct World {
@@ -65,6 +69,7 @@ async fn developer(req: Request) -> axum::response::Response {
             .header("alt-svc", "h3=\":1\"").header("access-control-allow-origin", "*").header("content-type", "text/html")
             .header("set-cookie", "a=1; Domain=localhost; Path=/; SameSite=None").header("set-cookie", "__Host-zrzur-activity=stolen; Path=/")
             .body(Body::from("<b>hi</b>")).unwrap(),
+        "/kept" => own("").header("cache-control", "Public, max-age=600, s-maxage=600, private=\"set-cookie\"").header("vary", "Accept, Cookie").body(Body::from("mine")).unwrap(),
         "/to/inside" => own("").status(302).header("location", "/echo?x=1").body(Body::empty()).unwrap(),
         "/to/outside" => own("").status(302).header("location", "http://169.254.169.254/latest").body(Body::empty()).unwrap(),
         "/large" => own("").body(Body::from(vec![0u8; (MAX_ANSWER + 1) as usize])).unwrap(),
@@ -91,6 +96,8 @@ impl World {
             people: Mutex::new(vec!["7".into(), "8".into()]),
             up: AtomicBool::new(true),
             ways: Mutex::new(vec![("/".into(), format!("http://127.0.0.1:{}", dev.port())), ("/api".into(), format!("http://localhost:{}/v1", dev.port()))]),
+            broken: Mutex::default(),
+            asked: Mutex::default(),
         });
         async fn place(State(api): State<Arc<Api>>, ask: String) -> axum::response::Response {
             let ask = open_ask(KEY, &ask, now()).expect("ours");
@@ -104,8 +111,13 @@ impl World {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
             let ask = open_ask(KEY, &ask, now()).expect("ours");
-            let people = api.people.lock().unwrap().clone();
-            axum::Json(Answer { sessions: ask.sessions.into_iter().map(|(_, s)| (s, people.clone())).collect() }).into_response()
+            api.asked.lock().unwrap().push(ask.sessions.len());
+            if ask.sessions.iter().any(|(_, s)| s == "slow") {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            let (people, broken) = (api.people.lock().unwrap().clone(), api.broken.lock().unwrap().clone());
+            let (failed, good): (Vec<_>, Vec<_>) = ask.sessions.into_iter().map(|(_, s)| s).partition(|s| broken.contains(s));
+            axum::Json(Answer { sessions: good.into_iter().map(|s| (s, people.clone())).collect(), failed }).into_response()
         }
         async fn avatar(State(api): State<Arc<Api>>, ask: String) -> axum::response::Response {
             let ask = open_ask_face(KEY, &ask, now()).expect("ours");
@@ -149,7 +161,11 @@ impl World {
 
     /// A seat's cookie
     async fn sit(&self, id: &str, person: &str) -> String {
-        let r = self.get(&format!("/.zrzur/start?ticket={}&platform=mobile&lang=ar", self.ticket(id, person, "s")), &[]).await;
+        self.sit_in(id, person, "s").await
+    }
+
+    async fn sit_in(&self, id: &str, person: &str, session: &str) -> String {
+        let r = self.get(&format!("/.zrzur/start?ticket={}&platform=mobile&lang=ar", self.ticket(id, person, session)), &[]).await;
         assert_eq!(r.status(), 303);
         r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned()
     }
@@ -259,6 +275,13 @@ async fn what_the_developer_gets_and_what_comes_back() {
     assert!(!r.headers()["content-security-policy"].to_str().unwrap().contains("default-src *"));
     let cookies: Vec<_> = r.headers().get_all("set-cookie").iter().collect();
     assert_eq!(cookies, ["a=1; Path=/; SameSite=Lax"]);
+
+    // nobody keeps one person's answer for another
+    for (path, kept, by) in [("/kept", "private, max-age=600", "cookie, accept"), ("/echo", "private, no-cache", "cookie")] {
+        let r = w.get(path, &[("cookie", &seat)]).await;
+        let of = |name: &str| r.headers().get_all(name).iter().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!((of("cache-control"), of("vary")), (vec![kept.to_owned()], vec![by.to_owned()]), "{path}");
+    }
 
     let r = w.get("/to/inside", &[("cookie", &seat)]).await;
     assert_eq!((r.status().as_u16(), r.headers()["location"].to_str().unwrap()), (302, "/echo?x=1"));
@@ -397,7 +420,7 @@ async fn who_leaves_is_out_with_everything() {
     for seat in w.s.gate.seats.lock().unwrap().values_mut() {
         seat.heard -= PATIENCE;
     }
-    w.s.gate.look().await;
+    w.s.gate.sweep();
     assert_eq!(w.get("/echo", &[("cookie", &b)]).await.status(), 403);
 }
 
@@ -421,6 +444,69 @@ async fn enough_is_enough() {
     assert!(!Spent::new((10, 100)).take(1, 101));
 }
 
+/// What one person is refused is not taken from the session and the activity
+#[tokio::test]
+async fn one_person_does_not_use_up_what_others_have() {
+    let w = World::new().await;
+    let (_greedy, other) = (w.sit("1", "7").await, w.sit("2", "8").await);
+    let purse = w.s.gate.seats.lock().unwrap().values().find(|s| s.guest.ticket.person == "7").unwrap().guest.purse.clone();
+    let good = (0..APP.0 + 1000).filter(|_| purse.take(1, 0)).count();
+    assert_eq!(good as u32, PERSON.0);
+    // and far more bytes than the whole session may have
+    let good = (0..SESSION.1 / (1 << 20) + 100).filter(|_| purse.take(0, 1 << 20)).count();
+    assert_eq!(good as u64, PERSON.1 >> 20);
+    assert_eq!(w.get("/echo", &[("cookie", &other)]).await.status(), 200);
+}
+
+#[tokio::test]
+async fn a_fault_is_not_a_no() {
+    let w = World::new().await;
+    let (a, b) = (w.sit_in("1", "7", "s1").await, w.sit_in("2", "7", "s2").await);
+    let status = async |seat: &str| w.get("/echo", &[("cookie", seat)]).await.status().as_u16();
+    // the API can say nothing about one session: that one stays for now, and
+    // a real no in the other one counts
+    *w.api.broken.lock().unwrap() = vec!["s1".into()];
+    *w.api.people.lock().unwrap() = vec!["8".into()];
+    w.s.gate.look().await;
+    assert_eq!((status(&a).await, status(&b).await), (200, 403));
+    // but not for ever
+    for seat in w.s.gate.seats.lock().unwrap().values_mut() {
+        seat.heard -= PATIENCE;
+    }
+    w.s.gate.look().await;
+    w.s.gate.sweep();
+    assert_eq!(status(&a).await, 403);
+}
+
+#[tokio::test]
+async fn a_slow_answer_holds_up_nobody_else() {
+    let w = World::new().await;
+    // more than one question's worth, and one that takes for ever
+    let mut seats = vec![];
+    for i in 0..45 {
+        seats.push(w.sit_in(&format!("t{i}"), "7", &format!("s{i}")).await);
+    }
+    w.s.gate.look().await;
+    let mut asked = std::mem::take(&mut *w.api.asked.lock().unwrap());
+    asked.sort();
+    assert_eq!(asked, [5, 20, 20]);
+    let slow = w.sit_in("x", "7", "slow").await;
+    w.s.gate.seats.lock().unwrap().retain(|_, s| s.guest.ticket.session == "slow");
+    let gate = w.s.gate.clone();
+    tokio::spawn(async move { gate.look().await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let quick = w.sit_in("y", "7", "quick").await;
+    *w.api.people.lock().unwrap() = vec![];
+    // the next round comes while the first one still waits, and does not ask
+    // the slow one again
+    let started = Instant::now();
+    w.s.gate.look().await;
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(w.get("/echo", &[("cookie", &quick)]).await.status(), 403);
+    assert_eq!(w.get("/echo", &[("cookie", &slow)]).await.status(), 200);
+    assert_eq!(*w.api.asked.lock().unwrap(), [1, 1]);
+}
+
 /// The developer sends and the page takes nothing: cut, and nothing is kept
 #[tokio::test]
 async fn a_page_that_takes_nothing_is_cut() {
@@ -439,8 +525,10 @@ async fn a_page_that_takes_nothing_is_cut() {
 async fn never_to_an_address_inside() {
     use reqwest::dns::Resolve as _;
     // a name that leads inside gives no address to connect to
-    assert!(Names { local: false }.resolve("localhost".parse().unwrap()).await.is_err());
-    assert!(Names { local: true }.resolve("localhost".parse().unwrap()).await.is_ok());
+    let names = Names::new(false);
+    assert!(!names.find("a", "localhost").await);
+    assert!(names.resolve("localhost".parse().unwrap()).await.is_err());
+    assert!(Names::new(true).resolve("localhost".parse().unwrap()).await.is_ok());
     let w = World::new().await;
     for (n, bad) in ["http://10.0.0.1", "https://127.0.0.2", "https://db.internal", "http://birds.org"].into_iter().enumerate() {
         *w.api.ways.lock().unwrap() = vec![("/".into(), bad.into())];

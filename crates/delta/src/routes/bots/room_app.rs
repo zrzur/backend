@@ -27,8 +27,11 @@ fn wrong(what: &str) -> revolt_result::Error {
 /// The host has activities of bots switched on
 pub(crate) fn apps_on(settings: &Settings) -> Result<&FeaturesRoomActivities> {
     let features = &*settings.features.room_activities;
-    // pages of other people never on the site the app itself is on
-    if features.apps_on() && !features.apps_share_site_with(&settings.hosts.app) {
+    // pages of other people never on a site of ours, whose cookies they
+    // could read or set
+    let hosts = &settings.hosts;
+    let ours = [&hosts.app, &hosts.api, &hosts.events, &hosts.autumn];
+    if features.apps_on() && !ours.into_iter().any(|address| features.apps_share_site_with(address)) {
         Ok(features)
     } else {
         Err(create_error!(FeatureDisabled {

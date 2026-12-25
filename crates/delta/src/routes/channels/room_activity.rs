@@ -33,6 +33,8 @@ use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 use ulid::Ulid;
 
+use super::room_apps::there;
+
 /// The game's name in its address
 const DRAW: &str = "draw";
 /// Longest title kept for a video
@@ -106,7 +108,7 @@ pub(super) async fn require_in_room(user: &User, room: &Room) -> Result<()> {
 
 /// What is running, unless it has been switched off meanwhile; what is
 /// watched is only for the people in it
-fn shown(room: &Room, activity: Option<RoomActivity>, user: &User) -> Option<RoomActivity> {
+pub(super) fn shown(room: &Room, activity: Option<RoomActivity>, user: &User) -> Option<RoomActivity> {
     activity
         .filter(|a| room.available.contains(&a.kind))
         .map(|a| if a.people.contains(&user.id) { a } else { for_outsiders(a) })
@@ -382,14 +384,19 @@ async fn youtube_title(id: &str) -> Option<String> {
     }
 }
 
-/// The room is still one for activities: there, no stage, its server has
-/// them on
-async fn still_on(db: &Database, channel: &str) -> Result<bool> {
-    let Ok(channel) = db.fetch_channel(channel).await else { return Ok(false) };
+/// Who is in a drawing board, if it still runs and its room is still one for
+/// activities: there, no stage, its server has them on. A fault stays one.
+async fn still_drawing(db: &Database, key: &str, channel: &str, session: &str) -> Result<Option<Vec<String>>> {
+    let running = get_room_activity(channel).await?.filter(|a| a.id == session && a.kind == RoomActivityKind::Draw);
+    let Some(activity) = running else { return Ok(None) };
+    let Some(channel) = there(db.fetch_channel(channel).await)? else { return Ok(None) };
     let Some(server) = channel.server().filter(|_| channel.voice().is_some() && !is_stage_channel(&channel)) else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(db.fetch_server(server).await.is_ok_and(|server| server.activities_enabled))
+    if !there(db.fetch_server(server).await)?.is_some_and(|server| server.activities_enabled) {
+        return Ok(None);
+    }
+    Ok(Some(activity.people.iter().map(|id| person_number(key, DRAW, id)).collect()))
 }
 
 /// The activities service asks who is still in its sessions. Its question is
@@ -400,34 +407,26 @@ pub async fn still_there(db: &State<Database>, ask: String) -> Result<Json<Answe
     let features = &config.features.room_activities;
     let ask = open_ask(&features.key, &ask, room_clock() / 1000).ok_or_else(|| create_error!(InvalidCredentials))?;
     let mut answer = Answer::default();
+    let draw = ask.app == DRAW;
     // switched off: every session is over
-    if ask.app != DRAW {
-        if features.apps_on() {
-            for (channel, session) in ask.sessions {
-                if let Some(people) = super::room_apps::still_in(db, &ask.app, &channel, &session).await? {
-                    answer.sessions.push((session, people));
-                }
-            }
-        }
-        return Ok(Json(answer));
-    }
-    if !features.draw_on(&config.hosts.app) {
+    if !(if draw { features.draw_on(&config.hosts.app) } else { features.apps_on() }) {
         return Ok(Json(answer));
     }
     for (channel, session) in ask.sessions {
-        if let Some(activity) = get_room_activity(&channel)
-            .await?
-            .filter(|a| a.id == session && a.kind == RoomActivityKind::Draw)
-        {
-            if !still_on(db, &channel).await? {
-                continue;
+        let people = if draw {
+            still_drawing(db, &features.key, &channel, &session).await
+        } else {
+            super::room_apps::still_in(db, &ask.app, &channel, &session).await
+        };
+        match people {
+            Ok(Some(people)) => answer.sessions.push((session, people)),
+            Ok(None) => {}
+            // a fault of ours takes nobody's right away, and is no reason
+            // to say nothing about the others
+            Err(error) => {
+                log::warn!("who is in an activity in {channel}: {error:?}");
+                answer.failed.push(session);
             }
-            let people = activity
-                .people
-                .iter()
-                .map(|id| person_number(&features.key, &ask.app, id))
-                .collect();
-            answer.sessions.push((session, people));
         }
     }
     Ok(Json(answer))

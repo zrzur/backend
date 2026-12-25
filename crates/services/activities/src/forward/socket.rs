@@ -75,6 +75,9 @@ pub async fn open(gate: Arc<Gate>, guest: Guest, url: reqwest::Url, parts: &mut 
     if let Some(protocols) = headers.get("sec-websocket-protocol") {
         ask.insert("sec-websocket-protocol", protocols.clone());
     }
+    if !gate.names.find(&guest.ticket.app, url.host_str().unwrap_or_default()).await {
+        return plain(StatusCode::BAD_GATEWAY, "the activity's server has no address");
+    }
     let sent = tokio::time::timeout(Duration::from_secs(10), gate.outside.get(url).headers(ask).send()).await;
     let no = || plain(StatusCode::BAD_GATEWAY, "the activity's server does not answer");
     let Ok(Ok(answer)) = sent else { return no() };

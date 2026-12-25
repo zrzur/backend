@@ -231,3 +231,23 @@ async fn sent_in_when_it_is_complete() {
     let (_, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data)).await;
     assert_eq!(body["app"]["state"], "testing", "{body}");
 }
+
+#[rocket::async_test]
+async fn never_on_a_site_of_ours() {
+    // reads the settings only, sets nothing for the other tests
+    let _h = TestHarness::new().await;
+    let mut settings = revolt_config::config().await;
+    settings.hosts.app = "https://birds.org".into();
+    settings.hosts.api = "https://api.birds.org".into();
+    settings.hosts.events = "wss://ws.birds.org".into();
+    settings.hosts.autumn = "https://cdn.birds.org".into();
+    settings.features.room_activities.address = "https://{app}.birds-apps.com".into();
+    assert!(super::room_app::apps_on(&settings).is_ok());
+    for i in 0..4 {
+        let mut other = settings.clone();
+        let hosts = &mut other.hosts;
+        let (field, scheme) = [(&mut hosts.app, "https"), (&mut hosts.api, "https"), (&mut hosts.events, "wss"), (&mut hosts.autumn, "https")].into_iter().nth(i).unwrap();
+        *field = format!("{scheme}://x.birds-apps.com");
+        assert!(super::room_app::apps_on(&other).is_err(), "{i}");
+    }
+}

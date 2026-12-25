@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode},
 };
 use futures::{SinkExt as _, StreamExt as _};
-use revolt_activity_ticket::{ASK_MAX, Answer, Ask, Ticket, open_ticket, seal_ask};
+use revolt_activity_ticket::{Answer, Ask, Ticket, open_ticket, seal_ask};
 
 mod draw;
 mod forward;
@@ -158,10 +158,14 @@ impl Service {
         self.seats.lock().unwrap().get(cookie(h)?).map(|s| s.ticket.clone())
     }
 
-    /// Puts out everyone the API does not name any more. Whoever sat down
-    /// after the question was asked is not in the answer yet.
-    fn keep_only(&self, asked: Instant, sessions: &HashMap<String, Vec<String>>) {
-        self.seats.lock().unwrap().retain(|_, s| s.since >= asked || sessions.get(&s.ticket.session).is_some_and(|p| p.contains(&s.ticket.person)));
+    /// Puts out everyone the API does not name any more in the sessions it
+    /// said something `about`. Whoever sat down after the question was asked
+    /// is not in the answer yet.
+    fn keep_only(&self, asked: Instant, about: &[String], sessions: &HashMap<String, Vec<String>>) {
+        self.seats.lock().unwrap().retain(|_, s| {
+            let session = &s.ticket.session;
+            s.since >= asked || !about.contains(session) || sessions.get(session).is_some_and(|p| p.contains(&s.ticket.person))
+        });
         self.tidy();
     }
 
@@ -187,31 +191,47 @@ impl Service {
         r.json().await.ok()
     }
 
+    /// Asks about every session in small parts; each answer counts as soon as
+    /// it is there. `heard`: when something was last known about a session.
+    /// A fault says nothing about anybody, but not for ever.
+    async fn look(&self, heard: &mut HashMap<String, Instant>) {
+        let mut sessions: Vec<_> = self.seats.lock().unwrap().values().map(|s| (s.ticket.channel.clone(), s.ticket.session.clone())).collect();
+        sessions.sort();
+        sessions.dedup();
+        heard.retain(|session, _| sessions.iter().any(|(_, s)| s == session));
+        let parts: Vec<_> = sessions.chunks(forward::ASK_ABOUT).map(<[_]>::to_vec).collect();
+        let parts = parts.into_iter().map(|part| async move {
+            let asked = Instant::now();
+            let answer = self.ask(part.clone()).await;
+            (asked, part, answer)
+        });
+        let mut answers = futures::stream::iter(parts).buffer_unordered(8);
+        while let Some((asked, part, answer)) = answers.next().await {
+            if answer.is_none() {
+                println!("the API does not answer");
+            }
+            let silent = answer.is_none();
+            let Answer { sessions, failed } = answer.unwrap_or_default();
+            let mut about = vec![];
+            for (_, session) in &part {
+                let known = !silent && !failed.contains(session);
+                let last = heard.entry(session.clone()).or_insert(asked);
+                if known {
+                    *last = asked;
+                }
+                if known || last.elapsed() > PATIENCE {
+                    about.push(session.clone());
+                }
+            }
+            self.keep_only(asked, &about, &sessions.into_iter().collect());
+        }
+    }
+
     async fn watch_seats(self: S) {
-        let mut heard = Instant::now();
+        let mut heard = HashMap::new();
         loop {
             tokio::time::sleep(ASK_EVERY).await;
-            let asked = Instant::now();
-            let mut sessions: Vec<_> = self.seats.lock().unwrap().values().map(|s| (s.ticket.channel.clone(), s.ticket.session.clone())).collect();
-            sessions.sort();
-            sessions.dedup();
-            let mut there = HashMap::new();
-            let mut answered = true;
-            for part in sessions.chunks(ASK_MAX) {
-                match self.ask(part.to_vec()).await {
-                    Some(a) => there.extend(a.sessions),
-                    None => { answered = false; break }
-                }
-            }
-            if answered {
-                heard = Instant::now();
-                self.keep_only(asked, &there);
-            } else {
-                println!("the API does not answer");
-                if heard.elapsed() > PATIENCE {
-                    self.keep_only(asked, &HashMap::new());
-                }
-            }
+            self.look(&mut heard).await;
         }
     }
 
@@ -464,14 +484,49 @@ mod tests {
         let (tx, mut rx) = post();
         s.games.lock().unwrap().entry("s".into()).or_insert_with(Game::new).enter("8", Player::new("Omar".into(), "x".into(), tx));
         let asked = Instant::now() + Duration::from_millis(1);
-        s.keep_only(asked, &HashMap::from([("s".to_owned(), vec!["7".to_owned()])]));
+        s.keep_only(asked, &["s".to_owned()], &HashMap::from([("s".to_owned(), vec!["7".to_owned()])]));
         assert!(s.seats.lock().unwrap().contains_key(&a) && !s.seats.lock().unwrap().contains_key(&b));
         assert!(s.games.lock().unwrap().is_empty());
         while rx.recv().await.is_some() {}
         // someone who came after the question stays for now
         let c = s.sit(&seal_ticket(KEY, &ticket("3", "9"))).unwrap();
-        s.keep_only(asked - Duration::from_secs(1), &HashMap::new());
+        s.keep_only(asked - Duration::from_secs(1), &["s".to_owned()], &HashMap::new());
         assert!(s.seats.lock().unwrap().contains_key(&c));
+    }
+
+    #[tokio::test]
+    async fn a_fault_puts_nobody_out() {
+        // the API: nobody is in any session, and it can't say about "broken"
+        async fn api(body: String) -> axum::Json<Answer> {
+            let ask = revolt_activity_ticket::open_ask(KEY, &body, now()).unwrap();
+            let failed = ask.sessions.into_iter().map(|(_, s)| s).filter(|s| s == "broken").collect();
+            axum::Json(Answer { sessions: vec![], failed })
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, Router::new().fallback(axum::routing::any(api))).await });
+        let mut s = service();
+        let own = Arc::get_mut(&mut s).unwrap();
+        own.api = format!("http://{at}");
+        let sit = |s: &S, id: &str, session: &str| {
+            let mut ticket = ticket(id, "7");
+            ticket.session = session.into();
+            s.sit(&seal_ticket(KEY, &ticket)).unwrap()
+        };
+        let (a, b) = (sit(&s, "1", "broken"), sit(&s, "2", "fine"));
+        let here = |s: &S, seat: &str| s.seats.lock().unwrap().contains_key(seat);
+        let mut heard = HashMap::new();
+        s.look(&mut heard).await;
+        assert!(here(&s, &a), "nothing is known about it");
+        assert!(!here(&s, &b), "a no counts at once");
+        // nobody answers at all
+        Arc::get_mut(&mut s).unwrap().api = "http://127.0.0.1:1".into();
+        s.look(&mut heard).await;
+        assert!(here(&s, &a));
+        // not for ever
+        *heard.get_mut("broken").unwrap() -= PATIENCE + Duration::from_secs(1);
+        s.look(&mut heard).await;
+        assert!(!here(&s, &a));
     }
 
     #[tokio::test]
