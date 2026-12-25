@@ -114,20 +114,32 @@ fn resolvers() -> Vec<SocketAddr> {
         .collect()
 }
 
-/// TXT values at `name`; empty when nothing could be read. Tests never
-/// reach the network: they get what they set, or nothing.
+/// What a resolver said, if it said anything clear: that there is no such
+/// name is an answer (no values); a refusal or a failure of its own is none
+fn clear_answer(id: u16, packet: &[u8]) -> Option<Vec<String>> {
+    let no_such_name = packet.len() >= 12 && read_u16(packet, 0) == Some(id) && read_u16(packet, 2).is_some_and(|flags| flags & 0x800F == 0x8003);
+    if no_such_name { Some(vec![]) } else { parse_txt_answer(id, packet) }
+}
+
+/// TXT values at `name`; empty when nothing could be read
 pub async fn lookup_txt(name: &str) -> Vec<String> {
+    ask_txt(name).await.unwrap_or_default()
+}
+
+/// TXT values at `name`; `None` if no resolver gave a clear answer. Tests
+/// never reach the network: they get what they set, or none.
+pub async fn ask_txt(name: &str) -> Option<Vec<String>> {
     #[cfg(test)]
-    return test_answer(&format!("dns:{name}")).unwrap_or_default();
+    return test_answer(&format!("dns:{name}"));
     #[cfg(not(test))]
     return query_resolvers(name).await;
 }
 
 #[cfg_attr(test, allow(dead_code))]
-async fn query_resolvers(name: &str) -> Vec<String> {
+async fn query_resolvers(name: &str) -> Option<Vec<String>> {
     for resolver in resolvers() {
         let id: u16 = rand::random();
-        let Some(query) = txt_query(id, name) else { return vec![] };
+        let query = txt_query(id, name)?;
         let bind = if resolver.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
         let Ok(socket) = tokio::net::UdpSocket::bind(bind).await else { continue };
         if socket.send_to(&query, resolver).await.is_err() {
@@ -140,11 +152,11 @@ async fn query_resolvers(name: &str) -> Vec<String> {
         if from != resolver {
             continue;
         }
-        if let Some(values) = parse_txt_answer(id, &buffer[..read]) {
-            return values;
+        if let Some(values) = clear_answer(id, &buffer[..read]) {
+            return Some(values);
         }
     }
-    vec![]
+    None
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -239,6 +251,11 @@ mod tests {
         // another id, an error answer, a cut-off packet: nothing
         assert!(parse_txt_answer(8, &answer(&query, &["x"], 0)).is_none());
         assert!(parse_txt_answer(7, &answer(&query, &["x"], 3)).is_none());
+        // no such name is a clear answer, a failure or a refusal is none
+        assert_eq!(clear_answer(7, &answer(&query, &[], 3)), Some(vec![]));
+        assert_eq!(clear_answer(7, &answer(&query, &[], 0)), Some(vec![]));
+        assert_eq!((clear_answer(8, &answer(&query, &[], 3)), clear_answer(7, &query)), (None, None));
+        assert!([1, 2, 4, 5].iter().all(|code| clear_answer(7, &answer(&query, &["x"], *code)).is_none()));
         let full = answer(&query, &["zrzur-verification=abc"], 0);
         assert!(parse_txt_answer(7, &full[..full.len() - 3]).is_none());
         // a query is not an answer

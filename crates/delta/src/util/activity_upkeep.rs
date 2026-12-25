@@ -11,7 +11,7 @@ use redis_kiss::get_connection;
 use revolt_activity_ticket::{host_proof, seal_ask_print, AskPrint, Print};
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{printed, proofs_seen, voice::end_app_sessions, Bot, Database, ProofsSeen, DNS_RECORD_PREFIX, WEBSITE_PATH};
-use revolt_models::v0::{RoomApp, RoomAppProof};
+use revolt_models::v0::RoomApp;
 use revolt_result::Result;
 
 use super::{official, ownership_probe};
@@ -55,20 +55,8 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
         return Ok(());
     }
     let bots = db.fetch_published_room_apps(APPS).await?;
-    let mut there = Vec::with_capacity(bots.len());
-    for bot in &bots {
-        there.push(proofs_there(key, bot).await);
-    }
-    let ours = is_it_us(&there);
-    if ours {
-        log::warn!("not one proof was found today: that is our name resolver or our network, so nobody is told");
-    }
-    for (bot, there) in bots.into_iter().zip(there) {
-        // one that fails is looked at again tomorrow
-        if ours {
-        } else if let Err(error) = settle(db, &bot, &there, now).await {
-            log::warn!("the proofs of {} could not be looked at: {error:?}", bot.id);
-        }
+    look_at_proofs(db, key, &settings.hosts.api, &bots, now).await;
+    for bot in bots {
         // a server that is down today is no news
         if let Some(parts) = print(&settings.features.room_activities, &bot).await {
             let before = db.fetch_room_app_print(&bot.id).await?;
@@ -81,35 +69,51 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
 /// Whether each proof is there
 type There = HashMap<String, bool>;
 
-/// Several hosts, and not one proof: they did not all go on the same day
-pub fn is_it_us(there: &[There]) -> bool {
-    let hosts: HashMap<&String, bool> = there.iter().flatten().map(|(host, there)| (host, *there)).collect();
-    hosts.len() > 1 && !hosts.values().any(|there| *there)
-}
-
-pub async fn proofs_there(key: &str, bot: &Bot) -> There {
-    let Some(app) = &bot.room_app else { return There::new() };
-    let proof = host_proof(key, &bot.id, &bot.owner);
-    let mut there = HashMap::new();
-    for host in used(app) {
-        let mut found = false;
-        // either way counts: the owner may have moved from one to the other
-        for method in [RoomAppProof::Dns, RoomAppProof::Website] {
-            let lines = match method {
-                RoomAppProof::Dns => ownership_probe::lookup_txt(&format!("{DNS_RECORD_PREFIX}.{host}")).await,
-                RoomAppProof::Website => ownership_probe::fetch_website_file(&host, WEBSITE_PATH).await,
-            };
-            found = found || lines.iter().any(|line| line.trim() == proof);
-            if found {
-                break;
-            }
-        }
-        there.insert(host, found);
+/// The proofs of these activities. One that is not found counts against the
+/// developer, also if their own name server gave no answer; only while our
+/// resolver answers nothing at all is nobody's proof missing. `own` is the
+/// address of our API: a name no developer has a hand in.
+pub async fn look_at_proofs(db: &Database, key: &str, own: &str, bots: &[Bot], now: i64) {
+    let (mut seen, mut resolver) = (Vec::with_capacity(bots.len()), false);
+    for bot in bots {
+        let (there, answered) = proofs_there(key, bot).await;
+        resolver |= answered;
+        seen.push(there);
     }
-    there
+    if !resolver && !bots.is_empty() {
+        let own = own.split("://").last().unwrap_or(own).split(['/', ':']).next().unwrap_or(own);
+        resolver = ownership_probe::ask_txt(own).await.is_some();
+        if !resolver {
+            log::warn!("our name resolver answers nothing: a proof that was not found counts for nobody today");
+        }
+    }
+    for (bot, mut there) in bots.iter().zip(seen) {
+        there.retain(|_, found| *found || resolver);
+        // one that fails is looked at again tomorrow
+        if let Err(error) = settle(db, bot, &there, now).await {
+            log::warn!("the proofs of {} could not be looked at: {error:?}", bot.id);
+        }
+    }
 }
 
-pub async fn settle(db: &Database, bot: &Bot, there: &There, now: i64) -> Result<()> {
+/// Which proofs of this activity are there, and whether a name server gave a
+/// clear answer about any of its hosts
+async fn proofs_there(key: &str, bot: &Bot) -> (There, bool) {
+    let Some(app) = &bot.room_app else { return (There::new(), false) };
+    let proof = host_proof(key, &bot.id, &bot.owner);
+    let (mut there, mut answered) = (There::new(), false);
+    for host in used(app) {
+        // either way counts: the owner may have moved from one to the other
+        let dns = ownership_probe::ask_txt(&format!("{DNS_RECORD_PREFIX}.{host}")).await;
+        answered |= dns.is_some();
+        let good = |lines: &[String]| lines.iter().any(|line| line.trim() == proof);
+        let found = good(&dns.unwrap_or_default()) || good(&ownership_probe::fetch_website_file(&host, WEBSITE_PATH).await);
+        *there.entry(host).or_default() |= found;
+    }
+    (there, answered)
+}
+
+async fn settle(db: &Database, bot: &Bot, there: &There, now: i64) -> Result<()> {
     let Some(app) = &bot.room_app else { return Ok(()) };
     let Some((next, seen)) = proofs_seen(app, |host| there.get(host).copied(), now) else { return Ok(()) };
     // changed meanwhile: tomorrow again
