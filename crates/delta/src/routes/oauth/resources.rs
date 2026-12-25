@@ -15,14 +15,18 @@ use super::{bearer::Bearer, invalid, oauth_server};
 #[get("/@me")]
 pub async fn me(db: &State<Database>, bearer: Bearer) -> Result<Json<OAuthUser>> {
     bearer.require(oauth_scopes::IDENTIFY)?;
-    let user = db.fetch_user(&bearer.0.user_id).await?;
-    Ok(Json(OAuthUser {
+    Ok(Json(shown(db.fetch_user(&bearer.0.user_id).await?)))
+}
+
+/// What `identify` gives
+pub fn shown(user: User) -> OAuthUser {
+    OAuthUser {
         id: user.id,
         username: user.username,
         discriminator: user.discriminator,
         display_name: user.display_name,
         avatar: user.avatar.map(Into::into),
-    }))
+    }
 }
 
 /// # Current User's Servers (OAuth2)

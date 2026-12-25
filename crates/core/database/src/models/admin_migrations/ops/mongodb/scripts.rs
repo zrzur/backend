@@ -5132,6 +5132,7 @@ mod statement_migration_tests {
             redirect_uri: "https://example.org/cb".to_string(),
             scopes: vec![],
             code_challenge: "c".to_string(),
+            session: None,
             expires_at: later,
         };
         mongo.insert_oauth_code(&code).await.unwrap();
@@ -5146,6 +5147,7 @@ mod statement_migration_tests {
             access_expires_at: later,
             expires_at: later,
             revoked: false,
+            session: None,
         };
         mongo.insert_oauth_token(&token).await.unwrap();
         for (collection, id, expires) in [

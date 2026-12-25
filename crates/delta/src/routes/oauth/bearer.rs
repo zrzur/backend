@@ -12,6 +12,8 @@ use rocket::{
     Request,
 };
 
+use super::session_holds;
+
 /// A valid, unexpired, unrevoked access token
 pub struct Bearer(pub OAuthToken);
 
@@ -45,6 +47,15 @@ impl<'r> FromRequest<'r> for Bearer {
             Ok(Some(token)) if token.is_access_valid() => token,
             _ => return Outcome::Error((Status::Unauthorized, create_error!(InvalidSession))),
         };
+        // one of an activity: only while the person is in that session and
+        // still allows it
+        if let Some(session) = &token.session {
+            match session_holds(db, &token.application_id, &token.user_id, session, &token.scopes).await {
+                Ok(true) => {}
+                Ok(false) => return Outcome::Error((Status::Unauthorized, create_error!(InvalidSession))),
+                Err(error) => return Outcome::Error((Status::InternalServerError, error)),
+            }
+        }
         // a closed or suspended account answers no app, whatever its tokens
         match db.fetch_account(&token.user_id).await {
             Ok(account) if !account.disabled => {}

@@ -8,7 +8,7 @@
 //! on the rest of the API, so scopes cannot bypass any permission.
 
 use revolt_database::{
-    util::permissions::DatabasePermissionQuery, Bot, Database, Member, Server, User,
+    util::permissions::DatabasePermissionQuery, voice::get_room_activity, Bot, Database, Member, OAuthSession, Server, User,
 };
 use revolt_models::v0::{parse_scopes, oauth_limits, oauth_scopes, OAuthServer};
 use revolt_permissions::{calculate_server_permissions, ChannelPermission};
@@ -18,7 +18,7 @@ use rocket::Route;
 
 mod authorize;
 mod bearer;
-mod resources;
+pub mod resources;
 #[cfg(test)]
 mod tests;
 mod token;
@@ -63,6 +63,23 @@ pub async fn oauth_server(
         name: server.name,
         icon: server.icon.map(Into::into),
     }
+}
+
+/// Whether a person is in this session of the application's activity and allows
+/// it these scopes there. Their other rights in the room are looked at all the
+/// time while pages are open, and whoever loses one is taken out of it.
+pub async fn session_holds(db: &Database, app_id: &str, user_id: &str, session: &OAuthSession, scopes: &[String]) -> Result<bool> {
+    let Some(activity) = get_room_activity(&session.channel_id).await? else { return Ok(false) };
+    if activity.id != session.id
+        || activity.app.as_ref().is_none_or(|app| app.app_id != app_id)
+        || !activity.people.iter().any(|id| id == user_id)
+    {
+        return Ok(false);
+    }
+    Ok(db
+        .fetch_room_app_consent(user_id, app_id)
+        .await?
+        .is_some_and(|consent| scopes.iter().all(|scope| consent.signed_in.contains(scope))))
 }
 
 /// Everything about an authorization request that does not depend on the user

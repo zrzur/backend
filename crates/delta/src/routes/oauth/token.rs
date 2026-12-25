@@ -4,7 +4,8 @@
 //! `{ "error", "error_description" }` body so OAuth client libraries work.
 
 use revolt_database::{
-    hash_secret, in_seconds, pkce_matches, secret_hash_eq, Database, OAuthClient, OAuthToken,
+    hash_secret, in_seconds, pkce_matches, secret_hash_eq, Database, OAuthClient, OAuthCode,
+    OAuthSession, OAuthToken,
 };
 use revolt_models::v0::{oauth_limits, OAuthTokenResponse};
 use rocket::{
@@ -16,6 +17,8 @@ use rocket::{
 };
 use serde::Serialize;
 use ulid::Ulid;
+
+use super::session_holds;
 
 #[derive(Serialize)]
 pub struct OAuthErrorBody {
@@ -80,12 +83,15 @@ async fn authenticate_client(
     client_secret: Option<&str>,
 ) -> Result<OAuthClient, OAuthError> {
     let client_id = client_id.ok_or_else(|| oauth_error("invalid_client", "client_id is required"))?;
-    let client = db
-        .fetch_oauth_client(client_id)
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| oauth_error("invalid_client", "unknown client"))?;
+    let client = match db.fetch_oauth_client(client_id).await.ok().flatten() {
+        Some(client) => client,
+        // an activity needs no redirect address and with PKCE no secret, so
+        // its owner may never have saved any settings
+        None if db.fetch_bot(client_id).await.is_ok_and(|bot| bot.room_app.is_some()) => {
+            OAuthClient { id: client_id.to_string(), ..Default::default() }
+        }
+        None => return Err(oauth_error("invalid_client", "unknown client")),
+    };
     if let Some(expected) = &client.client_secret_hash {
         match client_secret {
             Some(secret) if secret_hash_eq(&hash_secret(secret), expected) => {}
@@ -116,6 +122,7 @@ async fn issue(
         access_expires_at: in_seconds(oauth_limits::ACCESS_TOKEN_LIFETIME_SECS),
         expires_at: in_seconds(oauth_limits::REFRESH_TOKEN_LIFETIME_SECS),
         revoked: false,
+        session: None,
     };
     db.insert_oauth_token(&token)
         .await
@@ -124,7 +131,7 @@ async fn issue(
         access_token: access,
         token_type: "Bearer".to_string(),
         expires_in: oauth_limits::ACCESS_TOKEN_LIFETIME_SECS,
-        refresh_token: refresh,
+        refresh_token: Some(refresh),
         scope: scopes.join(" "),
     }))
 }
@@ -166,6 +173,9 @@ pub async fn token(
             if iso8601_timestamp::Timestamp::now_utc() >= grant.expires_at {
                 return Err(oauth_error("invalid_grant", "code expired"));
             }
+            if let Some(session) = grant.session.clone() {
+                return exchange_in_session(db, &client, grant, session, form.code_verifier).await;
+            }
             if form.redirect_uri != Some(grant.redirect_uri.as_str()) {
                 return Err(oauth_error("invalid_grant", "redirect_uri does not match"));
             }
@@ -188,6 +198,9 @@ pub async fn token(
                 .flatten()
                 .filter(|token| token.application_id == client.id)
                 .ok_or_else(|| oauth_error("invalid_grant", "unknown refresh token"))?;
+            if current.session.is_some() {
+                return Err(oauth_error("invalid_grant", "the token of an activity cannot be refreshed"));
+            }
             if current.revoked {
                 // A replaced refresh token came back: assume theft, end the whole family
                 db.revoke_oauth_token_family(&current.family).await.ok();
@@ -217,6 +230,59 @@ pub async fn token(
             "use authorization_code or refresh_token",
         )),
     }
+}
+
+/// The exchange of a code that was made inside a session of an activity. There
+/// is no redirect address; the code went straight to the page. PKCE is
+/// required if the code was made with it, else the client secret, which
+/// `authenticate_client` has compared by now.
+async fn exchange_in_session(
+    db: &Database,
+    client: &OAuthClient,
+    grant: OAuthCode,
+    session: OAuthSession,
+    verifier: Option<&str>,
+) -> Result<TokenResponse, OAuthError> {
+    if grant.code_challenge.is_empty() {
+        if client.client_secret_hash.is_none() {
+            return Err(oauth_error("invalid_grant", "without PKCE a client secret is required"));
+        }
+    } else {
+        let verifier = verifier.ok_or_else(|| oauth_error("invalid_request", "code_verifier is required"))?;
+        if !pkce_matches(verifier, &grant.code_challenge) {
+            return Err(oauth_error("invalid_grant", "PKCE verification failed"));
+        }
+    }
+    match session_holds(db, &client.id, &grant.user_id, &session, &grant.scopes).await {
+        Ok(true) => {}
+        Ok(false) => return Err(oauth_error("invalid_grant", "the session is over")),
+        Err(_) => return Err(oauth_error("server_error", "could not look at the session")),
+    }
+    let access = format!("zat_{}", nanoid::nanoid!(48));
+    let until = in_seconds(oauth_limits::SESSION_TOKEN_LIFETIME_SECS);
+    db.insert_oauth_token(&OAuthToken {
+        id: Ulid::new().to_string(),
+        family: Ulid::new().to_string(),
+        application_id: client.id.clone(),
+        user_id: grant.user_id,
+        scopes: grant.scopes.clone(),
+        access_hash: hash_secret(&access),
+        // the index wants one; nobody is told what it is made of
+        refresh_hash: hash_secret(&nanoid::nanoid!(48)),
+        access_expires_at: until,
+        expires_at: until,
+        revoked: false,
+        session: Some(session),
+    })
+    .await
+    .map_err(|_| oauth_error("server_error", "could not store the token"))?;
+    Ok(TokenResponse(OAuthTokenResponse {
+        access_token: access,
+        token_type: "Bearer".to_string(),
+        expires_in: oauth_limits::SESSION_TOKEN_LIFETIME_SECS,
+        refresh_token: None,
+        scope: grant.scopes.join(" "),
+    }))
 }
 
 #[derive(FromForm)]

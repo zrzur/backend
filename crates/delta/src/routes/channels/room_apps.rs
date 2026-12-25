@@ -244,6 +244,7 @@ async fn allowed(
         allowed: allowed.clone(),
         asked: asks,
         developer: app.developer.clone(),
+        signed_in: before.filter(|b| b.developer == app.developer).map(|b| b.signed_in).unwrap_or_default(),
         at: room_clock() as i64,
     })
     .await?;
@@ -296,6 +297,22 @@ fn launch_token(key: &LaunchKey, api: &str, app: &str, room: &str, session: &str
     })
 }
 
+/// The person's number, if they are in this session and may still be there: the
+/// same look at everybody's rights as a sign of life
+pub(super) async fn seat_in(
+    db: &Database,
+    features: &FeaturesRoomActivities,
+    user: &User,
+    room: &Room,
+    app: &str,
+    session: &str,
+) -> Result<String> {
+    require_in_room(user, room).await?;
+    let people = still_in(db, app, room.channel.id(), session).await?.unwrap_or_default();
+    let number = person_number(&features.key, app, &user.id);
+    people.contains(&number).then_some(number).ok_or_else(|| create_error!(NotFound))
+}
+
 /// # Fresh Launch Token
 ///
 /// For a page that loaded itself anew or lost its server: the token it had is
@@ -314,14 +331,8 @@ pub async fn fresh_launch_token(
     let features = apps_on(&settings)?;
     let key = LaunchKey::read(&features.launch_key).ok_or_else(|| create_error!(InternalError))?;
     let room = room_of(db, &user, &target).await?;
-    require_in_room(&user, &room).await?;
+    let number = seat_in(db, features, &user, &room, app, &data.session).await?;
     let channel = room.channel.id();
-    // the same look at everybody's rights as a sign of life
-    let people = still_in(db, app, channel, &data.session).await?.unwrap_or_default();
-    let number = person_number(&features.key, app, &user.id);
-    if !people.contains(&number) {
-        return Err(create_error!(NotFound));
-    }
     let name = match room.channel.server() {
         Some(server) => name_here(db, &db.fetch_server(server).await?, &user).await?,
         None => shown_name(&user),

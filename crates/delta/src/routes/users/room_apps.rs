@@ -32,6 +32,7 @@ pub async fn fetch_allowed(db: &State<Database>, user: User) -> Result<Json<Vec<
                 developer: c.developer,
                 allowed: c.allowed,
                 asked: c.asked,
+                signed_in: c.signed_in,
                 at: c.at,
             })
             .collect(),

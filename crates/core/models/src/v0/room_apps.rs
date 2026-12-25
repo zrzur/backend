@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{File, RoomActivity};
+use super::{File, OAuthUser, RoomActivity};
 
 auto_derived! {
     /// Where the activity of a bot stands
@@ -326,6 +326,47 @@ auto_derived! {
         pub launch_token: String,
     }
 
+    /// The page wants to know who the person is (OAuth2)
+    pub struct DataRoomAppAuthorize {
+        /// The session the page runs in
+        pub session: String,
+        /// `identify` and `servers.read`, nothing else
+        pub scopes: Vec<String>,
+        /// PKCE (S256). Only an application with a client secret may leave it
+        /// out
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub code_challenge: Option<String>,
+        /// The person was shown the scopes and said yes
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub approve: bool,
+    }
+
+    /// The answer to a page that wants to know who the person is
+    #[cfg_attr(feature = "serde", serde(tag = "result", rename_all = "snake_case"))]
+    pub enum RoomAppAuthorized {
+        /// Ask the person, then send `approve`. The page gets nothing
+        ConsentNeeded { scopes: Vec<String> },
+        /// For the page: its server exchanges it within a minute, once
+        Code { code: String },
+    }
+
+    pub struct DataRoomAppAuthenticate {
+        /// The session the page runs in
+        pub session: String,
+        /// What the page got from its own server
+        pub access_token: String,
+    }
+
+    /// Whom an access token stands for, if it is this person's in this session
+    pub struct RoomAppAuthenticated {
+        /// With `identify` only
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub user: Option<OAuthUser>,
+        pub scopes: Vec<String>,
+        /// Milliseconds since 1970; it ends with the session in any case
+        pub expires_at: i64,
+    }
+
     /// A session as the developer's bot sees it
     pub struct RoomAppSession {
         #[cfg_attr(feature = "serde", serde(rename = "_id"))]
@@ -368,6 +409,9 @@ auto_derived! {
         /// What the activity asked for when they answered; something new is
         /// asked again
         pub asked: Vec<RoomAppPermission>,
+        /// Who they are, if they told it (OAuth2 scopes)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub signed_in: Vec<String>,
         /// Milliseconds since 1970
         pub at: i64,
     }

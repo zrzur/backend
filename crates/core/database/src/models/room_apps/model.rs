@@ -30,6 +30,10 @@ auto_derived!(
         pub asked: Vec<RoomAppPermission>,
         /// Who the developer was then; another one is asked for again
         pub developer: String,
+        /// OAuth2 scopes allowed inside a session. What the person allowed on
+        /// the consent page of a website does not count here
+        #[serde(skip_serializing_if = "Vec::is_empty", default)]
+        pub signed_in: Vec<String>,
         /// Milliseconds since 1970
         pub at: i64,
     }

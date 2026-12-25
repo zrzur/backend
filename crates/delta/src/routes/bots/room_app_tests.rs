@@ -164,6 +164,7 @@ async fn what_people_allowed_goes_with_the_person_and_with_the_bot() {
     let (second, _) = s.h.new_bot(&s.owner).await;
     for (user, app) in [(&person.id, &s.bot.id), (&person.id, &second.id), (&other.id, &s.bot.id), (&other.id, &second.id)] {
         let consent = RoomAppConsent {
+            signed_in: vec![],
             id: RoomAppConsent::key(user, app),
             user: user.clone(),
             app: app.clone(),
@@ -338,6 +339,7 @@ async fn removing_it_can_be_tried_again() {
     let path = format!("/bots/{}/room_app", s.bot.id);
     assert_eq!(call(&s.h, &s.session.token, Method::Put, &path, Some(activity("gone.birds.org"))).await.0, Status::Ok);
     let consent = RoomAppConsent {
+        signed_in: vec![],
         id: RoomAppConsent::key(&s.owner.id, &s.bot.id),
         user: s.owner.id.clone(),
         app: s.bot.id.clone(),

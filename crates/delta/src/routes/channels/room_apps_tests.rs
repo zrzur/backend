@@ -7,9 +7,10 @@ use revolt_activity_ticket::{open_ticket, person_number, seal_ask, seal_ask_face
 use revolt_config::config;
 use revolt_database::{
     events::client::EventV1,
+    hash_secret, in_seconds,
     iso8601_timestamp::Timestamp,
     voice::{create_voice_state, take_up_review, delete_voice_state, get_room_activity, room_clock, UserVoiceChannel},
-    AccountAge, Bot, Channel, Member, PartialChannel, PartialUser, Server, Session, User,
+    AccountAge, Bot, Channel, Member, OAuthClient, OAuthCode, OAuthGrant, PartialChannel, PartialUser, Server, Session, User,
 };
 use revolt_models::v0::{
     self, RoomApp, RoomAppAge, RoomAppMapping, RoomAppPermission, RoomAppPermissionAsk, RoomAppPlace, RoomAppPlatform,
@@ -779,4 +780,187 @@ async fn measure_who_is_still_there() {
         let each: Vec<u128> = futures::stream::iter(parts.into_iter().map(one)).buffer_unordered(at_once).collect().await;
         println!("MEASURE round {round}: {} questions of {in_one} people, {at_once} at once: all {} ms, longest question {} ms", each.len(), began.elapsed().as_millis(), each.iter().max().unwrap());
     }
+}
+
+// ---- signing in to the activity's own server (OAuth2 inside a session)
+
+/// RFC 7636, appendix B
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const SECRET: &str = "a-secret-of-the-test-only";
+
+impl Setup {
+    async fn authorize(&self, who: &Session, session: &str, body: Value) -> (Status, Value) {
+        let path = format!("/channels/{}/room_apps/{}/authorize", self.room.id(), self.bot.id);
+        let mut all = json!({ "session": session, "scopes": ["identify"] });
+        all.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        self.call(who, Method::Post, &path, Some(all)).await
+    }
+
+    async fn code(&self, who: &Session, session: &str, challenge: Option<&str>) -> String {
+        let (status, body) = self.authorize(who, session, json!({ "approve": true, "code_challenge": challenge })).await;
+        assert_eq!((status, &body["result"]), (Status::Ok, &json!("code")), "{body}");
+        body["code"].as_str().unwrap().to_string()
+    }
+
+    async fn exchange(&self, code: &str, more: &[(&str, &str)]) -> (Status, Value) {
+        let mut form = vec![("grant_type", "authorization_code"), ("client_id", &self.bot.id), ("code", code)];
+        form.extend(more);
+        let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form).finish();
+        let r = self.h.client.post("/oauth2/token").header(ContentType::Form).body(body).dispatch().await;
+        (r.status(), r.into_json().await.unwrap_or(Value::Null))
+    }
+
+    async fn me(&self, token: &str, path: &str) -> (Status, Value) {
+        let bearer = Header::new("Authorization", format!("Bearer {token}"));
+        let r = self.h.client.get(format!("/oauth2/@me{path}")).header(bearer).dispatch().await;
+        (r.status(), r.into_json().await.unwrap_or(Value::Null))
+    }
+
+    async fn authenticate(&self, who: &Session, session: &str, token: &str) -> (Status, Value) {
+        let path = format!("/channels/{}/room_apps/{}/authenticate", self.room.id(), self.bot.id);
+        self.call(who, Method::Post, &path, Some(json!({ "session": session, "access_token": token }))).await
+    }
+
+    async fn secret(&self, secret: Option<&str>) {
+        let client = OAuthClient {
+            id: self.bot.id.clone(),
+            redirect_uris: vec!["https://birds.org/back".into()],
+            client_secret_hash: secret.map(hash_secret),
+            secret_created_at: None,
+        };
+        self.h.db.save_oauth_client(&client).await.unwrap();
+    }
+
+    /// Switched on, both in the room and in the activity: the session's id
+    async fn both_in(&self) -> String {
+        self.switch(json!({ "enabled": true })).await;
+        for (user, session) in [&self.a, &self.b] {
+            self.sit(user).await;
+            assert_eq!(self.open(session, json!({ "consents": [] })).await.0, Status::Ok);
+        }
+        get_room_activity(self.room.id()).await.unwrap().unwrap().id
+    }
+}
+
+#[rocket::async_test]
+async fn a_person_signs_in_to_the_activity() {
+    let s = Setup::new(RoomAppState::Published).await;
+    let session = s.both_in().await;
+
+    // nobody is asked for more than who they are and where
+    for scopes in [json!(["bot.install"]), json!(["identify", "applications.commands"]), json!(["email"]), json!([])] {
+        let body = json!({ "scopes": scopes, "approve": true, "code_challenge": CHALLENGE });
+        assert_eq!(s.authorize(&s.b.1, &session, body).await.0, Status::BadRequest);
+    }
+    // asked first
+    let body = json!({ "code_challenge": CHALLENGE });
+    let (_, asked) = s.authorize(&s.b.1, &session, body.clone()).await;
+    assert_eq!(asked, json!({ "result": "consent_needed", "scopes": ["identify"] }));
+    let code = s.code(&s.b.1, &session, Some(CHALLENGE)).await;
+    // and then not again, but for something new
+    assert_eq!(s.authorize(&s.b.1, &session, body).await.1["result"], "code");
+    let more = json!({ "scopes": ["identify", "servers.read"], "code_challenge": CHALLENGE });
+    assert_eq!(s.authorize(&s.b.1, &session, more).await.1["result"], "consent_needed");
+
+    // no secret and no saved settings are needed with PKCE
+    let (status, body) = s.exchange(&code, &[("code_verifier", VERIFIER)]).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert!(body.get("refresh_token").is_none());
+    assert_eq!(body["scope"], "identify");
+    let token = body["access_token"].as_str().unwrap().to_string();
+    assert_eq!(s.exchange(&code, &[("code_verifier", VERIFIER)]).await.0, Status::BadRequest, "a code works once");
+    assert_eq!(s.me(&token, "").await.1["_id"], json!(s.b.0.id));
+    assert_eq!(s.me(&token, "/servers").await.0, Status::Forbidden);
+
+    // the page shows it to the app of the person it is for
+    let (status, body) = s.authenticate(&s.b.1, &session, &token).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!((&body["user"]["_id"], &body["scopes"]), (&json!(s.b.0.id), &json!(["identify"])));
+    assert!(body["expires_at"].as_i64().unwrap() > room_clock() as i64);
+    assert_eq!(s.authenticate(&s.a.1, &session, &token).await.0, Status::NotFound, "somebody else's");
+    assert_eq!(s.authenticate(&s.b.1, "01J0000000000000000000000A", &token).await.0, Status::NotFound);
+    assert_eq!(s.authenticate(&s.b.1, &session, "zat_nothing").await.0, Status::NotFound);
+
+    // what they allowed is listed, and stays when they open it again
+    assert_eq!(s.open(&s.b.1, json!({ "consents": ["voice.read"] })).await.0, Status::Ok);
+    let (_, list) = s.call(&s.b.1, Method::Get, "/users/@me/room_apps", None).await;
+    assert_eq!(list[0]["signed_in"], json!(["identify"]));
+
+    // who leaves is signed out; the other person is not
+    let code = s.code(&s.a.1, &session, Some(CHALLENGE)).await;
+    let (_, body) = s.exchange(&code, &[("code_verifier", VERIFIER)]).await;
+    let other = body["access_token"].as_str().unwrap().to_string();
+    let unused = s.code(&s.b.1, &session, Some(CHALLENGE)).await;
+    let path = format!("/channels/{}/activity", s.room.id());
+    s.call(&s.b.1, Method::Delete, &path, None).await;
+    assert_eq!(s.me(&token, "").await.0, Status::Unauthorized);
+    assert_eq!(s.exchange(&unused, &[("code_verifier", VERIFIER)]).await.0, Status::BadRequest, "the session is over for them");
+    assert_eq!(s.authorize(&s.b.1, &session, json!({ "code_challenge": CHALLENGE })).await.0, Status::NotFound);
+    assert_eq!(s.me(&other, "").await.0, Status::Ok);
+
+    // taking it back ends it, and it is asked anew
+    s.call(&s.a.1, Method::Delete, &format!("/users/@me/room_apps/{}", s.bot.id), None).await;
+    assert_eq!(s.me(&other, "").await.0, Status::Unauthorized);
+}
+
+/// Which kind a code is decides how it is exchanged, never what is left out
+#[rocket::async_test]
+async fn two_kinds_of_codes_are_never_mixed_up() {
+    let s = Setup::new(RoomAppState::Published).await;
+    let session = s.both_in().await;
+    let website = |code: &str| OAuthCode {
+        code_hash: hash_secret(code),
+        application_id: s.bot.id.clone(),
+        user_id: s.b.0.id.clone(),
+        redirect_uri: "https://birds.org/back".into(),
+        scopes: vec!["identify".into()],
+        code_challenge: CHALLENGE.into(),
+        session: None,
+        expires_at: in_seconds(60),
+    };
+
+    // without a secret: PKCE or nothing
+    s.secret(None).await;
+    let plain = json!({ "approve": true });
+    assert_eq!(s.authorize(&s.b.1, &session, plain.clone()).await.0, Status::BadRequest);
+    // with one, a page that knows no PKCE gets a code too
+    s.secret(Some(SECRET)).await;
+    let code = s.code(&s.b.1, &session, None).await;
+    s.secret(None).await;
+    assert_eq!(s.exchange(&code, &[]).await.1["error"], "invalid_grant", "neither secret nor PKCE");
+    s.secret(Some(SECRET)).await;
+    let code = s.code(&s.b.1, &session, None).await;
+    assert_eq!(s.exchange(&code, &[]).await.0, Status::Unauthorized);
+    assert_eq!(s.exchange(&code, &[("client_secret", SECRET)]).await.0, Status::Ok, "as Discord's library does it");
+
+    // each kind with each part missing or wrong
+    let whole = [("client_secret", SECRET), ("code_verifier", VERIFIER), ("redirect_uri", "https://birds.org/back")];
+    let wrong = "a".repeat(43);
+    for (without, with, website_ok, activity_ok) in [
+        (None, None, true, true),
+        (Some("redirect_uri"), None, false, true),
+        (Some("code_verifier"), None, false, false),
+        (Some("code_verifier"), Some(("code_verifier", wrong.as_str())), false, false),
+        (Some("client_secret"), None, false, false),
+    ] {
+        let form: Vec<_> = whole.iter().copied().filter(|(name, _)| Some(*name) != without).chain(with).collect();
+        let code = format!("web-{without:?}-{}", with.is_some());
+        s.h.db.insert_oauth_code(&website(&code)).await.unwrap();
+        assert_eq!(s.exchange(&code, &form).await.0 == Status::Ok, website_ok, "website without {without:?}");
+        let code = s.code(&s.b.1, &session, Some(CHALLENGE)).await;
+        assert_eq!(s.exchange(&code, &form).await.0 == Status::Ok, activity_ok, "activity without {without:?}");
+    }
+
+    // a yes on a website is none here
+    let grant = OAuthGrant {
+        id: OAuthGrant::key(&s.a.0.id, &s.bot.id),
+        user_id: s.a.0.id.clone(),
+        application_id: s.bot.id.clone(),
+        scopes: vec!["identify".into()],
+        created_at: Timestamp::now_utc(),
+        updated_at: Timestamp::now_utc(),
+    };
+    s.h.db.save_oauth_grant(&grant).await.unwrap();
+    assert_eq!(s.authorize(&s.a.1, &session, json!({})).await.1["result"], "consent_needed");
 }

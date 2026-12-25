@@ -38,6 +38,14 @@ pub struct OAuthClient {
     pub secret_created_at: Option<Timestamp>,
 }
 
+/// The session of an activity that a code or token belongs to
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct OAuthSession {
+    /// The voice room
+    pub channel_id: String,
+    pub id: String,
+}
+
 /// Single-use authorization code; `_id` is the hash of the code
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct OAuthCode {
@@ -45,10 +53,16 @@ pub struct OAuthCode {
     pub code_hash: String,
     pub application_id: String,
     pub user_id: String,
+    /// Empty for a code made inside a session
     pub redirect_uri: String,
     pub scopes: Vec<String>,
-    /// PKCE S256 challenge
+    /// PKCE S256 challenge. May be empty for a code made inside a session,
+    /// which then needs the client secret
     pub code_challenge: String,
+    /// Which of the two kinds of code this is. Only this decides how it is
+    /// exchanged, never what a request leaves out
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub session: Option<OAuthSession>,
     pub expires_at: Timestamp,
 }
 
@@ -70,6 +84,10 @@ pub struct OAuthToken {
     pub expires_at: Timestamp,
     #[serde(default)]
     pub revoked: bool,
+    /// It works only while the person is in this session, and nobody has the
+    /// refresh token
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub session: Option<OAuthSession>,
 }
 
 /// That a user authorized an application, for "Authorized apps"; `_id` is `user:application`
