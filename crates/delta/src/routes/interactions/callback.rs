@@ -156,8 +156,7 @@ pub async fn answer(
                 .await;
         }
         InteractionCallbackType::LaunchActivity => {
-            let person = db.fetch_user(&interaction.user_id).await?;
-            may_launch(db, &person, &interaction.application_id, interaction.server_id.as_deref()).await?;
+            may_launch(db, &interaction.application_id, interaction.server_id.as_deref()).await?;
             claim(db, &interaction, InteractionStatus::Responded, Default::default()).await?;
             EventV1::InteractionLaunchActivity {
                 interaction_id: interaction.id.clone(),

@@ -8,6 +8,7 @@
 //! one in every activity.
 use std::collections::HashMap;
 
+use futures::StreamExt as _;
 use revolt_activity_ticket::{
     open_ask, open_ask_face, person_number, seal_ticket, Launch, LaunchKey, Place, Ticket, FACE_BYTES, LAUNCH_SECONDS, TICKET_SECONDS,
 };
@@ -15,8 +16,8 @@ use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
     bot_may_act, bot_may_receive, room_app_age_ok, room_app_open_to,
     util::{age, permissions::perms, reference::Reference},
-    voice::{change_room_activity, get_room_activity, join_app, leave_room_activity, room_clock},
-    Bot, Channel, Database, RoomAppConsent, Server, User,
+    voice::{change_room_activity, get_room_activity, join_app, leave_all, leave_room_activity, reviewing, room_clock},
+    Bot, Channel, Database, Member, RoomAppConsent, Server, User,
 };
 use revolt_models::v0::{
     AgeBand, ApplicationCommand, DataRoomAppLaunchToken, DataStartRoomApp, RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp, RoomAppAge, RoomAppCard, RoomAppList,
@@ -30,14 +31,30 @@ use ulid::Ulid;
 use super::room_activity::{require_in_room, room_of, shown, Room};
 use crate::routes::bots::room_app::apps_on;
 
+/// Whether a bot has an activity that somebody may open in this server. Says
+/// nothing about any person.
+async fn runs_here(db: &Database, server: &Server, bot: &Bot) -> Result<bool> {
+    let open = bot.room_app.as_ref().is_some_and(|app| matches!(app.state, RoomAppState::Testing | RoomAppState::Review | RoomAppState::Published));
+    Ok(open && !blocked(server, &bot.id) && bot_may_act(db, bot).await?)
+}
+
+/// Whether this person may open it as far as its state goes, and whether not
+/// yet as one of everybody: as a tester, or as a reviewer who took up this
+/// revision
+async fn open_to(bot: &Bot, user_id: &str) -> Result<Option<bool>> {
+    if let Some(test) = room_app_open_to(bot, user_id) {
+        return Ok(Some(test));
+    }
+    let Some(app) = bot.room_app.as_ref().filter(|app| app.state == RoomAppState::Review) else { return Ok(None) };
+    Ok((reviewing(user_id).await?.get(&bot.id) == Some(&app.revision)).then_some(true))
+}
+
 /// Whether this person may be offered an activity in this server: the platform
 /// and the server have it on, it is open to them, and they are old enough.
 /// Opening it looks at all of it again, and at their room.
 async fn offered(db: &Database, user: &User, server: &Server, bot: &Bot) -> Result<bool> {
-    let Some(app) = bot.room_app.as_ref().filter(|_| room_app_open_to(bot, &user.id).is_some()) else {
-        return Ok(false);
-    };
-    if blocked(server, &bot.id) || !bot_may_act(db, bot).await? {
+    let Some(app) = bot.room_app.as_ref() else { return Ok(false) };
+    if !runs_here(db, server, bot).await? || open_to(bot, &user.id).await?.is_none() {
         return Ok(false);
     }
     // the room is not known yet: as if it were one for the person's age
@@ -45,12 +62,14 @@ async fn offered(db: &Database, user: &User, server: &Server, bot: &Bot) -> Resu
     Ok(ages.enough(app.age))
 }
 
-/// A bot wants to answer a press with its activity
-pub async fn may_launch(db: &Database, user: &User, app_id: &str, server_id: Option<&str>) -> Result<()> {
+/// A bot wants to answer a press with its activity. It never learns here
+/// whether the person is old enough or a tester: their own app opens it and
+/// hears the reason.
+pub async fn may_launch(db: &Database, app_id: &str, server_id: Option<&str>) -> Result<()> {
     apps_on(&config().await)?;
     // there is no voice room in a DM with a bot
     let server = db.fetch_server(server_id.ok_or_else(|| create_error!(InvalidOperation))?).await?;
-    if !offered(db, user, &server, &db.fetch_bot(app_id).await?).await? {
+    if !runs_here(db, &server, &db.fetch_bot(app_id).await?).await? {
         return Err(create_error!(NotFound));
     }
     Ok(())
@@ -61,11 +80,14 @@ pub async fn entry_commands(db: &Database, user: &User, server: &Server) -> Resu
     if apps_on(&config().await).is_err() || server.room_apps.as_ref().is_none_or(|apps| !apps.enabled) {
         return Ok(vec![]);
     }
-    let entries = db.fetch_entry_commands(None).await?;
-    let ids: Vec<String> = entries.iter().map(|entry| entry.application_id.clone()).collect();
+    // only the ids from the index, then only what is read of bots in this server
+    let ids = db.fetch_entry_application_ids().await?;
     let here: Vec<String> = db.fetch_members(&server.id, &ids).await?.into_iter().map(|member| member.id.user).collect();
+    if here.is_empty() {
+        return Ok(vec![]);
+    }
     let mut found = vec![];
-    for entry in entries.into_iter().filter(|entry| here.contains(&entry.application_id)) {
+    for entry in db.fetch_entry_commands(&here).await? {
         let Some(bot) = there(db.fetch_bot(&entry.application_id).await)? else { continue };
         if offered(db, user, server, &bot).await? {
             found.push(entry);
@@ -73,6 +95,9 @@ pub async fn entry_commands(db: &Database, user: &User, server: &Server) -> Resu
     }
     Ok(found)
 }
+
+/// People of one session whose rights are looked at beside each other
+const PEOPLE_AT_ONCE: usize = 8;
 
 /// Most published activities in one answer
 const LISTED: i64 = 200;
@@ -157,9 +182,14 @@ pub async fn fetch_room_apps(db: &State<Database>, user: User, target: Reference
 
     let mut bots = db.fetch_room_apps_in_testing(&user.id).await?;
     bots.extend(db.fetch_published_room_apps(LISTED).await?);
+    for app_id in reviewing(&user.id).await?.keys() {
+        if !bots.iter().any(|bot| bot.id == *app_id) {
+            bots.extend(there(db.fetch_bot(app_id).await)?);
+        }
+    }
     let mut open = vec![];
     for bot in bots {
-        let (Some(app), Some(test)) = (bot.room_app.clone(), room_app_open_to(&bot, &user.id)) else { continue };
+        let (Some(app), Some(test)) = (bot.room_app.clone(), open_to(&bot, &user.id).await?) else { continue };
         if !blocked(&server, &bot.id) && ages.enough(app.age) && bot_may_receive(db, &bot).await {
             open.push((bot, app, test));
         }
@@ -221,9 +251,14 @@ async fn allowed(
 }
 
 /// The name others in the room see the person by
-async fn name_here(db: &Database, server: &Server, user: &User) -> String {
-    let member = db.fetch_member(&server.id, &user.id).await.ok();
-    member.and_then(|member| member.nickname).unwrap_or_else(|| shown_name(user))
+async fn name_here(db: &Database, server: &Server, user: &User) -> Result<String> {
+    Ok(own_here(db.fetch_member(&server.id, &user.id).await, |member| member.nickname)?.unwrap_or_else(|| shown_name(user)))
+}
+
+/// What a member has of their own on a server. A fault is one, and not
+/// "nothing": their other name or picture may be one they do not show here
+pub(super) fn own_here<T>(member: Result<Member>, what: impl Fn(Member) -> Option<T>) -> Result<Option<T>> {
+    Ok(there(member)?.and_then(what))
 }
 
 /// The page's address for this person, good once
@@ -288,7 +323,7 @@ pub async fn fresh_launch_token(
         return Err(create_error!(NotFound));
     }
     let name = match room.channel.server() {
-        Some(server) => name_here(db, &db.fetch_server(server).await?, &user).await,
+        Some(server) => name_here(db, &db.fetch_server(server).await?, &user).await?,
         None => shown_name(&user),
     };
     let person = RoomAppPerson { id: number, name, voice: false };
@@ -328,8 +363,8 @@ pub async fn open_room_app(
 
     // whatever keeps it from being opened, a stranger learns nothing more
     let none = || create_error!(NotFound);
-    let bot = db.fetch_bot(&app).await.map_err(|_| none())?;
-    let test = room_app_open_to(&bot, &user.id).ok_or_else(none)?;
+    let bot = there(db.fetch_bot(&app).await)?.ok_or_else(none)?;
+    let test = open_to(&bot, &user.id).await?.ok_or_else(none)?;
     let app = bot.room_app.clone().ok_or_else(none)?;
     if blocked(&server, &bot.id) || !bot_may_receive(db, &bot).await {
         return Err(none());
@@ -348,7 +383,7 @@ pub async fn open_room_app(
     let allowed = match allowed(db, &user, &bot, &app, data.consents.as_deref()).await? {
         Ok(allowed) => allowed,
         Err(allowed) => {
-            let installed = db.fetch_member(&server.id, &bot.id).await.is_ok();
+            let installed = there(db.fetch_member(&server.id, &bot.id).await)?.is_some();
             return Ok(Json(RoomAppStarted::ConsentNeeded {
                 app: card(&bot, &app, name, test, installed),
                 allowed,
@@ -359,7 +394,7 @@ pub async fn open_room_app(
     let channel = room.channel.id();
     let person = RoomAppPerson {
         id: person_number(&features.key, &bot.id, &user.id),
-        name: name_here(db, &server, &user).await,
+        name: name_here(db, &server, &user).await?,
         voice: allowed.contains(&RoomAppPermission::VoiceRead),
     };
     let part = RoomActivityApp {
@@ -419,15 +454,27 @@ pub(super) async fn still_in(db: &Database, app_id: &str, channel_id: &str, sess
         Some(id) => there(db.fetch_server(id).await)?,
         None => None,
     };
+    let place = match (&bot, &channel, &server) {
+        (Some(bot), Some(channel), Some(server)) if !blocked(server, app_id) && bot_may_act(db, bot).await? => Some((bot, channel, server)),
+        _ => None,
+    };
+    let found: Vec<(String, Result<bool>)> = futures::stream::iter(activity.people.clone())
+        .map(|user_id| async move {
+            let Some((bot, channel, server)) = place else { return (user_id, Ok(false)) };
+            let stays = may_be_in(db, bot, server, channel, &user_id).await;
+            (user_id, stays)
+        })
+        .buffered(PEOPLE_AT_ONCE)
+        .collect()
+        .await;
+    let gone: Vec<String> = found.iter().filter(|(_, stays)| matches!(stays, Ok(false))).map(|(id, _)| id.clone()).collect();
+    if !gone.is_empty() {
+        leave_all(channel_id, session, &gone).await?;
+    }
     let mut people = vec![];
-    for user_id in &activity.people {
-        let mut stays = false;
-        if let (Some(bot), Some(channel), Some(server)) = (&bot, &channel, &server) {
-            stays = !blocked(server, app_id) && bot_may_act(db, bot).await? && may_be_in(db, bot, server, channel, user_id).await?;
-        }
-        if !stays {
-            leave_room_activity(channel_id, user_id).await?;
-        } else if let Some(person) = activity.app.as_ref().and_then(|app| app.known_as.get(user_id)) {
+    for (user_id, stays) in found {
+        // a no counts for that person; a fault for nobody
+        if stays? && let Some(person) = activity.app.as_ref().and_then(|app| app.known_as.get(&user_id)) {
             people.push(person.id.clone());
         }
     }
@@ -460,9 +507,9 @@ pub async fn place(db: &State<Database>, ask: String) -> Result<Json<Place>> {
     let running = get_room_activity(channel).await?.filter(|a| a.id == *session).and_then(|a| a.app);
     let running = running.filter(|app| app.app_id == ask.app).ok_or_else(none)?;
     let app = db.fetch_bot(&ask.app).await?.room_app.ok_or_else(none)?;
-    let trying = matches!(app.state, RoomAppState::Testing | RoomAppState::Review);
-    let ways = match app.test_target.filter(|_| trying) {
-        // while it is tried, everything may come from the owner's computer
+    let ways = match app.test_target.filter(|_| app.state == RoomAppState::Testing) {
+        // while it is tried, everything may come from the owner's computer;
+        // in review everybody sees what would be published
         Some(target) => vec![("/".to_string(), target)],
         None => app.mappings.into_iter().map(|way| (way.prefix, way.target)).collect(),
     };
@@ -485,7 +532,7 @@ pub async fn avatar(db: &State<Database>, ask: String) -> Result<(ContentType, V
     if db.fetch_room_app_consent(user_id, &ask.app).await?.is_none() {
         return Err(none());
     }
-    let here = db.fetch_member(&running.server, user_id).await.ok().and_then(|member| member.avatar);
+    let here = own_here(db.fetch_member(&running.server, user_id).await, |member| member.avatar)?;
     let file = match here {
         Some(file) => file,
         None => db.fetch_user(user_id).await?.avatar.ok_or_else(none)?,
@@ -526,9 +573,10 @@ async fn fetch_small(files: &str, tag: &str, id: &str) -> Result<(ContentType, V
 }
 
 async fn may_be_in(db: &Database, bot: &Bot, server: &Server, channel: &Channel, user_id: &str) -> Result<bool> {
-    let Some(app) = bot.room_app.as_ref().filter(|_| room_app_open_to(bot, user_id).is_some()) else {
+    let Some(app) = bot.room_app.as_ref() else { return Ok(false) };
+    if open_to(bot, user_id).await?.is_none() {
         return Ok(false);
-    };
+    }
     let Some(user) = there(db.fetch_user(user_id).await)? else { return Ok(false) };
     // read here, because the sums below take a fault for a no
     let Some(member) = there(db.fetch_member(&server.id, user_id).await)? else { return Ok(false) };

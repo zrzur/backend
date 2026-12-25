@@ -86,7 +86,7 @@ pub async fn list_global_commands(
     scope(db, &user, application_id, None).await?;
     let mut commands = db.fetch_application_commands(application_id, None).await?;
     if room_apps == Some(true) {
-        commands.extend(db.fetch_entry_commands(Some(&[application_id.to_string()])).await?);
+        commands.extend(db.fetch_entry_commands(&[application_id.to_string()]).await?);
     }
     Ok(Json(commands))
 }
@@ -123,7 +123,7 @@ pub async fn sync_global_commands(
     scope(db, &user, application_id, None).await?;
     let mut before = db.fetch_application_commands(application_id, None).await?;
     if data.iter().any(|command| command.kind == ApplicationCommandType::EntryPoint) {
-        before.extend(db.fetch_entry_commands(Some(&[application_id.to_string()])).await?);
+        before.extend(db.fetch_entry_commands(&[application_id.to_string()]).await?);
     }
     let result = sync_application_commands(db, application_id, None, data.into_inner()).await?;
     // bots often sync on every start: an unchanged list tells nobody

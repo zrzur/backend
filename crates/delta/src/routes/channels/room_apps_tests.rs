@@ -8,7 +8,7 @@ use revolt_config::config;
 use revolt_database::{
     events::client::EventV1,
     iso8601_timestamp::Timestamp,
-    voice::{create_voice_state, delete_voice_state, get_room_activity, room_clock, UserVoiceChannel},
+    voice::{create_voice_state, take_up_review, delete_voice_state, get_room_activity, room_clock, UserVoiceChannel},
     AccountAge, Bot, Channel, Member, PartialChannel, PartialUser, Server, Session, User,
 };
 use revolt_models::v0::{
@@ -391,18 +391,22 @@ async fn it_ends_when_the_right_to_it_ends() {
     start().await;
     let path = format!("/bots/{}/room_app", s.bot.id);
     let mut data = json!({
-        "developer": "Bird Games", "description": "New words", "max_people": 8,
+        "developer": "Bird Games", "description": "Draw together", "max_people": 6,
         "mappings": [{ "prefix": "/", "target": "https://draw.birds.org" }],
         "platforms": ["desktop"], "places": ["voice"],
         "permissions": [{ "id": "voice.read", "reason": "Shows who talks" }],
     });
     let (_, body) = s.call(&s.a.1, Method::Put, &path, Some(data.clone())).await;
     assert_eq!(body["app"]["state"], "published", "{body}");
-    assert!(s.running().await, "new words disturb nobody");
-    data["mappings"][0]["target"] = json!("https://draw.birds.org/two");
-    let (_, body) = s.call(&s.a.1, Method::Put, &path, Some(data)).await;
-    assert_eq!(body["app"]["state"], "testing", "{body}");
-    assert!(!s.running().await);
+    assert!(s.running().await, "another number of players disturbs nobody");
+    for (field, value) in [("description", json!("New words")), ("mappings", json!([{ "prefix": "/", "target": "https://draw.birds.org/two" }]))] {
+        s.set(|app| app.state = RoomAppState::Published).await;
+        start().await;
+        data[field] = value;
+        let (_, body) = s.call(&s.a.1, Method::Put, &path, Some(data.clone())).await;
+        assert_eq!(body["app"]["state"], "testing", "{body}");
+        assert!(!s.running().await, "{field}");
+    }
 
     // the bot is deleted
     s.set(|app| app.state = RoomAppState::Published).await;
@@ -481,6 +485,10 @@ async fn only_our_service_learns_where_it_leads() {
     s.set(|app| app.state = RoomAppState::Testing).await;
     let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
     assert_eq!(place.ways, [("/".to_string(), "https://try.birds.org".to_string())]);
+    // in review everybody sees what would be published
+    s.set(|app| app.state = RoomAppState::Review).await;
+    let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
+    assert_eq!(place.ways, [("/".to_string(), "https://draw.birds.org".to_string())]);
     delete_voice_state(&seat, &s.a.0.id).await.unwrap();
 }
 
@@ -661,4 +669,114 @@ fn a_fault_is_told_from_a_no() {
         assert!(matches!(there::<()>(Err(no)), Ok(None)));
     }
     assert!(matches!(there(Ok(1)), Ok(Some(1))));
+}
+
+/// A reviewer needs no friendship with the owner, and sees one revision only
+#[rocket::async_test]
+async fn a_reviewer_opens_what_they_took_up() {
+    let s = Setup::new(RoomAppState::Review).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    let open = async || s.open(&s.b.1, json!({ "consents": [] })).await.0;
+    let revision = async || s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap().revision;
+    assert_eq!(open().await, Status::NotFound);
+    assert_eq!(s.list(&s.b.1).await["apps"], json!([]));
+    take_up_review(&s.b.0.id, &s.bot.id, revision().await - 1).await.unwrap();
+    assert_eq!(open().await, Status::NotFound, "another revision");
+    take_up_review(&s.b.0.id, &s.bot.id, revision().await).await.unwrap();
+    let list = s.list(&s.b.1).await;
+    assert_eq!((&list["apps"][0]["app_id"], &list["apps"][0]["test"]), (&json!(s.bot.id), &json!(true)), "{list}");
+    assert_eq!(open().await, Status::Ok);
+    assert_eq!(s.still_there().await, 1);
+    // changed under their eyes: over
+    s.set(|app| app.max_people = 9).await;
+    assert_eq!(s.still_there().await, 0);
+    assert_eq!(open().await, Status::NotFound);
+    // and it is for the review, not for what the owner tries afterwards
+    s.set(|app| app.state = RoomAppState::Testing).await;
+    take_up_review(&s.b.0.id, &s.bot.id, revision().await).await.unwrap();
+    assert_eq!(open().await, Status::NotFound);
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+/// A name or a picture they do not show here does not get out by a fault
+#[rocket::async_test]
+async fn a_fault_shows_no_other_name() {
+    use super::room_apps::own_here;
+    use revolt_result::create_error;
+    let database = || Err(create_error!(DatabaseError { operation: "find_one".into(), collection: "server_members".into() }));
+    assert!(own_here(database(), |member| member.nickname).is_err());
+    assert_eq!(own_here(Err(create_error!(NotFound)), |member| member.nickname).unwrap(), None);
+    let s = Setup::new(RoomAppState::Draft).await;
+    let member = Member { nickname: Some("Lark".into()), ..s.h.db.fetch_member(&s.server.id, &s.b.0.id).await.unwrap() };
+    assert_eq!(own_here(Ok(member), |member| member.nickname).unwrap().as_deref(), Some("Lark"));
+}
+
+/// Not a test: how long the question takes for 2,000 people. By hand:
+/// `PEOPLE_IN_ONE=200 AT_ONCE=4 cargo test measure_ -- --ignored --nocapture`
+#[rocket::async_test]
+#[ignore]
+async fn measure_who_is_still_there() {
+    use revolt_database::voice::{change_room_activity, ActivityChange};
+    let number = |name: &str, or: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+    let (in_one, at_once) = (number("PEOPLE_IN_ONE", 200), number("AT_ONCE", 4));
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let mut people = vec![];
+    for i in 0..2000 {
+        let user = User { id: ulid::Ulid::new().to_string(), username: format!("measure{i}"), discriminator: "0001".into(), ..Default::default() };
+        s.h.db.insert_user(&user).await.unwrap();
+        Member::create(&s.h.db, &s.server, &user, None).await.unwrap();
+        let account = revolt_database::Account { id: user.id.clone(), email: format!("{}@zrzur.cc", user.id), email_normalised: format!("{}@zrzur.cc", user.id), ..s.h.db.fetch_account(&s.a.0.id).await.unwrap() };
+        s.h.db.save_account(&account).await.unwrap();
+        people.push(user.id);
+    }
+    let mut server = s.h.db.fetch_server(&s.server.id).await.unwrap();
+    let mut sessions = vec![];
+    for part in people.chunks(50) {
+        let data = v0::DataCreateServerChannel {
+            channel_type: v0::LegacyServerChannelType::Voice,
+            name: "Voice".to_string(),
+            description: None,
+            nsfw: Some(false),
+            voice: Some(v0::VoiceInformation::default()),
+            announcement: None,
+            category: None,
+            private: None,
+        };
+        let room = Channel::create_server_channel(&s.h.db, &mut server, data, true).await.unwrap();
+        let app = v0::RoomActivityApp {
+            app_id: s.bot.id.clone(),
+            name: "Draw".into(),
+            developer: "Birds".into(),
+            cover: None,
+            server: s.server.id.clone(),
+            max_people: 99,
+            test: false,
+            known_as: part.iter().map(|id| (id.clone(), v0::RoomAppPerson { id: person_number(KEY, &s.bot.id, id), name: "x".into(), voice: false })).collect(),
+        };
+        let id = ulid::Ulid::new().to_string();
+        let activity = v0::RoomActivity { id: id.clone(), kind: v0::RoomActivityKind::App, host: part[0].clone(), people: part.to_vec(), revision: 0, watch: None, app: Some(app) };
+        change_room_activity(room.id(), |_| Ok(ActivityChange::To(Some(activity.clone())))).await.unwrap();
+        sessions.push((room.id().to_string(), id));
+    }
+    for round in 0..3 {
+        let began = std::time::Instant::now();
+        let one = |part: Vec<(String, String)>| {
+            let s = &s;
+            async move {
+                let began = std::time::Instant::now();
+                let count = part.len();
+                let ask = Ask { app: s.bot.id.clone(), sessions: part, expires: room_clock() / 1000 + 30 };
+                let r = s.h.client.post("/activities/still_there").body(seal_ask(KEY, &ask)).dispatch().await;
+                let answer = r.into_json::<Answer>().await.unwrap();
+                assert_eq!((answer.sessions.len(), answer.sessions[0].1.len()), (count, 50));
+                began.elapsed().as_millis()
+            }
+        };
+        use futures::StreamExt as _;
+        let parts: Vec<Vec<_>> = sessions.chunks(in_one / 50).map(<[_]>::to_vec).collect();
+        let each: Vec<u128> = futures::stream::iter(parts.into_iter().map(one)).buffer_unordered(at_once).collect().await;
+        println!("MEASURE round {round}: {} questions of {in_one} people, {at_once} at once: all {} ms, longest question {} ms", each.len(), began.elapsed().as_millis(), each.iter().max().unwrap());
+    }
 }

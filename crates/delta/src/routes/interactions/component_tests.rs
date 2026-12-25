@@ -1285,17 +1285,31 @@ async fn a_bot_answers_a_press_with_its_activity() {
     assert_ne!(s.callback(&accepted.id, &token, launch).await, Status::NoContent, "once");
 }
 
+/// The bot must not find out by it who is a tester or how old somebody is
 #[rocket::async_test]
-async fn an_activity_not_open_to_them_is_no_answer() {
+async fn the_answer_says_nothing_about_the_person() {
     let mut s = setup().await;
-    // in testing: only its owner and testers may open it
+    // in testing: only its owner and testers may open it, and grown-ups
     s.with_activity(v0::RoomAppState::Testing).await;
+    let mut app = s.harness.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    app.age = v0::RoomAppAge::Adult;
+    app.revision = 2;
+    assert!(s.harness.db.save_room_app(&s.bot.id, Some(1), Some(&app)).await.unwrap());
+    let mut user_events = PubSubTestHelper::new(&format!("{}!", s.user.id)).await;
     let mut bot_events = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
     let message = s.bot_message(buttons()).await;
     let accepted = s.interact(&s.session, s.click(&message.id, "ticket:open", None)).await.1.unwrap();
     let token = next_interaction(&mut bot_events).await.token.unwrap();
-    assert_eq!(s.callback(&accepted.id, &token, json!({ "type": "LaunchActivity" })).await, Status::NotFound);
+    assert_eq!(s.callback(&accepted.id, &token, json!({ "type": "LaunchActivity" })).await, Status::NoContent);
+    // their own app hears why when it wants to open it
+    user_events.wait_for_event(|e| matches!(e, EventV1::InteractionLaunchActivity { .. })).await;
     assert!(s.listed("?room_apps=true").await.commands.is_empty());
+    // that nobody may open it is no secret of a person
+    let accepted = s.interact(&s.session, s.click(&message.id, "ticket:open", None)).await.1.unwrap();
+    let token = next_interaction(&mut bot_events).await.token.unwrap();
+    let off = v0::RoomApp { state: v0::RoomAppState::Draft, revision: 3, ..app };
+    assert!(s.harness.db.save_room_app(&s.bot.id, Some(2), Some(&off)).await.unwrap());
+    assert_eq!(s.callback(&accepted.id, &token, json!({ "type": "LaunchActivity" })).await, Status::NotFound);
 }
 
 #[rocket::async_test]
