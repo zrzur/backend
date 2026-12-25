@@ -4,7 +4,7 @@
 use revolt_activity_ticket::host_proof;
 use revolt_config::{config, FeaturesRoomActivities, Settings};
 use revolt_database::{
-    change_room_app, ensure_entry_command, pause_room_app, submit_room_app, unproved_hosts,
+    change_room_app, ensure_entry_command, events::client::told, pause_room_app, submit_room_app, unproved_hosts,
     util::reference::Reference,
     voice::end_app_sessions,
     Bot, Database, File, Metadata, RoomAppRules, User, DNS_RECORD_PREFIX, WEBSITE_PATH,
@@ -25,6 +25,20 @@ fn wrong(what: &str) -> revolt_result::Error {
     create_error!(FailedValidation {
         error: what.to_string()
     })
+}
+
+/// Everybody can read its rules and reach somebody
+pub(crate) fn addresses_given(bot: &Bot) -> Result<()> {
+    for (field, address) in [
+        ("terms_of_service_url", &bot.terms_of_service_url),
+        ("privacy_policy_url", &bot.privacy_policy_url),
+        ("support_url", &bot.support_url),
+    ] {
+        if address.is_empty() {
+            return Err(wrong(field));
+        }
+    }
+    Ok(())
 }
 
 /// The host has activities of bots switched on
@@ -98,8 +112,9 @@ pub async fn fetch_room_app(db: &State<Database>, user: User, target: Reference<
 ///
 /// Make or change the activity of your bot. Send all of it. It can be tried
 /// (`testing`) once every host is proved to be yours; new testers have to be
-/// your friends. Changing the addresses, the permissions, the age or the
-/// developer's name of a published activity takes it back to `testing`.
+/// your friends. Changing the addresses, the permissions, the age, the
+/// developer's name, the description or the cover of a published activity
+/// takes it back to `testing`.
 #[openapi(tag = "Bot Activities")]
 #[put("/<target>/room_app", data = "<data>")]
 pub async fn set_room_app(
@@ -152,7 +167,7 @@ pub async fn set_room_app(
     }
     // the activity is saved: without its command it still opens from the room
     match ensure_entry_command(db, &bot.id).await {
-        Ok(true) => crate::routes::applications::commands::notify(db, &bot.id, None).await,
+        Ok(true) => told(crate::routes::applications::commands::notify(db, &bot.id, None)).await,
         Ok(false) => {}
         Err(error) => log::error!("the entry command of {} was not made: {error:?}", bot.id),
     }
@@ -183,7 +198,8 @@ async fn store(db: &Database, bot: &Bot, old: &RoomApp, new: &RoomApp) -> Result
     if !db.save_room_app(&bot.id, Some(old.revision), Some(new)).await? {
         return Err(overtaken());
     }
-    if new.state == RoomAppState::Paused {
+    // sent in: pages of the test address are not what is reviewed
+    if new.state == RoomAppState::Paused || new.state == RoomAppState::Review && new.test_target.is_some() {
         end_app_sessions(&bot.id).await?;
     }
     Ok(())
@@ -206,15 +222,7 @@ pub async fn submit_room_app_route(db: &State<Database>, user: User, target: Ref
     }
     let old = bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
     let app = submit_room_app(old, features.local_targets(), revolt_database::voice::room_clock() as i64)?;
-    for (field, address) in [
-        ("terms_of_service_url", &bot.terms_of_service_url),
-        ("privacy_policy_url", &bot.privacy_policy_url),
-        ("support_url", &bot.support_url),
-    ] {
-        if address.is_empty() {
-            return Err(wrong(field));
-        }
-    }
+    addresses_given(&bot)?;
     store(db, &bot, old, &app).await?;
     Ok(answer(features, &bot, app))
 }
@@ -255,18 +263,24 @@ pub async fn delete_room_app(db: &State<Database>, user: User, target: Reference
     if app.stopped {
         return Err(create_error!(NotPrivileged));
     }
-    if !db.save_room_app(&bot.id, Some(app.revision), None).await? {
+    // from here nobody can open it; the activity itself goes last, so that a
+    // second try finds and finishes what a fault left over
+    let closed = RoomApp { state: RoomAppState::Draft, paused_from: None, revision: app.revision + 1, ..app.clone() };
+    if !db.save_room_app(&bot.id, Some(app.revision), Some(&closed)).await? {
         return Err(overtaken());
     }
+    db.delete_room_app_consents(&bot.id).await?;
+    for entry in db.fetch_entry_commands(std::slice::from_ref(&bot.id)).await? {
+        db.delete_application_command(&entry.id).await?;
+        told(crate::routes::applications::commands::notify(db, &bot.id, None)).await;
+    }
+    end_app_sessions(&bot.id).await?;
     if let Some(cover) = &app.cover {
         db.mark_attachment_as_deleted(&cover.id).await?;
     }
-    end_app_sessions(&bot.id).await?;
-    for entry in db.fetch_entry_commands(Some(std::slice::from_ref(&bot.id))).await? {
-        db.delete_application_command(&entry.id).await?;
-        crate::routes::applications::commands::notify(db, &bot.id, None).await;
+    if !db.save_room_app(&bot.id, Some(closed.revision), None).await? {
+        return Err(overtaken());
     }
-    db.delete_room_app_consents(&bot.id).await?;
     Ok(EmptyResponse)
 }
 

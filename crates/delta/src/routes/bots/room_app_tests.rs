@@ -329,3 +329,34 @@ async fn the_entry_command_comes_and_goes_with_it() {
     let left = list(&with).await;
     assert_eq!((left.len(), &left[0]["name"]), (1, &json!("hello")));
 }
+
+/// A fault in the middle leaves nothing behind for good: the owner tries again
+#[rocket::async_test]
+async fn removing_it_can_be_tried_again() {
+    use redis_kiss::{get_connection, AsyncCommands};
+    let s = setup().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    assert_eq!(call(&s.h, &s.session.token, Method::Put, &path, Some(activity("gone.birds.org"))).await.0, Status::Ok);
+    let consent = RoomAppConsent {
+        id: RoomAppConsent::key(&s.owner.id, &s.bot.id),
+        user: s.owner.id.clone(),
+        app: s.bot.id.clone(),
+        allowed: vec![],
+        asked: vec![],
+        developer: "Bird Games".into(),
+        at: 1,
+    };
+    s.h.db.save_room_app_consent(&consent).await.unwrap();
+    // the list of its sessions cannot be read
+    let key = format!("room_app:sessions:{}", s.bot.id);
+    let mut redis = get_connection().await.unwrap().into_inner();
+    let _: () = redis.set(&key, "odd").await.unwrap();
+    assert_eq!(call(&s.h, &s.session.token, Method::Delete, &path, None).await.0, Status::InternalServerError);
+    let left = s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    assert_eq!(left.state, revolt_models::v0::RoomAppState::Draft, "nobody opens it meanwhile");
+    assert!(s.h.db.fetch_room_app_consents(&s.owner.id).await.unwrap().is_empty());
+    assert!(s.h.db.fetch_entry_commands(&[s.bot.id.clone()]).await.unwrap().is_empty());
+    let _: () = redis.del(&key).await.unwrap();
+    assert_eq!(call(&s.h, &s.session.token, Method::Delete, &path, None).await.0, Status::NoContent);
+    assert!(s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.is_none());
+}

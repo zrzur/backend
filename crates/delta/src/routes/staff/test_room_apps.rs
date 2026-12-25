@@ -1,5 +1,6 @@
 //! Activities of bots: review, stop and lift, by the platform's team.
 use super::*;
+use revolt_database::{voice::reviewing, PartialBot};
 use revolt_models::v0::{RoomApp, RoomAppMapping, RoomAppPlace, RoomAppPlatform, RoomAppProof, RoomAppState, RoomAppVerifiedHost};
 use rocket::http::Method::Post;
 
@@ -43,6 +44,14 @@ async fn an_activity_is_published_by_somebody_else_only() {
     };
     assert!(!stranger.to_string().contains(&bot.id));
 
+    // opened by a reviewer first: this revision, and it is written down
+    let up = format!("{one}/take-up");
+    assert_eq!(send(&h, &support, &st, Post, &up, json!({ "revision": 3 })).await.0, Status::Forbidden);
+    assert_ne!(send(&h, &ts, &tt, Post, &up, json!({ "revision": 2 })).await.0, Status::Ok);
+    assert!(reviewing(&ts.user.id).await.unwrap().is_empty());
+    assert_eq!(send(&h, &ts, &tt, Post, &up, json!({ "revision": 3 })).await.0, Status::Ok);
+    assert_eq!(reviewing(&ts.user.id).await.unwrap().get(&bot.id), Some(&3));
+
     // who may not, and what may not
     assert_eq!(send(&h, &support, &st, Post, &one, json!({ "approve": true, "revision": 3 })).await.0, Status::Forbidden);
     assert_eq!(send(&h, &support, &st, Post, &format!("{one}/stop"), json!({ "reason": "no reason" })).await.0, Status::Forbidden);
@@ -57,6 +66,12 @@ async fn an_activity_is_published_by_somebody_else_only() {
     let (status, _) = send(&h, &ts, &tt, Post, &one, json!({ "approve": true, "revision": 4 })).await;
     assert_ne!(status, Status::Ok, "it was not sent in again");
     assert!(h.db.save_room_app(&bot.id, Some(4), Some(&RoomApp { revision: 5, ..sent_in() })).await.unwrap());
+    // its rules and a contact are looked at again
+    let (status, body) = send(&h, &ts, &tt, Post, &one, json!({ "approve": true, "revision": 5 })).await;
+    assert_eq!((status, &body["error"]), (Status::BadRequest, &json!("terms_of_service_url")), "{body}");
+    let link = |field: &str| Some(format!("https://birds.org/{field}"));
+    let links = PartialBot { terms_of_service_url: link("terms"), privacy_policy_url: link("privacy"), support_url: link("help"), ..Default::default() };
+    h.db.update_bot(&bot.id, &links, vec![]).await.unwrap();
     let (status, body) = send(&h, &ts, &tt, Post, &one, json!({ "approve": true, "revision": 5 })).await;
     assert_eq!((status, &body["activity"]["state"]), (Status::Ok, &json!("published")), "{body}");
 
@@ -68,7 +83,7 @@ async fn an_activity_is_published_by_somebody_else_only() {
     assert_eq!((status, &body["activity"]["state"]), (Status::Ok, &json!("published")), "{body}");
 
     let actions = audit_actions(&h).await;
-    for expected in ["staff.room_app.review", "staff.room_app.stop", "staff.room_app.resume"] {
+    for expected in ["staff.room_app.take_up", "staff.room_app.review", "staff.room_app.stop", "staff.room_app.resume"] {
         assert!(actions.iter().any(|(a, o)| a == expected && o == "Success"), "{expected}");
     }
 }
@@ -82,6 +97,7 @@ async fn nobody_publishes_their_own() {
     let token = sign_in(&h, &ts, 0).await;
     let one = format!("/staff/room-apps/{}", bot.id);
     assert_eq!(send(&h, &ts, &token, Post, &one, json!({ "approve": true, "revision": 3 })).await.0, Status::Forbidden);
+    assert_eq!(send(&h, &ts, &token, Post, &format!("{one}/take-up"), json!({ "revision": 3 })).await.0, Status::Forbidden);
     // stopping one's own is no favour, lifting it would be
     assert_eq!(send(&h, &ts, &token, Post, &format!("{one}/stop"), json!({ "reason": "Broken for now" })).await.0, Status::Ok);
     assert_eq!(send(&h, &ts, &token, Post, &format!("{one}/resume"), json!({ "reason": "Works again" })).await.0, Status::Forbidden);

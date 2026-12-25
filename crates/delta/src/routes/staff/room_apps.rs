@@ -2,14 +2,15 @@
 //! one alone, and a bad one is off at once.
 //!
 //! - `platform.servers.read`: the list
-//! - `platform.reviews.bots`: publish one, or send it back with a note
+//! - `platform.reviews.bots`: open one that waits, publish it, or send it
+//!   back with a note
 //! - `platform.reports.resolve`: stop one (it ends in every room) and lift
 //!   that again
 //!
 //! Nobody decides about their own. Every change is in the platform audit log.
 
 use revolt_database::{
-    decide_room_app, stop_room_app, voice::end_app_sessions, Bot, Database, StaffPermission,
+    decide_room_app, stop_room_app, voice::{end_app_sessions, take_up_review}, Bot, Database, StaffPermission,
 };
 use revolt_models::v0::{RoomApp, RoomAppState};
 use revolt_result::{create_error, Result};
@@ -120,6 +121,10 @@ pub async fn decide(
     if data.approve && !revolt_database::bot_may_receive(db, &bot).await {
         return Err(create_error!(InvalidOperation));
     }
+    if data.approve {
+        // its owner may have taken one away since it was sent in
+        crate::routes::bots::room_app::addresses_given(&bot)?;
+    }
     let local = revolt_config::config().await.features.room_activities.local_targets();
     // a note to an approval is for the log only
     let app = decide_room_app(&old, data.approve, note.clone().filter(|_| !data.approve), local)?;
@@ -141,6 +146,37 @@ pub async fn decide(
     bot.room_app = Some(app);
     let key = if data.approve { "bot.activity_published" } else { "bot.activity_returned" };
     tell(db, &bot, key, note.as_deref()).await;
+    entry(db, bot).await
+}
+
+#[derive(Deserialize)]
+pub struct DataTakeUp {
+    /// The `revision` to look at: only that one opens
+    pub revision: i64,
+}
+
+/// # Take up an activity for review
+///
+/// For an hour the reviewer may open this revision in a voice room of a
+/// server that has bots' activities on, like a tester, and without being
+/// one: with the addresses that would be published. Another revision or a
+/// decision ends it.
+#[post("/room-apps/<id>/take-up", data = "<data>")]
+pub async fn take_up(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataTakeUp>) -> Result<Json<ActivityEntry>> {
+    staff.require(db, StaffPermission::ReviewsBots).await?;
+    let bot = db.fetch_bot(id).await?;
+    if bot.owner == staff.user.id {
+        return Err(create_error!(NotPrivileged));
+    }
+    let app = bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
+    if app.state != RoomAppState::Review || app.revision != data.revision {
+        return Err(create_error!(OperationFailed));
+    }
+    let mut record = staff.record("staff.room_app.take_up", Some(StaffPermission::ReviewsBots));
+    record.target_kind = Some("bot".to_string());
+    record.target_id = Some(bot.id.clone());
+    record.summary = Some(format!("revision={}", app.revision));
+    audited(db, record, take_up_review(&staff.user.id, &bot.id, app.revision)).await?;
     entry(db, bot).await
 }
 
