@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use futures::StreamExt as _;
 use revolt_activity_ticket::{
-    open_ask, open_ask_face, open_referrer, person_number, seal_referrer, seal_ticket, Launch, LaunchKey, Place, Ticket, FACE_BYTES, LAUNCH_SECONDS, TICKET_SECONDS,
+    files_mark, open_ask, open_ask_face, open_referrer, person_number, seal_referrer, seal_ticket, Launch, LaunchKey, Place, Ticket, FACE_BYTES, LAUNCH_SECONDS, TICKET_SECONDS,
 };
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
@@ -750,7 +750,7 @@ pub async fn place(db: &State<Database>, ask: String) -> Result<Json<Place>> {
     };
     // the page never hears that it runs in a place of its own
     let room = running.room.or_else(|| beside.then(|| room_of_slot(channel).to_string()));
-    Ok(Json(Place { server: running.server.unwrap_or_default(), room, ways }))
+    Ok(Json(Place { server: running.server.unwrap_or_default(), room, files: files_mark(&features.key, &ask.app, revision, &ways), ways }))
 }
 
 /// The small picture of a person in a session, for the page they are in

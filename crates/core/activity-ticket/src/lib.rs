@@ -208,11 +208,31 @@ pub fn person_number(key: &str, app: &str, user: &str) -> String {
     format!("{}", 100_000_000_000_000_000 + n % 900_000_000_000_000_000)
 }
 
+/// A mark for the files of an activity's page: another one as soon as its
+/// owner changed it, the team decided about it or it leads elsewhere, and the
+/// same one for everybody. An app that keeps files knows by it when to forget
+/// them; it says nothing else.
+pub fn files_mark(key: &str, app: &str, revision: i64, ways: &[(String, String)]) -> String {
+    let what = serde_json::to_string(&(app, revision, ways)).unwrap_or_default();
+    mac(key, "zrzur-activity-files-v1", &what).finalize().into_bytes()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const KEY: &str = "a-key-for-tests-of-32-characters!!";
+
+    #[test]
+    fn a_mark_changes_with_the_version_and_the_address() {
+        let ways = |to: &str| vec![("/".to_owned(), to.to_owned())];
+        let one = files_mark(KEY, "app", 1, &ways("https://a.org"));
+        assert_eq!((one.len(), &one), (32, &files_mark(KEY, "app", 1, &ways("https://a.org"))));
+        for other in [files_mark(KEY, "app", 2, &ways("https://a.org")), files_mark(KEY, "app", 1, &ways("https://b.org")), files_mark(KEY, "ap", 1, &ways("https://a.org"))] {
+            assert_ne!(one, other);
+        }
+        assert!(beside("CHANNEL~APP") && !beside("CHANNEL"));
+    }
 
     #[test]
     fn who_shared_a_link() {

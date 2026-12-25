@@ -19,6 +19,9 @@ pub struct Place {
     /// What the page is told instead of the channel's id, in a private chat
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
+    /// Which version the page's files are of (`files_mark`)
+    #[serde(default)]
+    pub files: String,
     /// (path in the activity's address, developer's address)
     pub ways: Vec<(String, String)>,
 }

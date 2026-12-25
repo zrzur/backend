@@ -77,6 +77,7 @@ async fn developer(req: Request) -> axum::response::Response {
         "/kept" => own("").header("cache-control", "Public, max-age=600, s-maxage=600, private=\"set-cookie\"").header("vary", "Accept, Cookie").body(Body::from("mine")).unwrap(),
         "/to/inside" => own("").status(302).header("location", "/echo?x=1").body(Body::empty()).unwrap(),
         "/to/outside" => own("").status(302).header("location", "http://169.254.169.254/latest").body(Body::empty()).unwrap(),
+        "/marked" => own("").header("x-zrzur-files", "forged-mark").body(Body::from("x")).unwrap(),
         "/large" => own("").body(Body::from(vec![0u8; (LIMITS.file + 1) as usize])).unwrap(),
         "/arena" => {
             // like a simple server of a game: what one says goes to everybody
@@ -137,7 +138,7 @@ impl World {
             }
             let private = ask.sessions[0].1 == "private";
             let (server, room) = if private { ("", Some("4711".to_owned())) } else { ("SERVER", None) };
-            axum::Json(Place { server: server.into(), room, ways: api.ways.lock().unwrap().clone() }).into_response()
+            axum::Json(Place { server: server.into(), room, files: "mark-of_1".into(), ways: api.ways.lock().unwrap().clone() }).into_response()
         }
         async fn still(State(api): State<Arc<Api>>, ask: String) -> axum::response::Response {
             if !api.up.load(Relaxed) {
@@ -646,6 +647,33 @@ async fn large_games_load_quickly() {
     for path in ["/.zrzur/frame", "/.zrzur/keys", "/.zrzur/start?ticket=x.y"] {
         assert!(of(&w.get(path, &[("cookie", &seat)]).await, "cache-control").contains("no-store"), "{path}");
     }
+}
+
+/// Which files an app may keep: said on our own page alone, never by a
+/// developer. The test version beside a published activity shares nothing
+#[tokio::test]
+async fn files_are_kept_by_version() {
+    let w = World::new().await;
+    let start = async |channel: &str, id: &str| {
+        let ticket = seal_ticket(KEY, &Ticket { app: APP_ID.into(), channel: channel.into(), session: "s".into(), person: "7".into(), name: "Lina".into(), id: id.into(), expires: now() + 30, custom_id: None, referrer_id: None });
+        let r = w.get(&format!("/.zrzur/start?ticket={ticket}"), &[]).await;
+        assert_eq!(r.status(), 303);
+        let cleared = r.headers().get("clear-site-data").map(|v| v.to_str().unwrap().to_owned());
+        (r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned(), cleared)
+    };
+    let (seat, cleared) = start("ROOM", "one").await;
+    assert_eq!(cleared, None);
+    let of = |r: &reqwest::Response, name: &str| r.headers().get(name).map(|v| v.to_str().unwrap().to_owned());
+    assert_eq!(of(&w.get("/.zrzur/frame", &[("cookie", &seat)]).await, "x-zrzur-files").as_deref(), Some("mark-of_1"));
+    for path in ["/marked", "/asset", "/echo", "/.zrzur/x"] {
+        assert_eq!(of(&w.get(path, &[("cookie", &seat)]).await, "x-zrzur-files"), None, "{path}");
+    }
+    assert!(of(&w.get("/asset", &[("cookie", &seat)]).await, "cache-control").unwrap().contains("max-age"));
+
+    let (seat, cleared) = start("ROOM~APP", "two").await;
+    assert_eq!(cleared.as_deref(), Some("\"cache\""));
+    let r = w.get("/asset", &[("cookie", &seat)]).await;
+    assert_eq!((r.status().as_u16(), of(&r, "cache-control").as_deref()), (200, Some("no-store")));
 }
 
 /// A game may hold the mouse and read the controller. Nothing else opened.

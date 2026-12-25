@@ -294,7 +294,7 @@ mod tests {
     use super::*;
 
     fn place(ways: &[(&str, &str)]) -> Place {
-        Place { server: "s".into(), room: None, ways: ways.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+        Place { server: "s".into(), room: None, files: String::new(), ways: ways.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
     }
     fn led(path: &str) -> Option<String> {
         let ways = ways(&place(&[("/", "https://a.birds.org/game"), ("/api", "https://api.birds.org"), ("/api/v2", "https://b.birds.org/x")]), false).unwrap();

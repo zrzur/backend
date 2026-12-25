@@ -169,6 +169,8 @@ struct Guest {
     server: String,
     /// Told to the page instead of the channel, in a private chat
     room: Option<String>,
+    /// For the app that keeps files of the page: which version they are of
+    files: String,
     lang: String,
     platform: &'static str,
     ways: Arc<[Way]>,
@@ -244,6 +246,10 @@ if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,loca
     let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock");
     let mut page = page(StatusCode::OK, "text/html; charset=utf-8", body, &csp);
     with_gamepad(&mut page);
+    // only here, where no developer has a word
+    if (8..=64).contains(&guest.files.len()) && guest.files.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) {
+        page.headers_mut().insert("x-zrzur-files", HeaderValue::from_str(&guest.files).expect("plain text"));
+    }
     page
 }
 
@@ -437,6 +443,7 @@ impl Gate {
         let guest = Guest {
             server: place.server,
             room: place.room,
+            files: place.files,
             lang: lang.unwrap_or("en").to_owned(),
             platform: if of("platform") == Some("mobile") { "mobile" } else { "desktop" },
             ways: ways.into(),
@@ -580,7 +587,7 @@ impl Gate {
     async fn print(&self, app: &str, body: Body) -> Page {
         let ask = axum::body::to_bytes(body, 32 * 1024).await.ok().and_then(|body| open_ask_print(&self.key, std::str::from_utf8(&body).ok()?, now()));
         let Some(ask) = ask.filter(|ask| ask.app == app) else { return plain(StatusCode::FORBIDDEN, "not for you") };
-        let place = Place { server: String::new(), room: None, ways: ask.ways };
+        let place = Place { server: String::new(), room: None, files: String::new(), ways: ask.ways };
         let Some(ways) = rules::ways(&place, self.local) else { return plain(StatusCode::BAD_REQUEST, "not mapped") };
         let (Some(first), Some(again)) = (self.read(app, &ways, "/").await, self.read(app, &ways, "/").await) else {
             return plain(StatusCode::BAD_GATEWAY, "no start page");

@@ -606,7 +606,7 @@ async fn only_our_service_learns_where_it_leads() {
         s.h.client.post("/activities/place").body(sealed).dispatch()
     };
     let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
-    assert_eq!(place, Place { server: s.server.id.clone(), room: None, ways: vec![("/".into(), "https://draw.birds.org".into())] });
+    assert_eq!(place, Place { server: s.server.id.clone(), room: None, files: place.files.clone(), ways: vec![("/".into(), "https://draw.birds.org".into())] });
     assert_ne!(ask("another-key-for-tests-32-characters", &s.bot.id, &session).await.status(), Status::Ok);
     assert_eq!(ask(KEY, &s.bot.id, "over").await.status(), Status::NotFound);
     assert_eq!(ask(KEY, &s.a.0.id, &session).await.status(), Status::NotFound, "another activity");
