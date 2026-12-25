@@ -1062,18 +1062,32 @@ async fn an_activity_that_asks_for_passwords() {
     let app = revolt_models::v0::RoomApp { state: revolt_models::v0::RoomAppState::Published, revision: 1, ..Default::default() };
     assert!(harness.db.save_room_app(&bot.id, None, Some(&app)).await.unwrap());
     let started = revolt_database::safety_now();
+    let mut conn = redis_kiss::get_connection().await.unwrap().into_inner();
+    let marker = format!("room_apps:alarm:{}", bot.id);
     for n in 1..=3 {
         let (_, session, _) = harness.new_user().await;
-        let body = serde_json::json!({ "target": { "kind": "Application", "id": bot.id }, "category": "MisleadingApplication", "subcategory": "asks_password" });
+        // one of them reports the bot's profile
+        let body = match n {
+            2 => serde_json::json!({ "target": { "kind": "User", "id": bot.id }, "category": "ScamFraud", "description": "Wants my password" }),
+            _ => serde_json::json!({ "target": { "kind": "Application", "id": bot.id }, "category": "MisleadingApplication", "subcategory": "asks_password" }),
+        };
         let (status, said) = post(&harness, &session, "/safety/reports", body.clone()).await;
         assert_eq!(status, Status::Ok, "{said}");
         assert_eq!(post(&harness, &session, "/safety/reports", body).await.0, Status::Ok);
         assert_eq!(harness.db.fetch_safety_reporters_since(&bot.id, started).await.unwrap().len(), n);
+        let called: bool = redis_kiss::redis::cmd("EXISTS").arg(&marker).query_async(&mut conn).await.unwrap();
+        assert_eq!(called, n == 3, "after {n}");
     }
     assert!(harness.db.fetch_safety_reporters_since(&bot.id, started + 3_600_000).await.unwrap().is_empty());
-    let people = |n: usize| (0..n).map(|n| n.to_string()).collect::<Vec<_>>();
-    let calls = |before: usize, who: &str| super::reports::calls_the_team(&people(before), who);
-    assert!(calls(2, "x") && !calls(1, "x") && !calls(2, "1") && !calls(3, "x"));
+    // the third report called already: not again today
+    let now = revolt_database::safety_now();
+    let calls = async || super::reports::calls_the_team(&harness.db, &bot.id, now).await.unwrap();
+    assert!(!calls().await);
+    // two at once, both stored before either asks: one of them calls
+    let _: () = redis_kiss::redis::cmd("DEL").arg(&marker).query_async(&mut conn).await.unwrap();
+    let (one, two) = tokio::join!(calls(), calls());
+    assert!(one != two, "{one} {two}");
+    assert!(!super::reports::calls_the_team(&harness.db, &owner.id, now).await.unwrap());
 }
 
 #[rocket::async_test]

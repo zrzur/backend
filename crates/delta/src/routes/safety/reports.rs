@@ -21,10 +21,25 @@ const REPORTERS_FOR_HIGH: usize = 3;
 const REPORTERS_FOR_ALARM: usize = 3;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
-/// Whether this report is the one that calls the team. It stops nothing by
-/// itself: a few people could take a game away from everybody else
-pub(super) fn calls_the_team(before: &[String], reporter: &str) -> bool {
-    before.len() + 1 == REPORTERS_FOR_ALARM && !before.iter().any(|id| id == reporter)
+/// Whether the team is called now: enough people, and it was not called for
+/// this one within a day. Asked after the report is stored, so that of two at
+/// once the later one sees both. It stops nothing by itself: a few people
+/// could take a game away from everybody else
+pub(super) async fn calls_the_team(db: &Database, target_id: &str, now: i64) -> Result<bool> {
+    if db.fetch_safety_reporters_since(target_id, now - DAY).await?.len() < REPORTERS_FOR_ALARM {
+        return Ok(false);
+    }
+    // without Redis: rather twice than not at all
+    let Ok(conn) = redis_kiss::get_connection().await else { return Ok(true) };
+    let first: redis_kiss::redis::RedisResult<Option<String>> = redis_kiss::redis::cmd("SET")
+        .arg(format!("room_apps:alarm:{target_id}"))
+        .arg(1)
+        .arg("NX")
+        .arg("PX")
+        .arg(DAY)
+        .query_async(&mut conn.into_inner())
+        .await;
+    Ok(!matches!(first, Ok(None)))
 }
 
 pub(crate) fn receipt(case: &SafetyCase, existing: bool) -> SafetyReceipt {
@@ -149,10 +164,6 @@ pub(crate) async fn file_report(
         .await?,
     );
 
-    let alarm = matches!(kind, SafetyTargetKind::Application | SafetyTargetKind::Bot | SafetyTargetKind::DiscoverBot)
-        && db.fetch_bot(&resolved.target.id).await.is_ok_and(|bot| bot.room_app.is_some())
-        && calls_the_team(&db.fetch_safety_reporters_since(&resolved.target.id, now - DAY).await?, &user.id);
-
     // Many people reporting the same thing raises its priority, nothing more
     let reporters = db.count_safety_reporters(kind, &resolved.target.id).await? + 1;
     if reporters >= REPORTERS_FOR_HIGH && priority < SafetyPriority::High {
@@ -220,7 +231,13 @@ pub(crate) async fn file_report(
         ),
     )
     .await;
-    if alarm {
+    // a bot is reported as what it is, or as the person it looks like
+    let of_a_bot = matches!(kind, SafetyTargetKind::Application | SafetyTargetKind::Bot | SafetyTargetKind::DiscoverBot | SafetyTargetKind::User);
+    if of_a_bot
+        && db.fetch_bot(&case.target.id).await.is_ok_and(|bot| bot.room_app.is_some())
+        // the report is stored; a fault here must not make them send it again
+        && calls_the_team(db, &case.target.id, now).await.unwrap_or(true)
+    {
         log::warn!("activity {} was reported by {REPORTERS_FOR_ALARM} people within a day", case.target.id);
         revolt_database::util::staff_inbox::announce(
             db,
