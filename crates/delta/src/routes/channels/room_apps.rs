@@ -423,9 +423,11 @@ const FRIENDS_A_MINUTE: i64 = 5;
 
 /// # Friends In Room App
 ///
-/// Which of your friends are in this session, or opened this activity before
-/// and allowed it `friends.read` themselves. As the numbers it knows them by.
-/// Only while you are in the session and allow it; five times a minute.
+/// Which of your friends play this activity: those in this session, and those
+/// who opened it before. Only friends who allowed it `friends.read`
+/// themselves, also when you see them in the session. As the numbers it knows
+/// them by. Only while you are in the session and allow it; five times a
+/// minute.
 #[openapi(tag = "Voice")]
 #[get("/<target>/room_apps/<app>/friends?<session>")]
 pub async fn friends(db: &State<Database>, user: User, target: Reference<'_>, app: &str, session: &str) -> Result<Json<RoomAppFriends>> {
@@ -436,7 +438,12 @@ pub async fn friends(db: &State<Database>, user: User, target: Reference<'_>, ap
     let features = apps_on(&settings)?;
     let room = room_of(db, &user, &target).await?;
     seat_in(db, features, &user, &room, app, session).await?;
-    let may = |consent: &RoomAppConsent| consent.allowed.contains(&RoomAppPermission::FriendsRead);
+    let bot = db.fetch_bot(app).await?;
+    let asks = bot.room_app.filter(|app| app.permissions.iter().any(|ask| ask.id == RoomAppPermission::FriendsRead));
+    // given to this developer, for something the activity still asks for
+    let may = |consent: &RoomAppConsent| {
+        asks.as_ref().is_some_and(|app| app.developer == consent.developer) && consent.allowed.contains(&RoomAppPermission::FriendsRead)
+    };
     if !db.fetch_room_app_consent(&user.id, app).await?.is_some_and(|consent| may(&consent)) {
         return Err(create_error!(NotPrivileged));
     }
@@ -444,8 +451,7 @@ pub async fn friends(db: &State<Database>, user: User, target: Reference<'_>, ap
     let is_friend = |one: &User, id: &str| one.relationship_with(id) == RelationshipStatus::Friend;
     let ids: Vec<String> = user.relations.iter().flatten().map(|r| r.id.clone()).filter(|id| is_friend(&user, id)).collect();
     let here = get_room_activity(room.channel.id()).await?.filter(|a| a.id == session).and_then(|a| a.app).map(|a| a.known_as).unwrap_or_default();
-    let known: Vec<String> = db.fetch_room_app_consents_of(app, &ids).await?.into_iter().filter(may).map(|c| c.user).collect();
-    let ids: Vec<String> = ids.into_iter().filter(|id| here.contains_key(id) || known.contains(id)).collect();
+    let ids: Vec<String> = db.fetch_room_app_consents_of(app, &ids).await?.into_iter().filter(may).map(|c| c.user).collect();
     let mut friends: Vec<RoomAppFriend> = db
         .fetch_users(&ids)
         .await?

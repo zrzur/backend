@@ -167,7 +167,11 @@ async fn friends_who_play_it_too() {
     let ask = async |who: &Session, session: &str| s.call(who, Method::Get, &format!("/channels/{}/room_apps/{}/friends?session={session}", s.room.id(), s.bot.id), None).await;
     let (_, body) = s.open(&s.a.1, json!({ "consents": ["friends.read"] })).await;
     let session = body["session"]["_id"].as_str().unwrap().to_owned();
+    // in the same session, and still not named: b did not allow it
     assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["result"], "opened");
+    let (_, body) = ask(&s.a.1, &session).await;
+    assert_eq!(body["friends"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(s.open(&s.b.1, json!({ "consents": ["friends.read"] })).await.1["result"], "opened");
     let (status, body) = ask(&s.a.1, &session).await;
     assert_eq!(status, Status::Ok, "{body}");
     let friends = body["friends"].as_array().unwrap();
@@ -177,14 +181,35 @@ async fn friends_who_play_it_too() {
     for user in [&s.a.0, &s.b.0, &c, &d] {
         assert!(!body.to_string().contains(&user.id), "a real id: {body}");
     }
+    // allowed for somebody else's activity: this one has another developer now
+    let mut old = s.h.db.fetch_room_app_consent(&c.id, &s.bot.id).await.unwrap().unwrap();
+    old.developer = "Somebody else".into();
+    s.h.db.save_room_app_consent(&old).await.unwrap();
+    let (_, body) = ask(&s.a.1, &session).await;
+    assert_eq!(body["friends"].as_array().unwrap().len(), 1, "{body}");
     // who allowed nothing, another session, somebody who is not in it
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["result"], "opened");
     assert_eq!(ask(&s.b.1, &session).await.0, Status::Forbidden);
     assert_eq!(ask(&s.a.1, "01JAAAAAAAAAAAAAAAAAAAAAAA").await.0, Status::NotFound);
     assert_ne!(ask(&c_session, &session).await.0, Status::Ok);
-    for _ in 0..4 {
+    for _ in 0..2 {
         assert_eq!(ask(&s.a.1, &session).await.0, Status::Ok);
     }
     assert_eq!(ask(&s.a.1, &session).await.0, Status::TooManyRequests);
+}
+
+/// Not asked for any more: what was allowed before counts no longer
+#[rocket::async_test]
+async fn friends_only_while_it_asks_for_them() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.set(|app| app.permissions = vec![RoomAppPermissionAsk { id: RoomAppPermission::FriendsRead, reason: "To play together".into() }]).await;
+    s.switch(json!({ "enabled": true })).await;
+    s.sit(&s.a.0).await;
+    let (_, body) = s.open(&s.a.1, json!({ "consents": ["friends.read"] })).await;
+    let path = format!("/channels/{}/room_apps/{}/friends?session={}", s.room.id(), s.bot.id, body["session"]["_id"].as_str().unwrap());
+    assert_eq!(s.call(&s.a.1, Method::Get, &path, None).await.0, Status::Ok);
+    s.set(|app| app.permissions = vec![]).await;
+    assert_eq!(s.call(&s.a.1, Method::Get, &path, None).await.0, Status::Forbidden);
 }
 
 /// A shared link's words reach the page's ticket, and only plain ones
