@@ -3,6 +3,10 @@
 //! database, and it never learns who a person is on this host, only a number
 //! that is another one in every activity.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+use aes_gcm::{
+    aead::{Aead as _, AeadCore as _, OsRng, Payload},
+    Aes256Gcm, Nonce,
+};
 use hmac::{Hmac, Mac};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
@@ -38,6 +42,11 @@ pub struct Ticket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referrer_id: Option<String>,
 }
+
+/// How long a link names who shared it
+pub const REFERRER_SECONDS: u64 = 7 * 24 * 60 * 60;
+/// Longest sealed one
+pub const REFERRER_MAX: usize = 256;
 
 /// The service's question: who is still in these sessions?
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -119,6 +128,32 @@ pub fn open_ask(key: &str, sealed: &str, now: u64) -> Option<Ask> {
     open::<Ask>(key, ASK, sealed).filter(|a| a.expires > now && a.sessions.len() <= ASK_MAX)
 }
 
+fn referrer_cipher(key: &str) -> Option<Aes256Gcm> {
+    // an unset key seals nothing
+    let own = mac(key, "zrzur-activity-referrer-v1", "").finalize().into_bytes();
+    (key.len() >= 32).then(|| <Aes256Gcm as aes_gcm::KeyInit>::new(&own))
+}
+
+/// Who shared a link into this activity: their number there, for the page of
+/// whoever opens it. Closed, not only signed: a chat it stands in would else
+/// tell which account has which number, and anybody could write another one.
+pub fn seal_referrer(key: &str, app: &str, person: &str, now: u64) -> Option<String> {
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let text = format!("{person}.{}", now + REFERRER_SECONDS);
+    let closed = referrer_cipher(key)?.encrypt(&nonce, Payload { msg: text.as_bytes(), aad: app.as_bytes() }).ok()?;
+    Some(B64.encode([nonce.as_slice(), &closed].concat()))
+}
+
+/// The number, if it was sealed here for this activity and is not too old
+pub fn open_referrer(key: &str, app: &str, sealed: &str, now: u64) -> Option<String> {
+    let bytes = B64.decode(sealed).ok().filter(|bytes| sealed.len() <= REFERRER_MAX && bytes.len() > 12)?;
+    let (nonce, closed) = bytes.split_at(12);
+    let text = referrer_cipher(key)?.decrypt(Nonce::from_slice(nonce), Payload { msg: closed, aad: app.as_bytes() }).ok()?;
+    let text = String::from_utf8(text).ok()?;
+    let (person, until) = text.split_once('.')?;
+    (until.parse::<u64>().ok()? > now).then(|| person.to_owned())
+}
+
 pub fn seal_ask_face(key: &str, ask: &AskFace) -> String {
     seal(key, FACE, ask)
 }
@@ -140,6 +175,25 @@ mod tests {
     use super::*;
 
     const KEY: &str = "a-key-for-tests-of-32-characters!!";
+
+    #[test]
+    fn who_shared_a_link() {
+        let sealed = seal_referrer(KEY, "app", "123456789012345678", 1000).unwrap();
+        assert!(sealed.len() <= REFERRER_MAX && !sealed.contains("123456789012345678"));
+        assert!(sealed.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)), "fits into a link: {sealed}");
+        // the number is not to be read out of it
+        assert!(!String::from_utf8_lossy(&B64.decode(&sealed).unwrap()).contains("1234"));
+        assert_ne!(sealed, seal_referrer(KEY, "app", "123456789012345678", 1000).unwrap());
+        assert_eq!(open_referrer(KEY, "app", &sealed, 1001).as_deref(), Some("123456789012345678"));
+        let mut other = sealed.clone().into_bytes();
+        other[20] = if other[20] == b'A' { b'B' } else { b'A' };
+        let other = String::from_utf8(other).unwrap();
+        for (key, app, sealed, now) in [(KEY, "other", &sealed, 1001), (KEY, "app", &sealed, 1000 + REFERRER_SECONDS), ("another-key-of-more-than-32-characters", "app", &sealed, 1001), (KEY, "app", &other, 1001)] {
+            assert_eq!(open_referrer(key, app, sealed, now), None);
+        }
+        assert_eq!(open_referrer(KEY, "app", "123456789012345678", 1001), None);
+        assert_eq!(seal_referrer("short", "app", "1", 1000), None);
+    }
 
     fn ticket() -> Ticket {
         Ticket {

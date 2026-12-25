@@ -194,15 +194,29 @@ async fn a_shared_link_carries_two_words() {
     s.switch(json!({ "enabled": true })).await;
     s.sit(&s.a.0).await;
     let long = "x".repeat(65);
-    for bad in [json!({ "custom_id": "" }), json!({ "custom_id": long }), json!({ "custom_id": "a b" }), json!({ "custom_id": "a&lang=x" }), json!({ "referrer_id": s.b.0.id }), json!({ "referrer_id": "12" })] {
+    for bad in [json!({ "custom_id": "" }), json!({ "custom_id": long }), json!({ "custom_id": "a b" }), json!({ "custom_id": "a&lang=x" })] {
         let mut data = bad.clone();
         data["consents"] = json!([]);
         assert_eq!(s.open(&s.a.1, data).await.1["type"], "InvalidProperty", "{bad}");
     }
-    let (_, body) = s.open(&s.a.1, json!({ "consents": [], "custom_id": "level_7.a~b-c", "referrer_id": "123456789012345678" })).await;
+    s.sit(&s.b.0).await;
+    let (_, shared) = s.open(&s.b.1, json!({ "consents": [] })).await;
+    let referrer = shared["referrer"].as_str().unwrap();
+    assert!(!referrer.contains(shared["person"].as_str().unwrap()), "{referrer}");
+    let told = |body: &Value| {
+        let ticket = body["open"].as_str().unwrap().split("ticket=").nth(1).unwrap().split('&').next().unwrap();
+        revolt_activity_ticket::open_ticket(KEY, ticket, room_clock() / 1000).unwrap().referrer_id
+    };
+    // made up, a real id, a bare number, somebody else's activity: in without it
+    let elsewhere = revolt_activity_ticket::seal_referrer(KEY, "01JAAAAAAAAAAAAAAAAAAAAAAA", "123456789012345678", room_clock() / 1000).unwrap();
+    for bad in ["12", s.b.0.id.as_str(), shared["person"].as_str().unwrap(), elsewhere.as_str()] {
+        let (_, body) = s.open(&s.a.1, json!({ "consents": [], "referrer_id": bad })).await;
+        assert_eq!((&body["result"], told(&body)), (&json!("opened"), None), "{bad}");
+    }
+    let (_, body) = s.open(&s.a.1, json!({ "consents": [], "custom_id": "level_7.a~b-c", "referrer_id": referrer })).await;
     let ticket = body["open"].as_str().unwrap().split("ticket=").nth(1).unwrap().split('&').next().unwrap();
     let ticket = revolt_activity_ticket::open_ticket(KEY, ticket, room_clock() / 1000).unwrap();
-    assert_eq!((ticket.custom_id.as_deref(), ticket.referrer_id.as_deref()), (Some("level_7.a~b-c"), Some("123456789012345678")));
+    assert_eq!((ticket.custom_id.as_deref(), ticket.referrer_id.as_deref()), (Some("level_7.a~b-c"), shared["person"].as_str()));
 }
 
 #[rocket::async_test]

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use futures::StreamExt as _;
 use revolt_activity_ticket::{
-    open_ask, open_ask_face, person_number, seal_ticket, Launch, LaunchKey, Place, Ticket, FACE_BYTES, LAUNCH_SECONDS, TICKET_SECONDS,
+    open_ask, open_ask_face, open_referrer, person_number, seal_referrer, seal_ticket, Launch, LaunchKey, Place, Ticket, FACE_BYTES, LAUNCH_SECONDS, TICKET_SECONDS,
 };
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
@@ -510,9 +510,7 @@ pub async fn open_room_app(
         return Err(create_error!(InvalidProperty));
     }
     let plain = |word: &str| (1..=64).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b));
-    // a number of 18 digits; a real id is no number
-    let number = |word: &str| word.len() == 18 && word.bytes().all(|b| b.is_ascii_digit());
-    if data.custom_id.as_deref().is_some_and(|word| !plain(word)) || data.referrer_id.as_deref().is_some_and(|word| !number(word)) {
+    if data.custom_id.as_deref().is_some_and(|word| !plain(word)) {
         return Err(create_error!(InvalidProperty));
     }
     if data.platform.is_some_and(|platform| !app.platforms.contains(&platform)) {
@@ -580,17 +578,20 @@ pub async fn open_room_app(
 
     came_in(&room, &user, &session).await?;
 
+    let now = room_clock() / 1000;
+    let sharer = data.referrer_id.as_deref().and_then(|sealed| open_referrer(&features.key, &bot.id, sealed, now));
     let known = session.app.as_ref().and_then(|app| app.room.as_deref()).unwrap_or(channel);
     let launch_token = launch_token(&key, &settings.hosts.api, &bot.id, known, &session.id, &person);
     Ok(Json(RoomAppStarted::Opened {
         open: format!(
             "{}&platform={}&lang={lang}",
-            page_address(features, &bot.id, channel, &session.id, &person, [&data.custom_id, &data.referrer_id]),
+            page_address(features, &bot.id, channel, &session.id, &person, [&data.custom_id, &sharer]),
             // Discord's words for it
             if data.platform == Some(RoomAppPlatform::Phone) { "mobile" } else { "desktop" }
         ),
         session,
         launch_token,
+        referrer: seal_referrer(&features.key, &bot.id, &person.id, now),
         person: person.id,
         allowed,
     }))

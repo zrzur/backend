@@ -447,8 +447,9 @@ auto_derived! {
         /// `A-Za-z0-9._~-`. The page hears it as `custom_id`; nothing keeps it
         #[cfg_attr(feature = "serde", serde(default))]
         pub custom_id: Option<String>,
-        /// Whose link it was: that person's number in this activity, never
-        /// their id. The page hears it as `referrer_id`
+        /// Whose link it was: the `referrer` of the person who shared it, as
+        /// it is. The page hears their number in this activity as
+        /// `referrer_id`; one that is too old or from elsewhere is left out
         #[cfg_attr(feature = "serde", serde(default))]
         pub referrer_id: Option<String>,
     }
@@ -485,6 +486,10 @@ auto_derived! {
             launch_token: String,
             /// The person's number in this activity
             person: String,
+            /// Goes into a link this person shares, as `referrer_id` for who
+            /// opens it: 7 days, closed for everybody but us
+            #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+            referrer: Option<String>,
             allowed: Vec<RoomAppPermission>,
         },
     }
