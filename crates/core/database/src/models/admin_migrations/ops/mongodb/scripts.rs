@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 126; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 131; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -145,6 +145,10 @@ const PENDING_GIFT_CODE_INDEXES: i32 = 123;
 const PENDING_LINKED_ROLE_INDEXES: i32 = 124;
 /// Own stickers (owner, 2026-12-12): the index of a person's stickers.
 const PENDING_USER_STICKER_INDEX: i32 = 125;
+/// Activities of bots (proposal 0067): published ones, a tester's ones, and
+/// what people allowed. 126 to 129 belong to another branch: merge that one
+/// first or give it higher numbers, or its steps are passed over.
+const PENDING_ROOM_APP_INDEXES: i32 = 130;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
@@ -2957,6 +2961,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
     if revision <= PENDING_USER_STICKER_INDEX {
         info!("Running migration [revision {PENDING_USER_STICKER_INDEX} / 12-12-2026]: Index of a person's own stickers");
         create_user_sticker_index(&db.db()).await;
+    }
+
+    if revision <= PENDING_ROOM_APP_INDEXES {
+        info!("Running migration [revision {PENDING_ROOM_APP_INDEXES} / 24-12-2026]: Indexes for activities of bots");
+        create_room_app_indexes(&db.db()).await;
     }
 
     // Reminder to update LATEST_REVISION when adding new migrations.
@@ -6362,6 +6371,30 @@ mod account_secret_migration_tests {
         assert!(account_secret_hashes(&account).is_empty());
         assert!(account_secret_hashes(&doc! { "_id": "b", "verification": { "status": "Verified" } }).is_empty());
     }
+}
+
+/// Indexes of bots' activities (few bots have one) and of what people allowed
+/// them. Safe to run twice.
+pub async fn create_room_app_indexes(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "bots",
+        "indexes": [
+            { "key": { "room_app.state": 1_i32, "_id": 1_i32 }, "name": "room_app_state",
+              "partialFilterExpression": { "room_app.state": { "$exists": true } } },
+            { "key": { "room_app.testers": 1_i32 }, "name": "room_app_testers", "sparse": true },
+        ]
+    })
+    .await
+    .expect("Failed to create the indexes of bots' activities");
+    db.run_command(doc! {
+        "createIndexes": "room_app_consents",
+        "indexes": [
+            { "key": { "user": 1_i32 }, "name": "user" },
+            { "key": { "app": 1_i32 }, "name": "app" },
+        ]
+    })
+    .await
+    .expect("Failed to create the indexes of what people allowed activities");
 }
 
 /// The index of a person's own stickers, oldest first. Safe to run twice.

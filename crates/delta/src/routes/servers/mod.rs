@@ -45,6 +45,7 @@ mod roles_edit;
 mod roles_edit_positions;
 mod roles_fetch;
 mod rules_accept;
+mod room_apps;
 mod safety_pause;
 mod server_ack;
 mod server_create;
@@ -141,6 +142,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         member_fetch::fetch,
         member_edit::edit,
         safety_pause::pause,
+        room_apps::set_room_apps,
         rules_accept::accept,
         automod::fetch,
         automod::set,

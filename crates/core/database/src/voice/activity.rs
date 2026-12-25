@@ -25,7 +25,7 @@ pub(crate) fn activity_key(channel_id: &str) -> String {
 }
 
 /// Milliseconds since 1970
-pub fn now_ms() -> u64 {
+pub fn room_clock() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -71,6 +71,7 @@ pub async fn change_room_activity(
             ActivityChange::Same => return Ok(before),
             ActivityChange::To(after) => after.filter(|a| !a.people.is_empty()).map(|mut a| {
                 a.revision = revision + 1;
+                super::room_app::settle(&mut a);
                 a
             }),
         };
@@ -92,10 +93,11 @@ pub async fn change_room_activity(
             EventV1::RoomActivityUpdate {
                 id: channel_id.to_string(),
                 activity: after.clone(),
-                now: now_ms(),
+                now: room_clock(),
             }
             .p(channel_id.to_string())
             .await;
+            super::room_app::tell_app(channel_id, before.as_ref(), after.as_ref()).await;
             return Ok(after);
         }
     }
@@ -114,6 +116,7 @@ pub fn join(before: Option<RoomActivity>, kind: RoomActivityKind, user_id: &str)
             people: vec![user_id.to_string()],
             revision: 0,
             watch: (kind == RoomActivityKind::Watch).then(WatchState::default),
+            app: None,
         })));
     };
     if activity.kind != kind {

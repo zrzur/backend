@@ -22,6 +22,7 @@ mod edit_user;
 mod fetch_dms;
 mod fetch_mentions;
 mod reminders;
+mod room_apps;
 #[cfg(test)]
 mod saved_reminders_tests;
 mod saved;
@@ -90,6 +91,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         stickers::delete,
         // Private notes about other people
         notes::list,
+        room_apps::fetch_allowed,
+        room_apps::take_back,
         notes::fetch,
         notes::edit,
         // Your events across your servers

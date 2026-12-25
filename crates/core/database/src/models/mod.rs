@@ -23,6 +23,7 @@ mod interactions;
 mod linked_accounts;
 mod messages;
 mod oauth;
+mod room_apps;
 mod mfa_tickets;
 mod platform_staff;
 mod bot_verifications;
@@ -92,6 +93,7 @@ pub use interactions::*;
 pub use linked_accounts::*;
 pub use messages::*;
 pub use oauth::*;
+pub use room_apps::*;
 pub use mfa_tickets::*;
 pub use platform_staff::*;
 pub use bot_verifications::*;
@@ -148,6 +150,7 @@ pub trait AbstractDatabase:
     + application_commands::AbstractApplicationCommands
     + interactions::AbstractInteractions
     + oauth::AbstractOAuth
+    + room_apps::AbstractRoomApps
     + audit_logs::AbstractAuditLogs
     + badges::AbstractBadges
     + bots::AbstractBots

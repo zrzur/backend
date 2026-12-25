@@ -30,6 +30,7 @@ default = ["mongodb", "tokio-runtime", "tasks"]
 # Core
 revolt-config = { workspace = true, features = ["report-macros"] }
 revolt-result = { workspace = true }
+revolt-activity-ticket = { workspace = true }
 revolt-models = { workspace = true, features = ["validator"] }
 revolt-presence = { workspace = true }
 revolt-permissions = { workspace = true, features = ["serde", "bson"] }

@@ -76,6 +76,7 @@ database_derived!(
         pub e2ee_archive: Arc<Mutex<HashMap<String, crate::E2eeArchiveEntry>>>,
         pub message_reminders: Arc<Mutex<HashMap<String, crate::MessageReminder>>>,
         pub scheduled_messages: Arc<Mutex<HashMap<String, crate::ScheduledMessage>>>,
+        pub room_app_consents: Arc<Mutex<HashMap<String, crate::RoomAppConsent>>>,
         pub user_notes: Arc<Mutex<HashMap<String, crate::UserNote>>>,
         pub price_regions: Arc<Mutex<HashMap<String, crate::PriceRegion>>>,
         pub gift_codes: Arc<Mutex<HashMap<String, crate::GiftCode>>>,

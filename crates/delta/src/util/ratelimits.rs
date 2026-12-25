@@ -82,6 +82,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("bots", Some(id), _) if extra == Some("interactions") => {
                     ("bot_endpoints", Some(id))
                 }
+                ("bots", Some(id), Method::Post) if extra == Some("room_app") => ("bot_endpoints", Some(id)),
                 // a bot's commands (Discover, profiles): read often, by anyone,
                 // and cached; the invite page counts servers and keeps "bots"
                 ("bots", Some(_), Method::Get) if extra == Some("commands") => {
@@ -107,7 +108,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                     ("soundboard_play", None)
                 }
                 // joining, leaving and steering an activity: a bucket per room
-                ("channels", Some(id), _) if extra == Some("activity") => ("room_activity", Some(id)),
+                ("channels", Some(id), _) if matches!(extra, Some("activity" | "room_apps")) => ("room_activity", Some(id)),
                 // stage hands and speakers: their own bucket per stage
                 ("channels", Some(id), _) if extra == Some("stage") => ("stage", Some(id)),
                 ("channels", Some(id), _) => {

@@ -2711,6 +2711,15 @@ pub struct FeaturesRoomActivities {
     pub address: String,
     /// Shared with the activities service; at least 32 characters
     pub key: String,
+    /// Activities of bots: web pages of other people, opened through the
+    /// activities service. Needs `address`, `key` and `launch_key`.
+    pub apps: bool,
+    /// Signs what a developer's own server checks (32 random bytes in
+    /// Base64). Only the API needs it.
+    pub launch_key: String,
+    /// Development on one computer: an activity may point at `localhost`.
+    /// Counts only while `address` itself is a `.localhost` name.
+    pub allow_local_targets: bool,
 }
 
 impl FeaturesRoomActivities {
@@ -2720,6 +2729,115 @@ impl FeaturesRoomActivities {
 
     pub fn draw_on(&self) -> bool {
         self.enabled && self.draw && self.key.len() >= 32 && self.address.contains("{app}")
+    }
+
+    pub fn apps_on(&self) -> bool {
+        self.enabled
+            && self.apps
+            && self.key.len() >= 32
+            && !self.launch_key.is_empty()
+            && self.apps_zone().is_some()
+    }
+
+    /// The name below which every activity of a bot has its own address, if
+    /// `address` is a safe one: `https://{app}.<zone>` and nothing after it.
+    /// Plain http only on this computer (`http://{app}.localhost:<port>`).
+    pub fn apps_zone(&self) -> Option<&str> {
+        let (scheme, rest) = self.address.trim_end_matches('/').split_once("://")?;
+        let rest = rest.strip_prefix("{app}.")?;
+        let (zone, port) = rest.split_once(':').map_or((rest, None), |(zone, port)| (zone, Some(port)));
+        let label = |l: &str| {
+            !l.is_empty()
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
+        if !zone.split('.').all(label) || port.is_some_and(|port| port.parse::<u16>().is_err()) {
+            return None;
+        }
+        let local = zone == "localhost" || zone.ends_with(".localhost");
+        let good = match scheme {
+            "http" => local,
+            // a name of its own, and no address made of numbers
+            "https" => local || (zone.contains('.') && zone.bytes().any(|b| b.is_ascii_lowercase())),
+            _ => false,
+        };
+        good.then_some(zone)
+    }
+
+    /// Whether browsers would take an activity's page and `other` (the app,
+    /// the API) for the same site, and share cookies between them
+    pub fn apps_share_site_with(&self, other: &str) -> bool {
+        fn site(host: &str) -> String {
+            let labels: Vec<&str> = host.rsplit('.').collect();
+            // `co.uk` and the like belong to nobody
+            let take = if labels.len() > 2 && labels[0].len() == 2 && labels[1].len() <= 3 { 3 } else { 2 };
+            labels.into_iter().take(take).collect::<Vec<_>>().join(".")
+        }
+        let host = other.split_once("://").map_or(other, |(_, rest)| rest);
+        let host = host.split(['/', ':']).next().unwrap_or("").to_ascii_lowercase();
+        self.apps_zone().is_none_or(|zone| {
+            // everything on one computer is one site anyway
+            zone != "localhost" && !zone.ends_with(".localhost") && site(zone) == site(&host)
+        })
+    }
+
+    /// `localhost` as a target: never on a host other people can reach
+    pub fn local_targets(&self) -> bool {
+        self.allow_local_targets
+            && self.apps_zone().is_some_and(|zone| zone == "localhost" || zone.ends_with(".localhost"))
+    }
+}
+
+#[cfg(test)]
+mod room_app_address_tests {
+    use super::FeaturesRoomActivities;
+
+    fn at(address: &str) -> FeaturesRoomActivities {
+        FeaturesRoomActivities {
+            enabled: true,
+            apps: true,
+            key: "k".repeat(32),
+            launch_key: "x".into(),
+            allow_local_targets: true,
+            address: address.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_safe_addresses() {
+        for good in ["https://{app}.birds-apps.com", "https://{app}.a.birds.org/", "http://{app}.localhost:14710"] {
+            assert!(at(good).apps_on(), "{good}");
+        }
+        for bad in [
+            "", "{app}.birds.org", "http://{app}.birds.org", "ftp://{app}.birds.org", "https://birds.org/{app}",
+            "https://{app}", "https://{app}.org", "https://{app}.1.2.3.4", "https://x{app}.birds.org",
+            "https://{app}.birds.org/x", "https://{app}.birds.org:x", "https://{app}.birds.org?x",
+            "https://{app}.me@birds.org", "http://{app}.localhost.birds.org", "https://{app}..org",
+        ] {
+            assert!(!at(bad).apps_on(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn never_the_site_of_the_app_itself() {
+        for (address, app, same) in [
+            ("https://{app}.zrzur.com", "https://zrzur.com", true),
+            ("https://{app}.apps.zrzur.com", "https://app.zrzur.com", true),
+            ("https://{app}.zrzur-apps.com", "https://app.zrzur.com:443/x", false),
+            ("https://{app}.one.co.uk", "https://two.co.uk", false),
+            ("https://{app}.x.one.co.uk", "https://one.co.uk", true),
+            ("http://{app}.localhost:1", "http://localhost:2", false),
+        ] {
+            assert_eq!(at(address).apps_share_site_with(app), same, "{address} {app}");
+        }
+    }
+
+    #[test]
+    fn local_targets_only_on_this_computer() {
+        assert!(at("http://{app}.localhost:14710").local_targets());
+        assert!(!at("https://{app}.birds-apps.com").local_targets());
     }
 }
 

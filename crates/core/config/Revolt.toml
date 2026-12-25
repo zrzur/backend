@@ -744,6 +744,16 @@ draw = false
 address = ""
 # Shared with that service, at least 32 random characters. Keep it secret.
 key = ""
+# Activities of bots: a bot's owner names a web page, people in a voice room
+# open it together through the activities service. Each server switches it on
+# for itself (Server.room_apps).
+apps = false
+# Signs the launch token developers check on their own server: 32 random bytes
+# in Base64 (openssl rand -base64 32). Only the API needs it. Keep it secret.
+launch_key = ""
+# Development on one computer only: activities may point at localhost. Ignored
+# unless `address` is a .localhost name.
+allow_local_targets = false
 
 [features.rich_presence]
 # Rich presence: others see what a person is doing right now ("Playing ...",

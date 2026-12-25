@@ -83,6 +83,7 @@ auto_derived!(
         RoleIcon,
         CommunityItem,
         ServerEventCover,
+        RoomAppCover,
         TeamLogo,
         TeamBanner,
         SoundboardSound,
@@ -394,6 +395,21 @@ impl File {
             FileUsedFor {
                 id: parent.to_owned(),
                 object_type: FileUsedForType::ServerEventCover,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for the cover of a bot's activity (same rules as a server
+    /// banner)
+    pub async fn use_room_app_cover(db: &Database, id: &str, parent: &str, uploader_id: &str) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "banners",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::RoomAppCover,
             },
             uploader_id.to_owned(),
         )

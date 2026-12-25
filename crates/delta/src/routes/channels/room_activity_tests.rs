@@ -5,7 +5,7 @@ use revolt_activity_ticket::{open_ticket, seal_ask, Answer, Ask};
 use revolt_database::{
     events::client::EventV1,
     iso8601_timestamp::Timestamp,
-    voice::{create_voice_state, delete_voice_state, get_room_activity, now_ms, UserVoiceChannel},
+    voice::{create_voice_state, delete_voice_state, get_room_activity, room_clock, UserVoiceChannel},
     Channel, Member, PartialServer, Server, Session, User,
 };
 use revolt_models::v0::{self, RoomActivityInfo, RoomActivityKind};
@@ -159,7 +159,7 @@ async fn the_game_gets_a_ticket_and_no_user_id() {
     let info = call(&s.h, &s.a.1, "PUT", &format!("/channels/{id}/activity/draw"), None).await.unwrap().unwrap();
     let open = info.open.unwrap();
     let sealed = open.strip_prefix("http://draw.localhost:14710/.zrzur/start?ticket=").expect("the game's address");
-    let ticket = open_ticket(KEY, sealed, now_ms() / 1000).expect("good");
+    let ticket = open_ticket(KEY, sealed, room_clock() / 1000).expect("good");
     let session = info.activity.unwrap().id;
     assert_eq!((ticket.channel.as_str(), ticket.session.as_str()), (id.as_str(), session.as_str()));
     assert!(!format!("{ticket:?}").contains(&s.a.0.id));
@@ -167,7 +167,7 @@ async fn the_game_gets_a_ticket_and_no_user_id() {
     let seen = call(&s.h, &s.b.1, "GET", &format!("/channels/{id}/activity"), None).await.unwrap().unwrap();
     assert!(seen.open.is_none() && seen.activity.is_some());
 
-    let ask = |key: &str| seal_ask(key, &Ask { app: "draw".into(), sessions: vec![(id.clone(), session.clone()), ("x".into(), "y".into())], expires: now_ms() / 1000 + 30 });
+    let ask = |key: &str| seal_ask(key, &Ask { app: "draw".into(), sessions: vec![(id.clone(), session.clone()), ("x".into(), "y".into())], expires: room_clock() / 1000 + 30 });
     let r = s.h.client.post("/activities/still_there").body(ask(KEY)).dispatch().await;
     let answer: Answer = r.into_json().await.unwrap();
     assert_eq!(answer.sessions, [(session.clone(), vec![ticket.person])]);

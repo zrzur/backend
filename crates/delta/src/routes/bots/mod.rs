@@ -12,6 +12,9 @@ mod fetch_public_commands;
 mod interactions_endpoint;
 mod invite;
 pub(crate) mod official_server;
+pub(crate) mod room_app;
+#[cfg(test)]
+mod room_app_tests;
 mod token_reset;
 pub(crate) mod verification;
 
@@ -39,6 +42,10 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         verification::withdraw_verification,
         official_server::set_official_server,
         official_server::remove_official_server,
+        room_app::fetch_room_app,
+        room_app::set_room_app,
+        room_app::delete_room_app,
+        room_app::verify_host,
     ]
 }
 

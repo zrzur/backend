@@ -7,6 +7,7 @@ pub mod command_permissions;
 mod commands;
 pub mod install;
 mod oauth_client;
+mod room_sessions;
 pub mod server_commands;
 
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         oauth_client::fetch_oauth_settings,
         oauth_client::edit_oauth_settings,
         oauth_client::reset_client_secret,
+        room_sessions::fetch_room_session,
     ]
 }
 

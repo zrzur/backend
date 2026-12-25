@@ -1,0 +1,408 @@
+//! Activities of bots in a voice room (proposal 0067): what may be opened
+//! there, and opening one.
+//!
+//! Every line of defence is checked again for each person who comes in: the
+//! host's switch, the server's switch and block list, the state the activity
+//! is in, the declared age, the seat in the voice room, and what the person
+//! allowed. The page never learns a user id, only a number that is another
+//! one in every activity.
+use std::collections::HashMap;
+
+use revolt_activity_ticket::{
+    person_number, seal_ticket, Launch, LaunchKey, Ticket, LAUNCH_SECONDS, TICKET_SECONDS,
+};
+use revolt_config::{config, FeaturesRoomActivities};
+use revolt_database::{
+    bot_may_receive, room_app_age_ok, room_app_open_to,
+    util::{age, permissions::perms, reference::Reference},
+    voice::{change_room_activity, get_room_activity, join_app, leave_room_activity, room_clock},
+    Bot, Channel, Database, RoomAppConsent, Server, User,
+};
+use revolt_models::v0::{
+    AgeBand, DataRoomAppLaunchToken, DataStartRoomApp, RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp, RoomAppAge, RoomAppCard, RoomAppList,
+    RoomAppLaunchToken, RoomAppPermission, RoomAppPerson, RoomAppStarted,
+};
+use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_result::{create_error, ErrorType, Result};
+use rocket::{serde::json::Json, State};
+use ulid::Ulid;
+
+use super::room_activity::{require_in_room, room_of, Room};
+use crate::routes::bots::room_app::apps_on;
+
+/// Most published activities in one answer
+const LISTED: i64 = 200;
+
+/// What is known about a person's age here
+struct Ages {
+    band: AgeBand,
+    mature_room: bool,
+    mature_person: bool,
+}
+
+impl Ages {
+    async fn of(db: &Database, user: &User, channel: &Channel) -> Result<Self> {
+        Ok(Self {
+            band: age::owner_band(db, user).await,
+            mature_room: age::is_mature_channel(db, channel).await?,
+            mature_person: age::may_open_mature(db, user).await?,
+        })
+    }
+
+    fn enough(&self, wanted: RoomAppAge) -> bool {
+        room_app_age_ok(wanted, self.band, self.mature_room, self.mature_person)
+    }
+}
+
+/// The server of the room, if it has activities of bots switched on
+async fn server_of(db: &Database, room: &Room) -> Result<Option<Server>> {
+    // `available` holds the kind only in server rooms that are no stage and
+    // while the server's switch is on
+    match room.channel.server() {
+        Some(id) if room.available.contains(&RoomActivityKind::App) => db.fetch_server(id).await.map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn blocked(server: &Server, app_id: &str) -> bool {
+    server.room_apps.as_ref().is_none_or(|apps| !apps.enabled || apps.blocked.iter().any(|id| id == app_id))
+}
+
+fn shown_name(user: &User) -> String {
+    user.display_name.clone().unwrap_or_else(|| user.username.clone())
+}
+
+fn card(bot: &Bot, app: &RoomApp, name: String, test: bool, installed: bool) -> RoomAppCard {
+    RoomAppCard {
+        app_id: bot.id.clone(),
+        name,
+        developer: app.developer.clone(),
+        description: app.description.clone(),
+        cover: app.cover.clone(),
+        max_people: app.max_people,
+        platforms: app.platforms.clone(),
+        orientation: app.orientation,
+        age: app.age,
+        permissions: app.permissions.clone(),
+        terms_of_service_url: bot.terms_of_service_url.clone(),
+        privacy_policy_url: bot.privacy_policy_url.clone(),
+        test,
+        installed,
+    }
+}
+
+/// # Fetch Room Apps
+///
+/// The activities of bots you may open in this voice room, and what is open
+/// there now. Those you are too young for, or that the server blocked, are
+/// not in the list.
+#[openapi(tag = "Voice")]
+#[get("/<target>/room_apps")]
+pub async fn fetch_room_apps(db: &State<Database>, user: User, target: Reference<'_>) -> Result<Json<RoomAppList>> {
+    let settings = config().await;
+    apps_on(&settings)?;
+    let room = room_of(db, &user, &target).await?;
+    let Some(server) = server_of(db, &room).await? else {
+        return Ok(Json(RoomAppList { enabled: false, apps: vec![], activity: None }));
+    };
+    let ages = Ages::of(db, &user, &room.channel).await?;
+
+    let mut bots = db.fetch_room_apps_in_testing(&user.id).await?;
+    bots.extend(db.fetch_published_room_apps(LISTED).await?);
+    let mut open = vec![];
+    for bot in bots {
+        let (Some(app), Some(test)) = (bot.room_app.clone(), room_app_open_to(&bot, &user.id)) else { continue };
+        if !blocked(&server, &bot.id) && ages.enough(app.age) && bot_may_receive(db, &bot).await {
+            open.push((bot, app, test));
+        }
+    }
+    let ids: Vec<String> = open.iter().map(|(bot, ..)| bot.id.clone()).collect();
+    let names: HashMap<String, String> =
+        db.fetch_users(&ids).await?.into_iter().map(|user| (user.id.clone(), shown_name(&user))).collect();
+    let installed: Vec<String> =
+        db.fetch_members(&server.id, &ids).await?.into_iter().map(|member| member.id.user).collect();
+    let mut apps: Vec<RoomAppCard> = open
+        .iter()
+        .filter_map(|(bot, app, test)| {
+            Some(card(bot, app, names.get(&bot.id)?.clone(), *test, installed.contains(&bot.id)))
+        })
+        .collect();
+    apps.sort_by_key(|card| (!card.installed, card.name.to_lowercase()));
+    Ok(Json(RoomAppList {
+        enabled: true,
+        apps,
+        activity: get_room_activity(room.channel.id()).await?.filter(|a| room.available.contains(&a.kind)),
+    }))
+}
+
+/// What the person allows, or nothing if they have to be asked first
+async fn allowed(
+    db: &Database,
+    user: &User,
+    bot: &Bot,
+    app: &RoomApp,
+    given: Option<&[RoomAppPermission]>,
+) -> Result<std::result::Result<Vec<RoomAppPermission>, Vec<RoomAppPermission>>> {
+    let asks: Vec<RoomAppPermission> = app.permissions.iter().map(|ask| ask.id).collect();
+    let before = db.fetch_room_app_consent(&user.id, &bot.id).await?;
+    let Some(given) = given else {
+        let still = |list: &[RoomAppPermission]| list.iter().copied().filter(|p| asks.contains(p)).collect::<Vec<_>>();
+        return Ok(match before {
+            Some(before) if before.developer == app.developer && asks.iter().all(|p| before.asked.contains(p)) => {
+                Ok(still(&before.allowed))
+            }
+            Some(before) => Err(still(&before.allowed)),
+            None => Err(vec![]),
+        });
+    };
+    if given.iter().any(|p| !asks.contains(p)) {
+        return Err(create_error!(InvalidProperty));
+    }
+    let allowed: Vec<RoomAppPermission> = asks.iter().copied().filter(|p| given.contains(p)).collect();
+    db.save_room_app_consent(&RoomAppConsent {
+        id: RoomAppConsent::key(&user.id, &bot.id),
+        user: user.id.clone(),
+        app: bot.id.clone(),
+        allowed: allowed.clone(),
+        asked: asks,
+        developer: app.developer.clone(),
+        at: room_clock() as i64,
+    })
+    .await?;
+    Ok(Ok(allowed))
+}
+
+/// The name others in the room see the person by
+async fn name_here(db: &Database, server: &Server, user: &User) -> String {
+    let member = db.fetch_member(&server.id, &user.id).await.ok();
+    member.and_then(|member| member.nickname).unwrap_or_else(|| shown_name(user))
+}
+
+/// The page's address for this person, good once
+fn page_address(features: &FeaturesRoomActivities, app: &str, room: &str, session: &str, person: &RoomAppPerson) -> String {
+    let ticket = Ticket {
+        app: app.to_string(),
+        channel: room.to_string(),
+        session: session.to_string(),
+        person: person.id.clone(),
+        name: person.name.clone(),
+        id: Ulid::new().to_string(),
+        expires: room_clock() / 1000 + TICKET_SECONDS,
+    };
+    format!(
+        "{}/.zrzur/start?ticket={}",
+        // host names have no capital letters
+        features.address.replace("{app}", &app.to_ascii_lowercase()).trim_end_matches('/'),
+        seal_ticket(&features.key, &ticket)
+    )
+}
+
+/// What the page shows to its own server, good for two minutes
+fn launch_token(key: &LaunchKey, api: &str, app: &str, room: &str, session: &str, person: &RoomAppPerson) -> String {
+    let now = room_clock() / 1000;
+    key.sign(&Launch {
+        iss: api.trim_end_matches('/').to_string(),
+        aud: app.to_string(),
+        sub: person.id.clone(),
+        name: person.name.clone(),
+        session: session.to_string(),
+        room: room.to_string(),
+        iat: now,
+        exp: now + LAUNCH_SECONDS,
+        jti: Ulid::new().to_string(),
+    })
+}
+
+/// # Fresh Launch Token
+///
+/// For a page that loaded itself anew or lost its server: the token it had is
+/// used up. Only for a person who is in this session; it never lets anyone
+/// in.
+#[openapi(tag = "Voice")]
+#[post("/<target>/room_apps/<app>/launch_token", data = "<data>")]
+pub async fn fresh_launch_token(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    app: &str,
+    data: Json<DataRoomAppLaunchToken>,
+) -> Result<Json<RoomAppLaunchToken>> {
+    let settings = config().await;
+    let features = apps_on(&settings)?;
+    let key = LaunchKey::read(&features.launch_key).ok_or_else(|| create_error!(InternalError))?;
+    let room = room_of(db, &user, &target).await?;
+    require_in_room(&user, &room).await?;
+    let channel = room.channel.id();
+    // the same look at everybody's rights as a sign of life
+    let people = still_in(db, app, channel, &data.session).await?.unwrap_or_default();
+    let number = person_number(&features.key, app, &user.id);
+    if !people.contains(&number) {
+        return Err(create_error!(NotFound));
+    }
+    let name = match room.channel.server() {
+        Some(server) => name_here(db, &db.fetch_server(server).await?, &user).await,
+        None => shown_name(&user),
+    };
+    let person = RoomAppPerson { id: number, name };
+    let launch_token = launch_token(&key, &settings.hosts.api, app, channel, &data.session, &person);
+    Ok(Json(RoomAppLaunchToken { launch_token }))
+}
+
+/// # Open Room App
+///
+/// Open the activity of a bot in the voice room you are in, or join it if it
+/// runs. The first time, and when it asks for something new, the answer is
+/// `consent_needed`: show the card, then send `consents` (it may be empty).
+/// Leave it with `DELETE /channels/{id}/activity`.
+#[openapi(tag = "Voice")]
+#[post("/<target>/room_apps/<app>", data = "<data>")]
+pub async fn open_room_app(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    app: String,
+    data: Json<DataStartRoomApp>,
+) -> Result<Json<RoomAppStarted>> {
+    let settings = config().await;
+    let features = apps_on(&settings)?;
+    let key = LaunchKey::read(&features.launch_key).ok_or_else(|| create_error!(InternalError))?;
+    let room = room_of(db, &user, &target).await?;
+    let server = server_of(db, &room).await?.ok_or_else(|| {
+        create_error!(FeatureDisabled {
+            feature: "room_apps".to_string()
+        })
+    })?;
+    let mut query = perms(db, &user).channel(&room.channel);
+    calculate_channel_permissions(&mut query)
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::Connect)?;
+    require_in_room(&user, &room).await?;
+
+    // whatever keeps it from being opened, a stranger learns nothing more
+    let none = || create_error!(NotFound);
+    let bot = db.fetch_bot(&app).await.map_err(|_| none())?;
+    let test = room_app_open_to(&bot, &user.id).ok_or_else(none)?;
+    let app = bot.room_app.clone().ok_or_else(none)?;
+    if blocked(&server, &bot.id) || !bot_may_receive(db, &bot).await {
+        return Err(none());
+    }
+    if !Ages::of(db, &user, &room.channel).await?.enough(app.age) {
+        return Err(create_error!(AgeRestricted));
+    }
+    if data.platform.is_some_and(|platform| !app.platforms.contains(&platform)) {
+        return Err(create_error!(InvalidOperation));
+    }
+    let name = shown_name(&db.fetch_user(&bot.id).await?);
+    let allowed = match allowed(db, &user, &bot, &app, data.consents.as_deref()).await? {
+        Ok(allowed) => allowed,
+        Err(allowed) => {
+            let installed = db.fetch_member(&server.id, &bot.id).await.is_ok();
+            return Ok(Json(RoomAppStarted::ConsentNeeded {
+                app: card(&bot, &app, name, test, installed),
+                allowed,
+            }));
+        }
+    };
+
+    let channel = room.channel.id();
+    let person = RoomAppPerson {
+        id: person_number(&features.key, &bot.id, &user.id),
+        name: name_here(db, &server, &user).await,
+    };
+    let part = RoomActivityApp {
+        app_id: bot.id.clone(),
+        name,
+        developer: app.developer.clone(),
+        cover: app.cover.clone(),
+        server: server.id.clone(),
+        max_people: app.max_people,
+        test,
+        known_as: Default::default(),
+    };
+    let session = change_room_activity(channel, |before| {
+        // one that was switched off meanwhile does not stand in the way
+        let before = before.filter(|a| room.available.contains(&a.kind));
+        join_app(before, &part, &user.id, &person, data.join.as_deref())
+    })
+    .await?
+    .ok_or_else(none)?;
+
+    // while we wrote, the seat may have gone, or the activity may have been
+    // changed, paused or blocked: nobody stays in without a right to it
+    let changed = db.fetch_bot(&bot.id).await.ok().and_then(|b| b.room_app).map(|a| a.revision) != Some(app.revision);
+    let gone = changed || db.fetch_server(&server.id).await.map_or(true, |server| blocked(&server, &bot.id));
+    let seat = require_in_room(&user, &room).await;
+    if gone || seat.is_err() {
+        leave_room_activity(channel, &user.id).await?;
+        seat?;
+        return Err(none());
+    }
+
+    let launch_token = launch_token(&key, &settings.hosts.api, &bot.id, channel, &session.id, &person);
+    Ok(Json(RoomAppStarted::Opened {
+        open: page_address(features, &bot.id, channel, &session.id, &person),
+        session,
+        launch_token,
+        person: person.id,
+        allowed,
+    }))
+}
+
+/// Who may still be in this session: asked by the gateway again and again
+/// while pages are open. The seat in the room is part of the activity's
+/// state; every other right is looked at anew, and whoever lost it is taken
+/// out. Nothing if the session is over.
+pub(super) async fn still_in(db: &Database, app_id: &str, channel_id: &str, session: &str) -> Result<Option<Vec<String>>> {
+    let running = |a: &RoomActivity| a.id == session && a.app.as_ref().is_some_and(|app| app.app_id == app_id);
+    let Some(activity) = get_room_activity(channel_id).await?.filter(running) else { return Ok(None) };
+    let bot = there(db.fetch_bot(app_id).await)?;
+    let channel = there(db.fetch_channel(channel_id).await)?;
+    let server = match channel.as_ref().and_then(|channel| channel.server()) {
+        Some(id) => there(db.fetch_server(id).await)?,
+        None => None,
+    };
+    let mut people = vec![];
+    for user_id in &activity.people {
+        let mut stays = false;
+        if let (Some(bot), Some(channel), Some(server)) = (&bot, &channel, &server) {
+            stays = !blocked(server, app_id) && bot_may_receive(db, bot).await && may_be_in(db, bot, channel, user_id).await?;
+        }
+        if !stays {
+            leave_room_activity(channel_id, user_id).await?;
+        } else if let Some(person) = activity.app.as_ref().and_then(|app| app.known_as.get(user_id)) {
+            people.push(person.id.clone());
+        }
+    }
+    Ok((!people.is_empty()).then_some(people))
+}
+
+/// Deleted is nothing; a fault of ours stays one and takes no right away
+fn there<T>(found: Result<T>) -> Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if matches!(error.error_type, ErrorType::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn may_be_in(db: &Database, bot: &Bot, channel: &Channel, user_id: &str) -> Result<bool> {
+    let Some(app) = bot.room_app.as_ref().filter(|_| room_app_open_to(bot, user_id).is_some()) else {
+        return Ok(false);
+    };
+    let Some(user) = there(db.fetch_user(user_id).await)? else { return Ok(false) };
+    let mut query = perms(db, &user).channel(channel);
+    let rights = calculate_channel_permissions(&mut query).await;
+    Ok(rights.has_channel_permission(ChannelPermission::ViewChannel)
+        && rights.has_channel_permission(ChannelPermission::Connect)
+        && age::assert_can_view_channel(db, &user, channel).await.is_ok()
+        && Ages::of(db, &user, channel).await?.enough(app.age))
+}
+
+/// The public half of the key that signs launch tokens, as a JWK set. Always
+/// at `<api>/activities/keys`; developers' servers read it.
+#[get("/keys")]
+pub async fn launch_keys() -> Result<Json<serde_json::Value>> {
+    let settings = config().await;
+    let key = LaunchKey::read(&apps_on(&settings)?.launch_key).ok_or_else(|| create_error!(InternalError))?;
+    Ok(Json(key.jwks()))
+}

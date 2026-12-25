@@ -1,0 +1,33 @@
+use revolt_models::v0::RoomApp;
+use revolt_result::Result;
+
+use crate::{Bot, RoomAppConsent};
+
+#[cfg(feature = "mongodb")]
+mod mongodb;
+mod reference;
+
+#[async_trait]
+pub trait AbstractRoomApps: Sync + Send {
+    /// Store (or remove) a bot's activity, only while the stored one still
+    /// has the revision that was read (`None`: there was none). `false`:
+    /// somebody else changed it meanwhile.
+    async fn save_room_app(&self, bot_id: &str, revision: Option<i64>, app: Option<&RoomApp>) -> Result<bool>;
+
+    /// Bots whose activity everybody may open, by id
+    async fn fetch_published_room_apps(&self, limit: i64) -> Result<Vec<Bot>>;
+
+    /// Bots whose activity is being tried and this person owns or tests
+    async fn fetch_room_apps_in_testing(&self, user_id: &str) -> Result<Vec<Bot>>;
+
+    async fn save_room_app_consent(&self, consent: &RoomAppConsent) -> Result<()>;
+    async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<Option<RoomAppConsent>>;
+    async fn fetch_room_app_consents(&self, user_id: &str) -> Result<Vec<RoomAppConsent>>;
+    async fn delete_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<()>;
+
+    /// An activity is gone: what people allowed it
+    async fn delete_room_app_consents(&self, app_id: &str) -> Result<()>;
+
+    /// A person is gone: what they allowed, and their places as a tester
+    async fn forget_room_app_person(&self, user_id: &str) -> Result<()>;
+}

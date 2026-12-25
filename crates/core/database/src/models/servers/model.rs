@@ -144,6 +144,10 @@ auto_derived_partial!(
         /// voice rooms of this server (proposal 0067; missing = off)
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub activities_enabled: bool,
+        /// Activities of bots: the switch and those not wanted here
+        /// (proposal 0067; missing = off)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub room_apps: Option<v0::ServerRoomApps>,
         /// Members' apps blur pictures their on-device check flags, also
         /// for members who chose to see them (proposal 0026; missing = off)
         #[serde(skip_serializing_if = "crate::if_false", default)]
@@ -374,6 +378,7 @@ impl Server {
             forums_disabled: false,
             events_enabled: false,
             activities_enabled: false,
+            room_apps: None,
             media_filter: false,
             tournaments: None,
             supercharge: None,
@@ -872,6 +877,9 @@ impl Server {
 
         if partial.tournaments.is_some() {
             before.tournaments = self.tournaments.clone();
+        }
+        if partial.room_apps.is_some() {
+            before.room_apps = Some(self.room_apps.clone().unwrap_or_default());
         }
 
         // optional without a remove field, so outside the macro

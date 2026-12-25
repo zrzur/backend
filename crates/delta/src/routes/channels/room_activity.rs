@@ -16,7 +16,7 @@ use revolt_database::{
     util::{permissions::perms, reference::Reference},
     voice::{
         change_room_activity, get_room_activity, is_in_voice_channel, is_stage_channel, join,
-        leave_room_activity, now_ms, steer, UserVoiceChannel, WatchStep,
+        leave_room_activity, room_clock, steer, UserVoiceChannel, WatchStep,
     },
     Channel, Database, FileUsedForType, User,
 };
@@ -40,14 +40,14 @@ fn off() -> revolt_result::Error {
     })
 }
 
-struct Room {
-    channel: Channel,
+pub(super) struct Room {
+    pub(super) channel: Channel,
     features: FeaturesRoomActivities,
-    available: Vec<RoomActivityKind>,
+    pub(super) available: Vec<RoomActivityKind>,
 }
 
 /// The voice room of a server the user can see, and what may be opened there
-async fn room_of(db: &Database, user: &User, target: &Reference<'_>) -> Result<Room> {
+pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) -> Result<Room> {
     let features = *config().await.features.room_activities;
     if !features.enabled {
         return Err(off());
@@ -66,7 +66,11 @@ async fn room_of(db: &Database, user: &User, target: &Reference<'_>) -> Result<R
     let mut available = vec![];
     // server rooms only for now, and no stages: their audience only listens
     if let Some(server) = channel.server().filter(|_| !is_stage_channel(&channel)) {
-        if db.fetch_server(server).await?.activities_enabled {
+        let server = db.fetch_server(server).await?;
+        if features.apps_on() && server.room_apps.as_ref().is_some_and(|apps| apps.enabled) {
+            available.push(RoomActivityKind::App);
+        }
+        if server.activities_enabled {
             if features.watch_on() {
                 available.push(RoomActivityKind::Watch);
             }
@@ -82,7 +86,7 @@ async fn room_of(db: &Database, user: &User, target: &Reference<'_>) -> Result<R
     })
 }
 
-async fn require_in_room(user: &User, room: &Room) -> Result<()> {
+pub(super) async fn require_in_room(user: &User, room: &Room) -> Result<()> {
     if is_in_voice_channel(&user.id, &UserVoiceChannel::from_channel(&room.channel)).await? {
         Ok(())
     } else {
@@ -111,7 +115,7 @@ pub async fn fetch_activity(
         available: room.available,
         activity,
         open: None,
-        now: now_ms(),
+        now: room_clock(),
     }))
 }
 
@@ -161,7 +165,7 @@ pub async fn join_activity(
         available: room.available,
         activity,
         open,
-        now: now_ms(),
+        now: room_clock(),
     }))
 }
 
@@ -187,7 +191,7 @@ async fn page_address(db: &Database, room: &Room, user: &User, session: &str) ->
             person: person_number(&room.features.key, DRAW, &user.id),
             name,
             id: Ulid::new().to_string(),
-            expires: now_ms() / 1000 + TICKET_SECONDS,
+            expires: room_clock() / 1000 + TICKET_SECONDS,
         },
     );
     format!(
@@ -243,14 +247,14 @@ pub async fn steer_watch(
         DataWatchAction::HostOnly { on } => WatchStep::HostOnly(on),
     };
     let activity = change_room_activity(room.channel.id(), |before| {
-        steer(before, &user.id, &step, now_ms())
+        steer(before, &user.id, &step, room_clock())
     })
     .await?;
     Ok(Json(RoomActivityInfo {
         available: room.available,
         activity,
         open: None,
-        now: now_ms(),
+        now: room_clock(),
     }))
 }
 
@@ -362,12 +366,22 @@ async fn youtube_title(id: &str) -> Option<String> {
 /// The activities service asks who is still in its sessions. Its question is
 /// signed with the shared key; the answer holds numbers, no user ids.
 #[post("/still_there", data = "<ask>")]
-pub async fn still_there(ask: String) -> Result<Json<Answer>> {
+pub async fn still_there(db: &State<Database>, ask: String) -> Result<Json<Answer>> {
     let features = *config().await.features.room_activities;
-    let ask = open_ask(&features.key, &ask, now_ms() / 1000).ok_or_else(|| create_error!(InvalidCredentials))?;
+    let ask = open_ask(&features.key, &ask, room_clock() / 1000).ok_or_else(|| create_error!(InvalidCredentials))?;
     let mut answer = Answer::default();
     // switched off: every session is over
-    if !features.draw_on() || ask.app != DRAW {
+    if ask.app != DRAW {
+        if features.apps_on() {
+            for (channel, session) in ask.sessions {
+                if let Some(people) = super::room_apps::still_in(db, &ask.app, &channel, &session).await? {
+                    answer.sessions.push((session, people));
+                }
+            }
+        }
+        return Ok(Json(answer));
+    }
+    if !features.draw_on() {
         return Ok(Json(answer));
     }
     for (channel, session) in ask.sessions {

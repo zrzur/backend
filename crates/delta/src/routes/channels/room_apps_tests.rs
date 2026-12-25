@@ -1,0 +1,455 @@
+//! Activities of bots in a voice room: who may open them, that the person is
+//! asked first, what the page and the bot get to know, and that everything
+//! that takes a right away also ends the session. Seats are written straight
+//! into Redis, the way voice-ingress records them.
+//! Runs on REFERENCE and MONGODB (TEST_DB).
+use revolt_activity_ticket::{open_ticket, person_number, seal_ask, Answer, Ask, LaunchKey};
+use revolt_config::config;
+use revolt_database::{
+    events::client::EventV1,
+    iso8601_timestamp::Timestamp,
+    voice::{create_voice_state, delete_voice_state, get_room_activity, room_clock, UserVoiceChannel},
+    AccountAge, Bot, Channel, Member, PartialChannel, Server, Session, User,
+};
+use revolt_models::v0::{
+    self, RoomApp, RoomAppAge, RoomAppMapping, RoomAppPermission, RoomAppPermissionAsk, RoomAppPlace, RoomAppPlatform,
+    RoomAppProof, RoomAppState, RoomAppVerifiedHost,
+};
+use rocket::http::{ContentType, Header, Method, Status};
+use serde_json::{json, Value};
+
+use crate::util::test::{PubSubTestHelper, TestHarness};
+
+const KEY: &str = "test-activities-key-of-32-characters";
+
+struct Setup {
+    h: TestHarness,
+    server: Server,
+    room: Channel,
+    /// Owns the server and the bot
+    a: (User, Session),
+    b: (User, Session),
+    bot: Bot,
+}
+
+fn activity(state: RoomAppState) -> RoomApp {
+    RoomApp {
+        state,
+        developer: "Bird Games".into(),
+        description: "Draw together".into(),
+        max_people: 8,
+        mappings: vec![RoomAppMapping { prefix: "/".into(), target: "https://draw.birds.org".into() }],
+        platforms: vec![RoomAppPlatform::Desktop],
+        places: vec![RoomAppPlace::Voice],
+        permissions: vec![RoomAppPermissionAsk { id: RoomAppPermission::VoiceRead, reason: "Shows who talks".into() }],
+        verified_hosts: vec![RoomAppVerifiedHost { host: "draw.birds.org".into(), method: RoomAppProof::Dns, at: 1 }],
+        revision: 1,
+        ..Default::default()
+    }
+}
+
+impl Setup {
+    async fn new(state: RoomAppState) -> Self {
+        let h = TestHarness::new().await;
+        let (_, a_session, a) = h.new_user().await;
+        let (_, b_session, b) = h.new_user().await;
+        let (mut server, _) = h.new_server(&a).await;
+        Member::create(&h.db, &server, &b, None).await.expect("member");
+        let room = Channel::create_server_channel(
+            &h.db,
+            &mut server,
+            v0::DataCreateServerChannel {
+                channel_type: v0::LegacyServerChannelType::Voice,
+                name: "Voice".to_string(),
+                description: None,
+                nsfw: Some(false),
+                voice: Some(v0::VoiceInformation { max_users: None, ..Default::default() }),
+                announcement: None,
+                category: None,
+                private: None,
+            },
+            true,
+        )
+        .await
+        .expect("`Channel`");
+        let (bot, _) = h.new_bot(&a).await;
+        assert!(h.db.save_room_app(&bot.id, None, Some(&activity(state))).await.unwrap());
+        Setup { h, server, room, a: (a, a_session), b: (b, b_session), bot }
+    }
+
+    async fn switch(&self, body: Value) -> Status {
+        self.call(&self.a.1, Method::Patch, &format!("/servers/{}/room_apps", self.server.id), Some(body)).await.0
+    }
+
+    async fn call(&self, who: &Session, method: Method, path: &str, body: Option<Value>) -> (Status, Value) {
+        let header = Header::new("x-session-token", who.token.clone());
+        let mut r = self.h.client.req(method, path.to_string()).header(header);
+        if let Some(body) = body {
+            r = r.header(ContentType::JSON).body(body.to_string());
+        }
+        let r = r.dispatch().await;
+        let status = r.status();
+        (status, serde_json::from_str(&r.into_string().await.unwrap_or_default()).unwrap_or(Value::Null))
+    }
+
+    async fn open(&self, who: &Session, body: Value) -> (Status, Value) {
+        let path = format!("/channels/{}/room_apps/{}", self.room.id(), self.bot.id);
+        self.call(who, Method::Post, &path, Some(body)).await
+    }
+
+    async fn list(&self, who: &Session) -> Value {
+        self.call(who, Method::Get, &format!("/channels/{}/room_apps", self.room.id()), None).await.1
+    }
+
+    async fn sit(&self, user: &User) -> UserVoiceChannel {
+        let seat = UserVoiceChannel::from_channel(&self.room);
+        create_voice_state(&seat, &user.id, Timestamp::now_utc()).await.unwrap();
+        seat
+    }
+
+    async fn set(&self, f: impl FnOnce(&mut RoomApp)) {
+        let mut app = self.h.db.fetch_bot(&self.bot.id).await.unwrap().room_app.unwrap();
+        let revision = app.revision;
+        f(&mut app);
+        app.revision += 1;
+        assert!(self.h.db.save_room_app(&self.bot.id, Some(revision), Some(&app)).await.unwrap());
+    }
+
+    async fn born(&self, user: &User, year: i32) {
+        let mut account = self.h.db.fetch_account(&user.id).await.unwrap();
+        account.age = Some(AccountAge::declare((year, 1)));
+        account.save(&self.h.db).await.unwrap();
+    }
+
+    /// What the gateway asks while pages are open: how many may stay
+    async fn still_there(&self) -> usize {
+        let Some(activity) = get_room_activity(self.room.id()).await.unwrap() else { return 0 };
+        let sessions = vec![(self.room.id().to_string(), activity.id)];
+        let ask = Ask { app: self.bot.id.clone(), sessions, expires: room_clock() / 1000 + 30 };
+        let r = self.h.client.post("/activities/still_there").body(seal_ask(KEY, &ask)).dispatch().await;
+        assert_eq!(r.status(), Status::Ok);
+        r.into_json::<Answer>().await.unwrap().sessions.first().map_or(0, |(_, people)| people.len())
+    }
+
+    async fn running(&self) -> bool {
+        get_room_activity(self.room.id()).await.unwrap().is_some()
+    }
+}
+
+#[rocket::async_test]
+async fn asked_first_then_opened_and_joined() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.sit(&s.a.0).await;
+    s.sit(&s.b.0).await;
+    // the server's switch is off
+    assert_eq!(s.list(&s.b.1).await["enabled"], false);
+    let (_, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+    assert_eq!((body["type"].as_str(), body["feature"].as_str()), (Some("FeatureDisabled"), Some("room_apps")));
+    // a member may not switch it on
+    let path = format!("/servers/{}/room_apps", s.server.id);
+    assert_eq!(s.call(&s.b.1, Method::Patch, &path, Some(json!({ "enabled": true }))).await.0, Status::Forbidden);
+    assert_eq!(s.switch(json!({ "enabled": true })).await, Status::Ok);
+    let list = s.list(&s.b.1).await;
+    assert_eq!((&list["enabled"], &list["apps"][0]["app_id"]), (&json!(true), &json!(s.bot.id)), "{list}");
+    assert!(!list.to_string().contains("birds.org"), "no addresses: {list}");
+
+    let mut heard = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let (status, body) = s.open(&s.b.1, json!({})).await;
+    assert_eq!((status, body["result"].as_str()), (Status::Ok, Some("consent_needed")), "{body}");
+    assert!(!s.running().await, "asking starts nothing");
+    // what it does not ask for cannot be given
+    assert_eq!(s.open(&s.b.1, json!({ "consents": ["presence.write"] })).await.1["type"], "InvalidProperty");
+
+    let (status, body) = s.open(&s.b.1, json!({ "consents": ["voice.read"], "platform": "desktop" })).await;
+    assert_eq!((status, body["result"].as_str()), (Status::Ok, Some("opened")), "{body}");
+    let session = body["session"]["_id"].as_str().unwrap().to_string();
+    let person = person_number(KEY, &s.bot.id, &s.b.0.id);
+    assert_eq!(body["person"], json!(person));
+    assert_eq!(body["session"]["app"]["known_as"][&s.b.0.id]["id"], json!(person));
+
+    // the address: this activity's own host, and a ticket without a user id
+    let prefix = format!("http://{}.localhost:14710/.zrzur/start?ticket=", s.bot.id.to_ascii_lowercase());
+    let sealed = body["open"].as_str().unwrap().strip_prefix(&prefix).expect("its own address");
+    let ticket = open_ticket(KEY, sealed, room_clock() / 1000).expect("good");
+    assert_eq!((&ticket.app, &ticket.session, &ticket.person), (&s.bot.id, &session, &person));
+    assert!(!format!("{ticket:?}").contains(&s.b.0.id));
+
+    // the launch token: checked against the public key at its fixed address
+    let token = body["launch_token"].as_str().unwrap();
+    let keys: Value = s.h.client.get("/activities/keys").dispatch().await.into_json().await.unwrap();
+    let key = LaunchKey::read(&config().await.features.room_activities.launch_key).unwrap();
+    assert_eq!(keys, key.jwks());
+    let claims = serde_json::to_value(key.open(token).expect("signed with it")).unwrap();
+    assert_eq!((&claims["aud"], &claims["sub"], &claims["session"]), (&json!(s.bot.id), &json!(person), &json!(session)));
+    assert_eq!(claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(), 120);
+    assert!(!claims.to_string().contains(&s.b.0.id), "{claims}");
+
+    // a page that loads anew gets another token, only for who is in it
+    let path = format!("/channels/{}/room_apps/{}/launch_token", s.room.id(), s.bot.id);
+    let (status, fresh) = s.call(&s.b.1, Method::Post, &path, Some(json!({ "session": session }))).await;
+    assert_eq!(status, Status::Ok, "{fresh}");
+    let again = key.open(fresh["launch_token"].as_str().unwrap()).expect("signed");
+    assert_eq!((&again.sub, &again.session), (&person, &session));
+    assert_ne!(json!(again.jti), claims["jti"]);
+    for (who, wanted) in [(&s.a.1, session.as_str()), (&s.b.1, "over")] {
+        assert_eq!(s.call(who, Method::Post, &path, Some(json!({ "session": wanted }))).await.0, Status::NotFound);
+    }
+
+    // the bot hears of it, in numbers
+    let event = heard.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionStart { session: x } if x.id == session)).await;
+    assert!(!format!("{event:?}").contains(&s.b.0.id));
+
+    // the second person: asked too, then in the same session
+    let (_, body) = s.open(&s.a.1, json!({ "join": session })).await;
+    assert_eq!(body["result"], "consent_needed");
+    assert_eq!(s.open(&s.a.1, json!({ "consents": [], "join": "over" })).await.0, Status::NotFound);
+    let (_, body) = s.open(&s.a.1, json!({ "consents": [], "join": session })).await;
+    assert_eq!((&body["session"]["_id"], &body["allowed"]), (&json!(session), &json!([])), "{body}");
+    assert_eq!(body["session"]["people"], json!([s.b.0.id, s.a.0.id]));
+    heard.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionUpdate { session: x } if x.people.len() == 2)).await;
+
+    // the bot may ask, with its token; nobody else
+    let path = format!("/applications/{}/room_sessions/{session}", s.bot.id);
+    let ask = |token: String| s.h.client.get(path.clone()).header(Header::new("x-bot-token", token)).dispatch();
+    let bot = s.h.new_bot(&s.a.0).await.0;
+    let r = ask(s.bot.token.clone()).await;
+    assert_eq!(r.status(), Status::Ok);
+    let seen: Value = r.into_json().await.unwrap();
+    assert_eq!((&seen["channel_id"], seen["people"].as_array().unwrap().len()), (&json!(s.room.id()), 2));
+    assert!(!seen.to_string().contains(&s.b.0.id));
+    assert_eq!(ask(bot.token.clone()).await.status(), Status::NotFound, "another bot");
+    assert_eq!(s.call(&s.a.1, Method::Get, &path, None).await.0, Status::BadRequest, "not even its owner");
+
+    // leaving the call is leaving; the last one ends it
+    let seat = UserVoiceChannel::from_channel(&s.room);
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+    heard.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionUpdate { session: x } if x.people.len() == 1)).await;
+    s.call(&s.a.1, Method::Delete, &format!("/channels/{}/activity", s.room.id()), None).await;
+    heard.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionEnd { id, .. } if *id == session)).await;
+    assert_eq!(ask(s.bot.token.clone()).await.status(), Status::NotFound);
+    delete_voice_state(&seat, &s.a.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn only_with_a_seat_and_a_right_to_the_room() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["type"], "NotConnected");
+    let (_, stranger, _) = s.h.new_user().await;
+    assert_ne!(s.open(&stranger, json!({ "consents": [] })).await.0, Status::Ok);
+    assert_eq!(s.open(&s.b.1, json!({ "platform": "phone" })).await.1["type"], "NotConnected");
+    let seat = s.sit(&s.b.0).await;
+    assert_eq!(s.open(&s.b.1, json!({ "platform": "phone" })).await.1["type"], "InvalidOperation");
+    // while something else runs, it stays
+    let edit = json!({ "activities_enabled": true });
+    s.call(&s.a.1, Method::Patch, &format!("/servers/{}", s.server.id), Some(edit)).await;
+    let base = format!("/channels/{}/activity", s.room.id());
+    assert_eq!(s.call(&s.b.1, Method::Put, &format!("{base}/watch"), None).await.0, Status::Ok);
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["type"], "AlreadyConnected");
+    // and it is not opened by the way of our own activities
+    assert_eq!(s.call(&s.b.1, Method::Put, &format!("{base}/app"), None).await.0, Status::NotFound);
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn before_the_review_only_owner_and_testers() {
+    for state in [RoomAppState::Testing, RoomAppState::Review] {
+        let s = Setup::new(state).await;
+        s.switch(json!({ "enabled": true })).await;
+        s.sit(&s.a.0).await;
+        let seat = s.sit(&s.b.0).await;
+        assert_eq!(s.list(&s.b.1).await["apps"], json!([]));
+        assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::NotFound);
+        assert_eq!(s.list(&s.a.1).await["apps"][0]["test"], true);
+        let (_, body) = s.open(&s.a.1, json!({ "consents": [] })).await;
+        assert_eq!(body["session"]["app"]["test"], true, "{body}");
+        s.set(|app| app.testers = vec![s.b.0.id.clone()]).await;
+        assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+        delete_voice_state(&seat, &s.a.0.id).await.unwrap();
+        delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+    }
+    for state in [RoomAppState::Draft, RoomAppState::Paused] {
+        let s = Setup::new(state).await;
+        s.switch(json!({ "enabled": true })).await;
+        let seat = s.sit(&s.a.0).await;
+        assert_eq!(s.list(&s.a.1).await["apps"], json!([]));
+        assert_eq!(s.open(&s.a.1, json!({ "consents": [] })).await.0, Status::NotFound, "not even its owner");
+        delete_voice_state(&seat, &s.a.0.id).await.unwrap();
+    }
+}
+
+#[rocket::async_test]
+async fn too_young_is_refused_and_not_offered() {
+    let mut s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    let year = Timestamp::now_utc().year();
+    // without a declared age the API refuses the person before this
+    s.set(|app| app.age = RoomAppAge::Sixteen).await;
+    for (born, good) in [(year - 14, false), (year - 17, true)] {
+        s.born(&s.b.0, born).await;
+        assert_eq!(s.list(&s.b.1).await["apps"].as_array().unwrap().len(), good as usize, "{born:?}");
+        let (_, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+        assert_eq!(body["type"] == "AgeRestricted", !good, "{born:?} {body}");
+        assert_eq!(s.running().await, good);
+    }
+    s.call(&s.b.1, Method::Delete, &format!("/channels/{}/activity", s.room.id()), None).await;
+
+    // 18: a declared adult, and an age-restricted room
+    s.set(|app| app.age = RoomAppAge::Adult).await;
+    s.born(&s.b.0, year - 30).await;
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["type"], "AgeRestricted", "an ordinary room");
+    s.room.update(&s.h.db, PartialChannel { nsfw: Some(true), ..Default::default() }, vec![]).await.unwrap();
+    let (status, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    s.call(&s.b.1, Method::Delete, &format!("/channels/{}/activity", s.room.id()), None).await;
+    // the room alone keeps the young out, whatever the activity says
+    s.set(|app| app.age = RoomAppAge::All).await;
+    s.born(&s.b.0, year - 17).await;
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["type"], "AgeRestricted");
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn asked_again_only_for_something_new() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    s.open(&s.b.1, json!({ "consents": ["voice.read"] })).await;
+    let (_, body) = s.open(&s.b.1, json!({})).await;
+    assert_eq!((&body["result"], &body["allowed"]), (&json!("opened"), &json!(["voice.read"])), "{body}");
+    s.set(|app| app.permissions.push(RoomAppPermissionAsk { id: RoomAppPermission::PlaceRead, reason: "Shows the room".into() })).await;
+    let (_, body) = s.open(&s.b.1, json!({})).await;
+    assert_eq!((&body["result"], &body["allowed"]), (&json!("consent_needed"), &json!(["voice.read"])), "{body}");
+    let (_, body) = s.open(&s.b.1, json!({ "consents": ["voice.read"] })).await;
+    assert_eq!(body["allowed"], json!(["voice.read"]), "no is an answer");
+    assert_eq!(s.open(&s.b.1, json!({})).await.1["result"], "opened");
+    // no longer asked for, no longer given
+    s.set(|app| app.permissions.remove(0).reason.clear()).await;
+    assert_eq!(s.open(&s.b.1, json!({})).await.1["allowed"], json!([]));
+    // somebody else runs it now
+    s.set(|app| app.developer = "Fox Games".into()).await;
+    assert_eq!(s.open(&s.b.1, json!({})).await.1["result"], "consent_needed");
+    s.open(&s.b.1, json!({ "consents": [] })).await;
+
+    // taking it back: out of the session, and asked the next time
+    let (_, list) = s.call(&s.b.1, Method::Get, "/users/@me/room_apps", None).await;
+    assert_eq!((&list[0]["app_id"], &list[0]["developer"]), (&json!(s.bot.id), &json!("Fox Games")), "{list}");
+    assert!(s.running().await);
+    let path = format!("/users/@me/room_apps/{}", s.bot.id);
+    assert_eq!(s.call(&s.b.1, Method::Delete, &path, None).await.0, Status::NoContent);
+    assert!(!s.running().await);
+    assert_eq!(s.open(&s.b.1, json!({})).await.1["result"], "consent_needed");
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn it_ends_when_the_right_to_it_ends() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.b.0).await;
+    let start = || async {
+        let (status, body) = s.open(&s.b.1, json!({ "consents": [] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert!(s.running().await);
+    };
+    // the server blocks it, then switches all of them off
+    start().await;
+    assert_eq!(s.switch(json!({ "blocked": ["not an id"] })).await, Status::BadRequest);
+    assert!(s.running().await);
+    assert_eq!(s.switch(json!({ "blocked": [s.bot.id] })).await, Status::Ok);
+    assert!(!s.running().await);
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::NotFound);
+    assert_eq!(s.list(&s.b.1).await["apps"], json!([]));
+    s.switch(json!({ "blocked": [] })).await;
+    start().await;
+    let mut heard = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    s.switch(json!({ "enabled": false })).await;
+    heard.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionEnd { .. })).await;
+    assert!(!s.running().await);
+    s.switch(json!({ "enabled": true })).await;
+    assert!(!s.running().await, "it does not come back by itself");
+
+    // its owner changes the address: a new review, and nobody stays in
+    start().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let mut data = json!({
+        "developer": "Bird Games", "description": "New words", "max_people": 8,
+        "mappings": [{ "prefix": "/", "target": "https://draw.birds.org" }],
+        "platforms": ["desktop"], "places": ["voice"],
+        "permissions": [{ "id": "voice.read", "reason": "Shows who talks" }],
+    });
+    let (_, body) = s.call(&s.a.1, Method::Put, &path, Some(data.clone())).await;
+    assert_eq!(body["app"]["state"], "published", "{body}");
+    assert!(s.running().await, "new words disturb nobody");
+    data["mappings"][0]["target"] = json!("https://draw.birds.org/two");
+    let (_, body) = s.call(&s.a.1, Method::Put, &path, Some(data)).await;
+    assert_eq!(body["app"]["state"], "testing", "{body}");
+    assert!(!s.running().await);
+
+    // the bot is deleted
+    s.set(|app| app.state = RoomAppState::Published).await;
+    start().await;
+    s.h.db.fetch_bot(&s.bot.id).await.unwrap().delete(&s.h.db).await.unwrap();
+    assert!(!s.running().await);
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn every_sign_of_life_looks_again() {
+    let mut s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let year = Timestamp::now_utc().year();
+    s.sit(&s.a.0).await;
+    let seat = s.sit(&s.b.0).await;
+    for who in [&s.a.1, &s.b.1] {
+        let (status, body) = s.open(who, json!({ "consents": [] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+    }
+    assert_eq!(s.still_there().await, 2);
+    // the rating goes up while they are in it: the one below it is out
+    s.born(&s.a.0, year - 30).await;
+    s.born(&s.b.0, year - 14).await;
+    s.set(|app| app.age = RoomAppAge::Sixteen).await;
+    assert_eq!(s.still_there().await, 1);
+    let left = get_room_activity(s.room.id()).await.unwrap().unwrap().people;
+    assert_eq!(left, [s.a.0.id.clone()], "out of the session too, not only of the page");
+    // the room becomes age-restricted: 14 may not open it, 30 may stay
+    s.set(|app| app.age = RoomAppAge::All).await;
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+    assert_eq!(s.still_there().await, 2);
+    s.room.update(&s.h.db, PartialChannel { nsfw: Some(true), ..Default::default() }, vec![]).await.unwrap();
+    assert_eq!(s.still_there().await, 1);
+    // a member in timeout keeps the seat, but not the activity
+    s.room.update(&s.h.db, PartialChannel { nsfw: Some(false), ..Default::default() }, vec![]).await.unwrap();
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+    assert_eq!(s.still_there().await, 2);
+    let path = format!("/servers/{}/members/{}", s.server.id, s.b.0.id);
+    let until = Timestamp::now_utc() + std::time::Duration::from_secs(600);
+    let (status, body) = s.call(&s.a.1, Method::Patch, &path, Some(json!({ "timeout": until }))).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.1["type"], "MissingPermission");
+    assert_eq!(s.still_there().await, 1);
+    // back to testing: only its owner stays; paused: nobody
+    s.set(|app| app.state = RoomAppState::Testing).await;
+    assert_eq!(s.still_there().await, 1);
+    s.set(|app| app.state = RoomAppState::Paused).await;
+    assert_eq!(s.still_there().await, 0);
+    assert!(!s.running().await);
+    delete_voice_state(&seat, &s.a.0.id).await.unwrap();
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn only_as_many_as_it_takes() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    s.set(|app| app.max_people = 1).await;
+    s.sit(&s.a.0).await;
+    let seat = s.sit(&s.b.0).await;
+    assert_eq!(s.open(&s.b.1, json!({ "consents": [] })).await.0, Status::Ok);
+    assert_eq!(s.open(&s.a.1, json!({ "consents": [] })).await.1["type"], "GroupTooLarge");
+    assert_eq!(s.open(&s.b.1, json!({})).await.1["result"], "opened", "who is in it may open it again");
+    delete_voice_state(&seat, &s.a.0.id).await.unwrap();
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}

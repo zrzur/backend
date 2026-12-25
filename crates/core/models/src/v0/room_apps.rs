@@ -1,0 +1,353 @@
+use std::collections::BTreeMap;
+
+use super::{File, RoomActivity};
+
+auto_derived! {
+    /// Where the activity of a bot stands
+    #[derive(Copy, Default, Hash)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    pub enum RoomAppState {
+        /// Being set up; nobody can open it
+        #[default]
+        Draft,
+        /// The owner and the testers can open it
+        Testing,
+        /// Sent in; a person of the platform looks at it. The owner and the
+        /// testers can still open it
+        Review,
+        /// Everybody can open it where a server allows it
+        Published,
+        /// Switched off, by its owner or by the platform
+        Paused,
+    }
+
+    /// What an activity may ask a person for
+    #[derive(Copy, Hash)]
+    pub enum RoomAppPermission {
+        /// Who is speaking, of the people in the activity who allowed it
+        #[cfg_attr(feature = "serde", serde(rename = "voice.read"))]
+        VoiceRead,
+        /// The names of the channel and the server
+        #[cfg_attr(feature = "serde", serde(rename = "place.read"))]
+        PlaceRead,
+        /// Show on the person's profile what they are playing
+        #[cfg_attr(feature = "serde", serde(rename = "presence.write"))]
+        PresenceWrite,
+    }
+
+    #[derive(Copy, Hash)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    pub enum RoomAppPlatform {
+        Desktop,
+        Phone,
+        Web,
+    }
+
+    #[derive(Copy, Hash)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    pub enum RoomAppPlace {
+        /// Voice rooms of servers
+        Voice,
+        /// Text channels (not offered yet)
+        Chat,
+        /// Direct messages and groups (not offered yet)
+        Private,
+    }
+
+    #[derive(Copy, Default, Hash)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    pub enum RoomAppOrientation {
+        #[default]
+        Any,
+        Portrait,
+        Landscape,
+    }
+
+    /// Who an activity is for
+    #[derive(Copy, Default, Hash)]
+    pub enum RoomAppAge {
+        #[default]
+        #[cfg_attr(feature = "serde", serde(rename = "all"))]
+        All,
+        /// People who declared 16 or more
+        #[cfg_attr(feature = "serde", serde(rename = "16"))]
+        Sixteen,
+        /// Declared adults, in age-restricted rooms only
+        #[cfg_attr(feature = "serde", serde(rename = "18"))]
+        Adult,
+    }
+
+    #[derive(Copy, Hash)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    pub enum RoomAppProof {
+        /// A TXT record at `_zrzur-verification.<host>`
+        Dns,
+        /// A line in `https://<host>/.well-known/zrzur-verification.txt`
+        Website,
+    }
+
+    /// Where requests to a path of the activity go
+    pub struct RoomAppMapping {
+        /// Path in the activity's own address, "/" for everything else
+        pub prefix: String,
+        /// Address it goes to, for example `https://api.example.com/v1`
+        pub target: String,
+    }
+
+    pub struct RoomAppPermissionAsk {
+        pub id: RoomAppPermission,
+        /// One line that people read before they allow it
+        pub reason: String,
+    }
+
+    /// A host the owner proved to be theirs
+    pub struct RoomAppVerifiedHost {
+        pub host: String,
+        pub method: RoomAppProof,
+        /// Milliseconds since 1970
+        pub at: i64,
+    }
+
+    /// The activity of a bot: a web page people open together in a room
+    #[derive(Default)]
+    pub struct RoomApp {
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub state: RoomAppState,
+        /// Who makes it, as people read it before they open it
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub developer: String,
+        /// One line about it
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub description: String,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub cover: Option<File>,
+        /// People in one session at most (1 to 99)
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub max_people: i32,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub mappings: Vec<RoomAppMapping>,
+        /// Address used instead of "/" while a tester has it open
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub test_target: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub testers: Vec<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub platforms: Vec<RoomAppPlatform>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub places: Vec<RoomAppPlace>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub orientation: RoomAppOrientation,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub permissions: Vec<RoomAppPermissionAsk>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub age: RoomAppAge,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub verified_hosts: Vec<RoomAppVerifiedHost>,
+        /// Paused: what it was before
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub paused_from: Option<RoomAppState>,
+        /// Paused by the platform: only the platform can start it again
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub stopped: bool,
+        /// Goes up by one with every change
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub revision: i64,
+    }
+
+    /// The activity as its owner sees it
+    pub struct RoomAppOwned {
+        pub app: RoomApp,
+        /// Hosts that still need a proof before it can be tried
+        pub unproved_hosts: Vec<String>,
+        /// The line that proves a host: as a TXT record or in the file
+        pub proof: String,
+    }
+
+    /// The whole activity; what is left out goes back to nothing
+    pub struct DataRoomApp {
+        /// `draft` or `testing`; left out, it stays what it is. A change of
+        /// the addresses, the permissions or the age of an activity that was
+        /// sent in or published takes it back to `testing`
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub state: Option<RoomAppState>,
+        pub developer: String,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub description: String,
+        /// Id of the cover: an uploaded file (`banners`), or the one it has
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub cover: Option<String>,
+        pub max_people: i32,
+        pub mappings: Vec<RoomAppMapping>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub test_target: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub testers: Vec<String>,
+        pub platforms: Vec<RoomAppPlatform>,
+        pub places: Vec<RoomAppPlace>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub orientation: RoomAppOrientation,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub permissions: Vec<RoomAppPermissionAsk>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub age: RoomAppAge,
+    }
+
+    pub struct DataVerifyRoomAppHost {
+        pub host: String,
+        pub method: RoomAppProof,
+    }
+
+    /// The activity of a bot that is open in a room
+    pub struct RoomActivityApp {
+        /// The bot's id
+        pub app_id: String,
+        pub name: String,
+        pub developer: String,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub cover: Option<File>,
+        pub server: String,
+        pub max_people: i32,
+        /// Being tried by its owner and testers: not reviewed yet
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub test: bool,
+        /// By user id: how the activity knows each person in it. A page is
+        /// given these, never the user ids they stand for
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub known_as: BTreeMap<String, RoomAppPerson>,
+    }
+
+    /// A person as an activity and its developer know them
+    pub struct RoomAppPerson {
+        /// Another number in every activity, always the same one in this
+        pub id: String,
+        /// The name others in the room see
+        pub name: String,
+    }
+
+    /// An activity as people see it before they open it
+    pub struct RoomAppCard {
+        /// The bot's id
+        pub app_id: String,
+        pub name: String,
+        pub developer: String,
+        pub description: String,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub cover: Option<File>,
+        pub max_people: i32,
+        pub platforms: Vec<RoomAppPlatform>,
+        pub orientation: RoomAppOrientation,
+        pub age: RoomAppAge,
+        /// What it asks for
+        pub permissions: Vec<RoomAppPermissionAsk>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "String::is_empty", default))]
+        pub terms_of_service_url: String,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "String::is_empty", default))]
+        pub privacy_policy_url: String,
+        /// Being tried by its owner and testers: not reviewed yet
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub test: bool,
+        /// Its bot is on this server
+        pub installed: bool,
+    }
+
+    /// What may be started in a room
+    pub struct RoomAppList {
+        /// The server has activities of bots switched on
+        pub enabled: bool,
+        /// Those whose bot is on the server come first
+        pub apps: Vec<RoomAppCard>,
+        /// What is open there now
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub activity: Option<RoomActivity>,
+    }
+
+    #[derive(Default)]
+    pub struct DataStartRoomApp {
+        /// What the person allows, after they were shown the card (it may be
+        /// nothing). Left out: use what they allowed before, or ask
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub consents: Option<Vec<RoomAppPermission>>,
+        /// Join this session only; it is an error if it is over
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub join: Option<String>,
+        /// Where it will be opened
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub platform: Option<RoomAppPlatform>,
+    }
+
+    /// The answer to a person who wants to open an activity
+    #[cfg_attr(feature = "serde", serde(tag = "result", rename_all = "snake_case"))]
+    #[allow(clippy::large_enum_variant)]
+    pub enum RoomAppStarted {
+        /// Show the card first, then send `consents`. Nothing was started
+        ConsentNeeded {
+            app: RoomAppCard,
+            /// What the person allowed before
+            allowed: Vec<RoomAppPermission>,
+        },
+        /// The person is in it now
+        Opened {
+            session: RoomActivity,
+            /// Address to open, once and only for half a minute
+            open: String,
+            /// For the page, to show to its own server. Good for two minutes
+            launch_token: String,
+            /// The person's number in this activity
+            person: String,
+            allowed: Vec<RoomAppPermission>,
+        },
+    }
+
+    pub struct DataRoomAppLaunchToken {
+        /// The session the page runs in
+        pub session: String,
+    }
+
+    /// A new token for a page that used up the one it had
+    pub struct RoomAppLaunchToken {
+        pub launch_token: String,
+    }
+
+    /// A session as the developer's bot sees it
+    pub struct RoomAppSession {
+        #[cfg_attr(feature = "serde", serde(rename = "_id"))]
+        pub id: String,
+        pub app_id: String,
+        pub channel_id: String,
+        pub server_id: String,
+        /// Milliseconds since 1970
+        pub started_at: i64,
+        /// Who is in it, in the order they came
+        pub people: Vec<RoomAppPerson>,
+        /// Goes up with every change; an older one is never applied
+        pub revision: u64,
+    }
+
+    /// Activities of bots on a server
+    #[derive(Default)]
+    pub struct ServerRoomApps {
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub enabled: bool,
+        /// Those that may not be opened here
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub blocked: Vec<String>,
+    }
+
+    pub struct DataServerRoomApps {
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub enabled: Option<bool>,
+        /// The whole list; replaces the one before
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub blocked: Option<Vec<String>>,
+    }
+
+    /// What a person allowed one activity
+    pub struct RoomAppAllowed {
+        pub app_id: String,
+        pub name: String,
+        pub developer: String,
+        pub allowed: Vec<RoomAppPermission>,
+        /// Milliseconds since 1970
+        pub at: i64,
+    }
+}

@@ -1,3 +1,4 @@
+use revolt_models::v0::RoomApp;
 use revolt_result::Result;
 use ulid::Ulid;
 
@@ -84,6 +85,11 @@ auto_derived_partial!(
         /// bot (`VanityPath::VerifiedBot`)
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub official_server: Option<String>,
+
+        /// The bot's activity, a page people open together in a room
+        /// (proposal 0067). Changed only through `save_room_app`.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub room_app: Option<RoomApp>,
     },
     "PartialBot"
 );
@@ -127,6 +133,7 @@ impl Default for Bot {
             approved_intents: Default::default(),
             interactions_endpoint: Default::default(),
             interactions_secret_version: Default::default(),
+            room_app: None,
             show_creator: Default::default(),
             official_server: Default::default(),
         }
@@ -328,6 +335,15 @@ impl Bot {
         // its slash commands go with it, in every server
         db.delete_all_application_commands(&self.id).await?;
         db.delete_oauth_application(&self.id).await?;
+        // its activity: open sessions, the picture and what people allowed it
+        #[cfg(feature = "voice")]
+        if self.room_app.is_some() {
+            crate::voice::end_app_sessions(&self.id).await?;
+        }
+        if let Some(cover) = self.room_app.as_ref().and_then(|app| app.cover.as_ref()) {
+            db.mark_attachment_as_deleted(&cover.id).await?;
+        }
+        db.delete_room_app_consents(&self.id).await?;
         db.delete_bot(&self.id).await?;
         // its Verified Bot application ends, and the owner's Verified Bot
         // Developer badge follows (through the badge gate)

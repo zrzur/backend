@@ -1,0 +1,187 @@
+//! The activity of a bot, from its owner's side: who may see and change it,
+//! the proof of a host, and that everything goes with the bot or the person.
+//! Runs on REFERENCE and MONGODB (TEST_DB). No network: what a host answers
+//! is set (`set_test_answer`).
+use revolt_database::{Bot, RoomAppConsent, Session, User};
+use revolt_models::v0::RoomAppPermission;
+use rocket::http::{ContentType, Header, Method, Status};
+use serde_json::{json, Value};
+
+use crate::util::{ownership_probe::set_test_answer, test::TestHarness};
+
+struct Setup {
+    h: TestHarness,
+    owner: User,
+    session: Session,
+    bot: Bot,
+}
+
+async fn setup() -> Setup {
+    let h = TestHarness::new().await;
+    let (_, session, owner) = h.new_user().await;
+    let (bot, _) = h.new_bot(&owner).await;
+    Setup { h, owner, session, bot }
+}
+
+async fn call(h: &TestHarness, token: &str, method: Method, path: &str, body: Option<Value>) -> (Status, Value) {
+    let mut r = h.client.req(method, path.to_string()).header(Header::new("x-session-token", token.to_string()));
+    if let Some(body) = body {
+        r = r.header(ContentType::JSON).body(body.to_string());
+    }
+    let r = r.dispatch().await;
+    let status = r.status();
+    (status, serde_json::from_str(&r.into_string().await.unwrap_or_default()).unwrap_or(Value::Null))
+}
+
+/// A host of its own per test: the answers are shared in one process
+fn activity(host: &str) -> Value {
+    json!({
+        "developer": "Bird Games",
+        "description": "Draw together",
+        "max_people": 8,
+        "mappings": [{ "prefix": "/", "target": format!("https://{host}") }],
+        "platforms": ["desktop"],
+        "places": ["voice"],
+        "permissions": [{ "id": "voice.read", "reason": "Shows who is talking" }],
+        "age": "16",
+    })
+}
+
+#[rocket::async_test]
+async fn only_the_owner_sees_and_changes_it() {
+    let s = setup().await;
+    let (_, stranger, _) = s.h.new_user().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    assert_eq!(call(&s.h, &s.session.token, Method::Get, &path, None).await.0, Status::NotFound);
+    let (status, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(activity("a.birds.org"))).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["app"]["state"], "draft");
+    assert_eq!(body["app"]["age"], "16");
+    assert_eq!(body["unproved_hosts"], json!(["a.birds.org"]));
+    // stored as it was sent
+    let (_, read) = call(&s.h, &s.session.token, Method::Get, &path, None).await;
+    assert_eq!(read, body);
+    for method in [Method::Get, Method::Delete] {
+        assert_eq!(call(&s.h, &stranger.token, method, &path, None).await.0, Status::NotFound);
+    }
+    assert_eq!(call(&s.h, &stranger.token, Method::Put, &path, Some(activity("a.birds.org"))).await.0, Status::NotFound);
+    // the ordinary answers about the bot do not carry it
+    let (_, bot) = call(&s.h, &s.session.token, Method::Get, &format!("/bots/{}", s.bot.id), None).await;
+    assert!(!bot.to_string().contains("birds.org"), "{bot}");
+
+    assert_eq!(call(&s.h, &s.session.token, Method::Delete, &path, None).await.0, Status::NoContent);
+    assert_eq!(call(&s.h, &s.session.token, Method::Get, &path, None).await.0, Status::NotFound);
+    // and again from nothing
+    assert_eq!(call(&s.h, &s.session.token, Method::Put, &path, Some(activity("a.birds.org"))).await.0, Status::Ok);
+}
+
+#[rocket::async_test]
+async fn a_host_has_to_be_proved_before_anybody_opens_it() {
+    let s = setup().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let verify = format!("{path}/verify_host");
+    let mut data = activity("b.birds.org");
+    data["mappings"].as_array_mut().unwrap().push(json!({ "prefix": "/api", "target": "https://api.b.birds.org/v1" }));
+    let (_, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data.clone())).await;
+    let proof = body["proof"].as_str().unwrap().to_string();
+
+    data["state"] = json!("testing");
+    let (status, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data.clone())).await;
+    assert_eq!((status, body["error"].as_str()), (Status::BadRequest, Some("unproved_hosts")), "{body}");
+
+    let ask = |host: &str, method: &str| Some(json!({ "host": host, "method": method }));
+    // a host it does not use is not looked at
+    let (_, body) = call(&s.h, &s.session.token, Method::Post, &verify, ask("other.org", "dns")).await;
+    assert_eq!(body["error"], "host");
+    let (_, body) = call(&s.h, &s.session.token, Method::Post, &verify, ask("b.birds.org", "dns")).await;
+    assert_eq!(body["error"], "proof_not_found");
+    // somebody else's proof is none
+    set_test_answer("dns:_zrzur-verification.b.birds.org", vec!["zrzur-verification=0123".into()]);
+    let (_, body) = call(&s.h, &s.session.token, Method::Post, &verify, ask("b.birds.org", "dns")).await;
+    assert_eq!(body["error"], "proof_not_found");
+
+    set_test_answer("dns:_zrzur-verification.b.birds.org", vec!["v=spf1 -all".into(), proof.clone()]);
+    let (status, body) = call(&s.h, &s.session.token, Method::Post, &verify, ask("b.birds.org", "dns")).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(body["unproved_hosts"], json!(["api.b.birds.org"]));
+    set_test_answer("web:api.b.birds.org", vec![proof]);
+    let (status, body) = call(&s.h, &s.session.token, Method::Post, &verify, ask("api.b.birds.org", "website")).await;
+    assert_eq!((status, &body["unproved_hosts"]), (Status::Ok, &json!([])), "{body}");
+
+    let (status, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data.clone())).await;
+    assert_eq!((status, body["app"]["state"].as_str()), (Status::Ok, Some("testing")), "{body}");
+    // the owner cannot publish alone
+    data["state"] = json!("published");
+    let (status, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data)).await;
+    assert_eq!((status, body["error"].as_str()), (Status::BadRequest, Some("state")));
+}
+
+#[rocket::async_test]
+async fn testers_are_friends() {
+    let mut s = setup().await;
+    let (_, _, mut friend) = s.h.new_user().await;
+    let (_, _, stranger) = s.h.new_user().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let mut data = activity("c.birds.org");
+    for id in [&friend.id, &stranger.id] {
+        data["testers"] = json!([id]);
+        assert_eq!(call(&s.h, &s.session.token, Method::Put, &path, Some(data.clone())).await.0, Status::Forbidden);
+    }
+    friend.add_friend(&s.h.db, &s.h.amqp, &mut s.owner).await.unwrap();
+    let mut friend = s.h.db.fetch_user(&friend.id).await.unwrap();
+    s.owner = s.h.db.fetch_user(&s.owner.id).await.unwrap();
+    s.owner.add_friend(&s.h.db, &s.h.amqp, &mut friend).await.unwrap();
+    data["testers"] = json!([friend.id]);
+    let (status, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data)).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    // a deleted account is no tester any more
+    s.h.db.forget_room_app_person(&friend.id).await.unwrap();
+    assert!(s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap().testers.is_empty());
+}
+
+#[rocket::async_test]
+async fn an_older_copy_never_overwrites_a_newer_one() {
+    let s = setup().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    call(&s.h, &s.session.token, Method::Put, &path, Some(activity("d.birds.org"))).await;
+    let old = s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    let mut stopped = old.clone();
+    stopped.stopped = true;
+    stopped.revision += 1;
+    assert!(s.h.db.save_room_app(&s.bot.id, Some(old.revision), Some(&stopped)).await.unwrap());
+    assert!(!s.h.db.save_room_app(&s.bot.id, Some(old.revision), Some(&old)).await.unwrap());
+    assert!(!s.h.db.save_room_app(&s.bot.id, None, Some(&old)).await.unwrap());
+    assert!(s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap().stopped);
+    // stopped by the platform: removing it is no way out
+    assert_eq!(call(&s.h, &s.session.token, Method::Delete, &path, None).await.0, Status::Forbidden);
+}
+
+#[rocket::async_test]
+async fn what_people_allowed_goes_with_the_person_and_with_the_bot() {
+    let s = setup().await;
+    let (mut account, _, person) = s.h.new_user().await;
+    let (_, _, other) = s.h.new_user().await;
+    let (second, _) = s.h.new_bot(&s.owner).await;
+    for (user, app) in [(&person.id, &s.bot.id), (&person.id, &second.id), (&other.id, &s.bot.id), (&other.id, &second.id)] {
+        let consent = RoomAppConsent {
+            id: RoomAppConsent::key(user, app),
+            user: user.clone(),
+            app: app.clone(),
+            allowed: vec![RoomAppPermission::VoiceRead],
+            asked: vec![RoomAppPermission::VoiceRead],
+            developer: "Bird Games".into(),
+            at: 1,
+        };
+        s.h.db.save_room_app_consent(&consent).await.unwrap();
+        assert_eq!(s.h.db.fetch_room_app_consent(user, app).await.unwrap(), Some(consent));
+    }
+    // stored without compression, so the text is there to be found
+    let zip = revolt_database::build_export_zip(&s.h.db, &account, &person).await.unwrap();
+    let text = String::from_utf8_lossy(&zip);
+    assert!(text.contains("activities.json") && text.contains(&second.id) && text.contains("voice.read"));
+    account.mark_deleted(&s.h.db).await.unwrap();
+    assert!(s.h.db.fetch_room_app_consents(&person.id).await.unwrap().is_empty());
+    s.h.db.fetch_bot(&s.bot.id).await.unwrap().delete(&s.h.db).await.unwrap();
+    let left = s.h.db.fetch_room_app_consents(&other.id).await.unwrap();
+    assert_eq!(left.iter().map(|c| c.app.as_str()).collect::<Vec<_>>(), [second.id.as_str()]);
+}

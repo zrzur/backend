@@ -1,0 +1,279 @@
+//! The activity of a bot as a voice room's activity: its place in the room's
+//! state (`activity`), a list of sessions by app, and what the bot hears.
+//!
+//! `room_app:sessions:{app}` is a hash, session id → room. It only helps to
+//! find a session; the room's own state decides whether it still runs, and
+//! an entry that proves wrong is removed when it is read.
+use std::collections::BTreeMap;
+
+use redis_kiss::AsyncCommands;
+use revolt_models::v0::{RoomActivity, RoomActivityApp, RoomActivityKind, RoomAppPerson, RoomAppSession};
+use revolt_result::{create_error, Result, ToRevoltError};
+use ulid::Ulid;
+
+use super::{change_room_activity, get_connection, get_room_activity, leave, ActivityChange};
+use crate::events::client::EventV1;
+
+/// Longer than any room's state is kept
+const KEEP_SECONDS: usize = 7 * 24 * 60 * 60;
+
+fn sessions_key(app_id: &str) -> String {
+    format!("room_app:sessions:{app_id}")
+}
+
+/// Go into this activity, or start it. `person` is how the activity knows
+/// them; `wanted` is the session the person means to join.
+pub fn join_app(
+    before: Option<RoomActivity>,
+    app: &RoomActivityApp,
+    user_id: &str,
+    person: &RoomAppPerson,
+    wanted: Option<&str>,
+) -> Result<ActivityChange> {
+    let Some(mut activity) = before else {
+        if wanted.is_some() {
+            return Err(create_error!(NotFound));
+        }
+        return Ok(ActivityChange::To(Some(RoomActivity {
+            id: Ulid::new().to_string(),
+            kind: RoomActivityKind::App,
+            host: user_id.to_string(),
+            people: vec![user_id.to_string()],
+            revision: 0,
+            watch: None,
+            app: Some(RoomActivityApp {
+                known_as: BTreeMap::from([(user_id.to_string(), person.clone())]),
+                ..app.clone()
+            }),
+        })));
+    };
+    if wanted.is_some_and(|id| id != activity.id) {
+        return Err(create_error!(NotFound));
+    }
+    let Some(running) = activity.app.as_mut().filter(|running| running.app_id == app.app_id) else {
+        return Err(create_error!(AlreadyConnected));
+    };
+    if activity.people.iter().any(|id| id == user_id) {
+        return Ok(ActivityChange::Same);
+    }
+    if activity.people.len() >= running.max_people.max(1) as usize {
+        return Err(create_error!(GroupTooLarge { max: running.max_people.max(1) as usize }));
+    }
+    running.known_as.insert(user_id.to_string(), person.clone());
+    activity.people.push(user_id.to_string());
+    Ok(ActivityChange::To(Some(activity)))
+}
+
+/// Before a state is written: nobody is known in it who is not in it
+pub(super) fn settle(activity: &mut RoomActivity) {
+    if let Some(app) = &mut activity.app {
+        let people = &activity.people;
+        app.known_as.retain(|user, _| people.contains(user));
+    }
+}
+
+/// The session as its bot sees it: numbers, no user ids
+pub fn app_session(channel_id: &str, activity: &RoomActivity) -> Option<RoomAppSession> {
+    let app = activity.app.as_ref()?;
+    Some(RoomAppSession {
+        id: activity.id.clone(),
+        app_id: app.app_id.clone(),
+        channel_id: channel_id.to_string(),
+        server_id: app.server.clone(),
+        started_at: Ulid::from_string(&activity.id).map(|id| id.timestamp_ms() as i64).unwrap_or_default(),
+        people: activity.people.iter().filter_map(|user| app.known_as.get(user).cloned()).collect(),
+        revision: activity.revision,
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum News {
+    Start(RoomAppSession),
+    People(RoomAppSession),
+    End(RoomAppSession),
+}
+
+fn news(channel_id: &str, before: Option<&RoomActivity>, after: Option<&RoomActivity>) -> Vec<News> {
+    let of = |activity: Option<&RoomActivity>| activity.and_then(|a| app_session(channel_id, a));
+    match (of(before), of(after)) {
+        (Some(old), Some(new)) if old.id == new.id => {
+            if old.people == new.people { vec![] } else { vec![News::People(new)] }
+        }
+        (old, new) => old.map(News::End).into_iter().chain(new.map(News::Start)).collect(),
+    }
+}
+
+/// After a state was written: keep the list right and tell the bot. A fault
+/// here is only logged: the room's state is written already.
+pub(super) async fn tell_app(channel_id: &str, before: Option<&RoomActivity>, after: Option<&RoomActivity>) {
+    for news in news(channel_id, before, after) {
+        let (app, event) = match news {
+            News::Start(session) => {
+                if let Err(error) = remember(&session).await {
+                    log::error!("activity session not listed: {error:?}");
+                }
+                (session.app_id.clone(), EventV1::RoomAppSessionStart { session })
+            }
+            News::People(session) => (session.app_id.clone(), EventV1::RoomAppSessionUpdate { session }),
+            News::End(session) => {
+                if let Err(error) = forget(&session.app_id, &session.id).await {
+                    log::error!("activity session still listed: {error:?}");
+                }
+                let RoomAppSession { id, app_id, channel_id, server_id, .. } = session;
+                (app_id.clone(), EventV1::RoomAppSessionEnd { id, app_id, channel_id, server_id })
+            }
+        };
+        event.private(app).await;
+    }
+}
+
+async fn remember(session: &RoomAppSession) -> Result<()> {
+    let key = sessions_key(&session.app_id);
+    let mut conn = get_connection().await?;
+    conn.hset::<_, _, _, ()>(&key, &session.id, &session.channel_id).await.to_internal_error()?;
+    conn.expire::<_, ()>(&key, KEEP_SECONDS).await.to_internal_error()
+}
+
+async fn forget(app_id: &str, session_id: &str) -> Result<()> {
+    get_connection().await?.hdel::<_, _, ()>(sessions_key(app_id), session_id).await.to_internal_error()
+}
+
+/// A running session of this app, with its room
+pub async fn find_app_session(app_id: &str, session_id: &str) -> Result<Option<(String, RoomActivity)>> {
+    let channel: Option<String> =
+        get_connection().await?.hget(sessions_key(app_id), session_id).await.to_internal_error()?;
+    let Some(channel) = channel else { return Ok(None) };
+    let running = get_room_activity(&channel)
+        .await?
+        .filter(|a| a.id == session_id && a.app.as_ref().is_some_and(|app| app.app_id == app_id));
+    if running.is_none() {
+        forget(app_id, session_id).await?;
+    }
+    Ok(running.map(|activity| (channel, activity)))
+}
+
+/// The rooms this app is open in, as far as the list knows
+async fn rooms_of(app_id: &str) -> Result<Vec<String>> {
+    get_connection().await?.hvals(sessions_key(app_id)).await.to_internal_error()
+}
+
+/// End what runs in a room if it is an app that `over` names
+async fn end_in(channel_id: &str, over: &(impl Fn(&str) -> bool + Sync)) -> Result<()> {
+    change_room_activity(channel_id, |before| {
+        Ok(match before {
+            Some(a) if a.app.as_ref().is_some_and(|app| over(&app.app_id)) => ActivityChange::To(None),
+            _ => ActivityChange::Same,
+        })
+    })
+    .await?;
+    Ok(())
+}
+
+/// End this app everywhere: it was changed, paused or removed
+pub async fn end_app_sessions(app_id: &str) -> Result<()> {
+    for channel in rooms_of(app_id).await? {
+        end_in(&channel, &|id| id == app_id).await?;
+    }
+    Ok(())
+}
+
+/// End apps in some rooms: a server blocked them or switched them off
+pub async fn end_apps_in(channels: &[String], over: impl Fn(&str) -> bool + Sync) -> Result<()> {
+    for channel in channels {
+        end_in(channel, &over).await?;
+    }
+    Ok(())
+}
+
+/// Take one person out of every session of this app: they took back what
+/// they had allowed
+pub async fn leave_app(app_id: &str, user_id: &str) -> Result<()> {
+    for channel in rooms_of(app_id).await? {
+        change_room_activity(&channel, |before| {
+            Ok(match before {
+                Some(a) if a.app.as_ref().is_some_and(|app| app.app_id == app_id) => leave(Some(a), user_id),
+                _ => ActivityChange::Same,
+            })
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revolt_result::ErrorType;
+
+    fn p(id: &str) -> RoomAppPerson {
+        RoomAppPerson { id: id.into(), name: format!("bird {id}") }
+    }
+    fn app(id: &str) -> RoomActivityApp {
+        RoomActivityApp {
+            app_id: id.into(),
+            name: "Draw".into(),
+            developer: "Birds".into(),
+            cover: None,
+            server: "s".into(),
+            max_people: 2,
+            test: false,
+            known_as: BTreeMap::new(),
+        }
+    }
+    fn state(change: Result<ActivityChange>) -> RoomActivity {
+        match change.unwrap() {
+            ActivityChange::To(Some(mut a)) => {
+                settle(&mut a);
+                a
+            }
+            _ => panic!("no new state"),
+        }
+    }
+
+    #[test]
+    fn come_and_go() {
+        let one = state(join_app(None, &app("x"), "a", &p("1"), None));
+        assert_eq!((one.kind, one.host.as_str()), (RoomActivityKind::App, "a"));
+        assert!(matches!(join_app(Some(one.clone()), &app("x"), "a", &p("1"), None), Ok(ActivityChange::Same)), "already in");
+        let two = state(join_app(Some(one.clone()), &app("x"), "b", &p("2"), Some(&one.id)));
+        assert_eq!(app_session("c", &two).unwrap().people, [p("1"), p("2")]);
+        let full = join_app(Some(two.clone()), &app("x"), "c", &p("3"), None).err().unwrap();
+        assert!(matches!(full.error_type, ErrorType::GroupTooLarge { max: 2 }));
+        let other = join_app(Some(one.clone()), &app("y"), "b", &p("2"), None).err().unwrap();
+        assert!(matches!(other.error_type, ErrorType::AlreadyConnected));
+        // a session that is over is not started again by joining it
+        for before in [None, Some(one.clone())] {
+            let gone = join_app(before, &app("x"), "b", &p("2"), Some("old")).err().unwrap();
+            assert!(matches!(gone.error_type, ErrorType::NotFound));
+        }
+        let left = state(Ok(leave(Some(two), "a")));
+        assert_eq!(left.app.as_ref().unwrap().known_as, BTreeMap::from([("b".to_string(), p("2"))]));
+    }
+
+    #[test]
+    fn a_full_room_stays_small() {
+        let mut a = state(join_app(None, &RoomActivityApp { max_people: 99, ..app("x") }, "a", &p("1"), None));
+        for i in 1..99 {
+            let person = RoomAppPerson { id: "0123456789abcdef0123456789abcdef".into(), name: "\u{0637}".repeat(32) };
+            let user = format!("01HZZZZZZZZZZZZZZZZZZZZZ{i:02}");
+            a = state(join_app(Some(a), &app("x"), &user, &person, None));
+        }
+        assert_eq!(a.people.len(), 99);
+        let size = serde_json::to_string(&a).unwrap().len();
+        assert!(size < 24 * 1024, "{size} bytes go to everybody who sees the room");
+    }
+
+    #[test]
+    fn what_the_bot_hears() {
+        let one = state(join_app(None, &app("x"), "a", &p("1"), None));
+        let two = state(join_app(Some(one.clone()), &app("x"), "b", &p("2"), None));
+        let other = state(join_app(None, &app("y"), "a", &p("9"), None));
+        let s = |a: &RoomActivity| app_session("c", a).unwrap();
+        assert_eq!(news("c", None, Some(&one)), [News::Start(s(&one))]);
+        assert_eq!(news("c", Some(&one), Some(&two)), [News::People(s(&two))]);
+        assert_eq!(news("c", Some(&two), Some(&two)), []);
+        assert_eq!(news("c", Some(&two), None), [News::End(s(&two))]);
+        assert_eq!(news("c", Some(&two), Some(&other)), [News::End(s(&two)), News::Start(s(&other))]);
+        assert!(!format!("{:?}", s(&two)).contains("\"a\""), "no user ids");
+    }
+}

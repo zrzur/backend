@@ -643,6 +643,21 @@ pub enum EventV1 {
         /// Server time in milliseconds since 1970
         now: u64,
     },
+    /// To a bot only: its activity was opened in a room
+    RoomAppSessionStart {
+        session: revolt_models::v0::RoomAppSession,
+    },
+    /// To a bot only: people came or went
+    RoomAppSessionUpdate {
+        session: revolt_models::v0::RoomAppSession,
+    },
+    /// To a bot only: the session is over
+    RoomAppSessionEnd {
+        id: String,
+        app_id: String,
+        channel_id: String,
+        server_id: String,
+    },
     /// Someone played a soundboard sound in a voice channel
     SoundboardPlay {
         channel_id: String,

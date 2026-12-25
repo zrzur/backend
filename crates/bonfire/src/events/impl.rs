@@ -1687,6 +1687,9 @@ impl State {
                 }
             }
             EventV1::UserRelationship { user, .. } => cache.limit_user(user),
+            // numbers next to user ids: a bot must not learn who is who. The
+            // bot whose activity it is hears of it in `RoomAppSession…`
+            EventV1::RoomActivityUpdate { activity: Some(activity), .. } if activity.app.is_some() => return false,
             EventV1::VoiceChannelJoin { .. }
             | EventV1::VoiceChannelLeave { .. }
             | EventV1::VoiceChannelMove { .. }

@@ -7,6 +7,8 @@ auto_derived! {
         Draw,
         /// One video at the same moment for everybody
         Watch,
+        /// The activity of a bot, see `app`
+        App,
     }
 
     /// Where a video of "watch together" comes from
@@ -70,6 +72,9 @@ auto_derived! {
         pub revision: u64,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub watch: Option<WatchState>,
+        /// Which activity, while `kind` is `app`
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub app: Option<super::RoomActivityApp>,
     }
 
     /// The state of a room and what may be started there
