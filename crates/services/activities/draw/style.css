@@ -1,28 +1,67 @@
-:root{--bg:#0a0b12;--box:#11121c;--card:#191b2a;--field:#1d1f31;--line:#242739;--text:#eceef8;--muted:#9aa0b8;--accent:#e0567f;--good:#5fd39a;font:15px/1.4 "IBM Plex Sans","IBM Plex Sans Arabic","Segoe UI",system-ui,sans-serif;color:var(--text)}
-*{box-sizing:border-box;margin:0}body{background:var(--bg);height:100vh;overflow:hidden;user-select:none}
-main{height:100%;display:grid;gap:10px;padding:10px;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 230px;grid-template-areas:"h h""p a""t a"}
-header{grid-area:h;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;min-height:34px}
-.turn{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.word{font-size:20px;font-weight:600;text-align:center}.clock{text-align:end;font-variant-numeric:tabular-nums;font-size:18px;font-weight:600}.clock.late{color:var(--accent)}
-.hint{letter-spacing:.28em;direction:ltr;unicode-bidi:isolate}
-.paper{grid-area:p;position:relative;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:start center;min-height:0}
-canvas{background:#fbfaf7;border-radius:12px;max-width:100%;max-height:100%;aspect-ratio:8/5;touch-action:none;display:block}
-canvas.mine{cursor:crosshair}
-.over{position:absolute;inset:0;display:grid;place-content:center;gap:14px;text-align:center;justify-items:center;background:var(--box);border-radius:12px;padding:16px}
-.over[hidden]{display:none}.over h1{font-size:24px;font-weight:600}.over p{color:var(--muted);max-width:46ch}.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
-.over ol{list-style:none;padding:0;min-width:240px;display:grid;gap:4px}.over li{display:flex;justify-content:space-between;gap:24px;padding:4px 0;border-bottom:1px solid var(--line)}.over li:last-child{border:0}
-button{font:inherit;color:var(--text);background:#23253b;border:0;border-radius:10px;height:40px;padding:0 18px;cursor:pointer;transition:background .12s,transform .12s}button:hover{background:#2a2d45}button:active{transform:scale(.97)}button.main{background:var(--accent);color:#fff;font-weight:600}button.main:hover{filter:brightness(1.08)}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-aside{grid-area:a;background:var(--box);border-radius:12px;display:flex;flex-direction:column;min-height:0;padding:10px;gap:8px}
-#people{list-style:none;padding:0;display:grid;gap:2px}#people li{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:8px}#people li.me{background:var(--card)}#people .n{unicode-bidi:plaintext;text-align:start;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#people .s{color:var(--muted);font-variant-numeric:tabular-nums}
-.dot{width:8px;height:8px;border-radius:4px;background:transparent;flex:none}.dot.draws{background:var(--accent)}.dot.found{background:var(--good)}
-#talk{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;font-size:14px}#talk p{overflow-wrap:anywhere;user-select:text}#talk b{font-weight:600}#talk .ok{color:var(--good)}
-form[hidden]{display:none}input{width:100%;height:42px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:10px;padding:0 12px}input::placeholder{color:var(--muted)}
-footer{grid-area:t;display:flex;gap:14px;align-items:center;justify-content:center;flex-wrap:wrap}footer[hidden]{display:none}
-#colours,#widths{display:flex;gap:6px;align-items:center}#colours button{width:28px;height:28px;padding:0;border-radius:8px;border:2px solid transparent;background-clip:padding-box}#colours button.on{border-color:var(--text)}
-#widths button{width:34px;height:34px;padding:0;display:grid;place-items:center;background:none;border:2px solid transparent}#widths button.on{border-color:var(--accent)}#widths i{background:var(--text);border-radius:50%}
-#undo,#wipe{width:38px;height:38px;padding:0;background:none;display:grid;place-items:center}#undo:hover,#wipe:hover{background:#23253b}svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-/* narrow: the names (four in a row) and the last guesses have a row that always fits, the drawing takes the rest */
-@media(max-width:640px){main{gap:8px;padding:8px;grid-template:auto minmax(0,1fr) auto auto/minmax(0,1fr);grid-template-areas:"h""p""t""a"}header{grid-template-columns:minmax(0,1fr) auto;min-height:28px}.word{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.turn{display:none}
-aside{padding:6px 8px;gap:4px}#people{flex:none;grid-template-columns:repeat(4,minmax(0,1fr))}#people li{padding:2px 6px;gap:6px;font-size:13px;min-width:0}#people .n{flex:0 1 auto}#talk{flex:none;height:42px;font-size:13px}#talk p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}input{height:36px}footer{gap:6px 4px}#colours{gap:2px}#colours button{width:22px;height:22px}#widths{gap:0}#widths button,#undo,#wipe{width:30px;height:30px}}
-/* and low: one line of guesses, everything a little closer */
-@media(max-width:640px) and (max-height:400px){main{gap:4px;padding:6px}header{min-height:24px}.word{font-size:16px}.clock{font-size:15px}#talk{height:20px}input{height:32px}.over{gap:8px;padding:8px}.over h1{font-size:18px}button{height:34px}}
+/* The app cuts the page round at --outer. The page's own ground reaches its edges, and what lies in a
+   corner has the radius that is left after the gap: outer - gap. */
+:root{--outer:12px;--gap:4px;--in:calc(var(--outer) - var(--gap));--bg:#0a0b12;--box:#11121c;--card:#191b2a;--field:#1d1f31;--line:#242739;--text:#eceef8;--muted:#9aa0b8;--accent:#e0567f;--good:#5fd39a;
+  --head:44px;--row:48px;--side:0px;--low:clamp(120px,27vh,300px);
+  /* the board: as large as fits, always 8 to 5 */
+  --free-w:calc(100vw - var(--side) - 2*var(--gap));--free-h:calc(100vh - var(--head) - 8px - var(--row) - var(--low));--board:min(var(--free-w),var(--free-h)*1.6);
+  font:15px/1.4 "IBM Plex Sans","IBM Plex Sans Arabic","Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--bg)}
+*{box-sizing:border-box;margin:0}[hidden]{display:none!important}body{background:var(--bg);height:100vh;overflow:hidden;user-select:none}
+svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+main{height:100%;overflow:clip;display:grid;grid-template:var(--head) auto minmax(0,1fr)/minmax(0,1fr);grid-template-areas:"h""s""a"}
+
+header{grid-area:h;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;padding:0 12px}
+.turn{min-width:0;line-height:1.25;font-size:13px;color:var(--muted)}.turn>*{display:block;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.turn span{color:var(--text)}
+.word{font-size:20px;font-weight:600;text-align:center;max-width:62vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.word.good{color:var(--good)}.word small{font-size:15px;font-weight:400;color:var(--muted)}
+.slots{display:flex;gap:16px;justify-content:center}.slots span{display:flex;gap:4px}.slots i{width:clamp(8px,1.9vw,16px);height:14px;border-bottom:3px solid var(--muted);border-radius:1px}
+.clock{justify-self:end;display:flex;align-items:center;gap:6px;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text)}.clock svg{color:var(--muted);width:18px;height:18px}.clock span{min-width:2ch;text-align:end}.clock.off{visibility:hidden}.clock.late,.clock.late svg{color:var(--accent)}
+
+.stage{grid-area:s;container:stage/inline-size;display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0;min-height:0}
+.time{width:var(--board);height:4px;margin-bottom:4px;border-radius:2px;background:var(--field);overflow:hidden;flex:none}.time.off{visibility:hidden}.time i{display:block;height:100%;border-radius:2px;background:var(--text);transform:scaleX(0);transform-origin:left}[dir=rtl] .time i{transform-origin:right}.time.late i{background:var(--accent)}
+.paper{position:relative;width:var(--board);aspect-ratio:8/5;flex:none;border-radius:var(--in);overflow:hidden;container-type:size}
+canvas{display:block;background:#fbfaf7;width:100%;height:100%;touch-action:none}canvas.mine{cursor:crosshair}
+.free{position:absolute;inset:0;display:grid;place-content:center;gap:4px;text-align:center;color:#5b5e70;padding:12px;pointer-events:none}.free b{font-size:18px;font-weight:600;color:#1c1d26}
+.over{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;text-align:center;background:var(--box);padding:12px}
+.over h1{font-size:24px;line-height:1.25;font-weight:600;overflow-wrap:anywhere}.over p{color:var(--muted);max-width:46ch}.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.paper:has(>.over:not([hidden],.word-was)) canvas{visibility:hidden}
+/* the round is over: the drawing stays to be looked at */
+.over.word-was{inset:auto 0 0;padding:8px 14px;display:flex;flex-wrap:wrap;gap:0 8px;justify-content:center;align-items:baseline}.over.word-was h1{color:var(--good)}
+.ranks{list-style:none;padding:0;width:min(320px,80cqw);display:grid}.ranks li{display:flex;gap:10px;padding:5px 8px;border-radius:var(--in);text-align:start}.ranks li.me{background:var(--card)}.ranks li:first-child{font-size:18px;font-weight:600}.ranks .r{min-width:2ch;color:var(--muted)}
+@container (min-height:480px){.over{gap:22px}.over h1{font-size:32px}.over p{font-size:18px}.over button{height:52px;padding:0 26px;font-size:19px}.ranks{width:min(440px,80cqw);font-size:18px}.ranks li{padding:8px 12px}.ranks li:first-child{font-size:22px}.over.word-was{gap:0 12px;padding:12px}}
+@container (max-height:330px){.over{gap:8px}.over h1{font-size:20px}.ranks li:nth-child(n+4):not(.me){display:none}.ranks li{padding:2px 8px}}
+@container (max-height:230px){.over{gap:6px;padding:6px}.over h1{font-size:17px}.over p{font-size:13px;line-height:1.3}.over button{height:32px;padding:0 12px}.over.word-was{gap:0 6px;padding:4px 10px}.ranks li:nth-child(n+3):not(.me){display:none}.free b{font-size:15px}.free{font-size:13px}}
+button{font:inherit;color:var(--text);background:var(--field);border:0;border-radius:var(--in);height:40px;padding:0 18px;cursor:pointer;transition:background .12s,color .12s,transform .12s}button:hover{background:var(--line)}button:active{transform:scale(.97)}button.main{background:var(--accent);color:#fff;font-weight:600}button.main:hover{filter:brightness(1.08)}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* one row for what I do now; its height never changes, so nothing jumps */
+.do{width:max(var(--board),min(100%,340px));height:var(--row);flex:none;display:grid;align-items:center;padding:0 var(--gap)}
+.note{text-align:center;color:var(--muted);line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.note:empty{display:none}.note.good{color:var(--good);font-weight:600}
+form{width:min(100%,560px);justify-self:center}input{display:block;width:100%;height:40px;font:inherit;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:var(--in);padding:0 12px;outline:0}input:focus{border-color:var(--accent)}input::placeholder{color:var(--muted)}
+#tools{display:flex;align-items:center;justify-content:center;gap:clamp(4px,1.6vw,18px)}#colours{display:grid;grid-template-columns:repeat(12,auto);gap:6px}#widths{display:flex}
+#colours button{width:26px;height:26px;padding:0;border-radius:var(--in);box-shadow:inset 0 0 0 1px #ffffff2e}#colours button.on{outline:2px solid var(--text);outline-offset:2px}
+#widths button,#undo,#wipe{width:32px;height:36px;padding:0;background:none;display:grid;place-items:center;color:var(--muted)}#widths button:hover,#undo:hover,#wipe:hover{color:var(--text)}#widths button.on{color:var(--accent)}#widths i{background:currentColor;border-radius:50%}
+
+aside{grid-area:a;background:var(--box);display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr) minmax(0,1fr);min-height:0;overflow:hidden}
+#people,#talk{min-height:0;overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding:var(--gap)}
+#people{list-style:none;position:relative}#people li{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:var(--in)}
+#people li.me{background:var(--card);position:sticky;bottom:0;top:0;z-index:1}#people li.draws{background:var(--box);position:sticky;top:0;z-index:2}#people li.me.draws{background:var(--card)}#people li.draws~li.me{top:30px}
+.mark{width:16px;flex:none;display:grid;place-items:center;color:var(--accent)}.mark svg{width:16px;height:16px;display:none}.draws .mark svg{display:block}.found .mark::after{content:"";width:8px;height:8px;border-radius:4px;background:var(--good)}
+.n{unicode-bidi:plaintext;text-align:start;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}[dir=rtl] .n{text-align:right}[dir=ltr] .n{text-align:left}.found .n{color:var(--good)}.plus{direction:ltr;unicode-bidi:isolate;color:var(--good);font-size:13px;font-variant-numeric:tabular-nums}.s{color:var(--muted);font-variant-numeric:tabular-nums}
+#talk{display:flex;flex-direction:column;gap:2px;font-size:14px;border-inline-start:1px solid var(--line);padding:6px 10px}#talk p:first-child{margin-top:auto}#talk p{overflow-wrap:anywhere;user-select:text}#talk b{font-weight:600}#talk .ok{color:var(--good)}
+
+/* wide: the people and the guesses stand beside the board, to the edge of the page */
+@media(min-width:480px) and (min-aspect-ratio:6/5){:root{--side:clamp(150px,25vw,340px);--low:var(--gap)}
+main{grid-template:var(--head) minmax(0,1fr)/minmax(0,1fr) var(--side);grid-template-areas:"h a""s a"}.word{max-width:calc((100vw - var(--side))*.6)}
+aside{grid-template:fit-content(55%) minmax(0,1fr)/minmax(0,1fr)}#talk{border:0;border-top:1px solid var(--line)}}
+/* full screen: everything a little larger */
+@media(min-width:1400px) and (min-height:800px){:root{--head:60px;--row:64px;font-size:17px}.word{font-size:28px}.clock{font-size:22px}.turn{font-size:15px}#talk{font-size:16px}#people li{height:36px}#people li.draws~li.me{top:36px}#colours button{width:32px;height:32px}#colours{gap:8px}#widths button,#undo,#wipe{width:42px;height:44px}input{height:46px}}
+@container stage (max-width:680px){#colours{gap:5px}#colours button{width:24px;height:24px}#widths button,#undo,#wipe{width:30px}}
+/* narrow: the colours in two rows of the same height */
+@container stage (max-width:560px){#colours{grid-template-columns:repeat(6,auto);gap:4px}#colours button{width:20px;height:20px;border-radius:6px}#colours button.on{outline-offset:1px}#widths button,#undo,#wipe{width:28px}}
+@container stage (max-width:370px){#tools{gap:4px}#colours{gap:3px}#colours button{width:18px;height:18px}#widths button,#undo,#wipe{width:25px}}
+/* a long word takes two lines, a long hint stands closer */
+@media(max-width:560px){header{gap:8px}.word{font-size:17px;line-height:1.15;white-space:normal}.slots{gap:10px}.slots span{gap:3px}.slots i{width:clamp(5px,1.7vw,16px)}}
+@media(max-width:420px){.turn{font-size:11px}.turn b{white-space:normal}}
+@media(max-height:430px){:root{--head:34px;--row:46px;--low:64px}.word{font-size:15px}.clock{font-size:16px}.turn b{display:none}#people li{height:26px}#people li.draws~li.me{top:26px}}
+@media(max-height:430px) and (min-width:480px) and (min-aspect-ratio:6/5){:root{--low:var(--gap)}}
+/* the small window of the app: the board and nothing else */
+@media(max-width:430px) and (max-height:300px),(max-height:200px){:root{--board:min(100vw,160vh)}main{display:block}header,.time,.do,aside{display:none}.stage{height:100%}.paper{border-radius:0}}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
