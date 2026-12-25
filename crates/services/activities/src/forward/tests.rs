@@ -1,6 +1,6 @@
 //! The laboratory's attacks (proposal 7.3) against the real service over real
 //! connections, with an API and a developer's server of our own beside it.
-use std::{net::SocketAddr, sync::atomic::{AtomicBool, Ordering::Relaxed}};
+use std::{net::SocketAddr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 
 use axum::{extract::{FromRequestParts as _, State, WebSocketUpgrade}, response::IntoResponse, routing::{any, post}, Router};
 use futures::SinkExt as _;
@@ -23,6 +23,10 @@ struct Api {
     broken: Mutex<Vec<String>>,
     /// how many sessions each question was about
     asked: Mutex<Vec<usize>>,
+    /// milliseconds each answer takes; questions now, and the most at once
+    takes: AtomicUsize,
+    now: AtomicUsize,
+    most: AtomicUsize,
 }
 
 struct World {
@@ -98,6 +102,9 @@ impl World {
             ways: Mutex::new(vec![("/".into(), format!("http://127.0.0.1:{}", dev.port())), ("/api".into(), format!("http://localhost:{}/v1", dev.port()))]),
             broken: Mutex::default(),
             asked: Mutex::default(),
+            takes: AtomicUsize::new(0),
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
         });
         async fn place(State(api): State<Arc<Api>>, ask: String) -> axum::response::Response {
             let ask = open_ask(KEY, &ask, now()).expect("ours");
@@ -112,6 +119,9 @@ impl World {
             }
             let ask = open_ask(KEY, &ask, now()).expect("ours");
             api.asked.lock().unwrap().push(ask.sessions.len());
+            api.most.fetch_max(api.now.fetch_add(1, Relaxed) + 1, Relaxed);
+            tokio::time::sleep(Duration::from_millis(api.takes.load(Relaxed) as u64)).await;
+            api.now.fetch_sub(1, Relaxed);
             if ask.sessions.iter().any(|(_, s)| s == "slow") {
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
@@ -505,6 +515,22 @@ async fn a_slow_answer_holds_up_nobody_else() {
     assert_eq!(w.get("/echo", &[("cookie", &quick)]).await.status(), 403);
     assert_eq!(w.get("/echo", &[("cookie", &slow)]).await.status(), 200);
     assert_eq!(*w.api.asked.lock().unwrap(), [1, 1]);
+}
+
+/// A large activity is asked about in equal pieces of work, four at a time
+#[tokio::test]
+async fn many_people_are_asked_about_in_parts() {
+    let w = World::new().await;
+    for session in 0..24 {
+        for person in 0..60 {
+            w.sit_in(&format!("t{session}-{person}"), &format!("{person}"), &format!("s{session}")).await;
+        }
+    }
+    w.api.takes.store(50, Relaxed);
+    w.s.gate.look().await;
+    // 180 people each
+    assert_eq!(*w.api.asked.lock().unwrap(), [3; 8]);
+    assert_eq!(w.api.most.load(Relaxed), 4);
 }
 
 /// The developer sends and the page takes nothing: cut, and nothing is kept

@@ -43,6 +43,10 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const LONGEST: Duration = Duration::from_secs(4 * 60 * 60);
 /// Sessions in one question, so that one slow one holds up few
 pub const ASK_ABOUT: usize = 20;
+/// People in one question, unless one session has more
+const ASK_PEOPLE: usize = 200;
+/// Questions of one activity at once
+const ASKS_OF_ONE: usize = 4;
 const ASKS_AT_ONCE: usize = 16;
 const MAX_SEATS: usize = 20_000;
 const MAX_BODY: u64 = 5 << 20;
@@ -94,6 +98,26 @@ impl Spent {
 #[derive(Clone)]
 struct Purse([Arc<Spent>; 3]);
 
+/// Questions about who is still there: whole sessions, each question with
+/// about as much work for the API
+fn parts(sessions: HashMap<(String, String), usize>) -> Vec<Vec<(String, String)>> {
+    let mut parts: Vec<Vec<_>> = vec![];
+    let mut people = 0;
+    for (session, count) in sessions {
+        match parts.last_mut() {
+            Some(part) if part.len() < ASK_ABOUT && people + count <= ASK_PEOPLE => {
+                people += count;
+                part.push(session);
+            }
+            _ => {
+                people = count;
+                parts.push(vec![session]);
+            }
+        }
+    }
+    parts
+}
+
 impl Purse {
     fn take(&self, requests: u32, bytes: u64) -> bool {
         // what a person is refused is not taken from the others
@@ -143,6 +167,8 @@ pub struct Gate {
     names: Arc<Names>,
     /// everything the API is asked at once
     asks: Semaphore,
+    /// of these, by activity
+    asks_of: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// sessions the API is being asked about now
     asking: Mutex<HashSet<String>>,
     /// to the API
@@ -201,6 +227,7 @@ impl Gate {
             spent: Mutex::default(),
             names: names.clone(),
             asks: Semaphore::new(ASKS_AT_ONCE),
+            asks_of: Mutex::default(),
             asking: Mutex::default(),
             inside: client().timeout(Duration::from_secs(5)).build().expect("client"),
             outside: client()
@@ -368,26 +395,37 @@ impl Gate {
         });
     }
 
+    /// The turns of one activity to ask who is still there
+    fn turns_of(&self, app: &str) -> Arc<Semaphore> {
+        let mut all = self.asks_of.lock().unwrap();
+        all.retain(|_, turns| Arc::strong_count(turns) > 1);
+        all.entry(app.to_owned()).or_insert_with(|| Arc::new(Semaphore::new(ASKS_OF_ONE))).clone()
+    }
+
     /// Asks about every session that is not being asked about already; each
     /// answer counts as soon as it is there
     async fn look(&self) {
-        let mut sessions: HashMap<String, HashSet<(String, String)>> = HashMap::new();
+        // by activity: a session, and how many people of it are here
+        let mut sessions: HashMap<String, HashMap<(String, String), usize>> = HashMap::new();
         {
             let mut asking = self.asking.lock().unwrap();
             for seat in self.seats.lock().unwrap().values() {
                 let ticket = &seat.guest.ticket;
                 if !asking.contains(&ticket.session) {
-                    sessions.entry(ticket.app.clone()).or_default().insert((ticket.channel.clone(), ticket.session.clone()));
+                    *sessions.entry(ticket.app.clone()).or_default().entry((ticket.channel.clone(), ticket.session.clone())).or_default() += 1;
                 }
             }
-            asking.extend(sessions.values().flatten().map(|(_, session)| session.clone()));
+            asking.extend(sessions.values().flat_map(HashMap::keys).map(|(_, session)| session.clone()));
         }
         let questions = sessions.into_iter().flat_map(|(app, sessions)| {
-            let sessions: Vec<_> = sessions.into_iter().collect();
-            sessions.chunks(ASK_ABOUT).map(|part| (app.clone(), part.to_vec())).collect::<Vec<_>>()
+            parts(sessions).into_iter().map(|part| (app.clone(), part)).collect::<Vec<_>>()
         });
         let questions = questions.map(|(app, about)| async move {
             let answer = {
+                // first its own turn, so that a large activity takes no place
+                // from the others while it waits
+                let own = self.turns_of(&app);
+                let _own = own.acquire().await;
                 let _turn = self.asks.acquire().await;
                 let asked = Instant::now();
                 self.ask::<Answer>("still_there", &app, about.clone()).await.map(|answer| (asked, answer))
