@@ -117,6 +117,57 @@ async fn a_host_has_to_be_proved_before_anybody_opens_it() {
     assert_eq!((status, body["error"].as_str()), (Status::BadRequest, Some("state")));
 }
 
+/// A domain that ran out: seven days, then a pause, and back with a new proof
+#[rocket::async_test]
+async fn the_proof_is_looked_for_every_day() {
+    use crate::util::{activity_upkeep::look_at, ownership_probe::set_test_answer};
+    use revolt_models::v0::{RoomAppProof, RoomAppState, RoomAppVerifiedHost};
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let s = setup().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let host = format!("{}.birds.org", s.bot.id.to_lowercase());
+    let (status, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(activity(&host))).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let proof = body["proof"].as_str().unwrap().to_owned();
+    let mut app = s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    app.state = RoomAppState::Published;
+    app.verified_hosts.push(RoomAppVerifiedHost { host: host.clone(), method: RoomAppProof::Website, at: 1, lost_at: None });
+    let before = app.revision;
+    app.revision += 1;
+    assert!(s.h.db.save_room_app(&s.bot.id, Some(before), Some(&app)).await.unwrap());
+    let now = async || s.h.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    // one round is this for every published one; here only for ours
+    let key = revolt_config::config().await.features.room_activities.key;
+    let look = async |at: i64| look_at(&s.h.db, &key, &s.h.db.fetch_bot(&s.bot.id).await.unwrap(), at).await.unwrap();
+    let dns = format!("dns:_zrzur-verification.{host}");
+    // there, the other way round than it was proved: nothing changes
+    set_test_answer(&dns, vec![proof.clone()]);
+    look(DAY).await;
+    assert_eq!(now().await.revision, app.revision);
+    // away: it goes on for seven days
+    set_test_answer(&dns, vec!["somebody else".into()]);
+    look(2 * DAY).await;
+    look(9 * DAY - 1).await;
+    let away = now().await;
+    assert_eq!((away.state, away.verified_hosts[0].lost_at, away.revision), (RoomAppState::Published, Some(2 * DAY), app.revision + 1));
+    // back in time: forgotten
+    set_test_answer(&dns, vec![proof.clone()]);
+    look(8 * DAY).await;
+    assert_eq!(now().await.verified_hosts[0].lost_at, None);
+    // seven days over: paused, and it says why
+    set_test_answer(&dns, vec![]);
+    look(20 * DAY).await;
+    look(27 * DAY).await;
+    let over = now().await;
+    assert_eq!((over.state, over.verified_hosts.len(), over.stopped), (RoomAppState::Paused, 0, false));
+    assert!(over.note.unwrap().contains(&host));
+    // a new proof, and on again without a review
+    set_test_answer(&dns, vec![proof]);
+    assert_eq!(call(&s.h, &s.session.token, Method::Post, &format!("{path}/verify_host"), Some(json!({ "host": host, "method": "dns" }))).await.0, Status::Ok);
+    let (status, body) = call(&s.h, &s.session.token, Method::Post, &format!("{path}/pause"), Some(json!({ "paused": false }))).await;
+    assert_eq!((status, &body["app"]["state"]), (Status::Ok, &json!("published")), "{body}");
+}
+
 #[rocket::async_test]
 async fn testers_are_friends() {
     let mut s = setup().await;
@@ -207,7 +258,7 @@ async fn sent_in_when_it_is_complete() {
     let before = app.revision;
     app.state = revolt_models::v0::RoomAppState::Testing;
     app.revision += 1;
-    app.verified_hosts.push(revolt_models::v0::RoomAppVerifiedHost { host: "in.birds.org".into(), method: revolt_models::v0::RoomAppProof::Dns, at: 1 });
+    app.verified_hosts.push(revolt_models::v0::RoomAppVerifiedHost { host: "in.birds.org".into(), method: revolt_models::v0::RoomAppProof::Dns, at: 1, lost_at: None });
     assert!(s.h.db.save_room_app(&s.bot.id, Some(before), Some(&app)).await.unwrap());
     let link = |field: &str| Some(format!("https://birds.org/{field}"));
     // everything that is missing at once, and what to do about it

@@ -14,7 +14,7 @@ fn sent_in() -> RoomApp {
         mappings: vec![RoomAppMapping { prefix: "/".into(), target: "https://draw.birds.org".into() }],
         platforms: vec![RoomAppPlatform::Desktop],
         places: vec![RoomAppPlace::Voice],
-        verified_hosts: vec![RoomAppVerifiedHost { host: "draw.birds.org".into(), method: RoomAppProof::Dns, at: 1 }],
+        verified_hosts: vec![RoomAppVerifiedHost { host: "draw.birds.org".into(), method: RoomAppProof::Dns, at: 1, lost_at: None }],
         kind: Some(RoomAppKind::Drawing),
         new_look: Some(RoomAppLook { name: "Birds".into(), icon: None, avatar: None }),
         submitted_at: Some(1),

@@ -99,6 +99,14 @@
     "title": "✏️ Der neue Name deiner Aktivität braucht Änderungen",
     "body": "Das Team hat sich den neuen Namen und das neue Bild von „{name}“ angesehen und bittet um Änderungen:\n{note}\n\nDeine Aktivität bleibt mit den freigegebenen veröffentlicht. Ändere sie und reiche sie noch einmal ein. Es gibt keine Wartezeit."
   },
+  "bot.activity_proof_away": {
+    "title": "⚠️ Ein Nachweis für deine Aktivität fehlt",
+    "body": "Wir finden den Nachweis nicht mehr, dass {note} dir gehört. „{name}“ läuft noch sieben Tage weiter. Stelle den Eintrag oder die Datei wieder her; du findest sie im Entwicklerportal → dein Bot → Aktivitäten. Du musst uns nichts sagen, wir sehen jeden Tag nach."
+  },
+  "bot.activity_proof_over": {
+    "title": "⏸️ Deine Aktivität ist pausiert",
+    "body": "Der Nachweis, dass {note} dir gehört, fehlt seit sieben Tagen. Deshalb ist „{name}“ pausiert. Weise es im Entwicklerportal → dein Bot → Aktivitäten erneut nach und schalte die Aktivität dann ein. Eine neue Prüfung ist nicht nötig."
+  },
   "bot.activity_stopped": {
     "title": "⛔ Wir haben eine deiner Aktivitäten gestoppt",
     "body": "„{name}“ lässt sich vorerst nicht öffnen und wurde überall beendet, wo sie lief.\n{note}"

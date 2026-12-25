@@ -158,6 +158,10 @@ auto_derived! {
         pub method: RoomAppProof,
         /// Milliseconds since 1970
         pub at: i64,
+        /// The proof is not there any more, seen first at this time. After
+        /// seven days the host needs a new proof and the activity pauses
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub lost_at: Option<i64>,
     }
 
     /// The name and the picture of a bot as the platform's team saw them.

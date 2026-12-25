@@ -43,7 +43,7 @@ fn activity(state: RoomAppState) -> RoomApp {
         platforms: vec![RoomAppPlatform::Desktop],
         places: vec![RoomAppPlace::Voice],
         permissions: vec![RoomAppPermissionAsk { id: RoomAppPermission::VoiceRead, reason: "Shows who talks".into() }],
-        verified_hosts: vec![RoomAppVerifiedHost { host: "draw.birds.org".into(), method: RoomAppProof::Dns, at: 1 }],
+        verified_hosts: vec![RoomAppVerifiedHost { host: "draw.birds.org".into(), method: RoomAppProof::Dns, at: 1, lost_at: None }],
         revision: 1,
         ..Default::default()
     }

@@ -99,6 +99,14 @@
     "title": "✏️ The new name of your activity needs changes",
     "body": "The team looked at the new name and picture of “{name}” and asks for changes:\n{note}\n\nYour activity stays published with the approved ones. Change them and send it in again. There is no waiting time."
   },
+  "bot.activity_proof_away": {
+    "title": "⚠️ A proof for your activity is missing",
+    "body": "We can no longer find the proof that {note} is yours. “{name}” goes on for seven days. Put the record or the file back; you find it in the Developer Portal → your bot → Activities. You don't have to tell us, we look again every day."
+  },
+  "bot.activity_proof_over": {
+    "title": "⏸️ Your activity is paused",
+    "body": "The proof that {note} is yours has been missing for seven days, so “{name}” is paused. Prove it again in the Developer Portal → your bot → Activities, then switch the activity on. It needs no new review."
+  },
   "bot.activity_stopped": {
     "title": "⛔ We stopped one of your activities",
     "body": "“{name}” can't be opened for now, and it ended where it was running.\n{note}"

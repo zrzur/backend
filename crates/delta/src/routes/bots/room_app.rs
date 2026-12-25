@@ -387,7 +387,7 @@ pub async fn verify_host(
         return Err(room_app_refused(&[("proof_not_found".to_owned(), Some(help))]));
     }
     let revision = app.revision;
-    app.verified_hosts.push(RoomAppVerifiedHost { host, method: data.method, at: revolt_database::safety_now() });
+    app.verified_hosts.push(RoomAppVerifiedHost { host, method: data.method, at: revolt_database::safety_now(), lost_at: None });
     app.revision += 1;
     if !db.save_room_app(&bot.id, Some(revision), Some(&app)).await? {
         return Err(overtaken());

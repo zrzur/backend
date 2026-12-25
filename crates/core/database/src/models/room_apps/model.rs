@@ -241,6 +241,55 @@ pub fn unproved_hosts(app: &RoomApp) -> Vec<String> {
     hosts
 }
 
+/// How long a proof may be away before its host counts as not proved
+pub const PROOF_AWAY: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// What came out of looking for the proofs of a published activity again
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProofsSeen {
+    /// Hosts whose proof is away since now: the owner has seven days
+    Away(Vec<String>),
+    /// Hosts whose seven days are over: they need a new proof
+    Over(Vec<String>),
+    /// Nothing the owner has to hear about
+    Quiet,
+}
+
+/// The activity after a look at its proofs (`there`: is the one of this host
+/// still there?), and what to tell the owner; `None` if nothing changed.
+/// Hosts it does not use any more are left alone.
+pub fn proofs_seen(app: &RoomApp, there: impl Fn(&str) -> Option<bool>, now: i64) -> Option<(RoomApp, ProofsSeen)> {
+    let (mut away, mut over) = (vec![], vec![]);
+    let mut next = app.clone();
+    next.verified_hosts.retain_mut(|host| {
+        match (there(&host.host), host.lost_at) {
+            (Some(true), _) => host.lost_at = None,
+            (Some(false), None) => {
+                host.lost_at = Some(now);
+                away.push(host.host.clone());
+            }
+            (Some(false), Some(since)) if now - since >= PROOF_AWAY => {
+                over.push(host.host.clone());
+                return false;
+            }
+            _ => {}
+        }
+        true
+    });
+    if next.verified_hosts == app.verified_hosts {
+        return None;
+    }
+    next.revision += 1;
+    if over.is_empty() {
+        let seen = if away.is_empty() { ProofsSeen::Quiet } else { ProofsSeen::Away(away) };
+        return Some((next, seen));
+    }
+    next.note = Some(format!("The proof for {} is gone. Prove it again, then switch the activity on.", over.join(", ")));
+    next.paused_from = Some(app.state);
+    next.state = RoomAppState::Paused;
+    Some((next, ProofsSeen::Over(over)))
+}
+
 /// The activity after its owner's change. `before` is what is stored; the
 /// cover and the testers' accounts are looked up by the caller.
 pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &RoomAppRules<'_>) -> Result<RoomApp> {
@@ -561,7 +610,7 @@ mod tests {
     fn proved(state: RoomAppState) -> RoomApp {
         let mut app = change(None, &data()).unwrap();
         for host in unproved_hosts(&app) {
-            app.verified_hosts.push(RoomAppVerifiedHost { host, method: RoomAppProof::Dns, at: 1 });
+            app.verified_hosts.push(RoomAppVerifiedHost { host, method: RoomAppProof::Dns, at: 1, lost_at: None });
         }
         app.state = state;
         app
