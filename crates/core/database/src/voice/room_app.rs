@@ -54,7 +54,14 @@ pub fn join_app(
         return Err(create_error!(AlreadyConnected));
     };
     if activity.people.iter().any(|id| id == user_id) {
-        return Ok(ActivityChange::Same);
+        // in already; what they allow may be new
+        return Ok(match running.known_as.get_mut(user_id) {
+            Some(known) if known.voice != person.voice => {
+                known.voice = person.voice;
+                ActivityChange::To(Some(activity))
+            }
+            _ => ActivityChange::Same,
+        });
     }
     if activity.people.len() >= running.max_people.max(1) as usize {
         return Err(create_error!(GroupTooLarge { max: running.max_people.max(1) as usize }));
@@ -81,7 +88,10 @@ pub fn app_session(channel_id: &str, activity: &RoomActivity) -> Option<RoomAppS
         channel_id: channel_id.to_string(),
         server_id: app.server.clone(),
         started_at: Ulid::from_string(&activity.id).map(|id| id.timestamp_ms() as i64).unwrap_or_default(),
-        people: activity.people.iter().filter_map(|user| app.known_as.get(user).cloned()).collect(),
+        people: activity.people.iter().filter_map(|user| app.known_as.get(user))
+            // who may be heard is for the apps of the people in it, not for the bot
+            .map(|person| RoomAppPerson { voice: false, ..person.clone() })
+            .collect(),
         revision: activity.revision,
     })
 }
@@ -217,7 +227,7 @@ mod tests {
     use revolt_result::ErrorType;
 
     fn p(id: &str) -> RoomAppPerson {
-        RoomAppPerson { id: id.into(), name: format!("bird {id}") }
+        RoomAppPerson { id: id.into(), name: format!("bird {id}"), voice: false }
     }
     fn app(id: &str) -> RoomActivityApp {
         RoomActivityApp {
@@ -246,6 +256,10 @@ mod tests {
         let one = state(join_app(None, &app("x"), "a", &p("1"), None));
         assert_eq!((one.kind, one.host.as_str()), (RoomActivityKind::App, "a"));
         assert!(matches!(join_app(Some(one.clone()), &app("x"), "a", &p("1"), None), Ok(ActivityChange::Same)), "already in");
+        // an answer changed later reaches the others, but is no news for the bot
+        let heard = state(join_app(Some(one.clone()), &app("x"), "a", &RoomAppPerson { voice: true, ..p("1") }, None));
+        assert!(heard.app.as_ref().unwrap().known_as["a"].voice);
+        assert!(news("c", Some(&one), Some(&heard)).is_empty());
         let two = state(join_app(Some(one.clone()), &app("x"), "b", &p("2"), Some(&one.id)));
         assert_eq!(app_session("c", &two).unwrap().people, [p("1"), p("2")]);
         let full = join_app(Some(two.clone()), &app("x"), "c", &p("3"), None).err().unwrap();
@@ -265,7 +279,7 @@ mod tests {
     fn a_full_room_stays_small() {
         let mut a = state(join_app(None, &RoomActivityApp { max_people: 99, ..app("x") }, "a", &p("1"), None));
         for i in 1..99 {
-            let person = RoomAppPerson { id: "0123456789abcdef0123456789abcdef".into(), name: "\u{0637}".repeat(32) };
+            let person = RoomAppPerson { id: "0123456789abcdef0123456789abcdef".into(), name: "\u{0637}".repeat(32), voice: false };
             let user = format!("01HZZZZZZZZZZZZZZZZZZZZZ{i:02}");
             a = state(join_app(Some(a), &app("x"), &user, &person, None));
         }

@@ -291,7 +291,7 @@ pub async fn fresh_launch_token(
         Some(server) => name_here(db, &db.fetch_server(server).await?, &user).await,
         None => shown_name(&user),
     };
-    let person = RoomAppPerson { id: number, name };
+    let person = RoomAppPerson { id: number, name, voice: false };
     let launch_token = launch_token(&key, &settings.hosts.api, app, channel, &data.session, &person);
     Ok(Json(RoomAppLaunchToken { launch_token }))
 }
@@ -360,6 +360,7 @@ pub async fn open_room_app(
     let person = RoomAppPerson {
         id: person_number(&features.key, &bot.id, &user.id),
         name: name_here(db, &server, &user).await,
+        voice: allowed.contains(&RoomAppPermission::VoiceRead),
     };
     let part = RoomActivityApp {
         app_id: bot.id.clone(),

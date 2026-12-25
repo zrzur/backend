@@ -70,16 +70,6 @@ if ARGV[2] == '' then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1],
 return 1
 ";
 
-/// Tell others about something that is done. Publishing panics when Redis or
-/// (in a debug build) the queue is gone; the one who did it is in already and
-/// has to hear so, not a fault.
-async fn told(news: impl std::future::Future<Output = ()>) {
-    use futures::FutureExt as _;
-    if std::panic::AssertUnwindSafe(news).catch_unwind().await.is_err() {
-        log::error!("an activity changed, but its event was not sent");
-    }
-}
-
 /// Change the room's activity and tell everyone who sees the room. `change`
 /// may run more than once.
 pub async fn change_room_activity(
@@ -334,6 +324,35 @@ mod tests {
         change_room_activity(&room, |now| Ok(leave(now, "a"))).await.unwrap();
         assert!(change_room_activity(&room, |now| Ok(leave(now, "b"))).await.unwrap().is_none());
         assert!(get_room_activity(&room).await.unwrap().is_none());
+    }
+
+    /// A room is gone, and what ran in it, although nobody can be told
+    #[tokio::test]
+    async fn a_room_goes_without_its_events() {
+        database_test!(|db| async move {
+            fixture!(db, "server_with_roles",
+                owner user 0
+                channel channel 3);
+            assert!(crate::amqp::try_get_amqp().is_none());
+            let Channel::TextChannel { server, .. } = &channel else { panic!("a server's room") };
+            db.update_channel(
+                channel.id(),
+                &crate::PartialChannel { voice: Some(Default::default()), ..Default::default() },
+                vec![],
+            )
+            .await
+            .unwrap();
+            let channel = db.fetch_channel(channel.id()).await.unwrap();
+            assert!(channel.voice().is_some());
+            change_room_activity(channel.id(), |now| join(now, RoomActivityKind::Watch, &owner.id)).await.unwrap();
+            channel.delete(&db).await.unwrap();
+            assert!(db.fetch_channel(channel.id()).await.is_err());
+            assert!(get_room_activity(channel.id()).await.unwrap().is_none());
+            assert!(!db.fetch_server(server).await.unwrap().channels.contains(&channel.id().to_string()));
+            // a whole server too
+            db.fetch_server(server).await.unwrap().delete(&db).await.unwrap();
+            assert!(db.fetch_server(server).await.is_err());
+        });
     }
 
     #[test]

@@ -782,11 +782,9 @@ impl Server {
 
     /// Delete a server
     pub async fn delete(self, db: &Database) -> Result<()> {
-        EventV1::ServerDelete {
-            id: self.id.clone(),
-        }
-        .p(self.id.clone())
-        .await;
+        // an event that cannot be sent must not keep the server
+        let gone = EventV1::ServerDelete { id: self.id.clone() };
+        crate::events::client::told(gone.p(self.id.clone())).await;
 
         // free its custom link (zrzur.cc/<name>) at once, so another server
         // can claim the name; not only through its landing channel's invites.

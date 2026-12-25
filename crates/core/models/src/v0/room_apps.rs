@@ -233,6 +233,10 @@ auto_derived! {
         pub id: String,
         /// The name others in the room see
         pub name: String,
+        /// They allowed `voice.read`: other people's apps may tell the page
+        /// when they speak. Only in `known_as`; missing is false
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub voice: bool,
     }
 
     /// An activity as people see it before they open it
@@ -361,6 +365,9 @@ auto_derived! {
         pub name: String,
         pub developer: String,
         pub allowed: Vec<RoomAppPermission>,
+        /// What the activity asks for now, with its reasons. Empty when the
+        /// activity is gone
+        pub asked: Vec<RoomAppPermissionAsk>,
         /// Milliseconds since 1970
         pub at: i64,
     }

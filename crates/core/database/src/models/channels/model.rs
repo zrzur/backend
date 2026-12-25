@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use crate::{
-    events::client::EventV1, Category, Database, File, PartialServer, Server, SystemMessage, User,
+    events::client::{told, EventV1}, Category, Database, File, PartialServer, Server, SystemMessage, User,
     AMQP,
 };
 
@@ -1492,12 +1492,9 @@ impl Channel {
                         break;
                     }
                     for thread in threads {
-                        EventV1::ChannelDelete {
-                            id: thread.id().to_string(),
-                        }
-                        .p(thread.id().to_string())
-                        .await;
                         db.delete_channel(&thread).await?;
+                        let id = thread.id().to_string();
+                        told(EventV1::ChannelDelete { id: id.clone() }.p(id)).await;
                     }
                 }
             }
@@ -1540,11 +1537,13 @@ impl Channel {
             db.delete_e2ee_channel(self.id()).await?;
         }
 
-        let id = self.id().to_string();
-        EventV1::ChannelDelete { id: id.clone() }.p(id).await;
         // TODO: missing functionality:
         // - group invites
-        db.delete_channel(self).await
+        db.delete_channel(self).await?;
+        // only now: an event that cannot be sent must not keep the room
+        let id = self.id().to_string();
+        told(EventV1::ChannelDelete { id: id.clone() }.p(id)).await;
+        Ok(())
     }
 }
 

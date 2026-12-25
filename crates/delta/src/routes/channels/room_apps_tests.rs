@@ -322,6 +322,16 @@ async fn asked_again_only_for_something_new() {
     s.open(&s.b.1, json!({ "consents": ["voice.read"] })).await;
     let (_, body) = s.open(&s.b.1, json!({})).await;
     assert_eq!((&body["result"], &body["allowed"]), (&json!("opened"), &json!(["voice.read"])), "{body}");
+    // the others' apps may pass on that this person speaks, as long as they allow it
+    let heard = async || {
+        let known = get_room_activity(s.room.id()).await.unwrap().unwrap().app.unwrap().known_as;
+        serde_json::to_value(&known[&s.b.0.id]).unwrap()["voice"].clone()
+    };
+    assert_eq!(heard().await, json!(true));
+    s.open(&s.b.1, json!({ "consents": [] })).await;
+    assert_eq!(heard().await, Value::Null, "taken back while in it");
+    s.open(&s.b.1, json!({ "consents": ["voice.read"] })).await;
+    assert_eq!(heard().await, json!(true));
     s.set(|app| app.permissions.push(RoomAppPermissionAsk { id: RoomAppPermission::PlaceRead, reason: "Shows the room".into() })).await;
     let (_, body) = s.open(&s.b.1, json!({})).await;
     assert_eq!((&body["result"], &body["allowed"]), (&json!("consent_needed"), &json!(["voice.read"])), "{body}");
@@ -339,6 +349,7 @@ async fn asked_again_only_for_something_new() {
     // taking it back: out of the session, and asked the next time
     let (_, list) = s.call(&s.b.1, Method::Get, "/users/@me/room_apps", None).await;
     assert_eq!((&list[0]["app_id"], &list[0]["developer"]), (&json!(s.bot.id), &json!("Fox Games")), "{list}");
+    assert_eq!(list[0]["asked"], json!([{ "id": "place.read", "reason": "Shows the room" }]), "what it asks for now");
     assert!(s.running().await);
     let path = format!("/users/@me/room_apps/{}", s.bot.id);
     assert_eq!(s.call(&s.b.1, Method::Delete, &path, None).await.0, Status::NoContent);
