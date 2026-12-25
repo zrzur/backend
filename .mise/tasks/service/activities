@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Run activities server (drawing game)"
+set -e
+
+# the values of [features.room_activities], for this computer only
+export ACTIVITIES_ADDRESS="${ACTIVITIES_ADDRESS:-http://{app\}.localhost:14710}"
+export ACTIVITIES_API="${ACTIVITIES_API:-http://127.0.0.1:14702}"
+: "${ACTIVITIES_KEY:?the key of features.room_activities}"
+cargo run --bin revolt-activities

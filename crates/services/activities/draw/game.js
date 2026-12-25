@@ -74,7 +74,8 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.t === 'state') { st = m; end = Date.now() + m.left; show(); }
     else if (m.t === 'ink') { ink.push(m); line(m); }
-    else if (m.t === 'all') { ink = m.ink; again(); }
+    else if (m.t === 'all') { ink = m.ink; sid = ink.reduce((n, i) => Math.max(n, i.s), sid); again(); }
+    else if (m.t === 'undo') { ink = ink.filter(i => i.s !== m.s); again(); }
     else if (m.t === 'clear') { ink = []; again(); }
     else if (m.t === 'say') talk(name(m.id), m.text);
     else if (m.t === 'found') talk('', t(FOUND, name(m.id)), true);

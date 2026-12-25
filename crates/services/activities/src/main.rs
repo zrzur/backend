@@ -15,10 +15,9 @@ use axum::{
 };
 use futures::{SinkExt as _, StreamExt as _};
 use revolt_activity_ticket::{ASK_MAX, Answer, Ask, Ticket, open_ticket, seal_ask};
-use tokio::sync::mpsc;
 
 mod draw;
-use draw::{Game, Player, QUEUE};
+use draw::{Game, Player, post};
 
 const APP: &str = "draw";
 const COOKIE: &str = "__Host-zrzur-activity";
@@ -27,6 +26,14 @@ const ASK_EVERY: Duration = Duration::from_secs(3);
 /// Without an answer for this long everybody is out: no answer means no
 const PATIENCE: Duration = Duration::from_secs(20);
 const MAX_SEATS: usize = 20_000;
+/// A socket that takes nothing for this long is closed
+const STALLED: Duration = Duration::from_secs(10);
+/// A request's head has to be here by then, the first and every later one
+const HEAD: Duration = Duration::from_secs(10);
+/// Connections at once. Not counted by address: behind a proxy all have one
+const MAX_CONNECTIONS: usize = 2 * MAX_SEATS;
+/// Between two sockets of one seat (the page waits two seconds itself)
+const AGAIN: Duration = Duration::from_secs(1);
 /// Messages a second from one page, and at once
 const PACE: f32 = 60.;
 const BURST: f32 = 120.;
@@ -46,6 +53,8 @@ fn file(path: &str) -> Option<(&'static str, &'static str)> {
 struct Seat {
     ticket: Ticket,
     since: Instant,
+    /// when its last socket was opened
+    socket: Option<Instant>,
 }
 
 struct Service {
@@ -137,7 +146,7 @@ impl Service {
             return None;
         }
         let id = secret();
-        seats.insert(id.clone(), Seat { ticket, since: Instant::now() });
+        seats.insert(id.clone(), Seat { ticket, since: Instant::now(), socket: None });
         Some(id)
     }
 
@@ -194,7 +203,7 @@ impl Service {
                 heard = Instant::now();
                 self.keep_only(asked, &there);
             } else {
-                tracing::warn!("the API does not answer");
+                println!("the API does not answer");
                 if heard.elapsed() > PATIENCE {
                     self.keep_only(asked, &HashMap::new());
                 }
@@ -274,14 +283,16 @@ async fn serve(State(s): State<S>, req: Request) -> Page {
 
 async fn play(s: S, who: Ticket, ws: WebSocket) {
     let (mut out, mut inp) = ws.split();
-    let (tx, mut rx) = mpsc::channel(QUEUE);
+    let (tx, mut rx) = post();
     let me = secret();
     {
         // the seat may have gone since the page asked
-        let seats = s.seats.lock().unwrap();
-        if !seats.values().any(|x| x.ticket.id == who.id) {
+        let mut seats = s.seats.lock().unwrap();
+        let Some(seat) = seats.values_mut().find(|x| x.ticket.id == who.id) else { return };
+        if seat.socket.is_some_and(|t| t.elapsed() < AGAIN) {
             return;
         }
+        seat.socket = Some(Instant::now());
         s.games.lock().unwrap().entry(who.session.clone()).or_insert_with(Game::new).enter(&who.person, Player::new(who.name.clone(), me.clone(), tx));
     }
     let (mut tokens, mut last) = (BURST, Instant::now());
@@ -302,7 +313,10 @@ async fn play(s: S, who: Ticket, ws: WebSocket) {
                 _ => break,
             },
             m = rx.recv() => match m {
-                Some(v) => if out.send(Message::Text(v.to_string())).await.is_err() { break },
+                Some(v) => match tokio::time::timeout(STALLED, out.send(Message::Text(v.to_string()))).await {
+                    Ok(Ok(())) => {}
+                    _ => break,
+                },
                 // out of the game: no seat any more, or too far behind
                 None => break,
             },
@@ -322,21 +336,64 @@ fn router(s: S) -> Router {
     Router::new().fallback(serve).with_state(s)
 }
 
+/// Like `axum::serve`, but nobody holds a connection by sending nothing.
+async fn listen(listener: tokio::net::TcpListener, app: Router, head: Duration) -> std::io::Result<()> {
+    let room = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let mut http = hyper::server::conn::http1::Builder::new();
+    http.timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(head).max_buf_size(32 << 10);
+    loop {
+        let place = room.clone().acquire_owned().await.expect("never closed");
+        let Ok((stream, _)) = listener.accept().await else {
+            // no more files, or the caller is gone already
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let app = app.clone();
+        let answer = hyper::service::service_fn(move |r: hyper::Request<hyper::body::Incoming>| tower::ServiceExt::oneshot(app.clone(), r.map(Body::new)));
+        let connection = http.serve_connection(hyper_util::rt::TokioIo::new(stream), answer).with_upgrades();
+        tokio::spawn(async move {
+            let _ = connection.await;
+            drop(place);
+        });
+    }
+}
+
+/// All it is told. It never sees the platform's configuration: foreign pages
+/// are to pass through this program, so it knows no secret but its own key.
+struct Own {
+    /// the same as `features.room_activities.address` and `.key` of the API
+    address: String,
+    key: String,
+    api: String,
+    port: u16,
+}
+
+impl Own {
+    fn read(value: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let of = |name| value(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let own = Self {
+            address: of("ACTIVITIES_ADDRESS")?,
+            key: of("ACTIVITIES_KEY")?,
+            api: of("ACTIVITIES_API")?,
+            port: of("ACTIVITIES_PORT").map_or(Some(14710), |p| p.parse().ok())?,
+        };
+        let safe = own.address.starts_with("https://{app}.") || own.address.starts_with("http://{app}.localhost");
+        (safe && own.key.len() >= 32).then_some(own)
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    revolt_config::configure!(activities);
-    let config = revolt_config::config().await;
-    let features = config.features.room_activities;
-    if !features.draw_on() {
+    let Some(own) = Own::read(|name| std::env::var(name).ok()) else {
         // stay up and answer nothing, so a restart policy does not spin
-        tracing::warn!("activities are switched off (features.room_activities)");
+        println!("activities are switched off: ACTIVITIES_ADDRESS (https, with {{app}}), ACTIVITIES_API and ACTIVITIES_KEY (32 letters or more) are needed");
         return std::future::pending().await;
-    }
-    let s = Arc::new(Service::new(&features.address, &config.hosts.api, &features.key));
+    };
+    let s = Arc::new(Service::new(&own.address, &own.api, &own.key));
     tokio::spawn(s.clone().watch_seats());
     tokio::spawn(s.clone().run_games());
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 14710))).await?;
-    axum::serve(listener, router(s)).await
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, own.port))).await?;
+    listen(listener, router(s), HEAD).await
 }
 
 #[cfg(test)]
@@ -390,7 +447,7 @@ mod tests {
     async fn who_left_the_room_is_out() {
         let s = service();
         let (a, b) = (s.sit(&seal_ticket(KEY, &ticket("1", "7"))).unwrap(), s.sit(&seal_ticket(KEY, &ticket("2", "8"))).unwrap());
-        let (tx, mut rx) = mpsc::channel(QUEUE);
+        let (tx, mut rx) = post();
         s.games.lock().unwrap().entry("s".into()).or_insert_with(Game::new).enter("8", Player::new("Omar".into(), "x".into(), tx));
         let asked = Instant::now() + Duration::from_millis(1);
         s.keep_only(asked, &HashMap::from([("s".to_owned(), vec!["7".to_owned()])]));
@@ -401,6 +458,48 @@ mod tests {
         let c = s.sit(&seal_ticket(KEY, &ticket("3", "9"))).unwrap();
         s.keep_only(asked - Duration::from_secs(1), &HashMap::new());
         assert!(s.seats.lock().unwrap().contains_key(&c));
+    }
+
+    #[tokio::test]
+    async fn half_a_request_is_closed() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(listen(listener, router(service()), Duration::from_millis(300)));
+        let mut slow = vec![];
+        for _ in 0..200 {
+            let mut c = tokio::net::TcpStream::connect(at).await.unwrap();
+            c.write_all(b"GET / HTTP/1.1\r\nhost: draw").await.unwrap();
+            slow.push(c);
+        }
+        let closed = async {
+            for c in &mut slow {
+                let _ = c.read_to_end(&mut vec![]).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), closed).await.expect("closed by the service");
+        let mut c = tokio::net::TcpStream::connect(at).await.unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\nhost: draw.localhost:14710\r\nconnection: close\r\n\r\n").await.unwrap();
+        let mut said = String::new();
+        c.read_to_string(&mut said).await.unwrap();
+        assert!(said.starts_with("HTTP/1.1 403"), "a whole one is answered: {said}");
+    }
+
+    #[test]
+    fn four_values_of_its_own() {
+        let read = |address: &str, key: &str| {
+            Own::read(|name| match name {
+                "ACTIVITIES_ADDRESS" => Some(address.into()),
+                "ACTIVITIES_KEY" => Some(key.into()),
+                "ACTIVITIES_API" => Some("http://api:14702".into()),
+                _ => None,
+            })
+        };
+        assert_eq!(read("https://{app}.pages.example", KEY).unwrap().port, 14710);
+        assert!(read("http://{app}.localhost:14710", KEY).is_some());
+        for (address, key) in [("http://{app}.pages.example", KEY), ("https://pages.example", KEY), ("", KEY), ("https://{app}.pages.example", "short")] {
+            assert!(read(address, key).is_none(), "{address}");
+        }
     }
 
     #[test]
