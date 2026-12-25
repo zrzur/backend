@@ -337,6 +337,8 @@ async fn asked_again_only_for_something_new() {
     assert_eq!((&body["result"], &body["allowed"]), (&json!("consent_needed"), &json!(["voice.read"])), "{body}");
     let (_, body) = s.open(&s.b.1, json!({ "consents": ["voice.read"] })).await;
     assert_eq!(body["allowed"], json!(["voice.read"]), "no is an answer");
+    let (_, list) = s.call(&s.b.1, Method::Get, "/users/@me/room_apps", None).await;
+    assert_eq!((&list[0]["asked"], &list[0]["allowed"]), (&json!(["voice.read", "place.read"]), &json!(["voice.read"])));
     assert_eq!(s.open(&s.b.1, json!({})).await.1["result"], "opened");
     // no longer asked for, no longer given
     s.set(|app| app.permissions.remove(0).reason.clear()).await;
@@ -349,7 +351,7 @@ async fn asked_again_only_for_something_new() {
     // taking it back: out of the session, and asked the next time
     let (_, list) = s.call(&s.b.1, Method::Get, "/users/@me/room_apps", None).await;
     assert_eq!((&list[0]["app_id"], &list[0]["developer"]), (&json!(s.bot.id), &json!("Fox Games")), "{list}");
-    assert_eq!(list[0]["asked"], json!([{ "id": "place.read", "reason": "Shows the room" }]), "what it asks for now");
+    assert_eq!(list[0]["asked"], json!(["place.read"]), "what it asked then");
     assert!(s.running().await);
     let path = format!("/users/@me/room_apps/{}", s.bot.id);
     assert_eq!(s.call(&s.b.1, Method::Delete, &path, None).await.0, Status::NoContent);

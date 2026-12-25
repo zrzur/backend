@@ -365,9 +365,9 @@ auto_derived! {
         pub name: String,
         pub developer: String,
         pub allowed: Vec<RoomAppPermission>,
-        /// What the activity asks for now, with its reasons. Empty when the
-        /// activity is gone
-        pub asked: Vec<RoomAppPermissionAsk>,
+        /// What the activity asked for when they answered; something new is
+        /// asked again
+        pub asked: Vec<RoomAppPermission>,
         /// Milliseconds since 1970
         pub at: i64,
     }

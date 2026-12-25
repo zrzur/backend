@@ -6,8 +6,6 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 
-use crate::routes::channels::room_apps::there;
-
 /// # Fetch Allowed Activities
 ///
 /// The activities of bots you opened, and what each may have.
@@ -25,19 +23,19 @@ pub async fn fetch_allowed(db: &State<Database>, user: User) -> Result<Json<Vec<
         .into_iter()
         .map(|bot| (bot.id, bot.display_name.unwrap_or(bot.username)))
         .collect();
-    let mut list = Vec::with_capacity(consents.len());
-    for c in consents {
-        let app = there(db.fetch_bot(&c.app).await)?.and_then(|bot| bot.room_app);
-        list.push(RoomAppAllowed {
-            name: names.get(&c.app).cloned().unwrap_or_default(),
-            app_id: c.app,
-            developer: c.developer,
-            allowed: c.allowed,
-            asked: app.map(|app| app.permissions).unwrap_or_default(),
-            at: c.at,
-        });
-    }
-    Ok(Json(list))
+    Ok(Json(
+        consents
+            .into_iter()
+            .map(|c| RoomAppAllowed {
+                name: names.get(&c.app).cloned().unwrap_or_default(),
+                app_id: c.app,
+                developer: c.developer,
+                allowed: c.allowed,
+                asked: c.asked,
+                at: c.at,
+            })
+            .collect(),
+    ))
 }
 
 /// # Take Back What An Activity May Have
