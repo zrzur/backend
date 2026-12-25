@@ -87,10 +87,16 @@ impl AbstractApplicationCommands for ReferenceDb {
         Ok(ids)
     }
 
-    async fn fetch_entry_commands(&self, application_ids: Option<&[String]>) -> Result<Vec<ApplicationCommand>> {
+    async fn fetch_entry_commands(&self, application_ids: &[String]) -> Result<Vec<ApplicationCommand>> {
         let commands = self.application_commands.lock().await;
-        let wanted = |c: &&ApplicationCommand| is_entry(c) && application_ids.is_none_or(|ids| ids.contains(&c.application_id));
+        let wanted = |c: &&ApplicationCommand| is_entry(c) && application_ids.contains(&c.application_id);
         Ok(commands.values().filter(wanted).cloned().collect())
+    }
+
+    async fn fetch_entry_application_ids(&self) -> Result<Vec<String>> {
+        let commands = self.application_commands.lock().await;
+        let ids: std::collections::BTreeSet<String> = commands.values().filter(|c| is_entry(c)).map(|c| c.application_id.clone()).collect();
+        Ok(ids.into_iter().collect())
     }
 
     async fn replace_application_command(&self, command: &ApplicationCommand) -> Result<()> {

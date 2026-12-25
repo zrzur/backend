@@ -6377,6 +6377,12 @@ mod account_secret_migration_tests {
 /// them. Safe to run twice.
 pub async fn create_room_app_indexes(db: &crate::mongodb::Database) {
     db.run_command(doc! {
+        "createIndexes": "application_commands",
+        "indexes": [{ "key": { "type": 1_i32, "application_id": 1_i32 }, "name": "type_application_id" }]
+    })
+    .await
+    .expect("Failed to create the index of entry commands");
+    db.run_command(doc! {
         "createIndexes": "bots",
         "indexes": [
             { "key": { "room_app.state": 1_i32, "_id": 1_i32 }, "name": "room_app_state",

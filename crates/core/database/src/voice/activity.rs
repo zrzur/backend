@@ -184,6 +184,24 @@ pub async fn leave_room_activity(channel_id: &str, user_id: &str) -> Result<()> 
     Ok(())
 }
 
+/// Several people lose their place in this session at once: one change, and
+/// one event for the others
+pub async fn leave_all(channel_id: &str, session: &str, people: &[String]) -> Result<()> {
+    change_room_activity(channel_id, |before| {
+        let mut now = before.filter(|a| a.id == session);
+        let mut change = ActivityChange::Same;
+        for id in people {
+            if let ActivityChange::To(after) = leave(now.clone(), id) {
+                now = after.clone();
+                change = ActivityChange::To(after);
+            }
+        }
+        Ok(change)
+    })
+    .await?;
+    Ok(())
+}
+
 /// One thing done to what is watched
 #[derive(Clone, Debug)]
 pub enum WatchStep {
@@ -356,6 +374,25 @@ mod tests {
         db.fetch_server(server).await.unwrap().delete(&db).await.unwrap();
         assert!(db.fetch_server(server).await.is_err());
         db.drop_database().await;
+    }
+
+    #[tokio::test]
+    async fn several_leave_in_one_step() {
+        let room = ulid::Ulid::new().to_string();
+        let mut now = None;
+        for person in ["a", "b", "c"] {
+            now = change_room_activity(&room, |now| join(now, RoomActivityKind::Watch, person)).await.unwrap();
+        }
+        let now = now.unwrap();
+        let of = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        leave_all(&room, "another session", &of(&["a"])).await.unwrap();
+        leave_all(&room, &now.id, &of(&["z"])).await.unwrap();
+        assert_eq!(get_room_activity(&room).await.unwrap(), Some(now.clone()));
+        leave_all(&room, &now.id, &of(&["a", "z", "b"])).await.unwrap();
+        let left = get_room_activity(&room).await.unwrap().unwrap();
+        assert_eq!((left.people, left.host.as_str(), left.revision), (of(&["c"]), "c", now.revision + 1));
+        leave_all(&room, &now.id, &of(&["c"])).await.unwrap();
+        assert!(get_room_activity(&room).await.unwrap().is_none());
     }
 
     #[test]

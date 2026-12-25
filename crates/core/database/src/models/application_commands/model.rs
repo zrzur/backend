@@ -45,7 +45,7 @@ const ENTRY_NAMES: [(&str, &str); 6] =
 /// The command that opens a bot's activity: made once, kept as it is
 /// afterwards. Whether it is new
 pub async fn ensure_entry_command(db: &Database, application_id: &str) -> Result<bool> {
-    if !db.fetch_entry_commands(Some(&[application_id.to_string()])).await?.is_empty() {
+    if !db.fetch_entry_commands(&[application_id.to_string()]).await?.is_empty() {
         return Ok(false);
     }
     let data = DataApplicationCommand {
@@ -130,7 +130,7 @@ pub async fn sync_application_commands(
     let entry = match entry.into_iter().next() {
         Some(data) => {
             let stored = match server_id {
-                None => db.fetch_entry_commands(Some(&[application_id.to_string()])).await?,
+                None => db.fetch_entry_commands(&[application_id.to_string()]).await?,
                 Some(_) => vec![],
             };
             Some((stored.into_iter().next().ok_or_else(no_entry)?, data))
@@ -204,6 +204,29 @@ mod tests {
             description: description.to_string(),
             ..Default::default()
         }
+    }
+
+    /// Which bots have an entry command is read from an index alone
+    #[tokio::test]
+    async fn entry_commands_have_an_index() {
+        database_test!(|db| async move {
+            db.migrate_database().await.unwrap();
+            for app in ["a", "b"] {
+                assert!(ensure_entry_command(&db, app).await.unwrap());
+                create_application_command(&db, app, None, hello("Say hello")).await.unwrap();
+            }
+            let mut ids = db.fetch_entry_application_ids().await.unwrap();
+            ids.sort();
+            assert_eq!(ids, ["a", "b"]);
+            assert_eq!(db.fetch_entry_commands(&["b".to_string()]).await.unwrap().len(), 1);
+            if let Database::MongoDb(db) = &db {
+                use mongodb::bson::doc;
+                let plan = db.db().run_command(doc! { "explain": {
+                    "distinct": "application_commands", "key": "application_id", "query": { "type": "EntryPoint" }
+                } }).await.unwrap().to_string();
+                assert!(plan.contains("type_application_id") && !plan.contains("FETCH"), "{plan}");
+            }
+        });
     }
 
     #[tokio::test]

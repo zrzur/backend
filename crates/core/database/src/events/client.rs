@@ -769,7 +769,7 @@ pub const PRIVATE_BROADCAST_CHUNK: usize = 100;
 /// Tell others about something that is done. Publishing panics when Redis or
 /// (in a debug build) the queue is gone; what happened stays so, and whoever
 /// did it has to hear that and not a fault.
-pub(crate) async fn told(news: impl std::future::Future<Output = ()>) {
+pub async fn told(news: impl std::future::Future<Output = ()>) {
     use futures::FutureExt as _;
     if std::panic::AssertUnwindSafe(news).catch_unwind().await.is_err() {
         log::error!("something changed, but its event was not sent");

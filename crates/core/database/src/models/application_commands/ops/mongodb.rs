@@ -141,12 +141,17 @@ impl AbstractApplicationCommands for MongoDb {
             .collect())
     }
 
-    async fn fetch_entry_commands(&self, application_ids: Option<&[String]>) -> Result<Vec<ApplicationCommand>> {
-        let mut filter = doc! { "type": ENTRY };
-        if let Some(ids) = application_ids {
-            filter.insert("application_id", doc! { "$in": ids });
-        }
-        self.find_commands(filter).await
+    async fn fetch_entry_commands(&self, application_ids: &[String]) -> Result<Vec<ApplicationCommand>> {
+        self.find_commands(doc! { "type": ENTRY, "application_id": { "$in": application_ids } }).await
+    }
+
+    async fn fetch_entry_application_ids(&self) -> Result<Vec<String>> {
+        let ids = self
+            .col::<ApplicationCommand>(COL)
+            .distinct("application_id", doc! { "type": ENTRY })
+            .await
+            .map_err(|_| create_database_error!("distinct", COL))?;
+        Ok(ids.into_iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
     }
 
     async fn replace_application_command(&self, command: &ApplicationCommand) -> Result<()> {

@@ -174,7 +174,13 @@ pub fn change_room_app(before: Option<&RoomApp>, data: &DataRoomApp, rules: &Roo
     app.verified_hosts.retain(|v| targets.contains(&v.host));
 
     // what a reviewer decided about is not what it is any more
-    let other = app.mappings != old.mappings || app.permissions != old.permissions || app.age != old.age || app.developer != old.developer;
+    let other = app.mappings != old.mappings
+        || app.permissions != old.permissions
+        || app.age != old.age
+        || app.developer != old.developer
+        // what people read and see before they open it
+        || app.description != old.description
+        || data.cover.as_deref() != old.cover.as_ref().map(|cover| cover.id.as_str());
     if other && app.paused_from.is_some() {
         app.paused_from = Some(RoomAppState::Testing);
     }
@@ -439,10 +445,18 @@ mod tests {
     #[test]
     fn a_new_address_after_the_review_needs_a_new_review() {
         let app = proved(RoomAppState::Published);
-        // words may change
+        // how many may play is the owner's own matter
+        let mut d = data();
+        d.max_people = 4;
+        assert_eq!(change(Some(&app), &d).unwrap().state, RoomAppState::Published);
+        // what people read and see before they open it is not
         let mut d = data();
         d.description = "New words".into();
-        assert_eq!(change(Some(&app), &d).unwrap().state, RoomAppState::Published);
+        assert_eq!(change(Some(&app), &d).unwrap().state, RoomAppState::Testing);
+        let mut d = data();
+        d.cover = Some("another".into());
+        assert_eq!(change(Some(&app), &d).unwrap().state, RoomAppState::Testing);
+        let mut d = data();
         // another folder of the same host
         d.mappings[0].target = "https://draw.birds.org/new".into();
         assert_eq!(change(Some(&app), &d).unwrap().state, RoomAppState::Testing);
@@ -468,6 +482,9 @@ mod tests {
         d.mappings[0].target = "https://draw.birds.org/new".into();
         let changed = change(Some(&app), &d).unwrap();
         assert_eq!((changed.state, changed.paused_from), (RoomAppState::Paused, Some(RoomAppState::Testing)));
+        let mut d2 = data();
+        d2.cover = Some("another".into());
+        assert_eq!(change(Some(&app), &d2).unwrap().paused_from, Some(RoomAppState::Testing));
         // stopped by the platform: the owner can not start it again
         app.stopped = true;
         d.state = Some(RoomAppState::Testing);

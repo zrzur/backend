@@ -34,9 +34,11 @@ pub trait AbstractApplicationCommands: Sync + Send {
     /// scoped to it); entry commands don't count
     async fn fetch_command_application_ids(&self, server_id: &str) -> Result<Vec<String>>;
 
-    /// The entry commands (they open a bot's activity) of these applications,
-    /// or of every one
-    async fn fetch_entry_commands(&self, application_ids: Option<&[String]>) -> Result<Vec<ApplicationCommand>>;
+    /// The entry commands (they open a bot's activity) of these applications
+    async fn fetch_entry_commands(&self, application_ids: &[String]) -> Result<Vec<ApplicationCommand>>;
+
+    /// The applications that have an entry command
+    async fn fetch_entry_application_ids(&self) -> Result<Vec<String>>;
 
     /// Replace a stored command with a new revision
     async fn replace_application_command(&self, command: &ApplicationCommand) -> Result<()>;

@@ -4,7 +4,7 @@
 //! `room_app:sessions:{app}` is a hash, session id → room. It only helps to
 //! find a session; the room's own state decides whether it still runs, and
 //! an entry that proves wrong is removed when it is read.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use redis_kiss::AsyncCommands;
 use revolt_models::v0::{RoomActivity, RoomActivityApp, RoomActivityKind, RoomAppPerson, RoomAppSession};
@@ -135,6 +135,34 @@ pub(super) async fn tell_app(channel_id: &str, before: Option<&RoomActivity>, af
         };
         event.private(app).await;
     }
+}
+
+/// How long a reviewer may open what they took up
+const REVIEW_SECONDS: usize = 60 * 60;
+
+fn review_key(user_id: &str) -> String {
+    format!("room_app:reviewing:{user_id}")
+}
+
+/// A reviewer takes up this revision of an activity: for an hour they may
+/// open it as if they were a tester. The caller asked for the right to it.
+pub async fn take_up_review(user_id: &str, app_id: &str, revision: i64) -> Result<()> {
+    let until = super::room_clock() / 1000 + REVIEW_SECONDS as u64;
+    let mut conn = get_connection().await?;
+    let key = review_key(user_id);
+    conn.hset::<_, _, _, ()>(&key, app_id, format!("{revision}:{until}")).await.to_internal_error()?;
+    conn.expire::<_, ()>(&key, REVIEW_SECONDS).await.to_internal_error()
+}
+
+/// The activities this person reviews now, each with its revision
+pub async fn reviewing(user_id: &str) -> Result<HashMap<String, i64>> {
+    let found: HashMap<String, String> = get_connection().await?.hgetall(review_key(user_id)).await.to_internal_error()?;
+    let now = super::room_clock() / 1000;
+    let good = |text: &str| {
+        let (revision, until) = text.split_once(':')?;
+        (until.parse::<u64>().ok()? > now).then(|| revision.parse().ok())?
+    };
+    Ok(found.into_iter().filter_map(|(app, text)| Some((app, good(&text)?))).collect())
 }
 
 async fn remember(session: &RoomAppSession) -> Result<()> {
