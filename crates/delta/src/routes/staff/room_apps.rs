@@ -32,12 +32,12 @@ const PAGE: i64 = 50;
 /// - `permissions`: everything it asks for has a good reason
 pub const CHECKS: [&str; 5] = ["sign_in", "description", "age", "links", "permissions"];
 
-/// The ticked points in the order of `CHECKS`; one that is not known, or one
+/// The ticked points in the order of `points`; one that is not known, or one
 /// that is missing where all are needed, is refused
-fn ticked(checks: &[String], all: bool) -> Result<Vec<&'static str>> {
-    let ticks: Vec<_> = CHECKS.into_iter().filter(|c| checks.iter().any(|t| t == c)).collect();
-    if checks.iter().any(|t| !CHECKS.contains(&t.as_str())) || (all && ticks.len() < CHECKS.len()) {
-        let need = format!("{} of {}", if all { "all" } else { "any" }, CHECKS.join(", "));
+pub(super) fn ticked(points: &[&'static str], checks: &[String], all: bool) -> Result<Vec<&'static str>> {
+    let ticks: Vec<_> = points.iter().copied().filter(|c| checks.iter().any(|t| t == c)).collect();
+    if checks.iter().any(|t| !points.contains(&t.as_str())) || (all && ticks.len() < points.len()) {
+        let need = format!("{} of {}", if all { "all" } else { "any" }, points.join(", "));
         return Err(revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("checks", &need)]));
     }
     Ok(ticks)
@@ -150,7 +150,7 @@ pub async fn decide(
             return Err(revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("note", "required")]));
         }
     };
-    let ticks = ticked(&data.checks, data.approve)?;
+    let ticks = ticked(&CHECKS, &data.checks, data.approve)?;
     let mut bot = db.fetch_bot(id).await?;
     if bot.owner == staff.user.id {
         return Err(create_error!(NotPrivileged));

@@ -38,6 +38,7 @@ fn activity(host: &str) -> Value {
     json!({
         "developer": "Bird Games",
         "description": "Draw together",
+        "kind": "drawing",
         "max_people": 8,
         "mappings": [{ "prefix": "/", "target": format!("https://{host}") }],
         "platforms": ["desktop"],
@@ -277,6 +278,43 @@ async fn a_cover_is_big_enough() {
     let (status, body) = cover(image(1280, 720)).await;
     assert_eq!(status, Status::Ok, "{body}");
     assert!(body["app"]["cover"]["_id"].is_string(), "{body}");
+}
+
+/// Its preview: a picture or a video, replaced and removed like the cover,
+/// and gone with the activity
+#[rocket::async_test]
+async fn a_preview_comes_and_goes() {
+    let s = setup().await;
+    let path = format!("/bots/{}/room_app", s.bot.id);
+    let put = async |metadata: Option<Metadata>| {
+        let mut data = activity("preview.birds.org");
+        let mut id = String::new();
+        if let Some(metadata) = metadata {
+            let mut file = TestHarness::listing_picture("previews");
+            file.id = ulid::Ulid::new().to_string();
+            file.metadata = metadata;
+            file.uploader_id = Some(s.owner.id.clone());
+            file.hash = Some(format!("hash-{}", file.id));
+            s.h.db.insert_attachment(&file).await.unwrap();
+            data["preview"] = json!(file.id);
+            id = file.id;
+        }
+        let (status, body) = call(&s.h, &s.session.token, Method::Put, &path, Some(data)).await;
+        (id, status, body)
+    };
+    let gone = async |id: &str| s.h.db.fetch_attachment("previews", id).await.map_or(true, |file| file.deleted == Some(true));
+    let video = Metadata::Video { width: 1280, height: 720 };
+    let (_, status, body) = put(Some(Metadata::Image { width: 1279, height: 720, thumbhash: None, animated: None })).await;
+    assert_eq!((status, body["error"].as_str()), (Status::BadRequest, Some("preview")), "{body}");
+    let (first, status, body) = put(Some(video.clone())).await;
+    assert_eq!((status, &body["app"]["preview"]["_id"]), (Status::Ok, &json!(first)), "{body}");
+    let (second, _, _) = put(Some(video.clone())).await;
+    assert!(gone(&first).await && !gone(&second).await);
+    let (_, _, body) = put(None).await;
+    assert!(body["app"].get("preview").is_none() && gone(&second).await, "{body}");
+    let (third, _, _) = put(Some(video)).await;
+    assert_eq!(call(&s.h, &s.session.token, Method::Delete, &path, None).await.0, Status::NoContent);
+    assert!(gone(&third).await);
 }
 
 /// One command per activity: it comes with it, keeps its new name, is in no

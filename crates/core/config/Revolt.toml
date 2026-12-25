@@ -428,6 +428,7 @@ emojis = [128, 128]
 decorations = [512, 512]
 effects = [256, 456]
 stickers = [320, 320]
+previews = [1280, 1280]
 
 [files.s3]
 # Configuration for S3
@@ -635,6 +636,7 @@ banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
 stickers = 512_000
+previews = 8_000_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -678,6 +680,7 @@ banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
 stickers = 512_000
+previews = 8_000_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -705,6 +708,7 @@ banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
 stickers = 512_000
+previews = 8_000_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -756,6 +760,9 @@ launch_key = ""
 # Development on one computer only: activities may point at localhost. Ignored
 # unless `address` is a .localhost name.
 allow_local_targets = false
+# Ads in the shelf of activities, made in the admin console and the same for
+# everybody. Needs `key`: how often one was seen is counted without people.
+ads = false
 
 [features.rich_presence]
 # Rich presence: others see what a person is doing right now ("Playing ...",

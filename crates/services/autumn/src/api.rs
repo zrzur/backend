@@ -233,6 +233,9 @@ pub enum Tag {
     sounds,
     /// Server stickers (still or animated pictures, at most 320 px a side)
     stickers,
+    /// Previews of activities and ads: a picture, or a video of 15 s at most
+    /// that loses its sound here
+    previews,
 }
 
 /// Request body for upload
@@ -275,6 +278,7 @@ struct UploadQuery {
 /// | effects | 2 MB | 1024px | Animated, one play, transparent PNG / GIF / WebP |
 /// | sounds | 512 KB, 5.2 s | - | MP3 / OGG / WAV audio |
 /// | stickers | 512 KB | 320px, 240 frames, 10 s | PNG / APNG / GIF / WebP |
+/// | previews | 8 MB (pictures 6 MB) | Picture from 1280x720, video 640 to 1920 wide, 15 s | PNG / JPEG / WebP, MP4 / WebM |
 ///
 /// `decorations` and `effects` also take a WebM of up to 8 MB. It is turned
 /// into an animated WebP here and checked as one; the WebM is never stored.
@@ -401,6 +405,7 @@ fn size_limit_for(limits: &std::collections::HashMap<String, usize>, tag: &Tag) 
     match limits.get(name) {
         Some(limit) => *limit,
         None if matches!(tag, Tag::sounds) => SOUND_SIZE_LIMIT,
+        None if matches!(tag, Tag::previews) => crate::preview_video::PREVIEW_SIZE_LIMIT,
         None if matches!(tag, Tag::stickers) => crate::stickers::sticker_size_limit(None),
         None => panic!("size limit"),
     }
@@ -554,6 +559,22 @@ async fn store_upload(
         hasher.finalize()
     };
 
+    // A preview that is a video: only its picture goes on, also before the
+    // hash, so it is never the same file as a copy that still has its sound
+    if matches!(tag, Tag::previews) {
+        if let Some(container) = crate::preview_video::container(&buf) {
+            buf = crate::preview_video::silent(file.contents.path(), container).await.map_err(|refusal| {
+                revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("file", refusal.code())])
+            })?;
+            let mut stored = report_internal_error!(NamedTempFile::new())?;
+            report_internal_error!(stored.write_all(&buf))?;
+            report_internal_error!(stored.flush())?;
+            file.contents = stored;
+        } else if buf.len() > crate::preview_video::PICTURE_SIZE_LIMIT {
+            return Err(create_error!(FileTooLarge { max: crate::preview_video::PICTURE_SIZE_LIMIT }));
+        }
+    }
+
     // Generate an ID for this file (sorted by time for emojis and sounds)
     let id = if matches!(tag, Tag::emojis | Tag::sounds | Tag::stickers) {
         ulid::Ulid::new().to_string()
@@ -656,8 +677,19 @@ async fn store_upload(
         (_, metadata) => metadata,
     };
 
+    if matches!(tag, Tag::previews) {
+        match &metadata {
+            Metadata::Image { width, height, .. } if !crate::preview_video::picture_ok(mime_type, *width as usize, *height as usize) => {
+                return Err(revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("file", "resolution")]));
+            }
+            Metadata::Image { .. } => {}
+            Metadata::Video { .. } if matches!(mime_type, "video/mp4" | "video/webm") => {}
+            _ => return Err(create_error!(FileTypeNotAllowed)),
+        }
+    }
+
     // Block non-images for non-attachment uploads
-    if !matches!(tag, Tag::attachments | Tag::sounds) && !matches!(metadata, Metadata::Image { .. }) {
+    if !matches!(tag, Tag::attachments | Tag::sounds | Tag::previews) && !matches!(metadata, Metadata::Image { .. }) {
         return Err(create_error!(FileTypeNotAllowed));
     }
 
@@ -755,6 +787,8 @@ async fn store_upload(
     // PNGs (APNG) into a single frame. Their hidden data left above.
     let (buf, metadata) = if matches!(tag, Tag::decorations | Tag::effects | Tag::stickers)
         && mime_type.starts_with("image/")
+        // a preview's video was made clean above, with its index in front
+        || matches!(tag, Tag::previews) && mime_type.starts_with("video/")
     {
         drop(decode_slot);
         (buf, metadata)

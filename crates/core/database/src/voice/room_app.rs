@@ -263,6 +263,8 @@ mod tests {
             name: "Draw".into(),
             developer: "Birds".into(),
             cover: None,
+            icon: None,
+            colour: None,
             server: "s".into(),
             max_people: 2,
             test: false,

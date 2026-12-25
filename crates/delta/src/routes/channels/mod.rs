@@ -35,10 +35,13 @@ mod permissions_set_member;
 mod permissions_set_default;
 mod permissions_sync;
 mod room_activity;
+pub(crate) mod room_app_shelf;
 mod room_app_sign_in;
 pub(crate) mod room_apps;
 #[cfg(test)]
 mod room_apps_tests;
+#[cfg(test)]
+mod room_app_shelf_tests;
 #[cfg(test)]
 mod room_activity_tests;
 mod soundboard_play;
@@ -87,6 +90,11 @@ mod masquerade_member_tests;
 /// For the activities service only, not in the API's documentation
 pub fn activity_service_routes() -> Vec<Route> {
     rocket::routes![room_activity::still_there, room_apps::place, room_apps::avatar, room_apps::launch_keys]
+}
+
+/// `/room_apps`: the shelf, for every kind of chat
+pub fn shelf_routes() -> (Vec<Route>, OpenApi) {
+    openapi_get_routes_spec![room_app_shelf::fetch_shelf, room_app_shelf::fetch_card, room_app_shelf::ad_seen]
 }
 
 pub fn routes() -> (Vec<Route>, OpenApi) {

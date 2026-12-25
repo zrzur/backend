@@ -1,7 +1,7 @@
-use revolt_models::v0::{RoomApp, RoomAppState};
+use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppState};
 use revolt_result::Result;
 
-use crate::{Bot, RoomAppConsent};
+use crate::{Bot, RoomAppAdCount, RoomAppConsent};
 
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -33,4 +33,23 @@ pub trait AbstractRoomApps: Sync + Send {
 
     /// A person is gone: what they allowed, and their places as a tester
     async fn forget_room_app_person(&self, user_id: &str) -> Result<()>;
+
+    /// Store an ad, only while the stored one still has the revision that was
+    /// read (`None`: it is new). `false`: somebody else changed it meanwhile.
+    async fn save_room_app_ad(&self, revision: Option<i64>, ad: &RoomAppAd) -> Result<bool>;
+    async fn fetch_room_app_ad(&self, id: &str) -> Result<RoomAppAd>;
+
+    /// Ads in one state by the clock, or all, the newest first
+    async fn fetch_room_app_ads(
+        &self,
+        state: Option<RoomAppAdState>,
+        now: i64,
+        before: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<RoomAppAd>>;
+
+    /// One more in the numbers of that day
+    async fn count_room_app_ad(&self, ad: &str, day: &str, what: RoomAppAdSeen) -> Result<()>;
+    /// The numbers from that day on, the oldest first
+    async fn fetch_room_app_ad_days(&self, ad: &str, from: &str) -> Result<Vec<RoomAppAdCount>>;
 }

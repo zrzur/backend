@@ -3,8 +3,10 @@
 //! part of the bot (`Bot.room_app`); sessions live in Redis only
 //! (`voice::activity`).
 
+mod ads;
 mod model;
 mod ops;
 
+pub use ads::*;
 pub use model::*;
 pub use ops::*;

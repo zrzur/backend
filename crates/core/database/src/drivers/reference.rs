@@ -76,6 +76,8 @@ database_derived!(
         pub e2ee_archive: Arc<Mutex<HashMap<String, crate::E2eeArchiveEntry>>>,
         pub message_reminders: Arc<Mutex<HashMap<String, crate::MessageReminder>>>,
         pub scheduled_messages: Arc<Mutex<HashMap<String, crate::ScheduledMessage>>>,
+        pub room_app_ads: Arc<Mutex<HashMap<String, revolt_models::v0::RoomAppAd>>>,
+        pub room_app_ad_days: Arc<Mutex<HashMap<String, crate::RoomAppAdCount>>>,
         pub room_app_consents: Arc<Mutex<HashMap<String, crate::RoomAppConsent>>>,
         pub user_notes: Arc<Mutex<HashMap<String, crate::UserNote>>>,
         pub price_regions: Arc<Mutex<HashMap<String, crate::PriceRegion>>>,

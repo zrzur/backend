@@ -77,6 +77,55 @@ auto_derived! {
         Adult,
     }
 
+    /// What an activity is, for the rows of the shelf. The apps have the words
+    #[derive(Copy, Hash)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    pub enum RoomAppKind {
+        Puzzle,
+        Word,
+        Drawing,
+        Action,
+        Cards,
+        Board,
+        Quiz,
+        Strategy,
+        Sport,
+        Music,
+        Watching,
+        Social,
+        Other,
+    }
+
+    /// A word on the card of an activity or an ad. The apps have the texts
+    #[derive(Copy, Hash)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+    pub enum RoomAppTag {
+        Puzzle,
+        Word,
+        Drawing,
+        Action,
+        Cards,
+        Board,
+        Quiz,
+        Strategy,
+        Sport,
+        Music,
+        Watching,
+        Social,
+        Casual,
+        Party,
+        Teams,
+        Versus,
+        CoOp,
+        Solo,
+        Quick,
+        Long,
+        Creative,
+        Learning,
+        Story,
+        Relaxing,
+    }
+
     #[derive(Copy, Hash)]
     #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
     pub enum RoomAppProof {
@@ -121,6 +170,22 @@ auto_derived! {
         pub description: String,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub cover: Option<File>,
+        /// Its colour, `#rrggbb`; without one the apps take it from the icon
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub colour: Option<String>,
+        /// A larger picture, or a short video without sound, for its card
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub preview: Option<File>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub kind: Option<RoomAppKind>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub tags: Vec<RoomAppTag>,
+        /// People it needs to make sense
+        #[cfg_attr(feature = "serde", serde(default = "crate::one"))]
+        pub min_people: i32,
+        /// One can buy something in it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub purchases: bool,
         /// People in one session at most (1 to 99)
         #[cfg_attr(feature = "serde", serde(default))]
         pub max_people: i32,
@@ -175,6 +240,7 @@ auto_derived! {
     }
 
     /// The whole activity; what is left out goes back to nothing
+    #[derive(Default)]
     pub struct DataRoomApp {
         /// `draft` or `testing`; left out, it stays what it is. A change of
         /// the addresses, the permissions or the age of an activity that was
@@ -187,6 +253,22 @@ auto_derived! {
         /// Id of the cover: an uploaded file (`banners`), or the one it has
         #[cfg_attr(feature = "serde", serde(default))]
         pub cover: Option<String>,
+        /// `#rrggbb`
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub colour: Option<String>,
+        /// Id of the preview: an uploaded file (`previews`), or the one it has
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub preview: Option<String>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub kind: Option<RoomAppKind>,
+        /// Four at most
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub tags: Vec<RoomAppTag>,
+        /// 1 when it is left out
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub min_people: Option<i32>,
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub purchases: bool,
         pub max_people: i32,
         pub mappings: Vec<RoomAppMapping>,
         #[cfg_attr(feature = "serde", serde(default))]
@@ -216,6 +298,11 @@ auto_derived! {
         pub developer: String,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub cover: Option<File>,
+        /// The bot's picture
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub icon: Option<File>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub colour: Option<String>,
         pub server: String,
         pub max_people: i32,
         /// Being tried by its owner and testers: not reviewed yet
@@ -248,7 +335,29 @@ auto_derived! {
         pub description: String,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub cover: Option<File>,
+        /// The bot's picture
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub icon: Option<File>,
+        /// Its colour, `#rrggbb`; without one the apps take it from the icon
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub colour: Option<String>,
+        /// A larger picture, or a short video without sound, for its card
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub preview: Option<File>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub kind: Option<RoomAppKind>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub tags: Vec<RoomAppTag>,
+        /// People it needs to make sense
+        #[cfg_attr(feature = "serde", serde(default = "crate::one"))]
+        pub min_people: i32,
+        /// One can buy something in it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub purchases: bool,
         pub max_people: i32,
+        /// Where it may be started
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub places: Vec<RoomAppPlace>,
         pub platforms: Vec<RoomAppPlatform>,
         pub orientation: RoomAppOrientation,
         pub age: RoomAppAge,
@@ -258,6 +367,8 @@ auto_derived! {
         pub terms_of_service_url: String,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "String::is_empty", default))]
         pub privacy_policy_url: String,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "String::is_empty", default))]
+        pub support_url: String,
         /// Being tried by its owner and testers: not reviewed yet
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
         pub test: bool,

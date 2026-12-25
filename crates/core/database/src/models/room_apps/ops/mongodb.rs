@@ -3,14 +3,16 @@ use mongodb::{
     bson::{to_bson, Document},
     options::ReplaceOptions,
 };
-use revolt_models::v0::{RoomApp, RoomAppState};
+use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppState};
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
-use crate::{Bot, MongoDb, RoomAppConsent};
+use crate::{Bot, MongoDb, RoomAppAdCount, RoomAppConsent};
 
 static BOTS: &str = "bots";
 static CONSENTS: &str = "room_app_consents";
+static ADS: &str = "room_app_ads";
+static AD_DAYS: &str = "room_app_ad_days";
 /// Bots one person tests at most
 const TESTING: i64 = 100;
 
@@ -116,5 +118,77 @@ impl AbstractRoomApps for MongoDb {
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("update_many", BOTS))
+    }
+
+    async fn save_room_app_ad(&self, revision: Option<i64>, ad: &RoomAppAd) -> Result<bool> {
+        let ads = self.col::<RoomAppAd>(ADS);
+        let Some(revision) = revision else {
+            return ads.insert_one(ad).await.map(|_| true).map_err(|_| create_database_error!("insert_one", ADS));
+        };
+        ads.replace_one(doc! { "_id": &ad.id, "revision": revision }, ad)
+            .await
+            .map(|done| done.matched_count == 1)
+            .map_err(|_| create_database_error!("replace_one", ADS))
+    }
+
+    async fn fetch_room_app_ad(&self, id: &str) -> Result<RoomAppAd> {
+        self.col::<RoomAppAd>(ADS)
+            .find_one(doc! { "_id": id })
+            .await
+            .map_err(|_| create_database_error!("find_one", ADS))?
+            .ok_or_else(|| create_error!(NotFound))
+    }
+
+    async fn fetch_room_app_ads(
+        &self,
+        state: Option<RoomAppAdState>,
+        now: i64,
+        before: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<RoomAppAd>> {
+        let mut filter = match state {
+            None => doc! {},
+            Some(RoomAppAdState::Draft) => doc! { "state": "draft" },
+            Some(RoomAppAdState::Stopped) => doc! { "state": "stopped" },
+            Some(RoomAppAdState::Planned) => doc! { "state": "planned", "from": { "$gt": now } },
+            Some(RoomAppAdState::Running) => doc! { "state": "planned", "until": { "$gt": now }, "from": { "$lte": now } },
+            Some(RoomAppAdState::Over) => doc! { "state": "planned", "until": { "$lte": now } },
+        };
+        if let Some(before) = before {
+            filter.insert("_id", doc! { "$lt": before });
+        }
+        self.col::<RoomAppAd>(ADS)
+            .find(filter)
+            .sort(doc! { "_id": -1_i32 })
+            .limit(limit.max(1))
+            .await
+            .map_err(|_| create_database_error!("find", ADS))?
+            .try_collect()
+            .await
+            .map_err(|_| create_database_error!("find", ADS))
+    }
+
+    async fn count_room_app_ad(&self, ad: &str, day: &str, what: RoomAppAdSeen) -> Result<()> {
+        self.col::<Document>(AD_DAYS)
+            .update_one(
+                doc! { "_id": format!("{ad}:{day}") },
+                doc! { "$inc": { super::super::ads::seen_word(what): 1_i64 }, "$setOnInsert": { "ad": ad, "day": day } },
+            )
+            .upsert(true)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_one", AD_DAYS))
+    }
+
+    async fn fetch_room_app_ad_days(&self, ad: &str, from: &str) -> Result<Vec<RoomAppAdCount>> {
+        self.col::<RoomAppAdCount>(AD_DAYS)
+            // the id says both, so it needs no index of its own
+            .find(doc! { "_id": { "$gte": format!("{ad}:{from}"), "$lt": format!("{ad};") } })
+            .sort(doc! { "_id": 1_i32 })
+            .await
+            .map_err(|_| create_database_error!("find", AD_DAYS))?
+            .try_collect()
+            .await
+            .map_err(|_| create_database_error!("find", AD_DAYS))
     }
 }

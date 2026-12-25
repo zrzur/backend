@@ -53,6 +53,8 @@ auto_derived!(
         DiscoverServer,
         /// A bot's Discover listing
         DiscoverBot,
+        /// An ad in the shelf of activities
+        RoomAppAd,
         /// A team of players (proposal 0008): its name, tag, logo, banner
         /// and description
         Team,
@@ -895,6 +897,19 @@ pub fn safety_categories(kind: SafetyTargetKind) -> &'static [SafetyCategory] {
             HateOrThreats,
             SexualContent,
             IllegalContent,
+            Other,
+        ],
+        K::RoomAppAd => &[
+            MisleadingApplication,
+            ScamFraud,
+            MaliciousLinks,
+            Malware,
+            Impersonation,
+            HateOrThreats,
+            SexualContent,
+            IllegalContent,
+            UnauthorisedContent,
+            IntellectualProperty,
             Other,
         ],
         K::Webhook => &[Spam, ScamFraud, MaliciousLinks, Malware, Harassment, Other],

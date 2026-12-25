@@ -41,7 +41,7 @@ async fn runs_here(db: &Database, server: &Server, bot: &Bot) -> Result<bool> {
 /// Whether this person may open it as far as its state goes, and whether not
 /// yet as one of everybody: as a tester, or as a reviewer who took up this
 /// revision
-async fn open_to(bot: &Bot, user_id: &str) -> Result<Option<bool>> {
+pub(super) async fn open_to(bot: &Bot, user_id: &str) -> Result<Option<bool>> {
     if let Some(test) = room_app_open_to(bot, user_id) {
         return Ok(Some(test));
     }
@@ -103,7 +103,7 @@ const PEOPLE_AT_ONCE: usize = 8;
 const LISTED: i64 = 200;
 
 /// What is known about a person's age here
-struct Ages {
+pub(super) struct Ages {
     band: AgeBand,
     mature_room: bool,
     mature_person: bool,
@@ -122,13 +122,25 @@ impl Ages {
         })
     }
 
-    fn enough(&self, wanted: RoomAppAge) -> bool {
+    /// Where no room is known: as if it were one for the person's age
+    pub(super) async fn anywhere(db: &Database, user: &User) -> Result<Self> {
+        Ok(Self {
+            band: match there(db.fetch_account(&user.id).await)? {
+                Some(account) => account.age_band(),
+                None => AgeBand::Unknown,
+            },
+            mature_room: true,
+            mature_person: age::may_open_mature(db, user).await?,
+        })
+    }
+
+    pub(super) fn enough(&self, wanted: RoomAppAge) -> bool {
         room_app_age_ok(wanted, self.band, self.mature_room, self.mature_person)
     }
 }
 
 /// The server of the room, if it has activities of bots switched on
-async fn server_of(db: &Database, room: &Room) -> Result<Option<Server>> {
+pub(super) async fn server_of(db: &Database, room: &Room) -> Result<Option<Server>> {
     // `available` holds the kind only in server rooms that are no stage and
     // while the server's switch is on
     match room.channel.server() {
@@ -145,10 +157,19 @@ fn shown_name(user: &User) -> String {
     user.display_name.clone().unwrap_or_else(|| user.username.clone())
 }
 
-fn card(bot: &Bot, app: &RoomApp, name: String, test: bool, installed: bool) -> RoomAppCard {
+pub(crate) fn card(bot: &Bot, app: &RoomApp, user: &User, test: bool, installed: bool) -> RoomAppCard {
     RoomAppCard {
         app_id: bot.id.clone(),
-        name,
+        name: shown_name(user),
+        icon: user.avatar.clone().map(Into::into),
+        colour: app.colour.clone(),
+        preview: app.preview.clone(),
+        kind: app.kind,
+        tags: app.tags.clone(),
+        min_people: app.min_people.max(1),
+        purchases: app.purchases,
+        places: app.places.clone(),
+        support_url: bot.support_url.clone(),
         developer: app.developer.clone(),
         description: app.description.clone(),
         cover: app.cover.clone(),
@@ -162,6 +183,39 @@ fn card(bot: &Bot, app: &RoomApp, name: String, test: bool, installed: bool) -> 
         test,
         installed,
     }
+}
+
+/// The activities of bots this person may open in this room of the server;
+/// those whose bot is on the server first, then by name
+pub(super) async fn listed(db: &Database, user: &User, server: &Server, channel: &Channel) -> Result<Vec<RoomAppCard>> {
+    let ages = Ages::of(db, user, channel).await?;
+
+    let mut bots = db.fetch_room_apps_in_testing(&user.id).await?;
+    bots.extend(db.fetch_published_room_apps(LISTED).await?);
+    for app_id in reviewing(&user.id).await?.keys() {
+        if !bots.iter().any(|bot| bot.id == *app_id) {
+            bots.extend(there(db.fetch_bot(app_id).await)?);
+        }
+    }
+    let mut open = vec![];
+    for bot in bots {
+        let (Some(app), Some(test)) = (bot.room_app.clone(), open_to(&bot, &user.id).await?) else { continue };
+        if !blocked(server, &bot.id) && ages.enough(app.age) && bot_may_receive(db, &bot).await {
+            open.push((bot, app, test));
+        }
+    }
+    let ids: Vec<String> = open.iter().map(|(bot, ..)| bot.id.clone()).collect();
+    let users: HashMap<String, User> = db.fetch_users(&ids).await?.into_iter().map(|user| (user.id.clone(), user)).collect();
+    let installed: Vec<String> =
+        db.fetch_members(&server.id, &ids).await?.into_iter().map(|member| member.id.user).collect();
+    let mut apps: Vec<RoomAppCard> = open
+        .iter()
+        .filter_map(|(bot, app, test)| {
+            Some(card(bot, app, users.get(&bot.id)?, *test, installed.contains(&bot.id)))
+        })
+        .collect();
+    apps.sort_by_key(|card| (!card.installed, card.name.to_lowercase()));
+    Ok(apps)
 }
 
 /// # Fetch Room Apps
@@ -178,34 +232,7 @@ pub async fn fetch_room_apps(db: &State<Database>, user: User, target: Reference
     let Some(server) = server_of(db, &room).await? else {
         return Ok(Json(RoomAppList { enabled: false, apps: vec![], activity: None }));
     };
-    let ages = Ages::of(db, &user, &room.channel).await?;
-
-    let mut bots = db.fetch_room_apps_in_testing(&user.id).await?;
-    bots.extend(db.fetch_published_room_apps(LISTED).await?);
-    for app_id in reviewing(&user.id).await?.keys() {
-        if !bots.iter().any(|bot| bot.id == *app_id) {
-            bots.extend(there(db.fetch_bot(app_id).await)?);
-        }
-    }
-    let mut open = vec![];
-    for bot in bots {
-        let (Some(app), Some(test)) = (bot.room_app.clone(), open_to(&bot, &user.id).await?) else { continue };
-        if !blocked(&server, &bot.id) && ages.enough(app.age) && bot_may_receive(db, &bot).await {
-            open.push((bot, app, test));
-        }
-    }
-    let ids: Vec<String> = open.iter().map(|(bot, ..)| bot.id.clone()).collect();
-    let names: HashMap<String, String> =
-        db.fetch_users(&ids).await?.into_iter().map(|user| (user.id.clone(), shown_name(&user))).collect();
-    let installed: Vec<String> =
-        db.fetch_members(&server.id, &ids).await?.into_iter().map(|member| member.id.user).collect();
-    let mut apps: Vec<RoomAppCard> = open
-        .iter()
-        .filter_map(|(bot, app, test)| {
-            Some(card(bot, app, names.get(&bot.id)?.clone(), *test, installed.contains(&bot.id)))
-        })
-        .collect();
-    apps.sort_by_key(|card| (!card.installed, card.name.to_lowercase()));
+    let apps = listed(db, &user, &server, &room.channel).await?;
     Ok(Json(RoomAppList {
         enabled: true,
         apps,
@@ -390,13 +417,13 @@ pub async fn open_room_app(
     if data.platform.is_some_and(|platform| !app.platforms.contains(&platform)) {
         return Err(create_error!(InvalidOperation));
     }
-    let name = shown_name(&db.fetch_user(&bot.id).await?);
+    let bot_user = db.fetch_user(&bot.id).await?;
     let allowed = match allowed(db, &user, &bot, &app, data.consents.as_deref()).await? {
         Ok(allowed) => allowed,
         Err(allowed) => {
             let installed = there(db.fetch_member(&server.id, &bot.id).await)?.is_some();
             return Ok(Json(RoomAppStarted::ConsentNeeded {
-                app: card(&bot, &app, name, test, installed),
+                app: card(&bot, &app, &bot_user, test, installed),
                 allowed,
             }));
         }
@@ -410,7 +437,9 @@ pub async fn open_room_app(
     };
     let part = RoomActivityApp {
         app_id: bot.id.clone(),
-        name,
+        name: shown_name(&bot_user),
+        icon: bot_user.avatar.clone().map(Into::into),
+        colour: app.colour.clone(),
         developer: app.developer.clone(),
         cover: app.cover.clone(),
         server: server.id.clone(),

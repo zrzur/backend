@@ -1,8 +1,8 @@
-use revolt_models::v0::{RoomApp, RoomAppState};
+use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppState};
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
-use crate::{Bot, ReferenceDb, RoomAppConsent};
+use crate::{room_app_ad_state, Bot, ReferenceDb, RoomAppAdCount, RoomAppConsent};
 
 #[async_trait]
 impl AbstractRoomApps for ReferenceDb {
@@ -86,5 +86,63 @@ impl AbstractRoomApps for ReferenceDb {
             app.testers.retain(|t| t != user_id);
         }
         Ok(())
+    }
+
+    async fn save_room_app_ad(&self, revision: Option<i64>, ad: &RoomAppAd) -> Result<bool> {
+        let mut ads = self.room_app_ads.lock().await;
+        if ads.get(&ad.id).map(|old| old.revision) != revision {
+            return Ok(false);
+        }
+        ads.insert(ad.id.clone(), ad.clone());
+        Ok(true)
+    }
+
+    async fn fetch_room_app_ad(&self, id: &str) -> Result<RoomAppAd> {
+        self.room_app_ads.lock().await.get(id).cloned().ok_or_else(|| create_error!(NotFound))
+    }
+
+    async fn fetch_room_app_ads(
+        &self,
+        state: Option<RoomAppAdState>,
+        now: i64,
+        before: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<RoomAppAd>> {
+        let ads = self.room_app_ads.lock().await;
+        let mut found: Vec<RoomAppAd> = ads
+            .values()
+            .filter(|ad| before.is_none_or(|before| ad.id.as_str() < before))
+            .filter(|ad| state.is_none_or(|state| room_app_ad_state(ad, now) == state))
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| b.id.cmp(&a.id));
+        found.truncate(limit.max(0) as usize);
+        Ok(found)
+    }
+
+    async fn count_room_app_ad(&self, ad: &str, day: &str, what: RoomAppAdSeen) -> Result<()> {
+        let mut days = self.room_app_ad_days.lock().await;
+        let id = format!("{ad}:{day}");
+        let count = days.entry(id.clone()).or_insert_with(|| RoomAppAdCount {
+            id,
+            ad: ad.to_string(),
+            day: day.to_string(),
+            shown: 0,
+            opened: 0,
+            pressed: 0,
+        });
+        match what {
+            RoomAppAdSeen::Shown => count.shown += 1,
+            RoomAppAdSeen::Opened => count.opened += 1,
+            RoomAppAdSeen::Pressed => count.pressed += 1,
+        }
+        Ok(())
+    }
+
+    async fn fetch_room_app_ad_days(&self, ad: &str, from: &str) -> Result<Vec<RoomAppAdCount>> {
+        let days = self.room_app_ad_days.lock().await;
+        let mut found: Vec<RoomAppAdCount> = days.values().filter(|d| d.ad == ad && d.day.as_str() >= from).cloned().collect();
+        found.sort_by(|a, b| a.day.cmp(&b.day));
+        Ok(found)
     }
 }

@@ -40,6 +40,7 @@ draw = true
 address = "http://{app}.localhost:14710"
 key = "test-activities-key-of-32-characters"
 apps = true
+ads = true
 # bytes 0 to 31, for tests only
 launch_key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 

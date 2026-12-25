@@ -3628,3 +3628,6 @@ mod leagues_tests;
 
 #[path = "test_room_apps.rs"]
 mod room_apps_tests;
+
+#[path = "test_room_app_ads.rs"]
+mod room_app_ads_tests;

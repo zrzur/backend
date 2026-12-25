@@ -2720,9 +2720,17 @@ pub struct FeaturesRoomActivities {
     /// Development on one computer: an activity may point at `localhost`.
     /// Counts only while `address` itself is a `.localhost` name.
     pub allow_local_targets: bool,
+    /// Ads in the shelf of activities, made by the platform's team. Needs
+    /// `key`, so that who saw one is not kept.
+    #[serde(default)]
+    pub ads: bool,
 }
 
 impl FeaturesRoomActivities {
+    pub fn ads_on(&self) -> bool {
+        self.enabled && self.ads && self.key.len() >= 32
+    }
+
     pub fn watch_on(&self) -> bool {
         self.enabled && self.watch
     }

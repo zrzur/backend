@@ -23,14 +23,14 @@ use crate::util::test::{PubSubTestHelper, TestHarness};
 
 const KEY: &str = "test-activities-key-of-32-characters";
 
-struct Setup {
-    h: TestHarness,
-    server: Server,
-    room: Channel,
+pub(super) struct Setup {
+    pub(super) h: TestHarness,
+    pub(super) server: Server,
+    pub(super) room: Channel,
     /// Owns the server and the bot
-    a: (User, Session),
-    b: (User, Session),
-    bot: Bot,
+    pub(super) a: (User, Session),
+    pub(super) b: (User, Session),
+    pub(super) bot: Bot,
 }
 
 fn activity(state: RoomAppState) -> RoomApp {
@@ -50,7 +50,7 @@ fn activity(state: RoomAppState) -> RoomApp {
 }
 
 impl Setup {
-    async fn new(state: RoomAppState) -> Self {
+    pub(super) async fn new(state: RoomAppState) -> Self {
         let h = TestHarness::new().await;
         let (_, a_session, a) = h.new_user().await;
         let (_, b_session, b) = h.new_user().await;
@@ -80,11 +80,11 @@ impl Setup {
         Setup { h, server, room, a: (a, a_session), b: (b, b_session), bot }
     }
 
-    async fn switch(&self, body: Value) -> Status {
+    pub(super) async fn switch(&self, body: Value) -> Status {
         self.call(&self.a.1, Method::Patch, &format!("/servers/{}/room_apps", self.server.id), Some(body)).await.0
     }
 
-    async fn call(&self, who: &Session, method: Method, path: &str, body: Option<Value>) -> (Status, Value) {
+    pub(super) async fn call(&self, who: &Session, method: Method, path: &str, body: Option<Value>) -> (Status, Value) {
         let header = Header::new("x-session-token", who.token.clone());
         let mut r = self.h.client.req(method, path.to_string()).header(header);
         if let Some(body) = body {
@@ -95,22 +95,22 @@ impl Setup {
         (status, serde_json::from_str(&r.into_string().await.unwrap_or_default()).unwrap_or(Value::Null))
     }
 
-    async fn open(&self, who: &Session, body: Value) -> (Status, Value) {
+    pub(super) async fn open(&self, who: &Session, body: Value) -> (Status, Value) {
         let path = format!("/channels/{}/room_apps/{}", self.room.id(), self.bot.id);
         self.call(who, Method::Post, &path, Some(body)).await
     }
 
-    async fn list(&self, who: &Session) -> Value {
+    pub(super) async fn list(&self, who: &Session) -> Value {
         self.call(who, Method::Get, &format!("/channels/{}/room_apps", self.room.id()), None).await.1
     }
 
-    async fn sit(&self, user: &User) -> UserVoiceChannel {
+    pub(super) async fn sit(&self, user: &User) -> UserVoiceChannel {
         let seat = UserVoiceChannel::from_channel(&self.room);
         create_voice_state(&seat, &user.id, Timestamp::now_utc()).await.unwrap();
         seat
     }
 
-    async fn set(&self, f: impl FnOnce(&mut RoomApp)) {
+    pub(super) async fn set(&self, f: impl FnOnce(&mut RoomApp)) {
         let mut app = self.h.db.fetch_bot(&self.bot.id).await.unwrap().room_app.unwrap();
         let revision = app.revision;
         f(&mut app);
@@ -118,7 +118,7 @@ impl Setup {
         assert!(self.h.db.save_room_app(&self.bot.id, Some(revision), Some(&app)).await.unwrap());
     }
 
-    async fn born(&self, user: &User, year: i32) {
+    pub(super) async fn born(&self, user: &User, year: i32) {
         let mut account = self.h.db.fetch_account(&user.id).await.unwrap();
         account.age = Some(AccountAge::declare((year, 1)));
         account.save(&self.h.db).await.unwrap();
@@ -751,6 +751,8 @@ async fn measure_who_is_still_there() {
             name: "Draw".into(),
             developer: "Birds".into(),
             cover: None,
+            icon: None,
+            colour: None,
             server: s.server.id.clone(),
             max_people: 99,
             test: false,

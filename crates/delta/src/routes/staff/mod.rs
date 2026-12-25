@@ -37,6 +37,7 @@ mod policies;
 mod ranks;
 mod review;
 mod room;
+mod room_app_ads;
 mod room_apps;
 mod safety;
 mod security;
@@ -183,6 +184,13 @@ pub fn routes() -> Vec<Route> {
         bots::verifications,
         bots::decide_verification,
         bots::unverify,
+        room_app_ads::list,
+        room_app_ads::detail,
+        room_app_ads::create,
+        room_app_ads::change,
+        room_app_ads::plan,
+        room_app_ads::stop,
+        room_app_ads::numbers,
         room_apps::list,
         room_apps::detail,
         room_apps::decide,

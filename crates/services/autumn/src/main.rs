@@ -32,6 +32,7 @@ pub mod exif;
 pub mod metadata;
 pub mod mime_type;
 mod preview;
+mod preview_video;
 mod ratelimits;
 mod small;
 mod sound;

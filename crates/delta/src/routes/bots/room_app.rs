@@ -27,6 +27,22 @@ fn wrong(what: &str) -> revolt_result::Error {
     })
 }
 
+/// Whether an uploaded file is their own and big enough for its place;
+/// `what` is said if it is too small
+pub(crate) async fn fits(db: &Database, by: &str, tag: &str, id: &str, what: &str) -> Result<()> {
+    let least = if tag == "icons" { (1, 1) } else { COVER };
+    let file = db.fetch_attachment(tag, id).await?;
+    if file.uploader_id.as_deref() != Some(by) {
+        return Err(create_error!(NotFound));
+    }
+    match file.metadata {
+        Metadata::Image { width, height, .. } if width >= least.0 && height >= least.1 => Ok(()),
+        // the file server looked at its size, its length and its sound
+        Metadata::Video { .. } if tag == "previews" => Ok(()),
+        _ => Err(wrong(what)),
+    }
+}
+
 /// Everybody can read its rules and reach somebody
 pub(crate) fn addresses_given(bot: &Bot) -> Result<()> {
     for (field, address) in [
@@ -58,7 +74,7 @@ pub(crate) fn apps_on(settings: &Settings) -> Result<&FeaturesRoomActivities> {
 }
 
 /// Addresses of this host itself: nothing is forwarded to them
-fn own_hosts(settings: &Settings) -> Vec<String> {
+pub(crate) fn own_hosts(settings: &Settings) -> Vec<String> {
     let hosts = &settings.hosts;
     let activities = settings.features.room_activities.address.replace("{app}.", "");
     [&hosts.app, &hosts.api, &hosts.events, &hosts.autumn, &hosts.january, &hosts.january_public, &hosts.assets, &activities]
@@ -113,8 +129,8 @@ pub async fn fetch_room_app(db: &State<Database>, user: User, target: Reference<
 /// Make or change the activity of your bot. Send all of it. It can be tried
 /// (`testing`) once every host is proved to be yours; new testers have to be
 /// your friends. Changing the addresses, the permissions, the age, the
-/// developer's name, the description or the cover of a published activity
-/// takes it back to `testing`.
+/// developer's name or anything on its card of a published activity takes it
+/// back to `testing`.
 #[openapi(tag = "Bot Activities")]
 #[put("/<target>/room_app", data = "<data>")]
 pub async fn set_room_app(
@@ -142,29 +158,42 @@ pub async fn set_room_app(
         return Err(create_error!(NotFriends));
     }
 
-    let old_cover = old.and_then(|o| o.cover.clone());
-    if data.cover != old_cover.as_ref().map(|c| c.id.clone()) {
-        app.cover = match &data.cover {
-            Some(id) => {
-                // it fills the start card
-                let file = db.fetch_attachment("banners", id).await?;
-                if !matches!(file.metadata, Metadata::Image { width, height, .. } if width >= COVER.0 && height >= COVER.1) {
-                    return Err(wrong("cover_size"));
-                }
-                Some(File::use_room_app_cover(db, id, &bot.id, &user.id).await?.into())
-            }
-            None => None,
-        };
+    let (old_cover, old_preview) = old.map(|o| (o.cover.clone(), o.preview.clone())).unwrap_or_default();
+    let id_of = |file: &Option<revolt_models::v0::File>| file.as_ref().map(|f| f.id.clone());
+    let (new_cover, new_preview) = (data.cover != id_of(&old_cover), data.preview != id_of(&old_preview));
+    // both are looked at before one is taken
+    if let Some(id) = data.cover.as_ref().filter(|_| new_cover) {
+        fits(db, &user.id, "banners", id, "cover_size").await?;
     }
-    if !db.save_room_app(&bot.id, old.map(|o| o.revision), Some(&app)).await? {
-        if let Some(cover) = app.cover.filter(|c| Some(&c.id) != old_cover.as_ref().map(|c| &c.id)) {
-            db.mark_attachment_as_deleted(&cover.id).await?;
+    if let Some(id) = data.preview.as_ref().filter(|_| new_preview) {
+        fits(db, &user.id, "previews", id, "preview").await?;
+    }
+    let (mut taken, mut left) = (vec![], vec![]);
+    let stored = async {
+        if new_cover {
+            app.cover = match &data.cover {
+                Some(id) => Some(File::use_room_app_cover(db, id, &bot.id, &user.id).await?.into()),
+                None => None,
+            };
+            taken.extend(id_of(&app.cover));
+            left.extend(id_of(&old_cover));
         }
-        return Err(overtaken());
+        if new_preview {
+            app.preview = match &data.preview {
+                Some(id) => Some(File::use_room_app_preview(db, id, &bot.id, &user.id).await?.into()),
+                None => None,
+            };
+            taken.extend(id_of(&app.preview));
+            left.extend(id_of(&old_preview));
+        }
+        if db.save_room_app(&bot.id, old.map(|o| o.revision), Some(&app)).await? { Ok(()) } else { Err(overtaken()) }
     }
-    if let Some(cover) = old_cover.filter(|c| Some(&c.id) != app.cover.as_ref().map(|c| &c.id)) {
-        db.mark_attachment_as_deleted(&cover.id).await?;
+    .await;
+    // what nothing points at any more goes: the old ones, or the new ones
+    for id in if stored.is_ok() { left } else { taken } {
+        db.mark_attachment_as_deleted(&id).await?;
     }
+    stored?;
     // the activity is saved: without its command it still opens from the room
     match ensure_entry_command(db, &bot.id).await {
         Ok(true) => told(crate::routes::applications::commands::notify(db, &bot.id, None)).await,
@@ -275,8 +304,8 @@ pub async fn delete_room_app(db: &State<Database>, user: User, target: Reference
         told(crate::routes::applications::commands::notify(db, &bot.id, None)).await;
     }
     end_app_sessions(&bot.id).await?;
-    if let Some(cover) = &app.cover {
-        db.mark_attachment_as_deleted(&cover.id).await?;
+    for file in app.cover.iter().chain(&app.preview) {
+        db.mark_attachment_as_deleted(&file.id).await?;
     }
     if !db.save_room_app(&bot.id, Some(closed.revision), None).await? {
         return Err(overtaken());

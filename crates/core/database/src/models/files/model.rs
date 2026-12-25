@@ -84,6 +84,9 @@ auto_derived!(
         CommunityItem,
         ServerEventCover,
         RoomAppCover,
+        RoomAppPreview,
+        /// Icon, cover or preview of an ad in the shelf of activities
+        RoomAppAd,
         TeamLogo,
         TeamBanner,
         SoundboardSound,
@@ -410,6 +413,34 @@ impl File {
             FileUsedFor {
                 id: parent.to_owned(),
                 object_type: FileUsedForType::RoomAppCover,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for the preview of a bot's activity
+    pub async fn use_room_app_preview(db: &Database, id: &str, parent: &str, uploader_id: &str) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "previews",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::RoomAppPreview,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for an ad in the shelf (`icons`, `banners` or `previews`)
+    pub async fn use_room_app_ad(db: &Database, tag: &str, id: &str, parent: &str, uploader_id: &str) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            tag,
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::RoomAppAd,
             },
             uploader_id.to_owned(),
         )
