@@ -14,7 +14,11 @@ pub const PASSED_KIND: &str = "zrzur-gateway+jwt";
 /// session runs: a change of the activity ends its sessions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
+    /// Empty in a private chat
     pub server: String,
+    /// What the page is told instead of the channel's id, in a private chat
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     /// (path in the activity's address, developer's address)
     pub ways: Vec<(String, String)>,
 }

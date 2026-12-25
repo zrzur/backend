@@ -42,13 +42,39 @@ pub fn kept_by_nobody_else(theirs: &HeaderMap) -> HeaderValue {
     HeaderValue::from_str(&format!("private, {}", words.join(", "))).expect("known words")
 }
 
-/// The answer is another one for another person
+/// The developer says that this file is the same for everybody. Then it may
+/// come from the disk at the next start, where the person has another seat and
+/// so another cookie. One that sets a cookie never is.
+fn same_for_all(theirs: &HeaderMap) -> bool {
+    let said: Vec<String> = theirs
+        .get_all("cache-control")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|word| word.trim().to_ascii_lowercase())
+        .collect();
+    let has = |word: &str| said.iter().any(|s| s == word || s.starts_with(&format!("{word}=")));
+    (has("public") || has("immutable")) && !has("private") && !has("no-store") && !theirs.contains_key("set-cookie")
+}
+
+/// The answer is another one for another person, unless its developer says it
+/// is not
 pub fn by_person(theirs: &HeaderMap) -> HeaderValue {
+    let own = if same_for_all(theirs) { "" } else { "cookie" };
     let theirs = theirs.get_all("vary").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(",").to_ascii_lowercase();
-    let name = |word: &&str| !word.is_empty() && *word != "cookie" && word.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'*'));
-    let mut words = vec!["cookie"];
+    let name = |word: &&str| !word.is_empty() && *word != own && word.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'*'));
+    let mut words: Vec<&str> = Some(own).filter(|own| !own.is_empty()).into_iter().collect();
     words.extend(theirs.split(',').map(str::trim).filter(name));
+    // never empty: a header without a word is an odd one
+    if words.is_empty() {
+        words.push("accept-encoding");
+    }
     HeaderValue::from_str(&words.join(", ")).expect("names of headers")
+}
+
+/// Of a part of a file: how large the whole file is
+pub fn whole(theirs: &HeaderMap) -> Option<u64> {
+    theirs.get("content-range")?.to_str().ok()?.rsplit('/').next()?.trim().parse().ok()
 }
 
 /// Of the developer's answer, these reach the page. Nothing that could make
@@ -229,7 +255,7 @@ pub fn page_rules(host: &str, secure: bool) -> String {
         "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
          font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' {ws}://{host} data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; \
          manifest-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; \
-         sandbox allow-scripts allow-same-origin allow-forms"
+         sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock"
     )
 }
 
@@ -242,7 +268,7 @@ mod tests {
     use super::*;
 
     fn place(ways: &[(&str, &str)]) -> Place {
-        Place { server: "s".into(), ways: ways.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+        Place { server: "s".into(), room: None, ways: ways.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
     }
     fn led(path: &str) -> Option<String> {
         let ways = ways(&place(&[("/", "https://a.birds.org/game"), ("/api", "https://api.birds.org"), ("/api/v2", "https://b.birds.org/x")]), false).unwrap();

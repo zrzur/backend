@@ -50,18 +50,45 @@ const ASKS_OF_ONE: usize = 4;
 const ASKS_AT_ONCE: usize = 16;
 const MAX_SEATS: usize = 20_000;
 const MAX_BODY: u64 = 5 << 20;
-const MAX_ANSWER: u64 = 25 << 20;
 /// Of one person at once
 const MAX_REQUESTS: usize = 64;
 const MAX_SOCKETS: usize = 4;
 /// No byte for this long: over
 const STALLED: Duration = Duration::from_secs(15);
 
-/// What a person, a session and an activity may use: requests a minute,
-/// bytes an hour
-const PERSON: (u32, u64) = (600, 200 << 20);
-const SESSION: (u32, u64) = (12_000, 4 << 30);
-const APP: (u32, u64) = (60_000, 40 << 30);
+/// Requests a minute of a person, a session and an activity
+/// (a game in hundreds of small files loads at once)
+const REQUESTS: [u32; 3] = [1500, 30_000, 120_000];
+
+/// How much may pass, in bytes. The host sets these three; everything is
+/// counted on its way, whatever an answer says about its length.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// one file
+    file: u64,
+    /// one person in one activity in an hour, files and messages together.
+    /// Opening it again gives nothing new
+    person: u64,
+    /// one activity in an hour, everywhere
+    app: u64,
+}
+
+impl Limits {
+    /// `ACTIVITIES_FILE_MB`, `ACTIVITIES_PERSON_MB`, `ACTIVITIES_APP_GB`
+    pub fn read(value: impl Fn(&str) -> Option<String>) -> Self {
+        let of = |name, usual: u64, most: u64| value(name).and_then(|v| v.trim().parse().ok()).filter(|n| (1..=most).contains(n)).unwrap_or(usual);
+        Self {
+            file: of("ACTIVITIES_FILE_MB", 200, 2048) << 20,
+            person: of("ACTIVITIES_PERSON_MB", 1024, 100 << 10) << 20,
+            app: of("ACTIVITIES_APP_GB", 400, 100 << 10) << 30,
+        }
+    }
+
+    /// As many people as fit into the largest session
+    fn session(&self) -> u64 {
+        self.person.saturating_mul(25).min(self.app)
+    }
+}
 
 struct Spent {
     most: (u32, u64),
@@ -130,6 +157,8 @@ impl Purse {
 struct Guest {
     ticket: Arc<Ticket>,
     server: String,
+    /// Told to the page instead of the channel, in a private chat
+    room: Option<String>,
     lang: String,
     platform: &'static str,
     ways: Arc<[Way]>,
@@ -165,6 +194,7 @@ pub struct Gate {
     spent: Mutex<HashMap<String, Arc<Spent>>>,
     /// where developers' servers are
     names: Arc<Names>,
+    limits: Limits,
     /// everything the API is asked at once
     asks: Semaphore,
     /// of these, by activity
@@ -192,12 +222,47 @@ if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,loca
         &secret()[..16],
         word(&guest.ticket.session),
         guest.platform,
-        word(&guest.ticket.channel),
+        word(guest.room.as_deref().unwrap_or(&guest.ticket.channel)),
         word(&guest.server),
         word(&guest.lang),
     );
-    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms");
-    page(StatusCode::OK, "text/html; charset=utf-8", body, &csp)
+    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock");
+    let mut page = page(StatusCode::OK, "text/html; charset=utf-8", body, &csp);
+    with_gamepad(&mut page);
+    page
+}
+
+/// Only for the pages of bots: a game may read the controller. Our page around
+/// it has to allow it too.
+fn with_gamepad(page: &mut Page) {
+    let policy = crate::POLICY.replace("gamepad=()", "gamepad=(self)");
+    page.headers_mut().insert("permissions-policy", HeaderValue::from_str(&policy).expect("plain text"));
+}
+
+/// For the developer who tries it: which end to look at. Not the address:
+/// players read this too
+fn why_silent(error: &reqwest::Error) -> &'static str {
+    let mut said = String::new();
+    let mut next: Option<&dyn std::error::Error> = Some(error);
+    while let Some(one) = next {
+        said += &one.to_string().to_ascii_lowercase();
+        next = one.source();
+    }
+    if said.contains("certificate") {
+        "the activity's server has no valid certificate for its name"
+    } else if error.is_timeout() {
+        "the activity's server took too long to answer"
+    } else if error.is_connect() {
+        "the activity's server takes no connection: is it running, and reachable from outside?"
+    } else {
+        "the activity's server does not answer"
+    }
+}
+
+fn too_large(most: u64) -> Page {
+    let mut page = plain(StatusCode::BAD_GATEWAY, "");
+    *page.body_mut() = Body::from(format!("this file is larger than {} MB, the most an activity may load in one piece: split it", most >> 20));
+    page
 }
 
 fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -206,7 +271,7 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 impl Gate {
     /// `address` has been checked: `https://{app}.<zone>`, or a local one.
-    pub fn new(address: &str, api: &str, key: &str, local: bool) -> Self {
+    pub fn new(address: &str, api: &str, key: &str, local: bool, limits: Limits) -> Self {
         let address = address.trim_end_matches('/').to_ascii_lowercase();
         let zone = address.split_once("{app}").map_or("", |(_, zone)| zone).to_owned();
         let on_this_computer = zone.split(':').next().is_some_and(|host| host.ends_with(".localhost"));
@@ -226,6 +291,7 @@ impl Gate {
             used: Mutex::default(),
             spent: Mutex::default(),
             names: names.clone(),
+            limits,
             asks: Semaphore::new(ASKS_AT_ONCE),
             asks_of: Mutex::default(),
             asking: Mutex::default(),
@@ -235,6 +301,7 @@ impl Gate {
                 .https_only(!local)
                 // sockets need it, and one page can't slow down another
                 .http1_only()
+                .tcp_nodelay(true)
                 .read_timeout(Duration::from_secs(30))
                 .pool_idle_timeout(Duration::from_secs(30))
                 .pool_max_idle_per_host(32)
@@ -344,15 +411,16 @@ impl Gate {
             let mut of = |key: String, most| spent.entry(key).or_insert_with(|| Arc::new(Spent::new(most))).clone();
             Purse([
                 // of the person, not of the seat: opening it again gives nothing new
-                of(format!("p:{app}:{}", ticket.person), PERSON),
-                of(format!("s:{}", ticket.session), SESSION),
-                of(format!("a:{app}"), APP),
+                of(format!("p:{app}:{}", ticket.person), (REQUESTS[0], self.limits.person)),
+                of(format!("s:{}", ticket.session), (REQUESTS[1], self.limits.session())),
+                of(format!("a:{app}"), (REQUESTS[2], self.limits.app)),
             ])
         };
         let lang = of("lang").filter(|l| (2..=12).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
         let (there, here) = watch::channel(());
         let guest = Guest {
             server: place.server,
+            room: place.room,
             lang: lang.unwrap_or("en").to_owned(),
             platform: if of("platform") == Some("mobile") { "mobile" } else { "desktop" },
             ways: ways.into(),
@@ -538,7 +606,7 @@ impl Gate {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "not this way");
         }
         if !guest.purse.take(1, 0) {
-            return plain(StatusCode::TOO_MANY_REQUESTS, "too much at once");
+            return plain(StatusCode::TOO_MANY_REQUESTS, "too many requests in a minute, or too many bytes in an hour");
         }
         let Some(url) = rules::lead(&guest.ways, &path, parts.uri.query()) else { return plain(StatusCode::NOT_FOUND, "not mapped") };
         if socket {
@@ -566,11 +634,15 @@ impl Gate {
             sent = out.send() => sent,
             _ = here.changed() => return plain(StatusCode::FORBIDDEN, "no seat in this session"),
         };
-        let Ok(r) = sent else { return plain(StatusCode::BAD_GATEWAY, "the activity's server does not answer") };
+        let r = match sent {
+            Ok(r) => r,
+            Err(error) => return plain(StatusCode::BAD_GATEWAY, why_silent(&error)),
+        };
 
         let status = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        if r.content_length().is_some_and(|l| l > MAX_ANSWER) {
-            return plain(StatusCode::BAD_GATEWAY, "the answer is too large");
+        // said here only so that the page gets an answer; what counts is what comes
+        if r.content_length().max(rules::whole(r.headers())).is_some_and(|l| l > self.limits.file) {
+            return too_large(self.limits.file);
         }
         let mut back = HeaderMap::new();
         if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
@@ -591,13 +663,14 @@ impl Gate {
                 back.append("set-cookie", own);
             }
         }
-        let answer = limited(Body::new(axum::http::Response::from(r).into_body()).into_data_stream(), MAX_ANSWER, &guest).map(move |part| {
+        let answer = limited(Body::new(axum::http::Response::from(r).into_body()).into_data_stream(), self.limits.file, &guest).map(move |part| {
             // the person's place is taken until the last byte
             let _held = &place;
             part
         });
         let rules = rules::page_rules(&self.host(&guest.ticket.app), self.secure);
         let mut page = page(status, "application/octet-stream", Body::from_stream(answer), &rules);
+        with_gamepad(&mut page);
         for name in back.keys() {
             page.headers_mut().remove(name);
         }

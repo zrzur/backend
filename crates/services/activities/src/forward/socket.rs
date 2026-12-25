@@ -21,10 +21,11 @@ use super::{Gate, Guest, STALLED};
 use crate::{plain, Page};
 
 const MAX_MESSAGE: usize = 256 << 10;
-/// Messages a second and at once, from the page
-const PACE: (f32, f32) = (60., 120.);
+/// Messages a second and at once, from the page: a game that sends every
+/// picture of a fast screen (144) passes, a flood does not
+const PACE: (f32, f32) = (150., 300.);
 /// and to it: many people's moves come together there
-const PACE_BACK: (f32, f32) = (1000., 2000.);
+const PACE_BACK: (f32, f32) = (2000., 4000.);
 /// Nothing heard, not even an answer to our question
 const SILENT: Duration = Duration::from_secs(75);
 const PING: Duration = Duration::from_secs(25);

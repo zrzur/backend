@@ -38,7 +38,7 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// Messages a second from one page, and at once
 const PACE: f32 = 60.;
 const BURST: f32 = 120.;
-const POLICY: &str = "accelerometer=(), ambient-light-sensor=(), autoplay=(self), bluetooth=(), browsing-topics=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), identity-credentials-get=(), idle-detection=(), keyboard-map=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), otp-credentials=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), storage-access=(), usb=(), window-management=(), xr-spatial-tracking=()";
+const POLICY: &str = "accelerometer=(), ambient-light-sensor=(), autoplay=(self), bluetooth=(), browsing-topics=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), identity-credentials-get=(), idle-detection=(), keyboard-map=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), otp-credentials=(), payment=(), gamepad=(), keyboard-lock=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), storage-access=(), usb=(), window-management=(), xr-spatial-tracking=()";
 
 /// The reviewed files, part of the program: no path ever reaches the disk
 fn file(path: &str) -> Option<(&'static str, &'static str)> {
@@ -128,7 +128,13 @@ impl Service {
             used: Mutex::default(),
             games: Mutex::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(5)).build().expect("client"),
-            gate: Arc::new(forward::Gate::new(address, api, key, std::env::var("ACTIVITIES_LOCAL_TARGETS").is_ok_and(|v| v == "1"))),
+            gate: Arc::new(forward::Gate::new(
+                address,
+                api,
+                key,
+                std::env::var("ACTIVITIES_LOCAL_TARGETS").is_ok_and(|v| v == "1"),
+                forward::Limits::read(|name| std::env::var(name).ok()),
+            )),
         }
     }
 
@@ -381,6 +387,8 @@ async fn listen(listener: tokio::net::TcpListener, app: Router, head: Duration) 
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
+        // a move in a game waits for nothing
+        let _ = stream.set_nodelay(true);
         let app = app.clone();
         let answer = hyper::service::service_fn(move |r: hyper::Request<hyper::body::Incoming>| tower::ServiceExt::oneshot(app.clone(), r.map(Body::new)));
         let connection = http.serve_connection(hyper_util::rt::TokioIo::new(forward::patient::Patient::new(stream, 2 * STALLED)), answer).with_upgrades();
