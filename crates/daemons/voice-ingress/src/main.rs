@@ -43,6 +43,19 @@ async fn main() -> Result<(), rocket::Error> {
         });
     }
 
+    // Seats of activities in chats that ran out. Several of these daemons share the work.
+    rocket::tokio::spawn(async move {
+        let mut interval = rocket::tokio::time::interval(std::time::Duration::from_secs(5));
+        interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let now = revolt_database::voice::room_clock();
+            if let Err(error) = revolt_database::voice::sweep_activity_seats(now).await {
+                log::warn!("activity seats: {error:?}");
+            }
+        }
+    });
+
     let _rocket = build()
         .manage(database)
         .manage(voice_client)

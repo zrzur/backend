@@ -636,7 +636,7 @@ pub enum EventV1 {
         id: String,
         data: revolt_models::v0::VoiceCaptureState,
     },
-    /// The activity of a voice room changed (the whole state; none: it ended)
+    /// The activity of a voice room or a chat changed (the whole state; none: it ended)
     RoomActivityUpdate {
         id: String,
         activity: Option<revolt_models::v0::RoomActivity>,
@@ -656,7 +656,8 @@ pub enum EventV1 {
         id: String,
         app_id: String,
         channel_id: String,
-        server_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_id: Option<String>,
     },
     /// Someone played a soundboard sound in a voice channel
     SoundboardPlay {

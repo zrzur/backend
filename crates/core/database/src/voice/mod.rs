@@ -22,11 +22,13 @@ mod activity;
 mod capture;
 mod preview;
 mod ring;
+mod activity_seats;
 mod room_app;
 mod rooms;
 mod stage;
 mod voice_client;
 pub use activity::*;
+pub use activity_seats::*;
 pub use room_app::*;
 pub use capture::*;
 pub use preview::*;
@@ -413,7 +415,7 @@ pub async fn delete_voice_state(channel: &UserVoiceChannel, user_id: &str) -> Re
     note_voice_seconds(channel, user_id).await;
     let left = delete_voice_seat(channel, user_id).await?;
     // whoever leaves the room leaves its activity
-    leave_room_activity(&channel.id, user_id).await?;
+    leave_voice_activity(&channel.id, user_id).await?;
     // the stage follows at once: no speaker who already left stays listed
     if left > 0 {
         EventV1::StageUpdate {
@@ -561,7 +563,8 @@ pub async fn delete_channel_voice_state(
     // its activity is over, and everybody in it hears so; after the seats, so
     // that somebody joining at this moment finds no seat any more
     change_room_activity(&channel.id, |before| {
-        Ok(if before.is_some() { ActivityChange::To(None) } else { ActivityChange::Same })
+        // one in a private chat has nothing to do with the call there
+        Ok(if before.is_some_and(|a| a.place.is_none()) { ActivityChange::To(None) } else { ActivityChange::Same })
     })
     .await?;
     Ok(())
@@ -961,7 +964,7 @@ pub async fn sync_user_voice_permissions(
 
         // may stay in the call but not join one (a timeout): no activity
         if !permissions.has_channel_permission(ChannelPermission::Connect) {
-            leave_room_activity(channel_id, &user.id).await?;
+            leave_voice_activity(channel_id, &user.id).await?;
         }
 
         let limits = user.limits().await;

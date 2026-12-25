@@ -37,11 +37,14 @@ mod permissions_sync;
 mod room_activity;
 pub(crate) mod room_app_shelf;
 mod room_app_sign_in;
+pub(super) mod running_activities;
 pub(crate) mod room_apps;
 #[cfg(test)]
 mod room_apps_tests;
 #[cfg(test)]
 mod room_app_shelf_tests;
+#[cfg(test)]
+mod chat_activities_tests;
 #[cfg(test)]
 mod room_activity_tests;
 mod soundboard_play;

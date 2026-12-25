@@ -1320,6 +1320,7 @@ async fn worker(
     let mut pinged = false;
     let mut typing = crate::typing::TypingRights::default();
     let mut typing_pace = crate::typing::TypingPace::default();
+    let mut here_pace = crate::typing::TypingPace::default();
 
     loop {
         let t1 = read.try_next().fuse();
@@ -1418,6 +1419,21 @@ async fn worker(
                         }
                         .p(channel.clone())
                         .await;
+                    }
+                    ClientMessage::ActivityHere { channel, session } => {
+                        // the same bounds as for typing: a chat this socket
+                        // sees, only so often, and where they may write
+                        if !subscribed.read().await.contains(&channel)
+                            || !here_pace.admit(&channel, std::time::Instant::now())
+                            || !typing.allowed(db, &user_id, &channel).await
+                        {
+                            continue;
+                        }
+                        if let Err(error) =
+                            revolt_database::voice::still_here(&channel, &session, &user_id).await
+                        {
+                            log::debug!("sign of life not taken: {error:?}");
+                        }
                     }
                     ClientMessage::Subscribe { server_id } => {
                         if db.fetch_member(&server_id, &user_id).await.is_ok() {

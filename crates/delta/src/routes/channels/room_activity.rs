@@ -10,6 +10,7 @@
 //! The drawing game is a page on its own service, reached with a ticket that
 //! opens once and only for half a minute. "Watch together" has no page: this
 //! server keeps the list and the moment, the apps play.
+use redis_kiss::{get_connection, redis};
 use revolt_activity_ticket::{open_ask, person_number, seal_ticket, Answer, Ticket, TICKET_SECONDS};
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
@@ -20,12 +21,12 @@ use revolt_database::{
     },
     voice::{
         change_room_activity, for_outsiders, get_room_activity, is_in_voice_channel, is_stage_channel, join,
-        leave_room_activity, room_clock, steer, UserVoiceChannel, WatchStep,
+        leave_room_activity, only_here, room_clock, steer, still_here, UserVoiceChannel, WatchStep,
     },
     Channel, Database, FileUsedForType, User,
 };
 use revolt_models::v0::{
-    DataWatchAction, Embed, RoomActivity, RoomActivityInfo, RoomActivityKind, WatchItem, WatchSource,
+    DataWatchAction, Embed, RoomActivity, RoomActivityInfo, RoomActivityKind, RoomAppPlace, WatchItem, WatchSource,
 };
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result};
@@ -37,6 +38,8 @@ use super::room_apps::there;
 
 /// The game's name in its address
 const DRAW: &str = "draw";
+/// Activities one person may start in chats
+const STARTS_A_MINUTE: i64 = 5;
 /// Longest title kept for a video
 const TITLE: usize = 120;
 
@@ -50,11 +53,44 @@ pub(super) struct Room {
     pub(super) channel: Channel,
     features: FeaturesRoomActivities,
     pub(super) available: Vec<RoomActivityKind>,
-    /// May they be in the call at all (not while in timeout)
+    /// None: a voice room
+    pub(super) place: Option<RoomAppPlace>,
+    /// May they be in it at all (not while in timeout)
     permissions: PermissionValue,
 }
 
-/// The voice room of a server the user can see, and what may be opened there
+pub(super) fn place_of(channel: &Channel) -> RoomAppPlace {
+    if channel.server().is_none() {
+        RoomAppPlace::Private
+    } else if channel.voice().is_some() {
+        RoomAppPlace::Voice
+    } else {
+        RoomAppPlace::Chat
+    }
+}
+
+/// What one needs in a room or chat to be in its activity
+pub(super) fn right_in(channel: &Channel) -> ChannelPermission {
+    match place_of(channel) {
+        RoomAppPlace::Voice => ChannelPermission::Connect,
+        RoomAppPlace::Chat | RoomAppPlace::Private => ChannelPermission::SendMessage,
+    }
+}
+
+/// Private chats with activities: between people, and not while one of them
+/// has not taken up the conversation yet
+pub(super) async fn chat_of_people(db: &Database, channel: &Channel) -> Result<bool> {
+    Ok(match channel {
+        Channel::DirectMessage { request_for: Some(_), .. } => false,
+        Channel::DirectMessage { recipients, .. } => {
+            !db.fetch_users(recipients).await?.iter().any(|user| user.bot.is_some())
+        }
+        Channel::Group { .. } => true,
+        _ => false,
+    })
+}
+
+/// The voice room or the chat the user can see, and what may be opened there
 pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) -> Result<Room> {
     let config = config().await;
     let features = &config.features.room_activities;
@@ -69,12 +105,27 @@ pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) 
     let permissions = calculate_channel_permissions(&mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
     assert_can_view_channel(db, user, &channel).await?;
-    if channel.voice().is_none() {
+    let place = Some(place_of(&channel)).filter(|place| *place != RoomAppPlace::Voice);
+    // posts of a forum are chats, the forum itself is none
+    let none = matches!(&channel, Channel::SavedMessages { .. } | Channel::TextChannel { forum: Some(_), .. });
+    if (none && place.is_some()) || (place == Some(RoomAppPlace::Chat) && !features.chats_on()) {
         return Err(create_error!(NotAVoiceChannel));
     }
     let mut available = vec![];
-    // server rooms only for now, and no stages: their audience only listens
-    if let Some(server) = channel.server().filter(|_| !is_stage_channel(&channel)) {
+    if channel.server().is_none() {
+        if features.chats_on() && chat_of_people(db, &channel).await? {
+            if features.apps_on() {
+                available.push(RoomActivityKind::App);
+            }
+            if features.watch_on() {
+                available.push(RoomActivityKind::Watch);
+            }
+            if features.draw_on(&config.hosts.app) {
+                available.push(RoomActivityKind::Draw);
+            }
+        }
+    // no stages: their audience only listens
+    } else if let Some(server) = channel.server().filter(|_| !is_stage_channel(&channel)) {
         let server = db.fetch_server(server).await?;
         if features.apps_on() && server.room_apps.as_ref().is_some_and(|apps| apps.enabled) {
             available.push(RoomActivityKind::App);
@@ -92,13 +143,17 @@ pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) 
         channel,
         features: (**features).clone(),
         available,
+        place,
         permissions,
     })
 }
 
 pub(super) async fn require_in_room(user: &User, room: &Room) -> Result<()> {
     // a timeout leaves the seat in the call, but it is no seat in here
-    room.permissions.throw_if_lacking_channel_permission(ChannelPermission::Connect)?;
+    room.permissions.throw_if_lacking_channel_permission(right_in(&room.channel))?;
+    if room.place.is_some() {
+        return Ok(());
+    }
     if is_in_voice_channel(&user.id, &UserVoiceChannel::from_channel(&room.channel)).await? {
         Ok(())
     } else {
@@ -106,17 +161,58 @@ pub(super) async fn require_in_room(user: &User, room: &Room) -> Result<()> {
     }
 }
 
+/// Whether what runs may go on running here
+pub(super) fn goes_on(available: &[RoomActivityKind], place: Option<RoomAppPlace>, activity: &RoomActivity) -> bool {
+    // a text channel may have become a voice room meanwhile
+    available.contains(&activity.kind) && activity.place == place
+}
+
+/// Before somebody goes into an activity of a chat: nobody starts many there.
+/// Joining one costs nothing. A start is no message, so the chat's slowmode
+/// has nothing to do with it.
+pub(super) async fn may_start(room: &Room, user: &User) -> Result<()> {
+    let running = get_room_activity(room.channel.id()).await?;
+    if room.place.is_none() || running.is_some_and(|a| goes_on(&room.available, room.place, &a)) {
+        return Ok(());
+    }
+    let key = format!("room_activity:starts:{}", user.id);
+    let mut conn = get_connection().await.map_err(|_| create_error!(InternalError))?.into_inner();
+    // both in one step, so that the count always ends
+    let (starts, left): (i64, u64) = redis::pipe()
+        .atomic()
+        .cmd("SET").arg(&key).arg(0).arg("EX").arg(60).arg("NX").ignore()
+        .incr(&key, 1)
+        .cmd("TTL").arg(&key)
+        .query_async(&mut conn)
+        .await
+        .map_err(|_| create_error!(InternalError))?;
+    if starts > STARTS_A_MINUTE {
+        return Err(create_error!(RateLimited { retry_after: left * 1000, global: false }));
+    }
+    Ok(())
+}
+
+/// Somebody went into an activity: they are out of any other one, and
+/// in a chat they have a seat
+pub(super) async fn came_in(room: &Room, user: &User, activity: &RoomActivity) -> Result<()> {
+    only_here(room.channel.id(), &user.id).await?;
+    if room.place.is_some() {
+        still_here(room.channel.id(), &activity.id, &user.id).await?;
+    }
+    Ok(())
+}
+
 /// What is running, unless it has been switched off meanwhile; what is
 /// watched is only for the people in it
 pub(super) fn shown(room: &Room, activity: Option<RoomActivity>, user: &User) -> Option<RoomActivity> {
     activity
-        .filter(|a| room.available.contains(&a.kind))
+        .filter(|a| goes_on(&room.available, room.place, a))
         .map(|a| if a.people.contains(&user.id) { a } else { for_outsiders(a) })
 }
 
 /// # Fetch Room Activity
 ///
-/// What is open in this voice room and what may be opened.
+/// What is open in this voice room or chat and what may be opened.
 #[openapi(tag = "Voice")]
 #[get("/<target>/activity")]
 pub async fn fetch_activity(
@@ -136,7 +232,9 @@ pub async fn fetch_activity(
 
 /// # Join Room Activity
 ///
-/// Open an activity in the voice room you are in, or join it if it runs. For
+/// Open an activity in the voice room you are in or in a chat you may write
+/// in, or join it if it runs. In a chat, say `ActivityHere` on the gateway
+/// every 25 s; after 75 s without it you are out. For
 /// an activity that is a page the answer holds the address to open, once.
 #[openapi(tag = "Voice")]
 #[put("/<target>/activity/<kind>")]
@@ -157,17 +255,20 @@ pub async fn join_activity(
     }
     require_in_room(&user, &room).await?;
 
+    may_start(&room, &user).await?;
     let id = room.channel.id();
-    let available = room.available.clone();
     let activity = change_room_activity(id, |before| {
         // one that was switched off meanwhile does not stand in the way
-        join(before.filter(|a| available.contains(&a.kind)), kind, &user.id)
+        join(before.filter(|a| goes_on(&room.available, room.place, a)), kind, room.place, &user.id)
     })
     .await?;
     // the seat may have gone while we wrote: nobody stays in without one
     if let Err(error) = require_in_room(&user, &room).await {
         leave_room_activity(id, &user.id).await?;
         return Err(error);
+    }
+    if let Some(activity) = &activity {
+        came_in(&room, &user, activity).await?;
     }
 
     let open = match (&activity, kind) {
@@ -217,7 +318,8 @@ async fn page_address(db: &Database, room: &Room, user: &User, session: &str) ->
 
 /// # Leave Room Activity
 ///
-/// Leave the activity and stay in the call. The last one out ends it.
+/// Leave the activity and stay in the call. The last one out ends it; in a
+/// chat it waits 30 s for somebody.
 #[openapi(tag = "Voice")]
 #[delete("/<target>/activity")]
 pub async fn leave_activity(user: User, target: Reference<'_>) -> Result<EmptyResponse> {
@@ -390,11 +492,14 @@ async fn still_drawing(db: &Database, key: &str, channel: &str, session: &str) -
     let running = get_room_activity(channel).await?.filter(|a| a.id == session && a.kind == RoomActivityKind::Draw);
     let Some(activity) = running else { return Ok(None) };
     let Some(channel) = there(db.fetch_channel(channel).await)? else { return Ok(None) };
-    let Some(server) = channel.server().filter(|_| channel.voice().is_some() && !is_stage_channel(&channel)) else {
+    let chats = config().await.features.room_activities.chats_on();
+    if (activity.place.is_some() && !chats) || is_stage_channel(&channel) {
         return Ok(None);
-    };
-    if !there(db.fetch_server(server).await)?.is_some_and(|server| server.activities_enabled) {
-        return Ok(None);
+    }
+    match channel.server() {
+        Some(server) if !there(db.fetch_server(server).await)?.is_some_and(|server| server.activities_enabled) => return Ok(None),
+        None if !chat_of_people(db, &channel).await? => return Ok(None),
+        _ => {}
     }
     Ok(Some(activity.people.iter().map(|id| person_number(key, DRAW, id)).collect()))
 }

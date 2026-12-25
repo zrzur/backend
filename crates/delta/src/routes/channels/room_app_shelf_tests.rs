@@ -129,7 +129,7 @@ async fn the_shelf_of_other_chats() {
     s.switch(json!({ "enabled": true })).await;
     let text = s.server.channels.iter().find(|id| *id != s.room.id()).cloned().expect("a text channel");
     let (status, body) = s.shelf(&s.b.1, &text, "").await;
-    assert_eq!((status, body), (Status::Ok, json!({ "place": "chat", "can_start": false, "ours": [], "apps": [] })));
+    assert_eq!((status, body), (Status::Ok, json!({ "place": "chat", "can_start": true, "ours": [], "apps": [] })));
     let (_, dm) = s.call(&s.b.1, Method::Get, &format!("/users/{}/dm", s.b.0.id), None).await;
     let notes = dm["_id"].as_str().expect("saved notes").to_string();
     assert_eq!(s.shelf(&s.b.1, &notes, "").await.1["place"], "private");

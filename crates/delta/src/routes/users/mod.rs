@@ -91,6 +91,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         stickers::delete,
         // Private notes about other people
         notes::list,
+        super::channels::running_activities::of_private_chats,
         room_apps::fetch_allowed,
         room_apps::take_back,
         notes::fetch,

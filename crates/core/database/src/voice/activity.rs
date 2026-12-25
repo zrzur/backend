@@ -3,10 +3,13 @@
 //! in it: whoever loses the voice seat leaves the activity too, so a crash,
 //! a kick or a ban needs no sign of life of its own.
 //!
+//! One in a text channel or a private chat (`place`) has no voice seat below
+//! it: its people have seats of their own, see `activity_seats`.
+//!
 //! Every change is read, made in memory and written back only if nobody else
 //! wrote meanwhile, so no change is lost and the list never goes out of step.
 use redis_kiss::{redis::cmd, AsyncCommands};
-use revolt_models::v0::{RoomActivity, RoomActivityKind, WatchItem, WatchState};
+use revolt_models::v0::{RoomActivity, RoomAppPlace, RoomActivityKind, WatchItem, WatchState};
 use revolt_result::{create_error, Result, ToRevoltError};
 use ulid::Ulid;
 
@@ -50,6 +53,7 @@ pub fn for_outsiders(mut activity: RoomActivity) -> RoomActivity {
     // which number a person has in a bot's activity
     if let Some(app) = &mut activity.app {
         app.known_as.clear();
+        app.room = None;
     }
     activity
 }
@@ -62,11 +66,16 @@ pub enum ActivityChange {
     To(Option<RoomActivity>),
 }
 
-/// Write only if the value is still the one that was read
+/// Write only if the value is still the one that was read, and with it what
+/// changed about the seats in a chat: ARGV[4] pairs of time and seat, then the
+/// seats that are gone
 const SWAP_SCRIPT: &str = r"
 local now = redis.call('GET', KEYS[1])
 if (now or '') ~= ARGV[1] then return 0 end
 if ARGV[2] == '' then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) end
+local pairs_end = 4 + tonumber(ARGV[4])
+for i = 5, pairs_end, 2 do redis.call('ZADD', KEYS[2], ARGV[i], ARGV[i + 1]) end
+for i = pairs_end + 1, #ARGV do redis.call('ZREM', KEYS[2], ARGV[i]) end
 return 1
 ";
 
@@ -83,7 +92,7 @@ pub async fn change_room_activity(
         let revision = before.as_ref().map_or(0, |a| a.revision);
         let after = match change(before.clone())? {
             ActivityChange::Same => return Ok(before),
-            ActivityChange::To(after) => after.filter(|a| !a.people.is_empty()).map(|mut a| {
+            ActivityChange::To(after) => after.and_then(|a| super::activity_seats::kept(a, room_clock())).map(|mut a| {
                 a.revision = revision + 1;
                 super::room_app::settle(&mut a);
                 a
@@ -93,13 +102,18 @@ pub async fn change_room_activity(
             Some(after) => serde_json::to_string(after).map_err(|_| create_error!(InternalError))?,
             None => String::new(),
         };
+        let seats = super::activity_seats::changed(channel_id, before.as_ref(), after.as_ref(), room_clock());
         let done: i64 = cmd("EVAL")
             .arg(SWAP_SCRIPT)
-            .arg(1)
+            .arg(2)
             .arg(&key)
+            .arg(super::activity_seats::SEATS)
             .arg(text.unwrap_or_default())
             .arg(written)
             .arg(KEEP_SECONDS)
+            .arg(seats.taken.len())
+            .arg(seats.taken)
+            .arg(seats.gone)
             .query_async(&mut get_connection().await?.into_inner())
             .await
             .to_internal_error()?;
@@ -143,11 +157,13 @@ pub async fn end_room_activities(channels: &[String]) -> Result<()> {
 
 /// Go in, or start it. Someone else's running activity of another kind is
 /// left alone (`AlreadyConnected`).
-pub fn join(before: Option<RoomActivity>, kind: RoomActivityKind, user_id: &str) -> Result<ActivityChange> {
+pub fn join(before: Option<RoomActivity>, kind: RoomActivityKind, place: Option<RoomAppPlace>, user_id: &str) -> Result<ActivityChange> {
     let Some(mut activity) = before else {
         return Ok(ActivityChange::To(Some(RoomActivity {
             id: Ulid::new().to_string(),
             kind,
+            place,
+            ends_at: None,
             host: user_id.to_string(),
             people: vec![user_id.to_string()],
             revision: 0,
@@ -181,6 +197,13 @@ pub fn leave(before: Option<RoomActivity>, user_id: &str) -> ActivityChange {
 
 pub async fn leave_room_activity(channel_id: &str, user_id: &str) -> Result<()> {
     change_room_activity(channel_id, |before| Ok(leave(before, user_id))).await?;
+    Ok(())
+}
+
+/// Out of the voice room, and so of what runs in it. One in a private chat
+/// goes on: it has nothing to do with the call there.
+pub async fn leave_voice_activity(channel_id: &str, user_id: &str) -> Result<()> {
+    change_room_activity(channel_id, |before| Ok(leave(before.filter(|a| a.place.is_none()), user_id))).await?;
     Ok(())
 }
 
@@ -326,8 +349,8 @@ mod tests {
         WatchItem { id: id.into(), source: WatchSource::Youtube, media: "x".into(), title: None, added_by: by.into() }
     }
     fn two() -> Option<RoomActivity> {
-        let a = done(join(None, RoomActivityKind::Watch, "a"));
-        done(join(a, RoomActivityKind::Watch, "b"))
+        let a = done(join(None, RoomActivityKind::Watch, None, "a"));
+        done(join(a, RoomActivityKind::Watch, None, "b"))
     }
 
     /// This process has no queue at all, so every event fails
@@ -336,7 +359,7 @@ mod tests {
         assert!(crate::amqp::try_get_amqp().is_none());
         let room = ulid::Ulid::new().to_string();
         for (count, person) in ["a", "b"].into_iter().enumerate() {
-            let now = change_room_activity(&room, |now| join(now, RoomActivityKind::Watch, person)).await.unwrap().unwrap();
+            let now = change_room_activity(&room, |now| join(now, RoomActivityKind::Watch, None, person)).await.unwrap().unwrap();
             assert_eq!(now.people.len(), count + 1);
             assert_eq!(get_room_activity(&room).await.unwrap(), Some(now));
         }
@@ -365,7 +388,7 @@ mod tests {
         .unwrap();
         let channel = db.fetch_channel(channel.id()).await.unwrap();
         assert!(channel.voice().is_some());
-        change_room_activity(channel.id(), |now| join(now, RoomActivityKind::Watch, &owner.id)).await.unwrap();
+        change_room_activity(channel.id(), |now| join(now, RoomActivityKind::Watch, None, &owner.id)).await.unwrap();
         channel.delete(&db).await.unwrap();
         assert!(db.fetch_channel(channel.id()).await.is_err());
         assert!(get_room_activity(channel.id()).await.unwrap().is_none());
@@ -381,7 +404,7 @@ mod tests {
         let room = ulid::Ulid::new().to_string();
         let mut now = None;
         for person in ["a", "b", "c"] {
-            now = change_room_activity(&room, |now| join(now, RoomActivityKind::Watch, person)).await.unwrap();
+            now = change_room_activity(&room, |now| join(now, RoomActivityKind::Watch, None, person)).await.unwrap();
         }
         let now = now.unwrap();
         let of = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
@@ -399,8 +422,8 @@ mod tests {
     fn people_come_and_go() {
         let a = two();
         assert_eq!(a.as_ref().unwrap().host, "a");
-        assert!(same(join(a.clone(), RoomActivityKind::Watch, "b")));
-        assert!(join(a.clone(), RoomActivityKind::Draw, "c").is_err(), "another kind runs");
+        assert!(same(join(a.clone(), RoomActivityKind::Watch, None, "b")));
+        assert!(join(a.clone(), RoomActivityKind::Draw, None, "c").is_err(), "another kind runs");
         let ActivityChange::To(a) = leave(a, "a") else { panic!() };
         assert_eq!(a.as_ref().unwrap().host, "b", "handed over");
         assert!(matches!(leave(a.clone(), "z"), ActivityChange::Same));
@@ -430,7 +453,7 @@ mod tests {
         // ten of one person, and not more bytes than the limit from all
         let mut a = None;
         for n in 0..40 {
-            a = done(join(a, RoomActivityKind::Watch, &format!("p{n}")));
+            a = done(join(a, RoomActivityKind::Watch, None, &format!("p{n}")));
         }
         let title = Some("\u{0632}".repeat(120));
         let mut kept = 0;

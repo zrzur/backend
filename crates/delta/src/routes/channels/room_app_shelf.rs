@@ -19,7 +19,7 @@ use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
 
 use super::{
-    room_activity::{require_in_room, room_of, shown},
+    room_activity::{place_of, require_in_room, room_of, shown},
     room_apps::{card, listed, open_to, server_of, there, Ages},
 };
 use crate::routes::bots::room_app::apps_on;
@@ -38,16 +38,6 @@ fn shelf_on(settings: &Settings) -> Result<()> {
         Err(create_error!(FeatureDisabled {
             feature: "room_activities".to_string()
         }))
-    }
-}
-
-fn place_of(channel: &Channel) -> RoomAppPlace {
-    if channel.server().is_none() {
-        RoomAppPlace::Private
-    } else if channel.voice().is_some() {
-        RoomAppPlace::Voice
-    } else {
-        RoomAppPlace::Chat
     }
 }
 
@@ -118,22 +108,23 @@ pub async fn fetch_shelf(
     let place = place_of(&channel);
     let mut shelf =
         RoomAppShelf { place, can_start: false, ours: vec![], apps: vec![], testing: vec![], activity: None, ads: vec![] };
-    if place == RoomAppPlace::Voice {
+    let saved = matches!(channel, Channel::SavedMessages { .. });
+    if place == RoomAppPlace::Voice || (settings.features.room_activities.chats_on() && !saved) {
         let room = room_of(db, &user, &target).await?;
         shelf.ours = room.available.iter().copied().filter(|kind| *kind != RoomActivityKind::App).collect();
-        shelf.can_start = match require_in_room(&user, &room).await {
+        shelf.can_start = !room.available.is_empty() && match require_in_room(&user, &room).await {
             Ok(()) => true,
             Err(error) if matches!(error.error_type, revolt_result::ErrorType::NotConnected | revolt_result::ErrorType::MissingPermission { .. }) => false,
             Err(error) => return Err(error),
         };
-        if let Some(server) = server_of(db, &room).await?.filter(|_| apps_on(&settings).is_ok()) {
-            let mut apps = listed(db, &user, &server, &room.channel).await?;
-            apps.retain(|app| app.places.contains(&place) && platform.is_none_or(|p| app.platforms.contains(&p)));
+        if let Some(server) = server_of(db, &room).await?.on().filter(|_| apps_on(&settings).is_ok()) {
+            let mut apps = listed(db, &user, server, &room.channel).await?;
+            apps.retain(|app| platform.is_none_or(|p| app.platforms.contains(&p)));
             (shelf.testing, shelf.apps) = apps.into_iter().partition(|app| app.test);
         }
         shelf.activity = shown(&room, get_room_activity(room.channel.id()).await?, &user);
     } else {
-        // nothing is started here yet; the same look as for a room
+        // nothing is started in chats on this host; the same look as for a room
         let mut query = perms(db, &user).channel(&channel);
         calculate_channel_permissions(&mut query)
             .await

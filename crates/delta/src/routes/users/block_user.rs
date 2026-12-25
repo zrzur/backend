@@ -36,6 +36,10 @@ pub async fn block(
                 log::warn!("bot dms: clearing Start of {} failed: {error:?}", channel.id());
             }
         }
+        // what they do together there is over
+        if let Err(error) = revolt_database::voice::end_all_in(&[channel.id().to_string()]).await {
+            log::warn!("block: could not end the activity in {}: {error:?}", channel.id());
+        }
         // the block stands either way; a call left going is logged
         if let Err(error) = end_call_with(voice_client, &channel, [&user.id, &target.id]).await {
             log::warn!("block: could not end the call in {}: {error:?}", channel.id());

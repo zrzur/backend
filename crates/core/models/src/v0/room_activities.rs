@@ -58,12 +58,19 @@ auto_derived! {
         pub host_only: bool,
     }
 
-    /// The activity running in a voice room
+    /// The activity running in a voice room or in a chat
     pub struct RoomActivity {
         /// Id of this session
         #[cfg_attr(feature = "serde", serde(rename = "_id"))]
         pub id: String,
         pub kind: RoomActivityKind,
+        /// Where it runs; missing in a voice room
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub place: Option<super::RoomAppPlace>,
+        /// Nobody is in it: it ends at this moment (milliseconds since 1970)
+        /// unless somebody joins. Only in chats
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub ends_at: Option<u64>,
         /// Who leads it: the person who started it, then whoever is in it longest
         pub host: String,
         /// Who is in it, in the order they came
@@ -76,6 +83,12 @@ auto_derived! {
         /// Which activity, while `kind` is `app`
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub app: Option<super::RoomActivityApp>,
+    }
+
+    /// The activities that run in several chats and voice rooms, by channel,
+    /// as somebody sees them who is not in them
+    pub struct RoomActivities {
+        pub activities: std::collections::HashMap<String, RoomActivity>,
     }
 
     /// The state of a room and what may be started there

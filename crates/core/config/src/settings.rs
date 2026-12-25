@@ -2724,9 +2724,17 @@ pub struct FeaturesRoomActivities {
     /// `key`, so that who saw one is not kept.
     #[serde(default)]
     pub ads: bool,
+    /// Activities in text channels, direct messages and groups too
+    #[serde(default)]
+    pub chats: bool,
 }
 
 impl FeaturesRoomActivities {
+    /// Activities in text channels and private chats
+    pub fn chats_on(&self) -> bool {
+        self.enabled && self.chats
+    }
+
     pub fn ads_on(&self) -> bool {
         self.enabled && self.ads && self.key.len() >= 32
     }

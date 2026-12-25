@@ -143,6 +143,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         member_edit::edit,
         safety_pause::pause,
         room_apps::set_room_apps,
+        super::channels::running_activities::of_server,
         rules_accept::accept,
         automod::fetch,
         automod::set,

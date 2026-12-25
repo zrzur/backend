@@ -349,6 +349,10 @@ pub async fn edit(
 
     member.update(db, partial.clone(), remove.clone()).await?;
 
+    if timed_out {
+        revolt_database::voice::leave_activity_in(&server.channels, &target_user.id).await?;
+    }
+
     // out of the activity of their voice room at once, whatever LiveKit says
     if timed_out
         && let Some(channel) = get_user_voice_channel_in_server(&target_user.id, &server.id).await?

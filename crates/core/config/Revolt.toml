@@ -763,6 +763,9 @@ allow_local_targets = false
 # Ads in the shelf of activities, made in the admin console and the same for
 # everybody. Needs `key`: how often one was seen is counted without people.
 ads = false
+# Activities in text channels, direct messages and groups too, not only in
+# voice rooms. Needs voice-ingress, which ends what nobody is in any more.
+chats = false
 
 [features.rich_presence]
 # Rich presence: others see what a person is doing right now ("Playing ...",
