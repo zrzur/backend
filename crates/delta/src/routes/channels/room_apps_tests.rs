@@ -3,7 +3,7 @@
 //! that takes a right away also ends the session. Seats are written straight
 //! into Redis, the way voice-ingress records them.
 //! Runs on REFERENCE and MONGODB (TEST_DB).
-use revolt_activity_ticket::{open_ticket, person_number, seal_ask, Answer, Ask, LaunchKey};
+use revolt_activity_ticket::{open_ticket, person_number, seal_ask, Answer, Ask, LaunchKey, Place};
 use revolt_config::config;
 use revolt_database::{
     events::client::EventV1,
@@ -160,7 +160,7 @@ async fn asked_first_then_opened_and_joined() {
     // what it does not ask for cannot be given
     assert_eq!(s.open(&s.b.1, json!({ "consents": ["presence.write"] })).await.1["type"], "InvalidProperty");
 
-    let (status, body) = s.open(&s.b.1, json!({ "consents": ["voice.read"], "platform": "desktop" })).await;
+    let (status, body) = s.open(&s.b.1, json!({ "consents": ["voice.read"], "platform": "desktop", "lang": "ar" })).await;
     assert_eq!((status, body["result"].as_str()), (Status::Ok, Some("opened")), "{body}");
     let session = body["session"]["_id"].as_str().unwrap().to_string();
     let person = person_number(KEY, &s.bot.id, &s.b.0.id);
@@ -170,6 +170,8 @@ async fn asked_first_then_opened_and_joined() {
     // the address: this activity's own host, and a ticket without a user id
     let prefix = format!("http://{}.localhost:14710/.zrzur/start?ticket=", s.bot.id.to_ascii_lowercase());
     let sealed = body["open"].as_str().unwrap().strip_prefix(&prefix).expect("its own address");
+    let sealed = sealed.strip_suffix("&platform=desktop&lang=ar").expect("the person's language");
+    assert_eq!(s.open(&s.b.1, json!({ "lang": "a&x=1" })).await.1["type"], "InvalidProperty");
     let ticket = open_ticket(KEY, sealed, room_clock() / 1000).expect("good");
     assert_eq!((&ticket.app, &ticket.session, &ticket.person), (&s.bot.id, &session, &person));
     assert!(!format!("{ticket:?}").contains(&s.b.0.id));
@@ -438,6 +440,33 @@ async fn every_sign_of_life_looks_again() {
     assert!(!s.running().await);
     delete_voice_state(&seat, &s.a.0.id).await.unwrap();
     delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn only_our_service_learns_where_it_leads() {
+    let s = Setup::new(RoomAppState::Published).await;
+    s.switch(json!({ "enabled": true })).await;
+    let seat = s.sit(&s.a.0).await;
+    let (_, body) = s.open(&s.a.1, json!({ "consents": [] })).await;
+    let session = body["session"]["_id"].as_str().unwrap().to_string();
+    let ask = |key: &'static str, app: &str, session: &str| {
+        let sessions = vec![(s.room.id().to_string(), session.to_string())];
+        let sealed = seal_ask(key, &Ask { app: app.to_string(), sessions, expires: room_clock() / 1000 + 30 });
+        s.h.client.post("/activities/place").body(sealed).dispatch()
+    };
+    let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
+    assert_eq!(place, Place { server: s.server.id.clone(), ways: vec![("/".into(), "https://draw.birds.org".into())] });
+    assert_ne!(ask("another-key-for-tests-32-characters", &s.bot.id, &session).await.status(), Status::Ok);
+    assert_eq!(ask(KEY, &s.bot.id, "over").await.status(), Status::NotFound);
+    assert_eq!(ask(KEY, &s.a.0.id, &session).await.status(), Status::NotFound, "another activity");
+    // a test address counts only while it is tried
+    s.set(|app| app.test_target = Some("https://try.birds.org".into())).await;
+    let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
+    assert_eq!(place.ways[0].1, "https://draw.birds.org");
+    s.set(|app| app.state = RoomAppState::Testing).await;
+    let place: Place = ask(KEY, &s.bot.id, &session).await.into_json().await.unwrap();
+    assert_eq!(place.ways, [("/".to_string(), "https://try.birds.org".to_string())]);
+    delete_voice_state(&seat, &s.a.0.id).await.unwrap();
 }
 
 #[rocket::async_test]

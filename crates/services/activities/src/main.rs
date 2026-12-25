@@ -17,6 +17,7 @@ use futures::{SinkExt as _, StreamExt as _};
 use revolt_activity_ticket::{ASK_MAX, Answer, Ask, Ticket, open_ticket, seal_ask};
 
 mod draw;
+mod forward;
 use draw::{Game, Player, post};
 
 const APP: &str = "draw";
@@ -70,6 +71,8 @@ struct Service {
     /// by session
     games: Mutex<HashMap<String, Game>>,
     http: reqwest::Client,
+    /// activities of bots
+    gate: Arc<forward::Gate>,
 }
 type S = Arc<Service>;
 type Page = Response<Body>;
@@ -125,6 +128,7 @@ impl Service {
             used: Mutex::default(),
             games: Mutex::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(5)).build().expect("client"),
+            gate: Arc::new(forward::Gate::new(address, api, key, std::env::var("ACTIVITIES_LOCAL_TARGETS").is_ok_and(|v| v == "1"))),
         }
     }
 
@@ -333,7 +337,16 @@ async fn play(s: S, who: Ticket, ws: WebSocket) {
 }
 
 fn router(s: S) -> Router {
-    Router::new().fallback(serve).with_state(s)
+    Router::new().fallback(front).with_state(s)
+}
+
+/// Whose address was called: a bot's, or ours
+async fn front(State(s): State<S>, req: Request) -> Page {
+    let host = req.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    match s.gate.app(&host) {
+        Some(app) => s.gate.clone().serve(app, req).await,
+        None => serve(State(s), req).await,
+    }
 }
 
 /// Like `axum::serve`, but nobody holds a connection by sending nothing.
@@ -350,7 +363,7 @@ async fn listen(listener: tokio::net::TcpListener, app: Router, head: Duration) 
         };
         let app = app.clone();
         let answer = hyper::service::service_fn(move |r: hyper::Request<hyper::body::Incoming>| tower::ServiceExt::oneshot(app.clone(), r.map(Body::new)));
-        let connection = http.serve_connection(hyper_util::rt::TokioIo::new(stream), answer).with_upgrades();
+        let connection = http.serve_connection(hyper_util::rt::TokioIo::new(forward::patient::Patient::new(stream, 2 * STALLED)), answer).with_upgrades();
         tokio::spawn(async move {
             let _ = connection.await;
             drop(place);
@@ -392,6 +405,7 @@ async fn main() -> std::io::Result<()> {
     let s = Arc::new(Service::new(&own.address, &own.api, &own.key));
     tokio::spawn(s.clone().watch_seats());
     tokio::spawn(s.clone().run_games());
+    tokio::spawn(s.gate.clone().watch_seats());
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, own.port))).await?;
     listen(listener, router(s), HEAD).await
 }

@@ -1,0 +1,552 @@
+//! Activities of bots (proposal 0067, 4.5 and 7.4): the page is the
+//! developer's, and everything it loads or says goes through here.
+//!
+//! Three things are strange to each other: the page, the developer's server
+//! and us. The page reaches its own address and nothing else; the developer
+//! learns a number and a name, no address and no account; we never connect to
+//! an address inside. Who may be here is the API's decision, asked again and
+//! again.
+use std::{
+    collections::{HashMap, HashSet},
+    net::{Ipv4Addr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    body::{Body, Bytes},
+    extract::Request,
+    http::{header::HeaderName, HeaderMap, HeaderValue, Method, StatusCode},
+};
+use futures::StreamExt as _;
+use revolt_activity_ticket::{
+    open_ticket, passing_key, seal_ask, Answer, Ask, LaunchKey, Passed, Place, Ticket, ASK_MAX, PASSED_SECONDS,
+};
+use tokio::sync::{watch, Semaphore};
+
+use crate::{cookie, now, page, plain, secret, Page};
+
+pub mod patient;
+mod rules;
+mod socket;
+#[cfg(test)]
+mod tests;
+
+use rules::Way;
+
+/// How often the API is asked who is still there
+const ASK_EVERY: Duration = Duration::from_secs(4);
+/// Without an answer for this long everybody is out: no answer means no
+const PATIENCE: Duration = Duration::from_secs(20);
+/// After this the page has to be opened again
+const LONGEST: Duration = Duration::from_secs(4 * 60 * 60);
+const MAX_SEATS: usize = 20_000;
+const MAX_BODY: u64 = 5 << 20;
+const MAX_ANSWER: u64 = 25 << 20;
+/// Of one person at once
+const MAX_REQUESTS: usize = 64;
+const MAX_SOCKETS: usize = 4;
+/// No byte for this long: over
+const STALLED: Duration = Duration::from_secs(15);
+
+/// What a person, a session and an activity may use: requests a minute,
+/// bytes an hour
+const PERSON: (u32, u64) = (600, 200 << 20);
+const SESSION: (u32, u64) = (12_000, 4 << 30);
+const APP: (u32, u64) = (60_000, 40 << 30);
+
+struct Spent {
+    most: (u32, u64),
+    /// since when, how much
+    now: Mutex<((Instant, u32), (Instant, u64))>,
+}
+
+impl Spent {
+    fn new(most: (u32, u64)) -> Self {
+        Self { most, now: Mutex::new(((Instant::now(), 0), (Instant::now(), 0))) }
+    }
+
+    /// Whether there was still something left for it
+    fn take(&self, requests: u32, bytes: u64) -> bool {
+        let (minute, hour) = &mut *self.now.lock().unwrap();
+        if minute.0.elapsed() > Duration::from_secs(60) {
+            *minute = (Instant::now(), 0);
+        }
+        if hour.0.elapsed() > Duration::from_secs(3600) {
+            *hour = (Instant::now(), 0);
+        }
+        minute.1 = minute.1.saturating_add(requests);
+        hour.1 = hour.1.saturating_add(bytes);
+        // an answer that is on its way is not cut because of later requests
+        (requests == 0 || minute.1 <= self.most.0) && hour.1 <= self.most.1
+    }
+
+    fn old(&self) -> bool {
+        self.now.lock().unwrap().1.0.elapsed() > Duration::from_secs(3600)
+    }
+}
+
+/// The three a person's traffic counts for
+#[derive(Clone)]
+struct Purse([Arc<Spent>; 3]);
+
+impl Purse {
+    fn take(&self, requests: u32, bytes: u64) -> bool {
+        // every one counts it, also when another one is empty already
+        self.0.iter().fold(true, |good, spent| spent.take(requests, bytes) && good)
+    }
+}
+
+/// A person in an activity, from the ticket until they leave
+#[derive(Clone)]
+struct Guest {
+    ticket: Arc<Ticket>,
+    server: String,
+    lang: String,
+    platform: &'static str,
+    ways: Arc<[Way]>,
+    purse: Purse,
+    requests: Arc<Semaphore>,
+    sockets: Arc<Semaphore>,
+    /// ends when the seat is taken away
+    here: watch::Receiver<()>,
+}
+
+struct Seat {
+    guest: Guest,
+    since: Instant,
+    /// the last time the API said they may be here
+    heard: Instant,
+    /// dropped with the seat: everything of this person that runs then ends
+    _there: watch::Sender<()>,
+}
+
+pub struct Gate {
+    /// `.example.org` or `.localhost:14710`: what follows the bot's id
+    zone: String,
+    secure: bool,
+    api: String,
+    key: String,
+    /// `localhost` as a target; never on a host others can reach
+    local: bool,
+    signer: LaunchKey,
+    /// by the secret in the person's cookie
+    seats: Mutex<HashMap<String, Seat>>,
+    /// tickets already used, until they are too old anyway
+    used: Mutex<HashMap<String, u64>>,
+    spent: Mutex<HashMap<String, Arc<Spent>>>,
+    /// to the API
+    inside: reqwest::Client,
+    /// to developers: connects to public addresses only
+    outside: reqwest::Client,
+}
+
+/// Names are looked up here, and only public addresses come out; the
+/// connection is made to exactly these.
+struct Names {
+    local: bool,
+}
+
+impl reqwest::dns::Resolve for Names {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let local = self.local && name.as_str() == "localhost";
+        Box::pin(async move {
+            let found: Vec<SocketAddr> = if local {
+                vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))]
+            } else {
+                tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|at| rules::is_public_ip(&at.ip())).collect()
+            };
+            if found.is_empty() {
+                return Err("no public address".into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Our page around the developer's page. It passes messages on and holds no
+/// secret: the page inside could reach it, so the app believes neither.
+fn wrapper(guest: &Guest) -> Page {
+    let nonce = secret();
+    let word = |text: &str| text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>();
+    let body = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?frame_id={}&amp;instance_id={}&amp;platform={}&amp;channel_id={}&amp;guild_id={}&amp;lang={}"></iframe><script nonce="{nonce}">
+const app=window.chrome&&window.chrome.webview,f=document.getElementById('f');
+addEventListener('message',e=>{{if(e.source===f.contentWindow&&e.origin===location.origin&&app)app.postMessage(JSON.stringify(e.data))}});
+if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,location.origin));
+</script></html>"#,
+        &secret()[..16],
+        word(&guest.ticket.session),
+        guest.platform,
+        word(&guest.ticket.channel),
+        word(&guest.server),
+        word(&guest.lang),
+    );
+    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms");
+    page(StatusCode::OK, "text/html; charset=utf-8", body, &csp)
+}
+
+fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+impl Gate {
+    /// `address` has been checked: `https://{app}.<zone>`, or a local one.
+    pub fn new(address: &str, api: &str, key: &str, local: bool) -> Self {
+        let address = address.trim_end_matches('/').to_ascii_lowercase();
+        let zone = address.split_once("{app}").map_or("", |(_, zone)| zone).to_owned();
+        let on_this_computer = zone.split(':').next().is_some_and(|host| host.ends_with(".localhost"));
+        let local = local && on_this_computer;
+        let client = || {
+            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().connect_timeout(Duration::from_secs(5))
+        };
+        Self {
+            zone,
+            secure: address.starts_with("https://"),
+            api: api.trim_end_matches('/').to_owned(),
+            key: key.to_owned(),
+            local,
+            signer: passing_key(key),
+            seats: Mutex::default(),
+            used: Mutex::default(),
+            spent: Mutex::default(),
+            inside: client().timeout(Duration::from_secs(5)).build().expect("client"),
+            outside: client()
+                .dns_resolver(Arc::new(Names { local }))
+                .https_only(!local)
+                // sockets need it, and one page can't slow down another
+                .http1_only()
+                .read_timeout(Duration::from_secs(30))
+                .pool_idle_timeout(Duration::from_secs(30))
+                .pool_max_idle_per_host(32)
+                .no_gzip()
+                .no_brotli()
+                .no_zstd()
+                .no_deflate()
+                .build()
+                .expect("client"),
+        }
+    }
+
+    /// The bot whose address this is, if it has the form of one
+    pub fn app(&self, host: &str) -> Option<String> {
+        let id = host.strip_suffix(&self.zone).filter(|_| !self.zone.is_empty())?;
+        (id.len() == 26 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())).then(|| id.to_ascii_uppercase())
+    }
+
+    fn origin(&self, app: &str) -> String {
+        format!("{}://{}", if self.secure { "https" } else { "http" }, self.host(app))
+    }
+
+    fn host(&self, app: &str) -> String {
+        format!("{}{}", app.to_ascii_lowercase(), self.zone)
+    }
+
+    /// A question to the API; `None`: no answer. `Some(None)`: a no
+    async fn ask<T: serde::de::DeserializeOwned>(&self, what: &str, app: &str, sessions: Vec<(String, String)>) -> Option<Option<T>> {
+        let ask = seal_ask(&self.key, &Ask { app: app.into(), sessions, expires: now() + 30 });
+        let r = self.inside.post(format!("{}/activities/{what}", self.api)).body(ask).send().await.ok()?;
+        match r.status().as_u16() {
+            200 => r.json().await.ok().map(Some),
+            400 | 403 | 404 => Some(None),
+            _ => None,
+        }
+    }
+
+    /// Takes a ticket for a seat
+    async fn sit(&self, app: &str, query: &str) -> Result<String, Page> {
+        let of = |name: &str| query.split('&').find_map(|part| part.strip_prefix(name)?.strip_prefix('='));
+        let no = || plain(StatusCode::FORBIDDEN, "this ticket is used or too old");
+        let ticket = open_ticket(&self.key, of("ticket").unwrap_or(""), now()).filter(|t| t.app == app).ok_or_else(no)?;
+        {
+            let mut used = self.used.lock().unwrap();
+            used.retain(|_, until| *until > now());
+            if used.insert(ticket.id.clone(), ticket.expires).is_some() {
+                return Err(no());
+            }
+        }
+        let since = Instant::now();
+        let session = vec![(ticket.channel.clone(), ticket.session.clone())];
+        let place: Place = match self.ask("place", app, session).await {
+            Some(Some(place)) => place,
+            Some(None) => return Err(plain(StatusCode::FORBIDDEN, "this session is over")),
+            None => return Err(plain(StatusCode::BAD_GATEWAY, "try again")),
+        };
+        let Some(ways) = rules::ways(&place, self.local) else { return Err(plain(StatusCode::BAD_GATEWAY, "this activity has no good address")) };
+
+        let purse = {
+            let mut spent = self.spent.lock().unwrap();
+            let mut of = |key: String, most| spent.entry(key).or_insert_with(|| Arc::new(Spent::new(most))).clone();
+            Purse([
+                // of the person, not of the seat: opening it again gives nothing new
+                of(format!("p:{app}:{}", ticket.person), PERSON),
+                of(format!("s:{}", ticket.session), SESSION),
+                of(format!("a:{app}"), APP),
+            ])
+        };
+        let lang = of("lang").filter(|l| (2..=12).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        let (there, here) = watch::channel(());
+        let guest = Guest {
+            server: place.server,
+            lang: lang.unwrap_or("en").to_owned(),
+            platform: if of("platform") == Some("mobile") { "mobile" } else { "desktop" },
+            ways: ways.into(),
+            purse,
+            requests: Arc::new(Semaphore::new(MAX_REQUESTS)),
+            sockets: Arc::new(Semaphore::new(MAX_SOCKETS)),
+            here,
+            ticket: Arc::new(ticket),
+        };
+        let mut seats = self.seats.lock().unwrap();
+        // one seat per person and session: a new one takes the old one's place
+        seats.retain(|_, s| s.guest.ticket.session != guest.ticket.session || s.guest.ticket.person != guest.ticket.person);
+        if seats.len() >= MAX_SEATS {
+            return Err(plain(StatusCode::SERVICE_UNAVAILABLE, "too many people"));
+        }
+        let id = secret();
+        seats.insert(id.clone(), Seat { guest, since, heard: since, _there: there });
+        Ok(id)
+    }
+
+    fn guest(&self, app: &str, headers: &HeaderMap) -> Option<Guest> {
+        self.seats.lock().unwrap().get(cookie(headers)?).map(|s| s.guest.clone()).filter(|g| g.ticket.app == app)
+    }
+
+    /// Takes the seats of those the API does not name any more. Whoever sat
+    /// down after the question was asked is not in the answer yet.
+    fn keep_only(&self, asked: Instant, answers: &HashMap<String, Vec<(String, Vec<String>)>>) {
+        self.seats.lock().unwrap().retain(|_, seat| {
+            let ticket = &seat.guest.ticket;
+            if seat.since < asked
+                && let Some(sessions) = answers.get(&ticket.app)
+            {
+                if !sessions.iter().any(|(id, people)| *id == ticket.session && people.contains(&ticket.person)) {
+                    return false;
+                }
+                seat.heard = asked;
+            }
+            seat.heard.elapsed() < PATIENCE && seat.since.elapsed() < LONGEST
+        });
+    }
+
+    async fn look(&self) {
+        let asked = Instant::now();
+        let mut sessions: HashMap<String, HashSet<(String, String)>> = HashMap::new();
+        for seat in self.seats.lock().unwrap().values() {
+            let ticket = &seat.guest.ticket;
+            sessions.entry(ticket.app.clone()).or_default().insert((ticket.channel.clone(), ticket.session.clone()));
+        }
+        let questions = sessions.into_iter().map(|(app, sessions)| async move {
+            let mut there = vec![];
+            for part in sessions.into_iter().collect::<Vec<_>>().chunks(ASK_MAX) {
+                let answer: Option<Answer> = self.ask("still_there", &app, part.to_vec()).await?;
+                there.extend(answer.unwrap_or_default().sessions);
+            }
+            Some((app, there))
+        });
+        let answers: Vec<_> = futures::stream::iter(questions).buffer_unordered(8).collect().await;
+        if answers.iter().any(Option::is_none) {
+            println!("the API does not answer");
+        }
+        self.keep_only(asked, &answers.into_iter().flatten().collect());
+        self.spent.lock().unwrap().retain(|_, spent| Arc::strong_count(spent) > 1 || !spent.old());
+    }
+
+    pub async fn watch_seats(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(ASK_EVERY).await;
+            self.look().await;
+        }
+    }
+
+    /// The statement that goes with a request to the developer
+    fn passed(&self, guest: &Guest, method: &Method, url: &reqwest::Url) -> HeaderValue {
+        let now = now();
+        let ticket = &guest.ticket;
+        let statement = self.signer.sign_passed(&Passed {
+            iss: self.origin(&ticket.app),
+            aud: ticket.app.clone(),
+            sub: ticket.person.clone(),
+            session: ticket.session.clone(),
+            method: method.to_string(),
+            path: url.query().map_or_else(|| url.path().to_owned(), |query| format!("{}?{query}", url.path())),
+            iat: now,
+            exp: now + PASSED_SECONDS,
+        });
+        HeaderValue::from_str(&statement).expect("plain text")
+    }
+
+    /// The headers a developer's server gets: made anew, never copied whole
+    fn headers(&self, guest: &Guest, method: &Method, url: &reqwest::Url, from: &HeaderMap) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for name in rules::PASS_ON {
+            if let Some(value) = from.get(name) {
+                headers.insert(HeaderName::from_static(name), value.clone());
+            }
+        }
+        if let Ok(own) = HeaderValue::from_str(&rules::other_cookies(from))
+            && !own.is_empty()
+        {
+            headers.insert("cookie", own);
+        }
+        headers.insert("x-zrzur-gateway", self.passed(guest, method, url));
+        headers
+    }
+
+    pub async fn serve(self: Arc<Self>, app: String, req: Request) -> Page {
+        let (mut parts, body) = req.into_parts();
+        let headers = parts.headers.clone();
+        let (method, path) = (parts.method.clone(), parts.uri.path().to_owned());
+        if !rules::good_path(&path) {
+            return plain(StatusCode::BAD_REQUEST, "an odd path");
+        }
+        // a program that stays behind would replace our rules
+        if headers.contains_key("service-worker") || text(&headers, "sec-fetch-dest") == Some("serviceworker") {
+            return plain(StatusCode::FORBIDDEN, "no service workers");
+        }
+        if path == "/.zrzur/keys" && method == Method::GET {
+            return page(StatusCode::OK, "application/json", self.signer.jwks().to_string(), "default-src 'none'; sandbox");
+        }
+        if path == "/.zrzur/start" && method == Method::GET {
+            let id = match self.sit(&app, parts.uri.query().unwrap_or("")).await {
+                Ok(id) => id,
+                Err(no) => return no,
+            };
+            let mut r = page(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "", "default-src 'none'; sandbox");
+            r.headers_mut().insert("location", HeaderValue::from_static("/.zrzur/frame"));
+            r.headers_mut().insert("set-cookie", HeaderValue::from_str(&rules::seat_cookie(&id)).expect("plain text"));
+            return r;
+        }
+        let Some(guest) = self.guest(&app, &headers) else { return plain(StatusCode::FORBIDDEN, "no seat in this session") };
+        if path == "/.zrzur/frame" && method == Method::GET {
+            return wrapper(&guest);
+        }
+        if path == "/.zrzur" || path.starts_with("/.zrzur/") {
+            return plain(StatusCode::NOT_FOUND, "nothing here");
+        }
+        // only the page itself speaks here, no other site in its name
+        let origin = headers.get("origin");
+        let own = origin.is_some_and(|value| value.as_bytes() == self.origin(&app).as_bytes());
+        let socket = headers.contains_key("upgrade");
+        if (origin.is_some() || socket) && !own || text(&headers, "sec-fetch-site").is_some_and(|site| !matches!(site, "same-origin" | "none")) {
+            return plain(StatusCode::FORBIDDEN, "foreign origin");
+        }
+        if !matches!(method, Method::GET | Method::HEAD | Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "not this way");
+        }
+        if !guest.purse.take(1, 0) {
+            return plain(StatusCode::TOO_MANY_REQUESTS, "too much at once");
+        }
+        let Some(url) = rules::lead(&guest.ways, &path, parts.uri.query()) else { return plain(StatusCode::NOT_FOUND, "not mapped") };
+        if socket {
+            return socket::open(self, guest, url, &mut parts).await;
+        }
+        self.pass(guest, method, url, &headers, body).await
+    }
+
+    async fn pass(&self, guest: Guest, method: Method, url: reqwest::Url, headers: &HeaderMap, body: Body) -> Page {
+        let Ok(place) = guest.requests.clone().try_acquire_owned() else { return plain(StatusCode::TOO_MANY_REQUESTS, "too much at once") };
+        let length = match rules::length(headers) {
+            Ok(length) if length.unwrap_or(0) > MAX_BODY => return plain(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
+            Ok(length) => length,
+            Err(code) => return plain(code, "which length?"),
+        };
+        let mut out = self.outside.request(method.clone(), url.clone()).headers(self.headers(&guest, &method, &url, headers));
+        if length.is_some_and(|l| l > 0) || headers.contains_key("transfer-encoding") {
+            out = out.body(reqwest::Body::wrap(Alone(Mutex::new(Body::from_stream(limited(body.into_data_stream(), MAX_BODY, &guest))))));
+        }
+        let mut here = guest.here.clone();
+        let sent = tokio::select! {
+            sent = out.send() => sent,
+            _ = here.changed() => return plain(StatusCode::FORBIDDEN, "no seat in this session"),
+        };
+        let Ok(r) = sent else { return plain(StatusCode::BAD_GATEWAY, "the activity's server does not answer") };
+
+        let status = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        if r.content_length().is_some_and(|l| l > MAX_ANSWER) {
+            return plain(StatusCode::BAD_GATEWAY, "the answer is too large");
+        }
+        let mut back = HeaderMap::new();
+        if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
+            // the browser follows, and so comes through here again
+            let to = r.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|to| rules::lead_back(&guest.ways, &url, to));
+            let Some(to) = to.and_then(|to| HeaderValue::from_str(&to).ok()) else { return plain(StatusCode::BAD_GATEWAY, "it leads outside") };
+            back.insert("location", to);
+        }
+        for name in rules::PASS_BACK {
+            if let Some(value) = r.headers().get(name) {
+                back.insert(HeaderName::from_static(name), value.clone());
+            }
+        }
+        for value in r.headers().get_all("set-cookie").iter().take(20) {
+            if let Some(own) = value.to_str().ok().and_then(rules::own_cookie).and_then(|own| HeaderValue::from_str(&own).ok()) {
+                back.append("set-cookie", own);
+            }
+        }
+        let answer = limited(Body::new(axum::http::Response::from(r).into_body()).into_data_stream(), MAX_ANSWER, &guest).map(move |part| {
+            // the person's place is taken until the last byte
+            let _held = &place;
+            part
+        });
+        let rules = rules::page_rules(&self.host(&guest.ticket.app), self.secure);
+        let mut page = page(status, "application/octet-stream", Body::from_stream(answer), &rules);
+        if !back.contains_key("cache-control") {
+            back.insert("cache-control", HeaderValue::from_static("no-cache"));
+        }
+        for name in back.keys() {
+            page.headers_mut().remove(name);
+        }
+        page.headers_mut().extend(back);
+        page
+    }
+}
+
+/// A body the client can share between threads; only one ever reads it
+struct Alone(Mutex<Body>);
+
+impl http_body::Body for Alone {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, axum::Error>>> {
+        std::pin::Pin::new(self.get_mut().0.get_mut().expect("one reader")).poll_frame(cx)
+    }
+}
+
+/// Bytes on their way: counted, never waited for too long, and over when the
+/// person is
+fn limited<E: std::fmt::Display>(
+    stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+    most: u64,
+    guest: &Guest,
+) -> impl futures::Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+    let (purse, here) = (guest.purse.clone(), guest.here.clone());
+    let start = (Box::pin(stream), 0u64, false);
+    futures::stream::unfold(start, move |(mut stream, got, over)| {
+        let (purse, mut here) = (purse.clone(), here.clone());
+        async move {
+            if over {
+                return None;
+            }
+            let end = |stream, why: &str| Some((Err(std::io::Error::other(why.to_owned())), (stream, got, true)));
+            let next = tokio::select! {
+                next = tokio::time::timeout(STALLED * 2, stream.next()) => next,
+                _ = here.changed() => return end(stream, "the session is over"),
+            };
+            let bytes = match next {
+                Ok(None) => return None,
+                Ok(Some(Ok(bytes))) => bytes,
+                Ok(Some(Err(error))) => return end(stream, &error.to_string()),
+                Err(_) => return end(stream, "too slow"),
+            };
+            let got = got + bytes.len() as u64;
+            if got > most || !purse.take(0, bytes.len() as u64) {
+                return end(stream, "too much");
+            }
+            Some((Ok(bytes), (stream, got, false)))
+        }
+    })
+}

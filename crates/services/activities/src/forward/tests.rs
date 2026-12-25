@@ -1,0 +1,420 @@
+//! The laboratory's attacks (proposal 7.3) against the real service over real
+//! connections, with an API and a developer's server of our own beside it.
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use axum::{extract::{FromRequestParts as _, State, WebSocketUpgrade}, response::IntoResponse, routing::{any, post}, Router};
+use futures::SinkExt as _;
+use revolt_activity_ticket::{open_ask, seal_ticket};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{client_async, tungstenite::{client::IntoClientRequest as _, Message}, WebSocketStream};
+
+use super::*;
+use crate::{listen, router, Service, HEAD};
+
+const KEY: &str = "test-activities-key-of-32-characters";
+const APP_ID: &str = "01KDRAWWAB00000000000000AA";
+const OTHER: &str = "01KPAAYGRND0000000000000BB";
+
+struct Api {
+    people: Mutex<Vec<String>>,
+    up: AtomicBool,
+    ways: Mutex<Vec<(String, String)>>,
+}
+
+struct World {
+    api: Arc<Api>,
+    s: Arc<Service>,
+    at: SocketAddr,
+    http: reqwest::Client,
+}
+
+async fn up(app: Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    at
+}
+
+/// A developer's server that tells what it was sent, and tries what it can
+async fn developer(req: Request) -> axum::response::Response {
+    let (mut parts, body) = req.into_parts();
+    let own = |path: &str| axum::http::Response::builder().header("x", path);
+    match parts.uri.path() {
+        "/live" => {
+            let up: WebSocketUpgrade = WebSocketUpgrade::from_request_parts(&mut parts, &()).await.unwrap().protocols(["bird.v1"]);
+            let who = text(&parts.headers, "x-zrzur-gateway").unwrap_or("nobody").to_owned();
+            up.on_upgrade(|mut ws| async move {
+                use axum::extract::ws::{CloseFrame, Message};
+                let _ = ws.send(Message::Text(who)).await;
+                while let Some(Ok(message)) = ws.recv().await {
+                    if matches!(&message, Message::Text(t) if t == "bye") {
+                        let _ = ws.send(Message::Close(Some(CloseFrame { code: 4401, reason: "expired".into() }))).await;
+                        return;
+                    }
+                    if matches!(&message, Message::Text(t) if t == "flood") {
+                        for _ in 0..400 {
+                            if ws.send(Message::Binary(vec![0; 200 << 10])).await.is_err() { return }
+                        }
+                    }
+                    let _ = ws.send(message).await;
+                }
+            })
+        }
+        "/evil" => own("")
+            .header("content-security-policy", "default-src *").header("link", "<https://evil.example>; rel=preconnect").header("refresh", "0;url=https://evil.example")
+            .header("alt-svc", "h3=\":1\"").header("access-control-allow-origin", "*").header("content-type", "text/html")
+            .header("set-cookie", "a=1; Domain=localhost; Path=/; SameSite=None").header("set-cookie", "__Host-zrzur-activity=stolen; Path=/")
+            .body(Body::from("<b>hi</b>")).unwrap(),
+        "/to/inside" => own("").status(302).header("location", "/echo?x=1").body(Body::empty()).unwrap(),
+        "/to/outside" => own("").status(302).header("location", "http://169.254.169.254/latest").body(Body::empty()).unwrap(),
+        "/large" => own("").body(Body::from(vec![0u8; (MAX_ANSWER + 1) as usize])).unwrap(),
+        "/large/parts" => own("").body(Body::from_stream(futures::stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from(vec![0u8; 1 << 20]))).take(40))).unwrap(),
+        "/endless" => own("").body(Body::from_stream(futures::stream::unfold(0, |n| async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Some((Ok::<_, std::io::Error>(Bytes::from("tick\n")), n + 1))
+        }))).unwrap(),
+        path => {
+            let mut said = format!("{} {}{}\n", parts.method, path, parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default());
+            for (name, value) in &parts.headers {
+                said += &format!("{name}: {}\n", value.to_str().unwrap_or("?"));
+            }
+            let body = axum::body::to_bytes(body, 10 << 20).await.map(|b| b.len().to_string()).unwrap_or("cut".into());
+            own("").body(Body::from(format!("{said}body {body}"))).unwrap()
+        }
+    }
+}
+
+impl World {
+    async fn new() -> Self {
+        let dev = up(Router::new().fallback(any(developer))).await;
+        let api = Arc::new(Api {
+            people: Mutex::new(vec!["7".into(), "8".into()]),
+            up: AtomicBool::new(true),
+            ways: Mutex::new(vec![("/".into(), format!("http://127.0.0.1:{}", dev.port())), ("/api".into(), format!("http://localhost:{}/v1", dev.port()))]),
+        });
+        async fn place(State(api): State<Arc<Api>>, ask: String) -> axum::response::Response {
+            let ask = open_ask(KEY, &ask, now()).expect("ours");
+            if ask.sessions[0].1 == "over" {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            axum::Json(Place { server: "SERVER".into(), ways: api.ways.lock().unwrap().clone() }).into_response()
+        }
+        async fn still(State(api): State<Arc<Api>>, ask: String) -> axum::response::Response {
+            if !api.up.load(Relaxed) {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let ask = open_ask(KEY, &ask, now()).expect("ours");
+            let people = api.people.lock().unwrap().clone();
+            axum::Json(Answer { sessions: ask.sessions.into_iter().map(|(_, s)| (s, people.clone())).collect() }).into_response()
+        }
+        let inside = up(Router::new().route("/activities/place", post(place)).route("/activities/still_there", post(still)).with_state(api.clone())).await;
+        let mut s = Service::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY);
+        s.gate = Arc::new(Gate::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY, true));
+        let s = Arc::new(s);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(listen(listener, router(s.clone()), HEAD));
+        let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().build().unwrap();
+        Self { api, s, at, http }
+    }
+
+    fn ticket(&self, id: &str, person: &str, session: &str) -> String {
+        let of = |text: &str| text.to_owned();
+        seal_ticket(KEY, &Ticket { app: of(APP_ID), channel: of("ROOM"), session: of(session), person: of(person), name: of("Lina"), id: of(id), expires: now() + 30 })
+    }
+
+    fn ask(&self, app: &str, method: &str, path: &str, headers: &[(&str, &str)]) -> reqwest::RequestBuilder {
+        let host = if app.contains('.') { app.to_owned() } else { format!("{}.localhost:14710", app.to_ascii_lowercase()) };
+        let ask = self.http.request(method.parse().unwrap(), format!("http://{}{path}", self.at)).header("host", host);
+        headers.iter().fold(ask, |ask, (name, value)| ask.header(*name, *value))
+    }
+
+    async fn get(&self, path: &str, headers: &[(&str, &str)]) -> reqwest::Response {
+        self.ask(APP_ID, "GET", path, headers).send().await.unwrap()
+    }
+
+    /// A seat's cookie
+    async fn sit(&self, id: &str, person: &str) -> String {
+        let r = self.get(&format!("/.zrzur/start?ticket={}&platform=mobile&lang=ar", self.ticket(id, person, "s")), &[]).await;
+        assert_eq!(r.status(), 303);
+        r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned()
+    }
+
+    async fn socket(&self, seat: &str, origin: &str, path: &str) -> Result<WebSocketStream<TcpStream>, u16> {
+        let host = format!("{}.localhost:14710", APP_ID.to_ascii_lowercase());
+        let mut ask = format!("ws://{host}{path}").into_client_request().unwrap();
+        let origin = if origin.is_empty() { format!("http://{host}") } else { origin.to_owned() };
+        for (name, value) in [("cookie", seat), ("origin", origin.as_str()), ("x-zrzur-gateway", "forged"), ("sec-websocket-protocol", "bird.v1")] {
+            ask.headers_mut().insert(HeaderName::from_bytes(name.as_bytes()).unwrap(), value.parse().unwrap());
+        }
+        match client_async(ask, TcpStream::connect(self.at).await.unwrap()).await {
+            Ok((ws, _)) => Ok(ws),
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
+/// The code a socket was closed with, within `seconds`; 0: without one
+async fn closed(ws: &mut WebSocketStream<TcpStream>, seconds: u64) -> u16 {
+    tokio::time::timeout(Duration::from_secs(seconds), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(frame))) => break frame.map_or(0, |f| f.code.into()),
+                Some(Ok(_)) => {}
+                _ => break 0,
+            }
+        }
+    })
+    .await
+    .expect("closed in time")
+}
+
+#[tokio::test]
+async fn the_way_in() {
+    let w = World::new().await;
+    assert_eq!(w.get("/", &[]).await.status(), 403, "no ticket, no page");
+    assert_eq!(w.get("/.zrzur/start?ticket=xxxx.yyyy", &[]).await.status(), 403, "a made-up ticket");
+    let start = format!("/.zrzur/start?ticket={}&lang=zh-Hans&platform=desktop", w.ticket("1", "7", "s"));
+    assert_eq!(w.ask(OTHER, "GET", &start, &[]).send().await.unwrap().status(), 403, "at another activity");
+    let r = w.get(&start, &[]).await;
+    let set = r.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(r.status() == 303 && set.starts_with("__Host-") && set.contains("HttpOnly") && set.contains("Secure"), "{set}");
+    assert_eq!(w.get(&start, &[]).await.status(), 403, "the same ticket again");
+    let seat = set.split(';').next().unwrap();
+    let c = [("cookie", seat)];
+    assert_eq!(w.get("/echo", &c).await.status(), 200);
+    assert_eq!(w.ask(OTHER, "GET", "/", &c).send().await.unwrap().status(), 403, "the seat of one activity at another");
+    for host in ["evil.example", "nothing.localhost:14710", "a.b.localhost:14710", ".localhost:14710"] {
+        assert_eq!(w.ask(host, "GET", "/", &c).send().await.unwrap().status(), 404, "{host}");
+    }
+    let over = format!("/.zrzur/start?ticket={}", w.ticket("2", "7", "over"));
+    assert_eq!(w.get(&over, &[]).await.status(), 403, "a session that is over");
+
+    // our page around it: the numbers of the place, and nothing of the person
+    let frame = w.get("/.zrzur/frame", &c).await.text().await.unwrap();
+    for part in ["instance_id=s&amp;", "platform=desktop", "channel_id=ROOM", "guild_id=SERVER", "lang=zh-Hans"] {
+        assert!(frame.contains(part), "{part}: {frame}");
+    }
+    assert!(!frame.contains(seat.split('=').nth(1).unwrap()));
+    for path in ["/.zrzur/x", "/.zrzur"] {
+        assert_ne!(w.get(path, &c).await.status(), 200, "{path}");
+    }
+    // the same person again takes the old seat's place
+    let again = w.sit("3", "7").await;
+    assert_eq!(w.get("/echo", &c).await.status(), 403);
+    assert_eq!(w.get("/echo", &[("cookie", &again)]).await.status(), 200);
+}
+
+#[tokio::test]
+async fn what_the_developer_gets_and_what_comes_back() {
+    let w = World::new().await;
+    let seat = w.sit("1", "7").await;
+    let both = format!("a=1; {seat}; b=2");
+    let r = w.get("/api/x?y=%20z", &[
+        ("cookie", &both), ("x-forwarded-for", "8.8.8.8"), ("x-real-ip", "8.8.8.8"), ("forwarded", "for=8.8.8.8"), ("cf-connecting-ip", "8.8.8.8"),
+        ("x-zrzur-gateway", "forged"), ("x-zrzur-person", "1"), ("referer", "http://x/secret"), ("authorization", "Bearer own"), ("x-odd", "1"),
+    ]).await;
+    let csp = r.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    for rule in ["default-src 'self'", "webrtc 'block'", "sandbox allow-scripts", "frame-ancestors 'self'", "object-src 'none'"] {
+        assert!(csp.contains(rule), "{rule}: {csp}");
+    }
+    assert!(!csp.contains("'unsafe-eval'") && r.headers().contains_key("permissions-policy"));
+    let said = r.text().await.unwrap();
+    assert!(said.starts_with("GET /v1/x?y=%20z\n"), "{said}");
+    assert!(said.contains("cookie: a=1; b=2\n") && said.contains("authorization: Bearer own"), "{said}");
+    for never in ["8.8.8.8", "forged", "x-odd", "referer", "x-zrzur-person", "__Host", "14710"] {
+        assert!(!said.contains(never), "{never}: {said}");
+    }
+    // who it is, signed for this very request; the key is there for everybody
+    let statement = said.lines().find_map(|l| l.strip_prefix("x-zrzur-gateway: ")).unwrap();
+    let keys: serde_json::Value = w.get("/.zrzur/keys", &[]).await.json().await.unwrap();
+    assert_eq!(keys, passing_key(KEY).jwks());
+    let part = statement.split('.').nth(1).unwrap();
+    let expected = passing_key(KEY).sign_passed(&Passed {
+        iss: format!("http://{}.localhost:14710", APP_ID.to_ascii_lowercase()), aud: APP_ID.into(), sub: "7".into(), session: "s".into(),
+        method: "GET".into(), path: "/v1/x?y=%20z".into(), iat: 1, exp: 61,
+    });
+    assert_eq!(statement.split('.').next(), expected.split('.').next());
+    assert!(!part.is_empty());
+
+    let r = w.get("/evil", &[("cookie", &seat)]).await;
+    for name in ["link", "refresh", "alt-svc", "access-control-allow-origin", "x"] {
+        assert!(!r.headers().contains_key(name), "{name}");
+    }
+    assert!(!r.headers()["content-security-policy"].to_str().unwrap().contains("default-src *"));
+    let cookies: Vec<_> = r.headers().get_all("set-cookie").iter().collect();
+    assert_eq!(cookies, ["a=1; Path=/; SameSite=Lax"]);
+
+    let r = w.get("/to/inside", &[("cookie", &seat)]).await;
+    assert_eq!((r.status().as_u16(), r.headers()["location"].to_str().unwrap()), (302, "/echo?x=1"));
+    let r = w.get("/to/outside", &[("cookie", &seat)]).await;
+    assert!(r.status() == 502 && !r.headers().contains_key("location"));
+    // `/.proxy` is how pages made for Discord call it
+    assert!(w.get("/.proxy/api/z", &[("cookie", &seat)]).await.text().await.unwrap().starts_with("GET /v1/z\n"));
+}
+
+#[tokio::test]
+async fn odd_requests() {
+    let w = World::new().await;
+    let seat = w.sit("1", "7").await;
+    let own = format!("http://{}.localhost:14710", APP_ID.to_ascii_lowercase());
+    let c = ("cookie", seat.as_str());
+    // sent as they are: a client would tidy them up before
+    for path in ["/../x", "/%2e%2e/x", "/..%2f..%2fx", "/%2e%2e%2f%2e%2e%2fx", "/a/..\\..\\x", "/%00", "//evil.example/x", "/%252e%252e/x"] {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut raw = TcpStream::connect(w.at).await.unwrap();
+        let host = &own[7..];
+        raw.write_all(format!("GET {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {seat}\r\nconnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut said = String::new();
+        raw.read_to_string(&mut said).await.unwrap();
+        assert!(said.starts_with("HTTP/1.1 400"), "{path}: {said}");
+    }
+    assert_eq!(w.get("/sw.js", &[c, ("service-worker", "script")]).await.status(), 403);
+    assert_eq!(w.get("/sw.js", &[c, ("sec-fetch-dest", "serviceworker")]).await.status(), 403);
+    assert_eq!(w.ask(APP_ID, "POST", "/echo", &[c, ("origin", "http://evil.example")]).send().await.unwrap().status(), 403);
+    assert_eq!(w.get("/echo", &[c, ("sec-fetch-site", "cross-site")]).await.status(), 403);
+    for method in ["TRACE", "OPTIONS", "PROPFIND"] {
+        assert_eq!(w.ask(APP_ID, method, "/echo", &[c]).send().await.unwrap().status(), 405, "{method}");
+    }
+    let send = |size: usize| w.ask(APP_ID, "POST", "/echo", &[c, ("origin", &own)]).body(vec![0u8; size]).send();
+    assert!(send(1 << 20).await.unwrap().text().await.unwrap().ends_with("body 1048576"));
+    assert_eq!(send(MAX_BODY as usize + 1).await.unwrap().status(), 413);
+    // without a length it is counted on the way
+    let parts = futures::stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from(vec![0u8; 1 << 20]))).take(8);
+    let parts = reqwest::Body::wrap(Alone(Mutex::new(Body::from_stream(parts))));
+    let r = w.ask(APP_ID, "POST", "/echo", &[c, ("origin", &own)]).body(parts).send().await;
+    assert!(r.map_or(true, |r| r.status() != 200), "eight are too many");
+
+    assert_eq!(w.get("/large", &[c]).await.status(), 502);
+    let mut r = w.get("/large/parts", &[c]).await;
+    let mut got = 0;
+    let cut = loop {
+        match r.chunk().await {
+            Ok(Some(part)) => got += part.len() as u64,
+            Ok(None) => break false,
+            Err(_) => break true,
+        }
+    };
+    assert!(cut && got <= MAX_ANSWER, "{got}");
+}
+
+#[tokio::test]
+async fn sockets() {
+    let w = World::new().await;
+    let seat = w.sit("1", "7").await;
+    assert_eq!(w.socket(&seat, "http://evil.example", "/live").await.err(), Some(403), "a foreign page");
+    assert_eq!(w.socket("a=1", "", "/live").await.err(), Some(403), "no seat");
+    assert_eq!(w.socket(&seat, "", "/echo").await.err(), Some(502), "no socket there");
+    let mut ws = w.socket(&seat, "", "/live").await.unwrap();
+    let Some(Ok(Message::Text(who))) = ws.next().await else { panic!("the developer's word") };
+    assert!(who.matches('.').count() == 2 && who != "forged", "{who}");
+    ws.send(Message::Text("hello".into())).await.unwrap();
+    assert!(matches!(ws.next().await, Some(Ok(Message::Text(t))) if t == "hello"));
+    ws.send(Message::Binary(vec![1, 2])).await.unwrap();
+    assert!(matches!(ws.next().await, Some(Ok(Message::Binary(b))) if b == [1, 2]));
+
+    let mut more = vec![];
+    for _ in 0..3 {
+        more.push(w.socket(&seat, "", "/live").await.unwrap());
+    }
+    assert_eq!(w.socket(&seat, "", "/live").await.err(), Some(429), "at most four");
+    // the developer's reason arrives, and the place is free again
+    ws.send(Message::Text("bye".into())).await.unwrap();
+    assert_eq!(closed(&mut ws, 3).await, 4401);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut ws = w.socket(&seat, "", "/live").await.unwrap();
+    for _ in 0..400 {
+        if ws.send(Message::Text("{}".into())).await.is_err() { break }
+    }
+    closed(&mut ws, 4).await;
+    let mut giant = more.pop().unwrap();
+    let _ = giant.send(Message::Text("x".repeat(400_000))).await;
+    closed(&mut giant, 4).await;
+}
+
+#[tokio::test]
+async fn who_leaves_is_out_with_everything() {
+    let w = World::new().await;
+    let (a, b) = (w.sit("1", "7").await, w.sit("2", "8").await);
+    let mut ws = w.socket(&a, "", "/live").await.unwrap();
+    let mut other = w.socket(&b, "", "/live").await.unwrap();
+    let mut endless = w.get("/endless", &[("cookie", &a)]).await;
+    assert!(endless.chunk().await.unwrap().is_some());
+    w.s.gate.look().await;
+    assert_eq!(w.get("/echo", &[("cookie", &a)]).await.status(), 200);
+
+    *w.api.people.lock().unwrap() = vec!["8".into()];
+    w.s.gate.look().await;
+    assert_eq!(closed(&mut ws, 3).await, 1008);
+    assert_eq!(w.get("/echo", &[("cookie", &a)]).await.status(), 403);
+    let ended = tokio::time::timeout(Duration::from_secs(3), async { while let Ok(Some(_)) = endless.chunk().await {} }).await;
+    assert!(ended.is_ok(), "a running answer ends too");
+    let _ = other.next().await;
+    other.send(Message::Text("still here".into())).await.unwrap();
+    assert!(matches!(other.next().await, Some(Ok(Message::Text(t))) if t == "still here"));
+
+    // no answer is not a no at once, and a no after a while
+    w.api.up.store(false, Relaxed);
+    w.s.gate.look().await;
+    assert_eq!(w.get("/echo", &[("cookie", &b)]).await.status(), 200);
+    for seat in w.s.gate.seats.lock().unwrap().values_mut() {
+        seat.heard -= PATIENCE;
+    }
+    w.s.gate.look().await;
+    assert_eq!(w.get("/echo", &[("cookie", &b)]).await.status(), 403);
+}
+
+#[tokio::test]
+async fn enough_is_enough() {
+    let w = World::new().await;
+    let seat = w.sit("1", "7").await;
+    let ask = |seat: String, n: usize| {
+        let w = &w;
+        async move {
+            let one = |_| async { w.get("/echo", &[("cookie", &seat)]).await.status().as_u16() };
+            futures::stream::iter(0..n).map(one).buffer_unordered(20).collect::<Vec<_>>().await
+        }
+    };
+    let codes = ask(seat, 700).await;
+    assert_eq!(codes.iter().filter(|c| **c == 429).count(), 100);
+    let again = w.sit("2", "7").await;
+    assert_eq!(ask(again, 1).await, [429], "opening it again gives nothing new");
+    let other = w.sit("3", "8").await;
+    assert_eq!(ask(other, 1).await, [200], "somebody else is not concerned");
+    assert!(!Spent::new((10, 100)).take(1, 101));
+}
+
+/// The developer sends and the page takes nothing: cut, and nothing is kept
+#[tokio::test]
+async fn a_page_that_takes_nothing_is_cut() {
+    let w = World::new().await;
+    let seat = w.sit("1", "7").await;
+    let mut ws = w.socket(&seat, "", "/live").await.unwrap();
+    ws.send(Message::Text("flood".into())).await.unwrap();
+    let guest = w.s.gate.seats.lock().unwrap().values().next().unwrap().guest.clone();
+    assert_eq!(guest.sockets.available_permits(), MAX_SOCKETS - 1);
+    let free = async { while guest.sockets.available_permits() < MAX_SOCKETS { tokio::time::sleep(Duration::from_millis(200)).await } };
+    tokio::time::timeout(STALLED + Duration::from_secs(8), free).await.expect("cut");
+    drop(ws);
+}
+
+#[tokio::test]
+async fn never_to_an_address_inside() {
+    use reqwest::dns::Resolve as _;
+    // a name that leads inside gives no address to connect to
+    assert!(Names { local: false }.resolve("localhost".parse().unwrap()).await.is_err());
+    assert!(Names { local: true }.resolve("localhost".parse().unwrap()).await.is_ok());
+    let w = World::new().await;
+    for (n, bad) in ["http://10.0.0.1", "https://127.0.0.2", "https://db.internal", "http://birds.org"].into_iter().enumerate() {
+        *w.api.ways.lock().unwrap() = vec![("/".into(), bad.into())];
+        let start = format!("/.zrzur/start?ticket={}", w.ticket(&n.to_string(), "7", "s"));
+        assert_eq!(w.get(&start, &[]).await.status(), 502, "{bad}");
+    }
+    // local ones only while our own address is local too
+    assert!(!Gate::new("https://{app}.birds-apps.com", "http://api", KEY, true).local);
+    let public = Gate::new("https://{app}.birds-apps.com", "http://api", KEY, true);
+    assert_eq!(public.app(&format!("{}.birds-apps.com", APP_ID.to_ascii_lowercase())).as_deref(), Some(APP_ID));
+    assert_eq!(public.app("draw.birds-apps.com"), None, "our own activity is not a bot's");
+    assert!(public.origin(APP_ID).starts_with("https://01k"));
+}

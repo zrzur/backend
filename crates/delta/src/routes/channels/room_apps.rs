@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use revolt_activity_ticket::{
-    person_number, seal_ticket, Launch, LaunchKey, Ticket, LAUNCH_SECONDS, TICKET_SECONDS,
+    open_ask, person_number, seal_ticket, Launch, LaunchKey, Place, Ticket, LAUNCH_SECONDS, TICKET_SECONDS,
 };
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
@@ -20,7 +20,7 @@ use revolt_database::{
 };
 use revolt_models::v0::{
     AgeBand, DataRoomAppLaunchToken, DataStartRoomApp, RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp, RoomAppAge, RoomAppCard, RoomAppList,
-    RoomAppLaunchToken, RoomAppPermission, RoomAppPerson, RoomAppStarted,
+    RoomAppLaunchToken, RoomAppPermission, RoomAppPerson, RoomAppPlatform, RoomAppStarted, RoomAppState,
 };
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{create_error, ErrorType, Result};
@@ -289,6 +289,10 @@ pub async fn open_room_app(
     if !Ages::of(db, &user, &room.channel).await?.enough(app.age) {
         return Err(create_error!(AgeRestricted));
     }
+    let lang = data.lang.as_deref().unwrap_or("en");
+    if !(2..=12).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(create_error!(InvalidProperty));
+    }
     if data.platform.is_some_and(|platform| !app.platforms.contains(&platform)) {
         return Err(create_error!(InvalidOperation));
     }
@@ -340,7 +344,12 @@ pub async fn open_room_app(
 
     let launch_token = launch_token(&key, &settings.hosts.api, &bot.id, channel, &session.id, &person);
     Ok(Json(RoomAppStarted::Opened {
-        open: page_address(features, &bot.id, channel, &session.id, &person),
+        open: format!(
+            "{}&platform={}&lang={lang}",
+            page_address(features, &bot.id, channel, &session.id, &person),
+            // Discord's words for it
+            if data.platform == Some(RoomAppPlatform::Phone) { "mobile" } else { "desktop" }
+        ),
         session,
         launch_token,
         person: person.id,
@@ -383,6 +392,27 @@ fn there<T>(found: Result<T>) -> Result<Option<T>> {
         Err(error) if matches!(error.error_type, ErrorType::NotFound) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Where a session leads to: asked by the service that forwards, once for
+/// each person who opens the page. Sealed like `still_there`.
+#[post("/place", data = "<ask>")]
+pub async fn place(db: &State<Database>, ask: String) -> Result<Json<Place>> {
+    let settings = config().await;
+    let features = apps_on(&settings)?;
+    let ask = open_ask(&features.key, &ask, room_clock() / 1000).ok_or_else(|| create_error!(InvalidCredentials))?;
+    let none = || create_error!(NotFound);
+    let (channel, session) = ask.sessions.first().ok_or_else(none)?;
+    let running = get_room_activity(channel).await?.filter(|a| a.id == *session).and_then(|a| a.app);
+    let running = running.filter(|app| app.app_id == ask.app).ok_or_else(none)?;
+    let app = db.fetch_bot(&ask.app).await?.room_app.ok_or_else(none)?;
+    let trying = matches!(app.state, RoomAppState::Testing | RoomAppState::Review);
+    let ways = match app.test_target.filter(|_| trying) {
+        // while it is tried, everything may come from the owner's computer
+        Some(target) => vec![("/".to_string(), target)],
+        None => app.mappings.into_iter().map(|way| (way.prefix, way.target)).collect(),
+    };
+    Ok(Json(Place { server: running.server, ways }))
 }
 
 async fn may_be_in(db: &Database, bot: &Bot, channel: &Channel, user_id: &str) -> Result<bool> {

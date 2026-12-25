@@ -273,6 +273,9 @@ auto_derived! {
         /// Where it will be opened
         #[cfg_attr(feature = "serde", serde(default))]
         pub platform: Option<RoomAppPlatform>,
+        /// The person's language, such as `ar` or `zh-Hans`: the page hears it
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub lang: Option<String>,
     }
 
     /// The answer to a person who wants to open an activity

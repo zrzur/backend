@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 131; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 127; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -148,7 +148,7 @@ const PENDING_USER_STICKER_INDEX: i32 = 125;
 /// Activities of bots (proposal 0067): published ones, a tester's ones, and
 /// what people allowed. 126 to 129 belong to another branch: merge that one
 /// first or give it higher numbers, or its steps are passed over.
-const PENDING_ROOM_APP_INDEXES: i32 = 130;
+const PENDING_ROOM_APP_INDEXES: i32 = 126;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;

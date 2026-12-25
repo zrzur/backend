@@ -14,7 +14,9 @@ reqwest = { workspace = true, features = ["json"] }
 axum = { workspace = true, features = ["ws"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+http-body = "1"
 tower = { version = "0.5", features = ["util"] }
 rand = { workspace = true }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 
 revolt-activity-ticket = { workspace = true }

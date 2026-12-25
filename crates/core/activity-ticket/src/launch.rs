@@ -36,7 +36,7 @@ pub struct Launch {
     pub jti: String,
 }
 
-pub struct LaunchKey(SigningKey);
+pub struct LaunchKey(pub(crate) SigningKey);
 
 impl LaunchKey {
     /// 32 random bytes in Base64
@@ -63,7 +63,11 @@ impl LaunchKey {
     }
 
     pub fn sign(&self, launch: &Launch) -> String {
-        let head = serde_json::json!({ "alg": "EdDSA", "typ": LAUNCH_KIND, "kid": self.id() });
+        self.sign_as(LAUNCH_KIND, launch)
+    }
+
+    pub(crate) fn sign_as<T: Serialize>(&self, kind: &str, launch: &T) -> String {
+        let head = serde_json::json!({ "alg": "EdDSA", "typ": kind, "kid": self.id() });
         let part = |v: Vec<u8>| B64.encode(v);
         let text = format!(
             "{}.{}",
