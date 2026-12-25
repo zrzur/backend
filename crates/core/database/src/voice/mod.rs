@@ -521,10 +521,6 @@ pub async fn delete_channel_voice_state(
     for user_id in user_ids {
         note_voice_seconds(channel, user_id).await;
     }
-    // its activity is over, and everybody in it hears so
-    if get_room_activity(&channel.id).await?.is_some() {
-        change_room_activity(&channel.id, |_| Ok(ActivityChange::To(None))).await?;
-    }
 
     let mut pipeline = Pipeline::new();
     pipeline.del(format!("vc_members:{}", &channel.id));
@@ -557,10 +553,18 @@ pub async fn delete_channel_voice_state(
         ]);
     }
 
-    pipeline
+    let () = pipeline
         .query_async(&mut get_connection().await?.into_inner())
         .await
-        .to_internal_error()
+        .to_internal_error()?;
+
+    // its activity is over, and everybody in it hears so; after the seats, so
+    // that somebody joining at this moment finds no seat any more
+    change_room_activity(&channel.id, |before| {
+        Ok(if before.is_some() { ActivityChange::To(None) } else { ActivityChange::Same })
+    })
+    .await?;
+    Ok(())
 }
 
 pub async fn update_voice_state_tracks(
