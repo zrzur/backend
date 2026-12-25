@@ -2435,6 +2435,10 @@ pub struct Features {
     /// for the same reason as `team_applications`.
     #[serde(default)]
     pub rich_presence: Box<FeaturesRichPresence>,
+    /// Activities in voice rooms: games and watching together. Boxed for the
+    /// same reason as `team_applications`.
+    #[serde(default)]
+    pub room_activities: Box<FeaturesRoomActivities>,
     /// The owner's `/badge` command (off unless both ids are set)
     #[serde(default)]
     pub badge_command: FeaturesBadgeCommand,
@@ -2688,6 +2692,64 @@ pub struct FeaturesBadgeCommand {
 impl FeaturesBadgeCommand {
     pub fn enabled(&self) -> bool {
         !self.owner.trim().is_empty() && !self.bot.trim().is_empty()
+    }
+}
+
+/// Activities people open together in a voice room (proposal 0067). A server
+/// owner has to switch them on too.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct FeaturesRoomActivities {
+    /// The whole feature. Off, nothing of it is offered or answered.
+    pub enabled: bool,
+    /// Watching a video together
+    pub watch: bool,
+    /// "Draw & Guess". Needs `address` and `key`.
+    pub draw: bool,
+    /// Address of the activities service, one host name per activity:
+    /// `{app}` is replaced by its name. Never below the web app's domain.
+    pub address: String,
+    /// Shared with the activities service; at least 32 characters
+    pub key: String,
+}
+
+impl FeaturesRoomActivities {
+    pub fn watch_on(&self) -> bool {
+        self.enabled && self.watch
+    }
+
+    /// `app`: the web app's address (`hosts.app`)
+    pub fn draw_on(&self, app: &str) -> bool {
+        self.enabled && self.draw && self.key.len() >= 32 && self.safe_address(app)
+    }
+
+    /// Pages of activities get a site of their own: https (http only on this
+    /// computer), and neither the web app's site nor one below or above it.
+    fn safe_address(&self, app: &str) -> bool {
+        fn host(address: &str) -> &str {
+            let host = address.split_once("://").map_or("", |(_, rest)| rest);
+            let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+            host.split(':').next().unwrap_or_default().trim_end_matches('.')
+        }
+        // the last two names; coarser than the real list of public endings,
+        // so it refuses rather too much
+        fn site(host: &str) -> String {
+            let mut names: Vec<_> = host.rsplit('.').take(2).collect();
+            names.reverse();
+            names.join(".").to_lowercase()
+        }
+        let (own, app) = (host(&self.address), host(app));
+        let local = own == "{app}.localhost";
+        let safe = local && self.address.starts_with("http://")
+            || self.address.starts_with("https://{app}.")
+                && !own.contains('@')
+                && own.split('.').count() >= 3
+                && (local || site(own) != site(app));
+        if !safe {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| log::warn!("features.room_activities.address is refused: it must be https://{{app}}.<a site that is not the web app's>"));
+        }
+        safe
     }
 }
 
@@ -3466,6 +3528,22 @@ mod tests {
     #[tokio::test]
     async fn it_works() {
         init().await;
+    }
+
+    /// Pages of activities never share the web app's site
+    #[test]
+    fn address_of_activities() {
+        let on = |address: &str| {
+            let of = super::FeaturesRoomActivities { enabled: true, watch: true, draw: true, address: address.into(), key: "k".repeat(32) };
+            of.draw_on("https://chat.example.com")
+        };
+        assert!(on("https://{app}.activities.example") && on("https://{app}.pages.net:8443") && on("http://{app}.localhost:14710"));
+        for bad in [
+            "https://{app}.example.com", "https://{app}.EXAMPLE.com", "https://{app}.chat.example.com", "https://{app}.x.example.com.", "http://{app}.activities.example",
+            "https://activities.example", "https://activities.example/{app}", "https://{app}", "https://{app}.com", "https://{app}.a@b.example", "https://a@{app}.b.example", "",
+        ] {
+            assert!(!on(bad), "{bad}");
+        }
     }
 
     /// Ten files in one message for everyone, as on Discord (P7-18)

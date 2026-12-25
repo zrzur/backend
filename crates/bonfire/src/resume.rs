@@ -414,6 +414,7 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         UserMoveVoiceChannel { to, .. } => Scope::Channel(to),
         StageUpdate { id, .. } => Scope::Channel(id),
         VoiceCaptureUpdate { id, .. } => Scope::Channel(id),
+        RoomActivityUpdate { id, .. } => Scope::Channel(id),
         SoundboardPlay { channel_id, .. } => Scope::Channel(channel_id),
         SoundboardSoundCreate(sound) | SoundboardSoundUpdate(sound) => Scope::Server(&sound.server),
         StickerCreate(sticker) | StickerUpdate(sticker) => Scope::Server(&sticker.server),

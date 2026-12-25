@@ -18,12 +18,14 @@ use revolt_models::v0::{self, PartialUserVoiceState, UserVoiceState};
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result, ToRevoltError};
 
+mod activity;
 mod capture;
 mod preview;
 mod ring;
 mod rooms;
 mod stage;
 mod voice_client;
+pub use activity::*;
 pub use capture::*;
 pub use preview::*;
 pub use ring::*;
@@ -408,6 +410,8 @@ pub async fn note_voice_seconds(channel: &UserVoiceChannel, user_id: &str) {
 pub async fn delete_voice_state(channel: &UserVoiceChannel, user_id: &str) -> Result<()> {
     note_voice_seconds(channel, user_id).await;
     let left = delete_voice_seat(channel, user_id).await?;
+    // whoever leaves the room leaves its activity
+    leave_room_activity(&channel.id, user_id).await?;
     // the stage follows at once: no speaker who already left stays listed
     if left > 0 {
         EventV1::StageUpdate {
@@ -523,6 +527,8 @@ pub async fn delete_channel_voice_state(
     pipeline.del(stage::topic_key(&channel.id));
     pipeline.del(stage::speakers_key(&channel.id));
     pipeline.del(stage::hands_key(&channel.id));
+    // its activity
+    pipeline.del(activity::activity_key(&channel.id));
     // and its clips, recording and the choices people made
     pipeline.del(capture::clips_key(&channel.id));
     pipeline.del(capture::recording_key(&channel.id));
@@ -943,6 +949,11 @@ pub async fn sync_user_voice_permissions(
         if !permissions.has_channel_permission(ChannelPermission::ViewChannel) {
             let _ = voice_client.remove_user(node, &user.id, channel_id).await;
             return Ok(());
+        }
+
+        // may stay in the call but not join one (a timeout): no activity
+        if !permissions.has_channel_permission(ChannelPermission::Connect) {
+            leave_room_activity(channel_id, &user.id).await?;
         }
 
         let limits = user.limits().await;

@@ -166,6 +166,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
     // owner's badge command: kept out of the public OpenAPI document
     rocket
         .mount("/staff", staff::routes())
+        .mount("/activities", channels::activity_service_routes())
         .mount("/discover/review", discover_review::routes())
         .mount("/team/desk", team_desk::routes())
         .mount("/badges/command", badges::command::routes())

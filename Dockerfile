@@ -40,6 +40,8 @@ COPY crates/common/otel/Cargo.toml ./crates/common/otel/
 COPY crates/services/autumn/Cargo.toml ./crates/services/autumn/
 COPY crates/services/january/Cargo.toml ./crates/services/january/
 COPY crates/services/gifbox/Cargo.toml ./crates/services/gifbox/
+COPY crates/services/activities/Cargo.toml ./crates/services/activities/
+COPY crates/core/activity-ticket/Cargo.toml ./crates/core/activity-ticket/
 COPY crates/daemons/crond/Cargo.toml ./crates/daemons/crond/
 COPY crates/daemons/pushd/Cargo.toml ./crates/daemons/pushd/
 COPY crates/daemons/voice-ingress/Cargo.toml ./crates/daemons/voice-ingress/

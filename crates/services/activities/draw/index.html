@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draw &amp; Guess</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <header><div class="turn" id="turn"></div><div class="word" id="word"></div><div class="clock" id="clock"></div></header>
+  <section class="paper"><canvas id="c" width="1200" height="750"></canvas><div class="over" id="over" hidden></div></section>
+  <aside><ol id="people"></ol><div id="talk" aria-live="polite"></div>
+    <form id="ask"><input id="guess" maxlength="40" autocomplete="off"></form></aside>
+  <footer id="tools" hidden><div id="colours"></div><div id="widths"></div>
+    <button id="undo"><svg viewBox="0 0 24 24"><path d="M4 9h10a6 6 0 0 1 0 12h-3M4 9l4.500-4.500M4 9l4.500 4.500"/></svg></button>
+    <button id="wipe"><svg viewBox="0 0 24 24"><path d="M4.500 6.500h15M9.500 6V4.500a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V6M6.500 6.500l.8 12a2 2 0 0 0 2 1.900h5.400a2 2 0 0 0 2-1.900l.8-12"/></svg></button></footer>
+</main>
+<script type="module" src="game.js"></script>
+</html>

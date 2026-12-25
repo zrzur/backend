@@ -101,6 +101,7 @@ jobs:
           autumn crates/services/autumn/Dockerfile
           january crates/services/january/Dockerfile
           gifbox crates/services/gifbox/Dockerfile
+          activities crates/services/activities/Dockerfile
           crond crates/daemons/crond/Dockerfile
           pushd crates/daemons/pushd/Dockerfile
           voice-ingress crates/daemons/voice-ingress/Dockerfile
@@ -124,7 +125,7 @@ jobs:
             done
             return 1
           }
-          for name in api events autumn january gifbox crond pushd voice-ingress; do
+          for name in api events autumn january gifbox activities crond pushd voice-ingress; do
             push "${REGISTRY}/${name}:sha-${GITHUB_SHA}"
             for tag in ${ZRZUR_TAGS}; do push "${REGISTRY}/${name}:${tag}"; done
             digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "${REGISTRY}/${name}:sha-${GITHUB_SHA}")

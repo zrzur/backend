@@ -132,6 +132,9 @@ pub struct RevoltFeatures {
     /// activity
     #[serde(default)]
     pub rich_presence_steam: bool,
+    /// Activities in voice rooms may be used here (each server switches them
+    /// on for itself)
+    pub room_activities: bool,
     /// Voice on a weak connection: whether the app steps down, and when
     pub voice_weak_network: VoiceWeakNetworkFeature,
     /// Whether voice clips are on
@@ -329,6 +332,8 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
                 && config.features.server_import.link_fetch,
             saved_reminders: config.features.saved_reminders.enabled,
             rich_presence: config.features.rich_presence.enabled,
+            room_activities: config.features.room_activities.watch_on()
+                || config.features.room_activities.draw_on(&config.hosts.app),
             rich_presence_steam: config.features.rich_presence.enabled
                 && config.features.rich_presence.steam_enabled
                 && config.api.connections.steam.enabled(),

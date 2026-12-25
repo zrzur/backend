@@ -40,6 +40,8 @@ deps() {
     crates/services/autumn/src \
     crates/services/january/src \
     crates/services/gifbox/src \
+    crates/services/activities/src \
+    crates/core/activity-ticket/src \
     crates/daemons/crond/src \
     crates/daemons/pushd/src \
     crates/daemons/voice-ingress/src
@@ -49,6 +51,7 @@ deps() {
     tee crates/services/autumn/src/main.rs |
     tee crates/services/january/src/main.rs |
     tee crates/services/gifbox/src/main.rs |
+    tee crates/services/activities/src/main.rs |
     tee crates/daemons/crond/src/main.rs |
     tee crates/daemons/pushd/src/main.rs |
     tee crates/daemons/voice-ingress/src/main.rs
@@ -63,6 +66,7 @@ deps() {
     tee crates/core/result/src/lib.rs |
     tee crates/core/coalesced/src/lib.rs |
     tee crates/core/ratelimits/src/lib.rs |
+    tee crates/core/activity-ticket/src/lib.rs |
     tee crates/common/otel/src/lib.rs
   
   if [ -z "$TARGETARCH" ]; then
@@ -79,6 +83,8 @@ apps() {
     crates/daemons/crond/src/main.rs \
     crates/daemons/pushd/src/main.rs \
     crates/daemons/voice-ingress/src/main.rs \
+    crates/services/activities/src/main.rs \
+    crates/core/activity-ticket/src/lib.rs \
     crates/core/config/src/lib.rs \
     crates/core/database/src/lib.rs \
     crates/core/models/src/lib.rs \
