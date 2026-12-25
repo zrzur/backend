@@ -3,8 +3,9 @@
 //! taken out here, before anything is stored, so no card can ever be loud.
 //!
 //! The file is a stranger's, so ffmpeg runs as it does for `webm.rs`: no
-//! shell, local files only, a time limit, two at once. The picture is copied,
-//! not made anew.
+//! shell, local files only, a time limit, two at once. The picture is made
+//! anew, always as H.264 in MP4: what a stranger built to trip up a player
+//! never reaches one, and every card's player gets the same kind of file.
 
 use std::{path::Path, process::Stdio, time::Duration};
 
@@ -24,6 +25,7 @@ const WIDTH: std::ops::RangeInclusive<u32> = 640..=1920;
 const MAX_HEIGHT: u32 = 1920;
 const CODECS: [&str; 4] = ["h264", "vp8", "vp9", "av1"];
 const TIME_LIMIT: Duration = Duration::from_secs(20);
+const MAKE_LIMIT: Duration = Duration::from_secs(60);
 
 static TURNS: Semaphore = Semaphore::const_new(2);
 
@@ -107,9 +109,10 @@ async fn probe(path: &str) -> Result<String, PreviewRefusal> {
     }
 }
 
-/// The video without sound, data and metadata, never longer than allowed.
+/// The video made anew as MP4, without sound, data and metadata, never longer
+/// than allowed and at most 30 pictures a second.
 /// What came out is looked at again: a file may lie about its length.
-pub async fn silent(input: &Path, container: &str) -> Result<Vec<u8>, PreviewRefusal> {
+pub async fn silent(input: &Path) -> Result<Vec<u8>, PreviewRefusal> {
     let _turn = timeout(Duration::from_secs(5), TURNS.acquire())
         .await
         .map_err(|_| PreviewRefusal::Later)?
@@ -118,20 +121,18 @@ pub async fn silent(input: &Path, container: &str) -> Result<Vec<u8>, PreviewRef
     judge(&probe(input).await?, true)?;
     let output = tempfile::NamedTempFile::new().map_err(|_| PreviewRefusal::Later)?;
     let out = output.path().to_str().ok_or(PreviewRefusal::Later)?;
-    let mut args: Vec<String> = [
+    let args: Vec<String> = [
         "-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file",
-        "-format_whitelist", "matroska,webm,mov,mp4", "-threads", "1", "-i", input,
+        "-format_whitelist", "matroska,webm,mov,mp4", "-threads", "2", "-i", input,
         "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-        "-t", "16", "-c:v", "copy",
+        "-t", "16", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1", "-fpsmax", "30", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-maxrate", "3500k", "-bufsize", "7000k", "-threads", "2",
+        // the index first: it plays before all of it is there
+        "-movflags", "+faststart", "-f", "mp4", "-y", out,
     ]
     .map(String::from)
     .to_vec();
-    if container == "mp4" {
-        // the index first: it plays before all of it is there
-        args.extend(["-movflags", "+faststart"].map(String::from));
-    }
-    args.extend(["-f", container, "-y", out].map(String::from));
-    run_limited("ffmpeg", &args, TIME_LIMIT).await.map_err(|refusal| match refusal {
+    run_limited("ffmpeg", &args, MAKE_LIMIT).await.map_err(|refusal| match refusal {
         WebmRefusal::Unreadable => PreviewRefusal::Video,
         WebmRefusal::TooSlow | WebmRefusal::Unavailable => PreviewRefusal::Later,
     })?;
@@ -193,15 +194,17 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).lines().count()
         };
         assert_eq!(sounds(&good), 1);
-        let clean = dir.path().join("clean.webm");
-        std::fs::write(&clean, silent(&good, "webm").await.unwrap()).unwrap();
+        let clean = dir.path().join("clean.mp4");
+        std::fs::write(&clean, silent(&good).await.unwrap()).unwrap();
+        assert_eq!(container(&std::fs::read(&clean).unwrap()), Some("mp4"));
+        assert!(probe(clean.to_str().unwrap()).await.unwrap().contains("codec_name=h264"));
         assert_eq!(sounds(&clean), 0);
         assert!(judge(&probe(clean.to_str().unwrap()).await.unwrap(), false).is_ok());
         let long = make("b.webm", "17", "640x360", &webm).unwrap();
-        assert_eq!(silent(&long, "webm").await, Err(PreviewRefusal::Duration));
+        assert_eq!(silent(&long).await, Err(PreviewRefusal::Duration));
         let small = make("c.webm", "1", "320x180", &webm).unwrap();
-        assert_eq!(silent(&small, "webm").await, Err(PreviewRefusal::Resolution));
+        assert_eq!(silent(&small).await, Err(PreviewRefusal::Resolution));
         std::fs::write(&long, b"\0\0\0\x20ftypisom and nothing more").unwrap();
-        assert_eq!(silent(&long, "mp4").await, Err(PreviewRefusal::Video));
+        assert_eq!(silent(&long).await, Err(PreviewRefusal::Video));
     }
 }

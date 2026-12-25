@@ -562,8 +562,8 @@ async fn store_upload(
     // A preview that is a video: only its picture goes on, also before the
     // hash, so it is never the same file as a copy that still has its sound
     if matches!(tag, Tag::previews) {
-        if let Some(container) = crate::preview_video::container(&buf) {
-            buf = crate::preview_video::silent(file.contents.path(), container).await.map_err(|refusal| {
+        if crate::preview_video::container(&buf).is_some() {
+            buf = crate::preview_video::silent(file.contents.path()).await.map_err(|refusal| {
                 revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new("file", refusal.code())])
             })?;
             let mut stored = report_internal_error!(NamedTempFile::new())?;
