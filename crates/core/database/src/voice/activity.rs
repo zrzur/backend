@@ -397,8 +397,9 @@ mod tests {
     #[test]
     fn the_list_has_an_end() {
         let mut a = two();
+        // nobody may have so many alone, so each is somebody else's
         for i in 0..=MAX_WATCH_LIST {
-            a = done(steer(a, "a", &WatchStep::Add(item(&i.to_string(), "a")), 0));
+            a = done(steer(a, "a", &WatchStep::Add(item(&i.to_string(), &format!("p{i}"))), 0));
         }
         assert!(steer(a, "a", &WatchStep::Add(item("more", "a")), 0).is_err());
     }

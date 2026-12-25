@@ -521,6 +521,10 @@ pub async fn delete_channel_voice_state(
     for user_id in user_ids {
         note_voice_seconds(channel, user_id).await;
     }
+    // its activity is over, and everybody in it hears so
+    if get_room_activity(&channel.id).await?.is_some() {
+        change_room_activity(&channel.id, |_| Ok(ActivityChange::To(None))).await?;
+    }
 
     let mut pipeline = Pipeline::new();
     pipeline.del(format!("vc_members:{}", &channel.id));
@@ -529,8 +533,6 @@ pub async fn delete_channel_voice_state(
     pipeline.del(stage::topic_key(&channel.id));
     pipeline.del(stage::speakers_key(&channel.id));
     pipeline.del(stage::hands_key(&channel.id));
-    // its activity
-    pipeline.del(activity::activity_key(&channel.id));
     // and its clips, recording and the choices people made
     pipeline.del(capture::clips_key(&channel.id));
     pipeline.del(capture::recording_key(&channel.id));
