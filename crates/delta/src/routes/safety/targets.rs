@@ -587,8 +587,11 @@ pub async fn resolve(
                 bot.discoverable
             } else if bot.public
                 || bot.discoverable
-                // everybody can open its activity
-                || bot.room_app.as_ref().is_some_and(|app| app.state == revolt_models::v0::RoomAppState::Published)
+                // everybody can open its activity, or could before it was
+                // paused or changed; a tester opens it earlier than that
+                || bot.room_app.as_ref().is_some_and(|app| {
+                    app.state == revolt_models::v0::RoomAppState::Published || app.look.is_some() || app.testers.contains(&reporter.id)
+                })
             {
                 true
             } else if let Some(server_id) = &input.server_id {

@@ -1090,6 +1090,33 @@ async fn an_activity_that_asks_for_passwords() {
     assert!(!super::reports::calls_the_team(&harness.db, &owner.id, now).await.unwrap());
 }
 
+/// Whoever can or could play it may report it; to all others it is not there
+#[rocket::async_test]
+async fn an_activity_is_reported_by_those_who_play_it() {
+    use revolt_models::v0::{RoomApp, RoomAppLook, RoomAppState};
+    let harness = TestHarness::new().await;
+    let (_, _, owner) = harness.new_user().await;
+    let (_, tester_session, tester) = harness.new_user().await;
+    let (_, stranger_session, _) = harness.new_user().await;
+    let (bot, _) = harness.new_bot(&owner).await;
+    let report = async |session| {
+        let body = serde_json::json!({ "target": { "kind": "Bot", "id": bot.id }, "category": "BotAbuse" });
+        post(&harness, session, "/safety/reports", body).await.0
+    };
+    let mut before = None;
+    let mut keep = async |app: RoomApp| {
+        assert!(harness.db.save_room_app(&bot.id, before, Some(&app)).await.unwrap());
+        before = Some(app.revision);
+    };
+    keep(RoomApp { state: RoomAppState::Review, revision: 1, testers: vec![tester.id.clone()], ..Default::default() }).await;
+    assert_eq!(report(&stranger_session).await, Status::NotFound, "not open to everybody yet");
+    assert_eq!(report(&tester_session).await, Status::Ok, "a tester");
+    // it was open to everybody; the owner took it back
+    let look = Some(RoomAppLook::default());
+    keep(RoomApp { state: RoomAppState::Testing, revision: 2, look, ..Default::default() }).await;
+    assert_eq!(report(&stranger_session).await, Status::Ok, "it cannot hide from a report");
+}
+
 #[rocket::async_test]
 async fn owners_are_found_for_listings_and_bots_and_unknown_ones_refuse_an_action() {
     let harness = TestHarness::new().await;
