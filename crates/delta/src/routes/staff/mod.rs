@@ -192,6 +192,7 @@ pub fn routes() -> Vec<Route> {
         room_app_ads::stop,
         room_app_ads::numbers,
         room_apps::list,
+        room_apps::changes,
         room_apps::detail,
         room_apps::decide,
         room_apps::take_up,

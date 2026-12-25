@@ -18,7 +18,7 @@ use axum::{
     http::{header::HeaderName, HeaderMap, HeaderValue, Method, StatusCode},
 };
 use futures::StreamExt as _;
-use revolt_activity_ticket::{
+use revolt_activity_ticket::{fingerprint, open_ask_print, Print, AWAY, RESTLESS, 
     open_ticket, passing_key, seal_ask, seal_ask_face, Answer, Ask, AskFace, LaunchKey, Passed, Place, Ticket, FACE_BYTES, PASSED_SECONDS,
 };
 use tokio::sync::{watch, Semaphore};
@@ -58,6 +58,8 @@ const STALLED: Duration = Duration::from_secs(15);
 
 /// Requests a minute of a person, a session and an activity
 /// (a game in hundreds of small files loads at once)
+/// Largest file a fingerprint is made of
+const PRINTED: usize = 20 << 20;
 const REQUESTS: [u32; 3] = [1500, 30_000, 120_000];
 
 /// How much may pass, in bytes. The host sets these three; everything is
@@ -546,6 +548,43 @@ impl Gate {
         HeaderValue::from_str(&statement).expect("plain text")
     }
 
+    /// One file of a developer's server, as anybody would get it
+    async fn read(&self, app: &str, ways: &[rules::Way], path: &str) -> Option<Vec<u8>> {
+        let (path, query) = path.split_once('?').map_or((path, None), |(path, query)| (path, Some(query)));
+        let url = rules::lead(ways, path, query).filter(|_| rules::good_path(path))?;
+        if !self.names.find(app, url.host_str().unwrap_or_default()).await {
+            return None;
+        }
+        let mut r = self.outside.get(url).timeout(Duration::from_secs(20)).send().await.ok().filter(|r| r.status().is_success())?;
+        let mut all = vec![];
+        while let Some(part) = r.chunk().await.ok()? {
+            all.extend_from_slice(&part);
+            if all.len() > PRINTED {
+                return None;
+            }
+        }
+        Some(all)
+    }
+
+    /// What the API asks once a day: fingerprints of the start page and its
+    /// scripts, so that the team sees when a published page became another one
+    async fn print(&self, app: &str, body: Body) -> Page {
+        let ask = axum::body::to_bytes(body, 32 * 1024).await.ok().and_then(|body| open_ask_print(&self.key, std::str::from_utf8(&body).ok()?, now()));
+        let Some(ask) = ask.filter(|ask| ask.app == app) else { return plain(StatusCode::FORBIDDEN, "not for you") };
+        let place = Place { server: String::new(), room: None, ways: ask.ways };
+        let Some(ways) = rules::ways(&place, self.local) else { return plain(StatusCode::BAD_REQUEST, "not mapped") };
+        let (Some(first), Some(again)) = (self.read(app, &ways, "/").await, self.read(app, &ways, "/").await) else {
+            return plain(StatusCode::BAD_GATEWAY, "no start page");
+        };
+        let same = if first == again { fingerprint(&first) } else { RESTLESS.to_owned() };
+        let mut parts: Print = vec![("/".to_owned(), same)];
+        for path in rules::scripts(&String::from_utf8_lossy(&first)) {
+            let print = self.read(app, &ways, &path).await.map_or_else(|| AWAY.to_owned(), |script| fingerprint(&script));
+            parts.push((path, print));
+        }
+        page(StatusCode::OK, "application/json", serde_json::to_string(&parts).expect("plain data"), "default-src 'none'; sandbox")
+    }
+
     /// The headers a developer's server gets: made anew, never copied whole
     fn headers(&self, guest: &Guest, method: &Method, url: &reqwest::Url, from: &HeaderMap) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -586,6 +625,9 @@ impl Gate {
             r.headers_mut().insert("location", HeaderValue::from_static("/.zrzur/frame"));
             r.headers_mut().insert("set-cookie", HeaderValue::from_str(&rules::seat_cookie(&id)).expect("plain text"));
             return r;
+        }
+        if path == "/.zrzur/print" && method == Method::POST {
+            return self.print(&app, body).await;
         }
         let Some(guest) = self.guest(&app, &headers) else { return plain(StatusCode::FORBIDDEN, "no seat in this session") };
         if path == "/.zrzur/frame" && method == Method::GET {

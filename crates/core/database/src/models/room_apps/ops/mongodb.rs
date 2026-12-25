@@ -7,13 +7,14 @@ use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomA
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
-use crate::{Bot, MongoDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount};
+use crate::{Bot, MongoDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount, RoomAppPrint};
 
 static BOTS: &str = "bots";
 static CONSENTS: &str = "room_app_consents";
 static ADS: &str = "room_app_ads";
 static AD_DAYS: &str = "room_app_ad_days";
 static DAYS: &str = "room_app_days";
+static PRINTS: &str = "room_app_prints";
 /// Bots one person tests at most
 const TESTING: i64 = 100;
 
@@ -225,7 +226,31 @@ impl AbstractRoomApps for MongoDb {
             .map_err(|_| create_database_error!("find", DAYS))
     }
 
+    async fn save_room_app_print(&self, print: &RoomAppPrint) -> Result<()> {
+        self.col::<RoomAppPrint>(PRINTS)
+            .replace_one(doc! { "_id": &print.id }, print)
+            .upsert(true)
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("replace_one", PRINTS))
+    }
+
+    async fn fetch_room_app_print(&self, app: &str) -> Result<Option<RoomAppPrint>> {
+        self.col::<RoomAppPrint>(PRINTS).find_one(doc! { "_id": app }).await.map_err(|_| create_database_error!("find_one", PRINTS))
+    }
+
+    async fn fetch_room_app_prints_changed(&self, since: i64) -> Result<Vec<RoomAppPrint>> {
+        self.col::<RoomAppPrint>(PRINTS)
+            .find(doc! { "changes.at": { "$gte": since } })
+            .await
+            .map_err(|_| create_database_error!("find", PRINTS))?
+            .try_collect()
+            .await
+            .map_err(|_| create_database_error!("find", PRINTS))
+    }
+
     async fn delete_room_app_days(&self, app: &str) -> Result<()> {
+        self.col::<Document>(PRINTS).delete_one(doc! { "_id": app }).await.map_err(|_| create_database_error!("delete_one", PRINTS))?;
         self.col::<Document>(DAYS)
             .delete_many(doc! { "_id": { "$gte": format!("{app}:"), "$lt": format!("{app};") } })
             .await

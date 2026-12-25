@@ -221,6 +221,42 @@ impl World {
     }
 }
 
+/// The team is told of another start page or script; nobody else may ask
+#[tokio::test]
+async fn a_page_has_a_fingerprint() {
+    use revolt_activity_ticket::{seal_ask, seal_ask_print, Ask, AskPrint};
+    static SCRIPT: Mutex<&str> = Mutex::new("one()");
+    static TURN: AtomicUsize = AtomicUsize::new(0);
+    let html = || ([("content-type", "text/html")], "<Script src='/main.js?v=1'></script><script type=module src=app/b.js ></script><script src=\"https://elsewhere.example/x.js\"></script><script>1</script><script src='/gone.js'></script>");
+    let theirs = up(Router::new()
+        .route("/", any(move || async move { html() }))
+        .route("/main.js", any(|| async { *SCRIPT.lock().unwrap() }))
+        .route("/app/b.js", any(|| async { "two()" }))
+        .route("/restless", any(|| async { format!("nonce {}", TURN.fetch_add(1, Relaxed)) })))
+    .await;
+    let w = World::new().await;
+    let ask = |app: &str, target: String| seal_ask_print(KEY, &AskPrint { app: app.into(), ways: vec![("/".into(), target)], expires: now() + 30 });
+    let print = async |body: String| {
+        let r = w.ask(APP_ID, "POST", "/.zrzur/print", &[]).body(body).send().await.unwrap();
+        (r.status().as_u16(), r.json::<Print>().await.unwrap_or_default())
+    };
+    let target = format!("http://{theirs}");
+    let (status, first) = print(ask(APP_ID, target.clone())).await;
+    let paths: Vec<&str> = first.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!((status, paths), (200, vec!["/", "/main.js?v=1", "/app/b.js", "/gone.js"]));
+    assert_eq!((first[1].1.as_str(), first[3].1.as_str()), (fingerprint(b"one()").as_str(), AWAY));
+    *SCRIPT.lock().unwrap() = "another()";
+    let (_, second) = print(ask(APP_ID, target.clone())).await;
+    assert_eq!((second[0] == first[0], second[1] == first[1], second[2] == first[2]), (true, false, true));
+    assert_eq!(print(ask(APP_ID, format!("{target}/restless"))).await.1[0].1, RESTLESS);
+    // another activity's question, another kind of question, an old one, none
+    let other = seal_ask(KEY, &Ask { app: APP_ID.into(), sessions: vec![], expires: now() + 30 });
+    let old = seal_ask_print(KEY, &AskPrint { app: APP_ID.into(), ways: vec![("/".into(), target.clone())], expires: now() - 1 });
+    for bad in [ask(OTHER, target), other, old, String::new()] {
+        assert_eq!(print(bad).await.0, 403);
+    }
+}
+
 /// The code a socket was closed with, within `seconds`; 0: without one
 async fn closed(ws: &mut WebSocketStream<TcpStream>, seconds: u64) -> u16 {
     tokio::time::timeout(Duration::from_secs(seconds), async {

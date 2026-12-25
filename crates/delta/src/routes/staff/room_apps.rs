@@ -123,6 +123,35 @@ pub async fn list(
     entries(db, db.fetch_room_apps(state, after, PAGE).await?).await.map(Json)
 }
 
+#[derive(Serialize)]
+pub struct ActivityChanged {
+    pub bot_id: String,
+    pub name: String,
+    pub changes: Vec<revolt_database::RoomAppPrintChange>,
+}
+
+/// # Published activities whose pages changed
+///
+/// Once a day the start page and its scripts are compared with the day
+/// before; these are other ones since then, in the last 30 days, the newest
+/// first. A change is no fault: games are updated. It says where to look.
+#[get("/room-apps/changes")]
+pub async fn changes(db: &State<Database>, staff: StaffContext) -> Result<Json<Vec<ActivityChanged>>> {
+    may_look(db, &staff).await?;
+    let since = revolt_database::safety_now() - 30 * 24 * 60 * 60 * 1000;
+    let mut prints = db.fetch_room_app_prints_changed(since).await?;
+    prints.sort_by_key(|print| std::cmp::Reverse(print.changes.last().map(|change| change.at)));
+    prints.truncate(100);
+    let ids: Vec<String> = prints.iter().map(|print| print.id.clone()).collect();
+    let names: std::collections::HashMap<String, String> = db.fetch_users(&ids).await?.into_iter().map(|user| (user.id, user.username)).collect();
+    let shown = prints.into_iter().filter_map(|mut print| {
+        print.changes.retain(|change| change.at >= since);
+        print.changes.reverse();
+        Some(ActivityChanged { name: names.get(&print.id)?.clone(), bot_id: print.id, changes: print.changes })
+    });
+    Ok(Json(shown.collect()))
+}
+
 /// # One activity
 ///
 /// Like an entry of the list, in every state.

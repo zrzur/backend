@@ -23,6 +23,30 @@ fn sent_in() -> RoomApp {
     }
 }
 
+/// Another page than the day before: the team sees where
+#[rocket::async_test]
+async fn a_changed_page_is_listed() {
+    use revolt_database::printed;
+    let h = TestHarness::new().await;
+    let ts = member(&h, vec![StaffRole::BotReviewer]).await;
+    let token = sign_in(&h, &ts, 0).await;
+    let (_, _, owner) = h.new_user().await;
+    let (bot, _) = h.new_bot(&owner).await;
+    let part = |path: &str, print: &str| (path.to_owned(), print.to_owned());
+    let now = revolt_database::safety_now();
+    let first = printed(None, &bot.id, vec![part("/", "a"), part("/a.js", "b"), part("/old.js", "c")], now - 3);
+    let same = printed(Some(first.clone()), &bot.id, first.parts.clone(), now - 2);
+    assert!(same.changes.is_empty());
+    let other = printed(Some(same), &bot.id, vec![part("/", "a"), part("/a.js", "x"), part("/new.js", "c")], now - 1);
+    h.db.save_room_app_print(&other).await.unwrap();
+    let (status, body) = get(&h, &ts, &token, "/staff/room-apps/changes").await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let ours = body.as_array().unwrap().iter().find(|e| e["bot_id"] == json!(bot.id)).expect("listed");
+    assert_eq!(ours["changes"], json!([{ "at": now - 1, "paths": ["/a.js", "/new.js", "/old.js"] }]));
+    h.db.delete_room_app_days(&bot.id).await.unwrap();
+    assert!(h.db.fetch_room_app_print(&bot.id).await.unwrap().is_none());
+}
+
 #[rocket::async_test]
 async fn an_activity_is_published_by_somebody_else_only() {
     let h = TestHarness::new().await;

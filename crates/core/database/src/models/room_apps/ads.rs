@@ -69,6 +69,52 @@ auto_derived!(
     }
 );
 
+auto_derived!(
+    /// What the start page and the scripts of a published activity look like
+    /// (`room_app_prints`), and when that changed
+    pub struct RoomAppPrint {
+        /// The bot
+        #[serde(rename = "_id")]
+        pub id: String,
+        /// (path, fingerprint)
+        pub parts: Vec<(String, String)>,
+        /// The newest last, at most 20
+        #[serde(default)]
+        pub changes: Vec<RoomAppPrintChange>,
+        /// When it was last looked at, in milliseconds since 1970
+        pub at: i64,
+    }
+
+    pub struct RoomAppPrintChange {
+        pub at: i64,
+        /// New, gone or another one
+        pub paths: Vec<String>,
+    }
+);
+
+/// The record after a look, and whether something changed
+pub fn printed(before: Option<RoomAppPrint>, app: &str, parts: Vec<(String, String)>, now: i64) -> RoomAppPrint {
+    let Some(before) = before else {
+        return RoomAppPrint { id: app.to_owned(), parts, changes: vec![], at: now };
+    };
+    let other = |these: &[(String, String)], those: &[(String, String)]| -> Vec<String> {
+        these.iter().filter(|part| !those.contains(part)).map(|(path, _)| path.clone()).collect()
+    };
+    let mut paths = other(&parts, &before.parts);
+    for path in other(&before.parts, &parts) {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    let mut changes = before.changes;
+    if !paths.is_empty() {
+        changes.push(RoomAppPrintChange { at: now, paths });
+        let over = changes.len().saturating_sub(20);
+        changes.drain(..over);
+    }
+    RoomAppPrint { id: before.id, parts, changes, at: now }
+}
+
 pub(super) fn seen_word(what: RoomAppAdSeen) -> &'static str {
     match what {
         RoomAppAdSeen::Shown => "shown",

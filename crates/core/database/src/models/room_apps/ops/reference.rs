@@ -2,7 +2,7 @@ use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomA
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
-use crate::{room_app_ad_state, Bot, ReferenceDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount};
+use crate::{room_app_ad_state, Bot, ReferenceDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount, RoomAppPrint};
 
 #[async_trait]
 impl AbstractRoomApps for ReferenceDb {
@@ -168,7 +168,21 @@ impl AbstractRoomApps for ReferenceDb {
         Ok(found)
     }
 
+    async fn save_room_app_print(&self, print: &RoomAppPrint) -> Result<()> {
+        self.room_app_prints.lock().await.insert(print.id.clone(), print.clone());
+        Ok(())
+    }
+
+    async fn fetch_room_app_print(&self, app: &str) -> Result<Option<RoomAppPrint>> {
+        Ok(self.room_app_prints.lock().await.get(app).cloned())
+    }
+
+    async fn fetch_room_app_prints_changed(&self, since: i64) -> Result<Vec<RoomAppPrint>> {
+        Ok(self.room_app_prints.lock().await.values().filter(|p| p.changes.iter().any(|c| c.at >= since)).cloned().collect())
+    }
+
     async fn delete_room_app_days(&self, app: &str) -> Result<()> {
+        self.room_app_prints.lock().await.remove(app);
         self.room_app_days.lock().await.retain(|_, d| d.app != app);
         Ok(())
     }

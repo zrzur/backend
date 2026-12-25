@@ -79,12 +79,36 @@ pub struct AskFace {
     pub expires: u64,
 }
 
+/// The API's question to the service: what do the start page and its scripts
+/// look like now? Only the service speaks to developers' servers.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AskPrint {
+    pub app: String,
+    /// (path in the activity's address, developer's address)
+    pub ways: Vec<(String, String)>,
+    pub expires: u64,
+}
+
+/// (path, fingerprint): the start page `/` first, then its scripts
+pub type Print = Vec<(String, String)>;
+
+/// Instead of a fingerprint: the page is another one each time it is asked for
+pub const RESTLESS: &str = "restless";
+/// Instead of a fingerprint: it does not come
+pub const AWAY: &str = "away";
+
+pub fn fingerprint(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Largest picture of a person that is passed on
 pub const FACE_BYTES: usize = 256 * 1024;
 
 const TICKET: &str = "zrzur-activity-ticket-v1";
 const ASK: &str = "zrzur-activity-ask-v1";
 const FACE: &str = "zrzur-activity-face-v1";
+const PRINT: &str = "zrzur-activity-print-v1";
 
 fn mac(key: &str, kind: &str, text: &str) -> Hmac<Sha256> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("any length");
@@ -152,6 +176,14 @@ pub fn open_referrer(key: &str, app: &str, sealed: &str, now: u64) -> Option<Str
     let text = String::from_utf8(text).ok()?;
     let (person, until) = text.split_once('.')?;
     (until.parse::<u64>().ok()? > now).then(|| person.to_owned())
+}
+
+pub fn seal_ask_print(key: &str, ask: &AskPrint) -> String {
+    seal(key, PRINT, ask)
+}
+
+pub fn open_ask_print(key: &str, sealed: &str, now: u64) -> Option<AskPrint> {
+    open::<AskPrint>(key, PRINT, sealed).filter(|a| a.expires > now)
 }
 
 pub fn seal_ask_face(key: &str, ask: &AskFace) -> String {

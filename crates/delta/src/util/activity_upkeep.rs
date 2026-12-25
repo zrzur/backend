@@ -5,12 +5,12 @@
 //! at once and has seven days; then the activity pauses until the host is
 //! proved again. A name server that is down for a few days changes nothing.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
 
 use redis_kiss::get_connection;
-use revolt_activity_ticket::host_proof;
-use revolt_config::config;
-use revolt_database::{proofs_seen, voice::end_app_sessions, Bot, Database, ProofsSeen, DNS_RECORD_PREFIX, WEBSITE_PATH};
+use revolt_activity_ticket::{host_proof, seal_ask_print, AskPrint, Print};
+use revolt_config::{config, FeaturesRoomActivities};
+use revolt_database::{printed, proofs_seen, voice::end_app_sessions, Bot, Database, ProofsSeen, DNS_RECORD_PREFIX, WEBSITE_PATH};
 use revolt_models::v0::{RoomApp, RoomAppProof};
 use revolt_result::Result;
 
@@ -59,6 +59,11 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
         if let Err(error) = look_at(db, key, &bot, now).await {
             log::warn!("the proofs of {} could not be looked at: {error:?}", bot.id);
         }
+        // a server that is down today is no news
+        if let Some(parts) = print(&settings.features.room_activities, &bot).await {
+            let before = db.fetch_room_app_print(&bot.id).await?;
+            db.save_room_app_print(&printed(before, &bot.id, parts, now)).await?;
+        }
     }
     Ok(())
 }
@@ -97,6 +102,20 @@ pub async fn look_at(db: &Database, key: &str, bot: &Bot, now: i64) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Asked through the service that forwards: only it speaks to these servers
+async fn print(features: &FeaturesRoomActivities, bot: &Bot) -> Option<Print> {
+    let ways = bot.room_app.as_ref()?.mappings.iter().map(|way| (way.prefix.clone(), way.target.clone())).collect();
+    let ask = AskPrint { app: bot.id.clone(), ways, expires: revolt_database::voice::room_clock() / 1000 + 60 };
+    let address = features.address.replace("{app}", &bot.id.to_ascii_lowercase());
+    static CLIENT: LazyLock<reqwest::Client> =
+        LazyLock::new(|| reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("client"));
+    let r = CLIENT.post(format!("{}/.zrzur/print", address.trim_end_matches('/'))).body(seal_ask_print(&features.key, &ask)).send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    r.json().await.ok()
 }
 
 /// The proved hosts it forwards to

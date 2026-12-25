@@ -194,6 +194,32 @@ pub fn lead(ways: &[Way], path: &str, query: Option<&str>) -> Option<Url> {
     inside.then_some(url)
 }
 
+/// The scripts a page names, as paths in the activity's address: at most 20.
+/// Those from other places never run, so they are left out.
+pub fn scripts(html: &str) -> Vec<String> {
+    let base = Url::parse("http://activity.invalid/").expect("an address");
+    let small = html.to_ascii_lowercase();
+    let mut found: Vec<String> = vec![];
+    let mut from = 0;
+    while let Some(at) = small[from..].find("<script").map(|at| from + at) {
+        let end = small[at..].find('>').map_or(small.len(), |end| at + end);
+        from = end;
+        let Some(src) = small[at..end].find("src").map(|src| at + src + 3) else { continue };
+        let Some(value) = html[src..end].trim_start().strip_prefix('=').map(str::trim_start) else { continue };
+        let value = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
+            _ => value.split_whitespace().next(),
+        };
+        let to = value.filter(|value| !value.is_empty()).and_then(|value| base.join(value).ok());
+        let Some(to) = to.filter(|to| to.origin() == base.origin()) else { continue };
+        let path = to.query().map_or_else(|| to.path().to_owned(), |query| format!("{}?{query}", to.path()));
+        if found.len() < 20 && !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
 /// The path in the activity's address for where the developer sends the
 /// page, if that is one of its own servers
 pub fn lead_back(ways: &[Way], from: &Url, location: &str) -> Option<String> {
