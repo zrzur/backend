@@ -11,7 +11,7 @@ use revolt_result::{create_error, Result, ToRevoltError};
 use ulid::Ulid;
 
 use super::get_connection;
-use crate::events::client::EventV1;
+use crate::events::client::{told, EventV1};
 
 /// Most videos waiting in the list
 pub const MAX_WATCH_LIST: usize = 50;
@@ -292,6 +292,7 @@ pub fn steer(before: Option<RoomActivity>, user_id: &str, step: &WatchStep, now:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{fixture, Channel};
     use revolt_models::v0::WatchSource;
 
     fn done(change: Result<ActivityChange>) -> Option<RoomActivity> {
@@ -329,30 +330,32 @@ mod tests {
     /// A room is gone, and what ran in it, although nobody can be told
     #[tokio::test]
     async fn a_room_goes_without_its_events() {
-        database_test!(|db| async move {
-            fixture!(db, "server_with_roles",
-                owner user 0
-                channel channel 3);
-            assert!(crate::amqp::try_get_amqp().is_none());
-            let Channel::TextChannel { server, .. } = &channel else { panic!("a server's room") };
-            db.update_channel(
-                channel.id(),
-                &crate::PartialChannel { voice: Some(Default::default()), ..Default::default() },
-                vec![],
-            )
-            .await
-            .unwrap();
-            let channel = db.fetch_channel(channel.id()).await.unwrap();
-            assert!(channel.voice().is_some());
-            change_room_activity(channel.id(), |now| join(now, RoomActivityKind::Watch, &owner.id)).await.unwrap();
-            channel.delete(&db).await.unwrap();
-            assert!(db.fetch_channel(channel.id()).await.is_err());
-            assert!(get_room_activity(channel.id()).await.unwrap().is_none());
-            assert!(!db.fetch_server(server).await.unwrap().channels.contains(&channel.id().to_string()));
-            // a whole server too
-            db.fetch_server(server).await.unwrap().delete(&db).await.unwrap();
-            assert!(db.fetch_server(server).await.is_err());
-        });
+        // not `database_test!`: that one starts a queue
+        let name = format!("activity_events_{}", ulid::Ulid::new());
+        let db = crate::DatabaseInfo::Test(name).connect().await.unwrap();
+        fixture!(db, "server_with_roles",
+            owner user 0
+            channel channel 3);
+        assert!(crate::amqp::try_get_amqp().is_none());
+        let Channel::TextChannel { server, .. } = &channel else { panic!("a server's room") };
+        db.update_channel(
+            channel.id(),
+            &crate::PartialChannel { voice: Some(Default::default()), ..Default::default() },
+            vec![],
+        )
+        .await
+        .unwrap();
+        let channel = db.fetch_channel(channel.id()).await.unwrap();
+        assert!(channel.voice().is_some());
+        change_room_activity(channel.id(), |now| join(now, RoomActivityKind::Watch, &owner.id)).await.unwrap();
+        channel.delete(&db).await.unwrap();
+        assert!(db.fetch_channel(channel.id()).await.is_err());
+        assert!(get_room_activity(channel.id()).await.unwrap().is_none());
+        assert!(!db.fetch_server(server).await.unwrap().channels.contains(&channel.id().to_string()));
+        // a whole server too
+        db.fetch_server(server).await.unwrap().delete(&db).await.unwrap();
+        assert!(db.fetch_server(server).await.is_err());
+        db.drop_database().await;
     }
 
     #[test]

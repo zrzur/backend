@@ -440,7 +440,7 @@ fn fault(error: &revolt_result::Error) -> bool {
 }
 
 /// Deleted is nothing; a fault of ours stays one and takes no right away
-pub(super) fn there<T>(found: Result<T>) -> Result<Option<T>> {
+pub(crate) fn there<T>(found: Result<T>) -> Result<Option<T>> {
     match found {
         Ok(found) => Ok(Some(found)),
         Err(error) if fault(&error) => Err(error),
