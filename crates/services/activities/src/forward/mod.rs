@@ -93,9 +93,10 @@ impl Limits {
         }
     }
 
-    /// As many people as fit into the largest session
+    /// As much as a session of 25 people, but never more than a quarter of
+    /// what its activity has: one room cannot shut out the others
     fn session(&self) -> u64 {
-        self.person.saturating_mul(25).min(self.app)
+        self.person.saturating_mul(25).min(self.app / 4)
     }
 }
 

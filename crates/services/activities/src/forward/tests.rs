@@ -13,7 +13,7 @@ use crate::{listen, router, Service, HEAD};
 
 const KEY: &str = "test-activities-key-of-32-characters";
 const APP_ID: &str = "01KDRAWWAB00000000000000AA";
-const LIMITS: Limits = Limits { file: 25 << 20, person: 200 << 20, app: 40 << 30 };
+const LIMITS: Limits = Limits { file: 25 << 20, person: 200 << 20, app: 40 << 30, host: u64::MAX };
 const OTHER: &str = "01KPAAYGRND0000000000000BB";
 
 struct Api {
@@ -232,7 +232,7 @@ async fn a_page_has_a_fingerprint() {
         .route("/", any(move || async move { html() }))
         .route("/main.js", any(|| async { *SCRIPT.lock().unwrap() }))
         .route("/app/b.js", any(|| async { "two()" }))
-        .route("/restless", any(|| async { format!("nonce {}", TURN.fetch_add(1, Relaxed)) })))
+        .route("/restless/", any(|| async { format!("nonce {}", TURN.fetch_add(1, Relaxed)) })))
     .await;
     let w = World::new().await;
     let ask = |app: &str, target: String| seal_ask_print(KEY, &AskPrint { app: app.into(), ways: vec![("/".into(), target)], expires: now() + 30 });
@@ -683,7 +683,16 @@ fn the_host_sets_the_limits() {
     for odd in ["", "0", "-1", "all", "99999999999"] {
         assert_eq!(of(odd).file, 200 << 20, "{odd}");
     }
-    assert_eq!(of("50").session(), 20 << 30);
+    // one room never uses up what its activity has, whatever the host sets
+    assert_eq!(of("50").session(), 5 << 30);
+    for (person, app) in [("1024", "20"), ("102400", "1"), ("1", "102400"), ("2048", "1"), ("102400", "102400"), ("no", "0")] {
+        let odd = Limits::read(|name| match name {
+            "ACTIVITIES_PERSON_MB" => Some(person.to_owned()),
+            "ACTIVITIES_APP_GB" => Some(app.to_owned()),
+            _ => None,
+        });
+        assert!(odd.session() > 0 && odd.session() <= odd.app / 4, "{person} MB, {app} GB");
+    }
     // the whole host: only if it says so
     let host = |gb: &'static str| Limits::read(move |name| (name == "ACTIVITIES_HOST_GB").then(|| gb.to_owned())).host;
     assert_eq!((host("100"), host(""), host("0"), host("no")), (100 << 30, u64::MAX, u64::MAX, u64::MAX));
