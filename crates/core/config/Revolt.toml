@@ -743,6 +743,8 @@ draw = false
 # never one below the web app's. Locally: "http://{app}.localhost:14710"
 address = ""
 # Shared with that service, at least 32 random characters. Keep it secret.
+# The service does not read this file: give it ACTIVITIES_ADDRESS and
+# ACTIVITIES_KEY (the same two values) and ACTIVITIES_API (this API's address).
 key = ""
 # Activities of bots: a bot's owner names a web page, people in a voice room
 # open it together through the activities service. Each server switches it on
@@ -1484,7 +1486,6 @@ imprint = ""
 contact = ""
 
 [sentry]
-activities = ""
 # Configuration for Sentry error reporting
 api = ""
 events = ""

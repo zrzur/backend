@@ -13,9 +13,13 @@
 use revolt_activity_ticket::{open_ask, person_number, seal_ticket, Answer, Ticket, TICKET_SECONDS};
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
-    util::{permissions::perms, reference::Reference},
+    util::{
+        age::{assert_can_view_channel, is_mature_channel},
+        permissions::perms,
+        reference::Reference,
+    },
     voice::{
-        change_room_activity, get_room_activity, is_in_voice_channel, is_stage_channel, join,
+        change_room_activity, for_outsiders, get_room_activity, is_in_voice_channel, is_stage_channel, join,
         leave_room_activity, room_clock, steer, UserVoiceChannel, WatchStep,
     },
     Channel, Database, FileUsedForType, User,
@@ -23,7 +27,7 @@ use revolt_database::{
 use revolt_models::v0::{
     DataWatchAction, Embed, RoomActivity, RoomActivityInfo, RoomActivityKind, WatchItem, WatchSource,
 };
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
+use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
@@ -44,11 +48,14 @@ pub(super) struct Room {
     pub(super) channel: Channel,
     features: FeaturesRoomActivities,
     pub(super) available: Vec<RoomActivityKind>,
+    /// May they be in the call at all (not while in timeout)
+    permissions: PermissionValue,
 }
 
 /// The voice room of a server the user can see, and what may be opened there
 pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) -> Result<Room> {
-    let features = *config().await.features.room_activities;
+    let config = config().await;
+    let features = &config.features.room_activities;
     if !features.enabled {
         return Err(off());
     }
@@ -59,7 +66,7 @@ pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) 
     let mut query = perms(db, user).channel(&channel);
     let permissions = calculate_channel_permissions(&mut query).await;
     permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
-    revolt_database::util::age::assert_can_view_channel(db, user, &channel).await?;
+    assert_can_view_channel(db, user, &channel).await?;
     if channel.voice().is_none() {
         return Err(create_error!(NotAVoiceChannel));
     }
@@ -74,19 +81,22 @@ pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) 
             if features.watch_on() {
                 available.push(RoomActivityKind::Watch);
             }
-            if features.draw_on() {
+            if features.draw_on(&config.hosts.app) {
                 available.push(RoomActivityKind::Draw);
             }
         }
     }
     Ok(Room {
         channel,
-        features,
+        features: (**features).clone(),
         available,
+        permissions,
     })
 }
 
 pub(super) async fn require_in_room(user: &User, room: &Room) -> Result<()> {
+    // a timeout leaves the seat in the call, but it is no seat in here
+    room.permissions.throw_if_lacking_channel_permission(ChannelPermission::Connect)?;
     if is_in_voice_channel(&user.id, &UserVoiceChannel::from_channel(&room.channel)).await? {
         Ok(())
     } else {
@@ -94,9 +104,12 @@ pub(super) async fn require_in_room(user: &User, room: &Room) -> Result<()> {
     }
 }
 
-/// What is running, unless it has been switched off meanwhile
-fn shown(room: &Room, activity: Option<RoomActivity>) -> Option<RoomActivity> {
-    activity.filter(|a| room.available.contains(&a.kind))
+/// What is running, unless it has been switched off meanwhile; what is
+/// watched is only for the people in it
+fn shown(room: &Room, activity: Option<RoomActivity>, user: &User) -> Option<RoomActivity> {
+    activity
+        .filter(|a| room.available.contains(&a.kind))
+        .map(|a| if a.people.contains(&user.id) { a } else { for_outsiders(a) })
 }
 
 /// # Fetch Room Activity
@@ -110,7 +123,7 @@ pub async fn fetch_activity(
     target: Reference<'_>,
 ) -> Result<Json<RoomActivityInfo>> {
     let room = room_of(db, &user, &target).await?;
-    let activity = shown(&room, get_room_activity(room.channel.id()).await?);
+    let activity = shown(&room, get_room_activity(room.channel.id()).await?, &user);
     Ok(Json(RoomActivityInfo {
         available: room.available,
         activity,
@@ -236,7 +249,7 @@ pub async fn steer_watch(
             if !inside {
                 return Err(create_error!(NotConnected));
             }
-            WatchStep::Add(video_of(db, &user, &link).await?)
+            WatchStep::Add(video_of(db, &user, &room.channel, &link).await?)
         }
         DataWatchAction::Remove { id } => WatchStep::Remove(id),
         DataWatchAction::Pick { id } => WatchStep::Pick(id),
@@ -294,7 +307,7 @@ fn short(title: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.to_string())
 }
 
-async fn video_of(db: &Database, user: &User, link: &str) -> Result<WatchItem> {
+async fn video_of(db: &Database, user: &User, room: &Channel, link: &str) -> Result<WatchItem> {
     let item = |source, media, title| WatchItem {
         id: Ulid::new().to_string(),
         source,
@@ -333,13 +346,19 @@ async fn video_of(db: &Database, user: &User, link: &str) -> Result<WatchItem> {
     {
         return Err(create_error!(NotFound));
     }
+    // mature videos stay among adults, as when a message is forwarded
+    assert_can_view_channel(db, user, &channel).await?;
+    if is_mature_channel(db, &channel).await? && !is_mature_channel(db, room).await? {
+        return Err(create_error!(ForwardMatureContent));
+    }
     if !file.content_type.starts_with("video/") {
         return Err(create_error!(FileTypeNotAllowed));
     }
     let title = short(&file.filename);
     Ok(item(
         WatchSource::File,
-        format!("{}/{}", file.id, url_escape::encode_component(&file.filename)),
+        // the file server knows the name itself (it can be very long)
+        format!("{}/original", file.id),
         title,
     ))
 }
@@ -363,11 +382,22 @@ async fn youtube_title(id: &str) -> Option<String> {
     }
 }
 
+/// The room is still one for activities: there, no stage, its server has
+/// them on
+async fn still_on(db: &Database, channel: &str) -> Result<bool> {
+    let Ok(channel) = db.fetch_channel(channel).await else { return Ok(false) };
+    let Some(server) = channel.server().filter(|_| channel.voice().is_some() && !is_stage_channel(&channel)) else {
+        return Ok(false);
+    };
+    Ok(db.fetch_server(server).await.is_ok_and(|server| server.activities_enabled))
+}
+
 /// The activities service asks who is still in its sessions. Its question is
 /// signed with the shared key; the answer holds numbers, no user ids.
 #[post("/still_there", data = "<ask>")]
 pub async fn still_there(db: &State<Database>, ask: String) -> Result<Json<Answer>> {
-    let features = *config().await.features.room_activities;
+    let config = config().await;
+    let features = &config.features.room_activities;
     let ask = open_ask(&features.key, &ask, room_clock() / 1000).ok_or_else(|| create_error!(InvalidCredentials))?;
     let mut answer = Answer::default();
     // switched off: every session is over
@@ -381,7 +411,7 @@ pub async fn still_there(db: &State<Database>, ask: String) -> Result<Json<Answe
         }
         return Ok(Json(answer));
     }
-    if !features.draw_on() {
+    if !features.draw_on(&config.hosts.app) {
         return Ok(Json(answer));
     }
     for (channel, session) in ask.sessions {
@@ -389,6 +419,9 @@ pub async fn still_there(db: &State<Database>, ask: String) -> Result<Json<Answe
             .await?
             .filter(|a| a.id == session && a.kind == RoomActivityKind::Draw)
         {
+            if !still_on(db, &channel).await? {
+                continue;
+            }
             let people = activity
                 .people
                 .iter()

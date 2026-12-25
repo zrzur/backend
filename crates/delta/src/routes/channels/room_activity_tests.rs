@@ -6,7 +6,7 @@ use revolt_database::{
     events::client::EventV1,
     iso8601_timestamp::Timestamp,
     voice::{create_voice_state, delete_voice_state, get_room_activity, room_clock, UserVoiceChannel},
-    Channel, Member, PartialServer, Server, Session, User,
+    Channel, File, FileUsedFor, FileUsedForType, Member, Message, Metadata, PartialChannel, PartialServer, Server, Session, User,
 };
 use revolt_models::v0::{self, RoomActivityInfo, RoomActivityKind};
 use revolt_result::ErrorType;
@@ -118,6 +118,7 @@ async fn only_people_in_the_room_and_everybody_hears_it() {
     let id = s.room.id().to_string();
     let base = format!("/channels/{id}/activity");
     let mut heard = PubSubTestHelper::new(&id).await;
+    let mut inside = PubSubTestHelper::new(&format!("{}!", s.b.0.id)).await;
     assert!(matches!(call(&s.h, &s.b.1, "PUT", &format!("{base}/watch"), None).await, Err(ErrorType::NotConnected)));
     let seat = sit(&s.room, &s.a.0).await;
     sit(&s.room, &s.b.0).await;
@@ -137,7 +138,17 @@ async fn only_people_in_the_room_and_everybody_hears_it() {
     let state = info.activity.unwrap().watch.unwrap();
     assert!(state.playing && state.current.unwrap().media == "dQw4w9WgXcQ");
     call(&s.h, &s.a.1, "POST", &watch, Some(json!({ "do": "pause", "position_ms": 4000 }))).await.unwrap();
+    // the others in the room see who is in it, not what is on
     heard
+        .wait_for_event(|e| match e {
+            EventV1::RoomActivityUpdate { activity: Some(a), .. } => {
+                assert!(a.watch.is_none());
+                a.revision >= 4
+            }
+            _ => false,
+        })
+        .await;
+    inside
         .wait_for_event(|e| matches!(e, EventV1::RoomActivityUpdate { activity: Some(a), .. } if a.watch.as_ref().is_some_and(|w| !w.playing && w.position_ms == 4000)))
         .await;
 
@@ -145,6 +156,8 @@ async fn only_people_in_the_room_and_everybody_hears_it() {
     delete_voice_state(&seat, &s.a.0.id).await.unwrap();
     let left = get_room_activity(&id).await.unwrap().unwrap();
     assert_eq!((left.host.as_str(), left.people.len()), (s.b.0.id.as_str(), 1));
+    let seen = call(&s.h, &s.a.1, "GET", &base, None).await.unwrap().unwrap().activity.unwrap();
+    assert!(seen.watch.is_none() && seen.people == left.people);
     call(&s.h, &s.b.1, "DELETE", &base, None).await.unwrap();
     assert!(get_room_activity(&id).await.unwrap().is_none());
     heard.wait_for_event(|e| matches!(e, EventV1::RoomActivityUpdate { activity: None, .. })).await;
@@ -179,6 +192,55 @@ async fn the_game_gets_a_ticket_and_no_user_id() {
 }
 
 #[rocket::async_test]
+async fn switched_off_ends_what_runs() {
+    let s = setup(true).await;
+    let id = s.room.id().to_string();
+    let seat = sit(&s.room, &s.b.0).await;
+    call(&s.h, &s.b.1, "PUT", &format!("/channels/{id}/activity/watch"), None).await.unwrap();
+    let mut heard = PubSubTestHelper::new(&id).await;
+    let edit = |on: bool| (format!("/servers/{}", s.server.id), Some(json!({ "activities_enabled": on })));
+    let (path, body) = edit(false);
+    call(&s.h, &s.a.1, "PATCH", &path, body).await.unwrap();
+    heard.wait_for_event(|e| matches!(e, EventV1::RoomActivityUpdate { activity: None, .. })).await;
+    let (path, body) = edit(true);
+    call(&s.h, &s.a.1, "PATCH", &path, body).await.unwrap();
+    assert!(get_room_activity(&id).await.unwrap().is_none(), "nothing of before is left");
+    delete_voice_state(&seat, &s.b.0.id).await.unwrap();
+}
+
+#[rocket::async_test]
+async fn a_timeout_ends_it_for_that_person() {
+    let s = setup(true).await;
+    let id = s.room.id().to_string();
+    let base = format!("/channels/{id}/activity");
+    for kind in ["draw", "watch"] {
+        let seat = sit(&s.room, &s.a.0).await;
+        sit(&s.room, &s.b.0).await;
+        let edit = format!("/servers/{}/members/{}", s.server.id, s.b.0.id);
+        call(&s.h, &s.a.1, "PATCH", &edit, Some(json!({ "remove": ["Timeout"] }))).await.unwrap();
+        for who in [&s.a.1, &s.b.1] {
+            call(&s.h, who, "PUT", &format!("{base}/{kind}"), None).await.unwrap();
+        }
+        let until = Timestamp::now_utc() + std::time::Duration::from_secs(600);
+        call(&s.h, &s.a.1, "PATCH", &edit, Some(json!({ "timeout": until }))).await.unwrap();
+        let running = get_room_activity(&id).await.unwrap().unwrap();
+        assert_eq!(running.people, [s.a.0.id.clone()]);
+        let r = call(&s.h, &s.b.1, "PUT", &format!("{base}/{kind}"), None).await;
+        assert!(matches!(r, Err(ErrorType::MissingPermission { .. })), "{r:?}");
+        let r = call(&s.h, &s.b.1, "POST", &format!("{base}/watch"), Some(json!({ "do": "pause", "position_ms": 1 }))).await;
+        assert!(matches!(r, Err(ErrorType::MissingPermission { .. })), "{r:?}");
+        if kind == "draw" {
+            let ask = seal_ask(KEY, &Ask { app: "draw".into(), sessions: vec![(id.clone(), running.id.clone())], expires: room_clock() / 1000 + 30 });
+            let r = s.h.client.post("/activities/still_there").body(ask).dispatch().await;
+            assert_eq!(r.into_json::<Answer>().await.unwrap().sessions[0].1.len(), 1);
+        }
+        for who in [&s.a.0, &s.b.0] {
+            delete_voice_state(&seat, &who.id).await.unwrap();
+        }
+    }
+}
+
+#[rocket::async_test]
 async fn nothing_on_a_stage() {
     let mut s = setup(true).await;
     let stage = voice_channel(&s.h, &mut s.server, true).await;
@@ -186,6 +248,74 @@ async fn nothing_on_a_stage() {
     let refused = call(&s.h, &s.a.1, "PUT", &format!("/channels/{}/activity/watch", stage.id()), None).await;
     assert!(matches!(refused, Err(ErrorType::FeatureDisabled { .. })));
     delete_voice_state(&seat, &s.a.0.id).await.unwrap();
+}
+
+/// A video sent by `who` in `channel`; its address
+async fn film(s: &Setup, channel: &Channel, who: &User) -> String {
+    let id = ulid::Ulid::new().to_string();
+    let message = Message { id: ulid::Ulid::new().to_string(), channel: channel.id().to_string(), author: who.id.clone(), ..Default::default() };
+    s.h.db.insert_message(&message).await.unwrap();
+    s.h.db
+        .insert_attachment(&File {
+            id: id.clone(),
+            tag: "attachments".to_string(),
+            filename: "film.mp4".to_string(),
+            hash: None,
+            uploaded_at: Some(Timestamp::now_utc()),
+            uploader_id: Some(who.id.clone()),
+            used_for: Some(FileUsedFor { object_type: FileUsedForType::Message, id: message.id.clone() }),
+            deleted: None,
+            reported: None,
+            purged: None,
+            metadata: Metadata::File,
+            content_type: "video/mp4".to_string(),
+            size: 100,
+            message_id: None,
+            user_id: None,
+            server_id: None,
+            object_id: None,
+            forwarded_from: None,
+        })
+        .await
+        .unwrap();
+    format!("{}/attachments/{id}/film.mp4", revolt_config::config().await.hosts.autumn)
+}
+
+#[rocket::async_test]
+async fn a_mature_video_stays_in_mature_rooms() {
+    let mut s = setup(true).await;
+    let mature = |on| PartialChannel { nsfw: Some(on), ..Default::default() };
+    let mut source = s.h.new_channel(&s.server).await;
+    let link = film(&s, &source, &s.a.0).await;
+    let base = format!("/channels/{}/activity", s.room.id());
+    let add = json!({ "do": "add", "link": link });
+    let watch = format!("{base}/watch");
+    let seat = sit(&s.room, &s.a.0).await;
+    sit(&s.room, &s.b.0).await;
+    for who in [&s.a.1, &s.b.1] {
+        call(&s.h, who, "PUT", &watch, None).await.unwrap();
+    }
+    call(&s.h, &s.b.1, "POST", &watch, Some(add.clone())).await.expect("an ordinary channel");
+
+    source.update(&s.h.db, mature(true), vec![]).await.unwrap();
+    let r = call(&s.h, &s.a.1, "POST", &watch, Some(add.clone())).await;
+    assert!(matches!(r, Err(ErrorType::ForwardMatureContent)), "{r:?}");
+    s.room.update(&s.h.db, mature(true), vec![]).await.unwrap();
+    call(&s.h, &s.a.1, "POST", &watch, Some(add.clone())).await.expect("adults among themselves");
+
+    // someone who is sixteen: neither from there nor in here
+    let mut account = s.h.db.fetch_account(&s.b.0.id).await.unwrap();
+    let now = Timestamp::now_utc();
+    account.age = Some(revolt_database::AccountAge::declare((now.year() - 16, u8::from(now.month()))));
+    account.save(&s.h.db).await.unwrap();
+    for room_is_mature in [true, false] {
+        s.room.update(&s.h.db, mature(room_is_mature), vec![]).await.unwrap();
+        let r = call(&s.h, &s.b.1, "POST", &watch, Some(add.clone())).await;
+        assert!(matches!(r, Err(ErrorType::AgeRestricted)), "{r:?}");
+    }
+    for who in [&s.a.0, &s.b.0] {
+        delete_voice_state(&seat, &who.id).await.unwrap();
+    }
 }
 
 #[test]

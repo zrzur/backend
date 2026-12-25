@@ -953,6 +953,11 @@ pub async fn sync_user_voice_permissions(
             return Ok(());
         }
 
+        // may stay in the call but not join one (a timeout): no activity
+        if !permissions.has_channel_permission(ChannelPermission::Connect) {
+            leave_room_activity(channel_id, &user.id).await?;
+        }
+
         let limits = user.limits().await;
 
         let mut update_event = PartialUserVoiceState {

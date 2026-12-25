@@ -15,6 +15,10 @@ use crate::events::client::EventV1;
 
 /// Most videos waiting in the list
 pub const MAX_WATCH_LIST: usize = 50;
+/// Most videos one person may have in the list, the running one included
+const MAX_WATCH_EACH: usize = 10;
+/// Largest list, written out; it goes to everybody in it with every step
+const MAX_WATCH_BYTES: usize = 32 * 1024;
 /// A room's state is forgotten after this long without any change
 const KEEP_SECONDS: usize = 24 * 60 * 60;
 /// Longest moment in a video that is taken (a day)
@@ -38,6 +42,12 @@ pub async fn get_room_activity(channel_id: &str) -> Result<Option<RoomActivity>>
         .await
         .to_internal_error()?;
     Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// The state as somebody sees it who is not in the activity
+pub fn for_outsiders(mut activity: RoomActivity) -> RoomActivity {
+    activity.watch = None;
+    activity
 }
 
 /// What a change made of the state
@@ -90,19 +100,42 @@ pub async fn change_room_activity(
             .await
             .to_internal_error()?;
         if done == 1 {
-            EventV1::RoomActivityUpdate {
+            let event = |activity| EventV1::RoomActivityUpdate {
                 id: channel_id.to_string(),
-                activity: after.clone(),
+                activity,
                 now: room_clock(),
+            };
+            // what is watched is for the people in it; others see who is there
+            event(after.as_ref().map(|a| for_outsiders(a.clone())))
+                .p(channel_id.to_string())
+                .await;
+            if let Some(inside) = after.as_ref().filter(|a| a.watch.is_some()) {
+                event(after.clone()).private_broadcast(inside.people.clone()).await;
             }
-            .p(channel_id.to_string())
-            .await;
             super::room_app::tell_app(channel_id, before.as_ref(), after.as_ref()).await;
             return Ok(after);
         }
     }
     // twenty others were faster: the room is overrun
     Err(create_error!(InternalError))
+}
+
+/// Our own activities (not a bot's) end in these rooms: the server switched
+/// them off
+pub async fn end_room_activities(channels: &[String]) -> Result<()> {
+    let ours = |kind| matches!(kind, RoomActivityKind::Draw | RoomActivityKind::Watch);
+    for channel in channels {
+        if get_room_activity(channel).await?.is_some_and(|a| ours(a.kind)) {
+            change_room_activity(channel, |now| {
+                Ok(match now {
+                    Some(a) if ours(a.kind) => ActivityChange::To(None),
+                    _ => ActivityChange::Same,
+                })
+            })
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Go in, or start it. Someone else's running activity of another kind is
@@ -196,6 +229,11 @@ pub fn steer(before: Option<RoomActivity>, user_id: &str, step: &WatchStep, now:
     let known = |state: &WatchState, id: &str| state.next.iter().position(|i| i.id == *id).ok_or_else(|| create_error!(NotFound));
     match step {
         WatchStep::Add(item) => {
+            let each = state.current.iter().chain(&state.next).filter(|i| i.added_by == item.added_by).count();
+            let bytes = serde_json::to_vec(&(&*state, item)).map_or(usize::MAX, |b| b.len());
+            if each >= MAX_WATCH_EACH || bytes > MAX_WATCH_BYTES {
+                return Err(create_error!(PayloadTooLarge));
+            }
             if state.current.is_none() {
                 start(state, Some(item.clone()), now);
             } else if state.next.len() >= MAX_WATCH_LIST {
@@ -298,6 +336,34 @@ mod tests {
         assert_eq!(moment(&w(&a), 72_000), 91_000);
         assert!(steer(a.clone(), "b", &WatchStep::Seek(u64::MAX), 71_000).is_err());
         assert!(steer(a, "stranger", &WatchStep::Seek(1), 71_000).is_err());
+    }
+
+    #[test]
+    fn the_list_stays_small() {
+        // ten of one person, and not more bytes than the limit from all
+        let mut a = None;
+        for n in 0..40 {
+            a = done(join(a, RoomActivityKind::Watch, &format!("p{n}")));
+        }
+        let title = Some("\u{0632}".repeat(120));
+        let mut kept = 0;
+        for n in 0..40 {
+            let by = format!("p{n}");
+            for i in 0..11 {
+                let mut film = item(&format!("{n}-{i}"), &by);
+                film.media = "x".repeat(200);
+                film.title = title.clone();
+                match steer(a.clone(), &by, &WatchStep::Add(film), 0) {
+                    Ok(ActivityChange::To(next)) => { a = next; kept += 1 }
+                    r => assert!(r.is_err()),
+                }
+                assert!(n > 0 || kept <= MAX_WATCH_EACH);
+            }
+        }
+        let watch = a.clone().unwrap().watch.unwrap();
+        assert!(kept > MAX_WATCH_EACH && watch.next.len() <= MAX_WATCH_LIST);
+        assert!(serde_json::to_vec(&watch).unwrap().len() <= MAX_WATCH_BYTES);
+        assert!(for_outsiders(a.unwrap()).watch.is_none());
     }
 
     #[test]

@@ -337,7 +337,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             saved_reminders: config.features.saved_reminders.enabled,
             rich_presence: config.features.rich_presence.enabled,
             room_activities: config.features.room_activities.watch_on()
-                || config.features.room_activities.draw_on(),
+                || config.features.room_activities.draw_on(&config.hosts.app),
             room_apps: crate::routes::bots::room_app::apps_on(&config).is_ok(),
             rich_presence_steam: config.features.rich_presence.enabled
                 && config.features.rich_presence.steam_enabled

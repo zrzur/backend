@@ -17,7 +17,7 @@ auto_derived! {
     pub enum WatchSource {
         /// `media` is the id of a YouTube video
         Youtube,
-        /// `media` is the path of a video sent on this host (`<id>/<name>`)
+        /// `media` is the path of a video sent on this host (`<id>/original`)
         File,
     }
 
@@ -70,6 +70,7 @@ auto_derived! {
         pub people: Vec<String>,
         /// Goes up by one with every change; an older one is never applied
         pub revision: u64,
+        /// What is watched. Only for the people in it: missing in what others get
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub watch: Option<WatchState>,
         /// Which activity, while `kind` is `app`

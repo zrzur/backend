@@ -427,6 +427,11 @@ pub async fn edit(
         }
     }
 
+    // activities switched off: what runs in the rooms is over
+    if partial.activities_enabled == Some(false) {
+        revolt_database::voice::end_room_activities(&server.channels).await?;
+    }
+
     // a new ticket bot joins every ticket; the old one leaves them
     if let Some(tickets) = &partial.tickets {
         super::tickets::rebind_bot(db, &server, old_bot.as_deref(), tickets.bot.as_deref()).await;
