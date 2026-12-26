@@ -1,4 +1,6 @@
 //! Activities of bots: review, stop and lift, by the platform's team.
+use crate::util::activity_upkeep::{approved, look_at_pages, Look, TEST_LOOKS};
+use revolt_database::{print_away, print_to_come, printed};
 use super::*;
 use super::super::{room_apps::{may_look, CHECKS}, routes, StaffContext};
 use revolt_database::{voice::reviewing, OfficialAccount, PartialBot, StaffPermission};
@@ -23,10 +25,64 @@ fn sent_in() -> RoomApp {
     }
 }
 
+/// A page that does not come is no secret: the first look is missing at once,
+/// and two days without one are said
+#[rocket::async_test]
+async fn a_page_that_hides_is_listed() {
+    let h = TestHarness::new().await;
+    let ts = member(&h, vec![StaffRole::BotReviewer]).await;
+    let token = sign_in(&h, &ts, 0).await;
+    let (_, _, owner) = h.new_user().await;
+    let (bot, _) = h.new_bot(&owner).await;
+    assert!(h.db.save_room_app(&bot.id, None, Some(&RoomApp { state: RoomAppState::Published, revision: 1, ..sent_in() })).await.unwrap());
+    let bot = h.db.fetch_bot(&bot.id).await.unwrap();
+    let ours = async || {
+        let (status, body) = get(&h, &ts, &token, "/staff/room-apps/changes").await;
+        assert_eq!(status, Status::Ok, "{body}");
+        body.as_array().unwrap().iter().find(|e| e["bot_id"] == json!(bot.id)).cloned()
+    };
+    let look = |look: Look| TEST_LOOKS.lock().unwrap().insert(bot.id.clone(), look);
+    let round = async |at: i64| look_at_pages(&h.db, &revolt_config::config().await.features.room_activities, std::slice::from_ref(&bot), at).await;
+    let page = |print: &str| Look::Page(vec![("/".to_owned(), print.to_owned())]);
+    let (now, day) = (revolt_database::safety_now(), 24 * 60 * 60 * 1000);
+
+    // published, and its server is silent just then
+    look(Look::Away);
+    approved(&h.db, &bot).await;
+    let entry = ours().await.expect("the first look is missing");
+    assert_eq!((&entry["no_first_look"], entry.get("away_since"), &entry["changes"]), (&json!(true), None, &json!([])), "{entry}");
+    // our own service is down: nobody is blamed
+    h.db.save_room_app_print(&print_to_come(None, &bot.id, now - 5 * day)).await.unwrap();
+    look(Look::NotAsked);
+    round(now - 4 * day).await.unwrap();
+    assert_eq!(h.db.fetch_room_app_print(&bot.id).await.unwrap().unwrap().away_since, None);
+    // silent since three days ago
+    look(Look::Away);
+    for ago in [3, 2, 1] {
+        round(now - ago * day).await.unwrap();
+    }
+    assert_eq!(ours().await.unwrap()["away_since"], json!(now - 3 * day));
+    // it comes at last: that is not what was reviewed, as far as we know
+    look(page("late"));
+    round(now).await.unwrap();
+    let entry = ours().await.unwrap();
+    assert_eq!((entry.get("away_since"), entry.get("no_first_look"), &entry["changes"][0]["paths"]), (None, None, &json!(["/"])), "{entry}");
+
+    // a day without an answer is no news
+    let seen = printed(None, &bot.id, vec![("/".to_owned(), "late".to_owned())], now - day);
+    h.db.save_room_app_print(&print_away(Some(seen), &bot.id, now - day)).await.unwrap();
+    assert_eq!(ours().await, None);
+    // one that is not open to people is not looked at, and so not listed
+    h.db.save_room_app_print(&print_to_come(None, &bot.id, now - 5 * day)).await.unwrap();
+    assert!(ours().await.is_some());
+    assert!(h.db.save_room_app(&bot.id, Some(1), Some(&RoomApp { state: RoomAppState::Paused, revision: 2, ..sent_in() })).await.unwrap());
+    assert_eq!(ours().await, None);
+    TEST_LOOKS.lock().unwrap().remove(&bot.id);
+}
+
 /// Another page than the day before: the team sees where
 #[rocket::async_test]
 async fn a_changed_page_is_listed() {
-    use revolt_database::printed;
     let h = TestHarness::new().await;
     let ts = member(&h, vec![StaffRole::BotReviewer]).await;
     let token = sign_in(&h, &ts, 0).await;
@@ -86,6 +142,7 @@ async fn an_activity_is_published_by_somebody_else_only() {
     let (status, _) = send(&h, &ts, &tt, Post, &one, json!({ "approve": true, "checks": CHECKS, "revision": 2 })).await;
     assert_ne!(status, Status::Ok, "it was changed after the reviewer looked");
 
+    TEST_LOOKS.lock().unwrap().insert(bot.id.clone(), Look::Page(vec![("/".to_owned(), "reviewed".to_owned())]));
     // back, then published
     let (status, body) = send(&h, &ts, &tt, Post, &one, json!({ "approve": false, "revision": 3, "note": "There is *no* sound", "checks": ["age"] })).await;
     assert_eq!(status, Status::Ok, "{body}");
@@ -109,6 +166,15 @@ async fn an_activity_is_published_by_somebody_else_only() {
     h.db.update_bot(&bot.id, &links, vec![]).await.unwrap();
     let (status, body) = send(&h, &ts, &tt, Post, &one, json!({ "approve": true, "checks": CHECKS, "revision": 5 })).await;
     assert_eq!((status, &body["activity"]["state"]), (Status::Ok, &json!("published")), "{body}");
+    // what it looked like then is on record, and is what counts from now on
+    let mut print = None;
+    for _ in 0..100 {
+        print = h.db.fetch_room_app_print(&bot.id).await.unwrap().filter(|print| !print.parts.is_empty());
+        if print.is_some() { break }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let print = print.expect("looked at when it was published");
+    assert_eq!((print.parts[0].1.as_str(), print.changes.len()), ("reviewed", 0));
 
     // stopped, and only the team lifts it
     assert_eq!(send(&h, &ts, &tt, Post, &format!("{one}/resume"), json!({ "reason": "nothing to lift" })).await.0, Status::BadRequest);

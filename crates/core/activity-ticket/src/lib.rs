@@ -98,8 +98,23 @@ pub const RESTLESS: &str = "restless";
 pub const AWAY: &str = "away";
 
 pub fn fingerprint(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut print = Fingerprint::default();
+    print.add(bytes);
+    print.end()
+}
+
+/// The fingerprint of a file that comes in parts and is not kept
+#[derive(Default)]
+pub struct Fingerprint(Sha256);
+
+impl Fingerprint {
+    pub fn add(&mut self, bytes: &[u8]) {
+        sha2::Digest::update(&mut self.0, bytes);
+    }
+
+    pub fn end(self) -> String {
+        sha2::Digest::finalize(self.0).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
 }
 
 /// Largest picture of a person that is passed on

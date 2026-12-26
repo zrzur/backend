@@ -264,7 +264,8 @@ async fn what_people_allowed_goes_with_the_person_and_with_the_bot() {
     for (user, app) in [(&person.id, &s.bot.id), (&person.id, &second.id), (&other.id, &s.bot.id), (&other.id, &second.id)] {
         let consent = RoomAppConsent {
             signed_in: vec![],
-            id: RoomAppConsent::key(user, app),
+            id: RoomAppConsent::key(user, app, false),
+            test: false,
             user: user.clone(),
             app: app.clone(),
             allowed: vec![RoomAppPermission::VoiceRead],
@@ -273,7 +274,7 @@ async fn what_people_allowed_goes_with_the_person_and_with_the_bot() {
             at: 1,
         };
         s.h.db.save_room_app_consent(&consent).await.unwrap();
-        assert_eq!(s.h.db.fetch_room_app_consent(user, app).await.unwrap(), Some(consent));
+        assert_eq!(s.h.db.fetch_room_app_consent(user, app, false).await.unwrap(), Some(consent));
     }
     // stored without compression, so the text is there to be found
     let zip = revolt_database::build_export_zip(&s.h.db, &account, &person).await.unwrap();
@@ -481,7 +482,8 @@ async fn removing_it_can_be_tried_again() {
     assert_eq!(call(&s.h, &s.session.token, Method::Put, &path, Some(activity("gone.birds.org"))).await.0, Status::Ok);
     let consent = RoomAppConsent {
         signed_in: vec![],
-        id: RoomAppConsent::key(&s.owner.id, &s.bot.id),
+        id: RoomAppConsent::key(&s.owner.id, &s.bot.id, false),
+        test: false,
         user: s.owner.id.clone(),
         app: s.bot.id.clone(),
         allowed: vec![],

@@ -59,13 +59,13 @@ impl AbstractRoomApps for ReferenceDb {
         Ok(())
     }
 
-    async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<Option<RoomAppConsent>> {
-        Ok(self.room_app_consents.lock().await.get(&RoomAppConsent::key(user_id, app_id)).cloned())
+    async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str, test: bool) -> Result<Option<RoomAppConsent>> {
+        Ok(self.room_app_consents.lock().await.get(&RoomAppConsent::key(user_id, app_id, test)).cloned())
     }
 
-    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String]) -> Result<Vec<RoomAppConsent>> {
+    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String], test: bool) -> Result<Vec<RoomAppConsent>> {
         let all = self.room_app_consents.lock().await;
-        Ok(user_ids.iter().filter_map(|user| all.get(&RoomAppConsent::key(user, app_id)).cloned()).collect())
+        Ok(user_ids.iter().filter_map(|user| all.get(&RoomAppConsent::key(user, app_id, test)).cloned()).collect())
     }
 
     async fn fetch_room_app_consents(&self, user_id: &str) -> Result<Vec<RoomAppConsent>> {
@@ -76,7 +76,10 @@ impl AbstractRoomApps for ReferenceDb {
     }
 
     async fn delete_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<()> {
-        self.room_app_consents.lock().await.remove(&RoomAppConsent::key(user_id, app_id));
+        let mut all = self.room_app_consents.lock().await;
+        for test in [false, true] {
+            all.remove(&RoomAppConsent::key(user_id, app_id, test));
+        }
         Ok(())
     }
 
@@ -177,8 +180,8 @@ impl AbstractRoomApps for ReferenceDb {
         Ok(self.room_app_prints.lock().await.get(app).cloned())
     }
 
-    async fn fetch_room_app_prints_changed(&self, since: i64) -> Result<Vec<RoomAppPrint>> {
-        Ok(self.room_app_prints.lock().await.values().filter(|p| p.changes.iter().any(|c| c.at >= since)).cloned().collect())
+    async fn fetch_room_app_prints_to_check(&self, since: i64, away: i64) -> Result<Vec<RoomAppPrint>> {
+        Ok(self.room_app_prints.lock().await.values().filter(|p| p.changes.iter().any(|c| c.at >= since) || p.away_since.is_some_and(|at| at <= away) || p.parts.is_empty()).cloned().collect())
     }
 
     async fn delete_room_app_days(&self, app: &str) -> Result<()> {

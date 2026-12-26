@@ -70,13 +70,13 @@ pub async fn oauth_server(
 /// time while pages are open, and whoever loses one is taken out of it.
 pub async fn session_holds(db: &Database, app_id: &str, user_id: &str, session: &OAuthSession, scopes: &[String]) -> Result<bool> {
     let Some((_, activity)) = find_session(&session.channel_id, &session.id).await? else { return Ok(false) };
-    if activity.app.as_ref().is_none_or(|app| app.app_id != app_id)
-        || !activity.people.iter().any(|id| id == user_id)
+    let Some(running) = activity.app.as_ref().filter(|app| app.app_id == app_id) else { return Ok(false) };
+    if !activity.people.iter().any(|id| id == user_id)
     {
         return Ok(false);
     }
     Ok(db
-        .fetch_room_app_consent(user_id, app_id)
+        .fetch_room_app_consent(user_id, app_id, running.test)
         .await?
         .is_some_and(|consent| scopes.iter().all(|scope| consent.signed_in.contains(scope))))
 }

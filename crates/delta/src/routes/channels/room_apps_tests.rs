@@ -159,7 +159,7 @@ async fn friends_who_play_it_too() {
     // c opened it before and allowed it, d opened it and did not
     for (who, allowed) in [(&c, vec![RoomAppPermission::FriendsRead]), (&d, vec![])] {
         let consent = revolt_database::RoomAppConsent {
-            id: revolt_database::RoomAppConsent::key(&who.id, &s.bot.id), user: who.id.clone(), app: s.bot.id.clone(), allowed,
+            id: revolt_database::RoomAppConsent::key(&who.id, &s.bot.id, false), test: false, user: who.id.clone(), app: s.bot.id.clone(), allowed,
             asked: vec![RoomAppPermission::FriendsRead], developer: "Bird Games".into(), signed_in: vec![], at: 1,
         };
         s.h.db.save_room_app_consent(&consent).await.unwrap();
@@ -182,7 +182,7 @@ async fn friends_who_play_it_too() {
         assert!(!body.to_string().contains(&user.id), "a real id: {body}");
     }
     // allowed for somebody else's activity: this one has another developer now
-    let mut old = s.h.db.fetch_room_app_consent(&c.id, &s.bot.id).await.unwrap().unwrap();
+    let mut old = s.h.db.fetch_room_app_consent(&c.id, &s.bot.id, false).await.unwrap().unwrap();
     old.developer = "Somebody else".into();
     s.h.db.save_room_app_consent(&old).await.unwrap();
     let (_, body) = ask(&s.a.1, &session).await;
@@ -1349,4 +1349,69 @@ async fn two_kinds_of_codes_are_never_mixed_up() {
     };
     s.h.db.save_oauth_grant(&grant).await.unwrap();
     assert_eq!(s.authorize(&s.a.1, &session, json!({})).await.1["result"], "consent_needed");
+}
+
+/// A yes to the published activity is none to the version nobody reviewed,
+/// nor the other way round
+#[rocket::async_test]
+async fn the_test_version_asks_for_itself() {
+    let s = with_a_test_version().await;
+    s.set(|app| app.permissions = vec![RoomAppPermissionAsk { id: RoomAppPermission::VoiceRead, reason: "Shows who talks".into() }]).await;
+    let b = &s.b.1;
+    let said = async |body: Value| s.open(b, body).await.1;
+    assert_eq!(said(json!({ "consents": ["voice.read"] })).await["result"], "opened");
+    let asked = said(json!({ "test": true })).await;
+    assert_eq!((&asked["result"], &asked["app"]["test"], &asked["allowed"]), (&json!("consent_needed"), &json!(true), &json!([])), "{asked}");
+    let test = said(json!({ "test": true, "consents": [] })).await;
+    assert_eq!((&test["result"], &test["allowed"]), (&json!("opened"), &json!([])), "{test}");
+    // each keeps its own answer from then on
+    for (body, allowed) in [(json!({ "test": true }), json!([])), (json!({}), json!(["voice.read"]))] {
+        let again = said(body).await;
+        assert_eq!((&again["result"], &again["allowed"]), (&json!("opened"), &allowed), "{again}");
+    }
+    // both are shown, and taking it back takes both
+    let mine = async || s.call(b, Method::Get, "/users/@me/room_apps", None).await.1;
+    let list = mine().await;
+    let tests: Vec<bool> = list.as_array().unwrap().iter().map(|one| one["test"] == json!(true)).collect();
+    assert_eq!(tests, [false, true], "{list}");
+    s.call(b, Method::Delete, &format!("/users/@me/room_apps/{}", s.bot.id), None).await;
+    assert_eq!(mine().await, json!([]));
+    for body in [json!({ "test": true }), json!({})] {
+        assert_eq!(said(body).await["result"], "consent_needed");
+    }
+}
+
+/// Whoever may no longer be in the channel hears no longer who tries it, also
+/// if they never went in
+#[rocket::async_test]
+async fn a_test_version_is_heard_of_only_with_the_channel() {
+    let s = with_a_test_version().await;
+    let slot = format!("{}~{}", s.room.id(), s.bot.id);
+    let heard = async || {
+        let mut conn = redis_kiss::get_connection().await.unwrap().into_inner();
+        let mut ids: Vec<String> = redis_kiss::redis::cmd("SMEMBERS").arg(format!("room_activity:tests:{slot}:watchers")).query_async(&mut conn).await.unwrap();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![s.a.0.id.clone(), s.b.0.id.clone()];
+    both.sort();
+    let (_, body) = s.open(&s.a.1, json!({ "test": true, "consents": [] })).await;
+    let id = body["session"]["_id"].as_str().unwrap().to_owned();
+    assert_eq!(heard().await, both);
+
+    // kicked: at once
+    let server = s.h.db.fetch_server(&s.server.id).await.unwrap();
+    let member = s.h.db.fetch_member(&server.id, &s.b.0.id).await.unwrap();
+    member.remove(&s.h.db, &server, revolt_database::RemovalIntention::Kick, true).await.unwrap();
+    assert_eq!(heard().await, [s.a.0.id.clone()]);
+
+    // back again, then without a right to the room and nobody says so: the
+    // next question of the gateway looks again
+    Member::create(&s.h.db, &server, &s.b.0, None).await.expect("member");
+    assert_eq!(s.stays(&slot, &id).await, 1);
+    assert_eq!(heard().await, both);
+    s.h.db.soft_delete_member(&member.id).await.unwrap();
+    assert_eq!(heard().await, both, "nothing told us");
+    assert_eq!(s.stays(&slot, &id).await, 1);
+    assert_eq!(heard().await, [s.a.0.id.clone()]);
 }

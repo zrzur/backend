@@ -18,7 +18,7 @@ use axum::{
     http::{header::HeaderName, HeaderMap, HeaderValue, Method, StatusCode},
 };
 use futures::StreamExt as _;
-use revolt_activity_ticket::{beside, fingerprint, open_ask_print, Print, AWAY, RESTLESS, 
+use revolt_activity_ticket::{beside, open_ask_print, Fingerprint, Print, AWAY, RESTLESS,
     open_ticket, passing_key, seal_ask, seal_ask_face, Answer, Ask, AskFace, LaunchKey, Passed, Place, Ticket, FACE_BYTES, PASSED_SECONDS,
 };
 use tokio::sync::{watch, Semaphore};
@@ -56,8 +56,14 @@ const MAX_SOCKETS: usize = 4;
 /// No byte for this long: over
 const STALLED: Duration = Duration::from_secs(15);
 
-/// Largest file a fingerprint is made of
+/// A fingerprint is made of so much of a file at most
 const PRINTED: usize = 20 << 20;
+/// Files looked at at once: 22 of them, each as slow as it may be, are done
+/// within the two minutes the API waits
+const PRINTS_AT_ONCE: usize = 5;
+const ONE_PRINT: Duration = Duration::from_secs(20);
+/// Where a file leads on to another one, so many times
+const LED_ON: usize = 5;
 /// Requests a minute of a person, a session and an activity
 /// (a game in hundreds of small files loads at once)
 const REQUESTS: [u32; 3] = [1500, 30_000, 120_000];
@@ -220,6 +226,17 @@ pub struct Gate {
 }
 
 
+/// What follows `/?` when a page starts
+fn start_query(session: &str, platform: &str, room: &str, server: &str, lang: &str) -> String {
+    format!("frame_id={}&instance_id={session}&platform={platform}&channel_id={room}&guild_id={server}&lang={lang}", &secret()[..16])
+}
+
+/// An id like those of our database, `before` milliseconds old
+fn made_up_id(before: u64) -> String {
+    let id = u128::from(now() * 1000 - before) << 80 | u128::from(rand::random::<u64>()) << 16 | u128::from(rand::random::<u16>());
+    (0..26).rev().map(|at| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(id >> (5 * at)) as usize & 31] as char).collect()
+}
+
 /// Our page around the developer's page. It passes messages on and holds no
 /// secret: the page inside could reach it, so the app believes neither.
 fn wrapper(guest: &Guest) -> Page {
@@ -231,17 +248,19 @@ fn wrapper(guest: &Guest) -> Page {
         .filter_map(|(name, value)| Some(format!("&amp;{name}={}", plain(value.as_ref()?))))
         .collect();
     let body = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?frame_id={}&amp;instance_id={}&amp;platform={}&amp;channel_id={}&amp;guild_id={}&amp;lang={}{link}"></iframe><script nonce="{nonce}">
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?{}{link}"></iframe><script nonce="{nonce}">
 const app=window.chrome&&window.chrome.webview,f=document.getElementById('f');
 addEventListener('message',e=>{{if(e.source===f.contentWindow&&e.origin===location.origin&&app)app.postMessage(JSON.stringify(e.data))}});
 if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,location.origin));
 </script></html>"#,
-        &secret()[..16],
-        word(&guest.ticket.session),
-        guest.platform,
-        word(guest.room.as_deref().unwrap_or(&guest.ticket.channel)),
-        word(&guest.server),
-        word(&guest.lang),
+        start_query(
+            &word(&guest.ticket.session),
+            guest.platform,
+            &word(guest.room.as_deref().unwrap_or(&guest.ticket.channel)),
+            &word(&guest.server),
+            &word(&guest.lang),
+        )
+        .replace('&', "&amp;"),
     );
     let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock");
     let mut page = page(StatusCode::OK, "text/html; charset=utf-8", body, &csp);
@@ -548,9 +567,8 @@ impl Gate {
     }
 
     /// The statement that goes with a request to the developer
-    fn passed(&self, guest: &Guest, method: &Method, url: &reqwest::Url) -> HeaderValue {
+    fn passed(&self, ticket: &Ticket, method: &Method, url: &reqwest::Url) -> HeaderValue {
         let now = now();
-        let ticket = &guest.ticket;
         let statement = self.signer.sign_passed(&Passed {
             iss: self.origin(&ticket.app),
             aud: ticket.app.clone(),
@@ -564,22 +582,60 @@ impl Gate {
         HeaderValue::from_str(&statement).expect("plain text")
     }
 
-    /// One file of a developer's server, as anybody would get it
-    async fn read(&self, app: &str, ways: &[rules::Way], path: &str) -> Option<Vec<u8>> {
-        let (path, query) = path.split_once('?').map_or((path, None), |(path, query)| (path, Some(query)));
-        let url = rules::lead(ways, path, query).filter(|_| rules::good_path(path))?;
-        if !self.names.find(app, url.host_str().unwrap_or_default()).await {
-            return None;
+    /// Somebody who does not exist, to look at a page as a person would get
+    /// it: another one each time, so that nobody can be shown a better page
+    fn visitor(app: &str) -> Ticket {
+        Ticket {
+            app: app.to_owned(),
+            person: (100_000_000_000_000_000 + rand::random::<u64>() % 900_000_000_000_000_000).to_string(),
+            session: made_up_id(rand::random::<u64>() % 60_000),
+            channel: String::new(),
+            name: String::new(),
+            id: String::new(),
+            expires: 0,
+            custom_id: None,
+            referrer_id: None,
         }
-        let mut r = self.outside.get(url).timeout(Duration::from_secs(20)).send().await.ok().filter(|r| r.status().is_success())?;
-        let mut all = vec![];
-        while let Some(part) = r.chunk().await.ok()? {
-            all.extend_from_slice(&part);
-            if all.len() > PRINTED {
-                return None;
+    }
+
+    /// The fingerprint of one file of a developer's server, and the file
+    /// itself if it is a page
+    async fn read(&self, visitor: &Ticket, ways: &[rules::Way], path: &str, is_page: bool) -> Option<(String, Vec<u8>)> {
+        let mut path = path.to_owned();
+        let look = async {
+            for _ in 0..LED_ON {
+                let (bare, query) = path.split_once('?').map_or((path.as_str(), None), |(path, query)| (path, Some(query)));
+                let url = rules::lead(ways, bare, query).filter(|_| rules::good_path(bare))?;
+                if !self.names.find(&visitor.app, url.host_str().unwrap_or_default()).await {
+                    return None;
+                }
+                let headers = self.headers(visitor, &Method::GET, &url, &rules::as_a_browser(is_page, now()));
+                let mut r = self.outside.get(url.clone()).headers(headers).send().await.ok()?;
+                if r.status().is_redirection() {
+                    // as the browser does with what `pass` answers
+                    path = rules::lead_back(ways, &url, r.headers().get("location")?.to_str().ok()?)?;
+                    continue;
+                }
+                if !r.status().is_success() {
+                    return None;
+                }
+                let (mut print, mut left, mut all) = (Fingerprint::default(), PRINTED, vec![]);
+                while let Some(part) = r.chunk().await.ok()? {
+                    let part = &part[..part.len().min(left)];
+                    print.add(part);
+                    if is_page {
+                        all.extend_from_slice(part);
+                    }
+                    left -= part.len();
+                    if left == 0 {
+                        break;
+                    }
+                }
+                return Some((print.end(), all));
             }
-        }
-        Some(all)
+            None
+        };
+        tokio::time::timeout(ONE_PRINT, look).await.ok()?
     }
 
     /// What the API asks once a day: fingerprints of the start page and its
@@ -589,22 +645,37 @@ impl Gate {
         let Some(ask) = ask.filter(|ask| ask.app == app) else { return plain(StatusCode::FORBIDDEN, "not for you") };
         let place = Place { server: String::new(), room: None, files: String::new(), ways: ask.ways };
         let Some(ways) = rules::ways(&place, self.local) else { return plain(StatusCode::BAD_REQUEST, "not mapped") };
-        let (Some(first), Some(again)) = (self.read(app, &ways, "/").await, self.read(app, &ways, "/").await) else {
-            return plain(StatusCode::BAD_GATEWAY, "no start page");
+        const YEAR: u64 = 365 * 24 * 60 * 60 * 1000;
+        let start = async |visitor: &Ticket| {
+            let place = || made_up_id(rand::random::<u64>() % YEAR);
+            let path = format!("/?{}", start_query(&visitor.session, "desktop", &place(), &place(), "en"));
+            self.read(visitor, &ways, &path, true).await
         };
-        let same = if first == again { fingerprint(&first) } else { RESTLESS.to_owned() };
+        // two people at once: what is made for each of them differs
+        let (one, two) = (Self::visitor(app), Self::visitor(app));
+        let (Some(first), Some(again)) = tokio::join!(start(&one), start(&two)) else {
+            // a word of its own: a 502 may be that of a proxy before us
+            return plain(StatusCode::FAILED_DEPENDENCY, "no start page");
+        };
+        let same = if first.0 == again.0 { first.0 } else { RESTLESS.to_owned() };
         let mut parts: Print = vec![("/".to_owned(), same)];
-        for path in rules::scripts(&String::from_utf8_lossy(&first)) {
-            let print = self.read(app, &ways, &path).await.map_or_else(|| AWAY.to_owned(), |script| fingerprint(&script));
-            parts.push((path, print));
-        }
+        let scripts = futures::stream::iter(rules::scripts(&String::from_utf8_lossy(&first.1))).map(|path| async {
+            let print = self.read(&one, &ways, &path, false).await.map_or_else(|| AWAY.to_owned(), |(print, _)| print);
+            (path, print)
+        });
+        parts.extend(scripts.buffered(PRINTS_AT_ONCE).collect::<Vec<_>>().await);
         page(StatusCode::OK, "application/json", serde_json::to_string(&parts).expect("plain data"), "default-src 'none'; sandbox")
     }
 
     /// The headers a developer's server gets: made anew, never copied whole
-    fn headers(&self, guest: &Guest, method: &Method, url: &reqwest::Url, from: &HeaderMap) -> HeaderMap {
+    fn headers(&self, ticket: &Ticket, method: &Method, url: &reqwest::Url, from: &HeaderMap) -> HeaderMap {
         let mut headers = HeaderMap::new();
         for name in rules::PASS_ON {
+            // a page comes as it is, for people as for the daily look, which
+            // has to read it: a server cannot tell the two apart by this
+            if name == "accept-encoding" && rules::for_a_page(from) {
+                continue;
+            }
             if let Some(value) = from.get(name) {
                 headers.insert(HeaderName::from_static(name), value.clone());
             }
@@ -614,7 +685,7 @@ impl Gate {
         {
             headers.insert("cookie", own);
         }
-        headers.insert("x-zrzur-gateway", self.passed(guest, method, url));
+        headers.insert("x-zrzur-gateway", self.passed(ticket, method, url));
         headers
     }
 
@@ -694,7 +765,7 @@ impl Gate {
         if !self.names.find(&guest.ticket.app, url.host_str().unwrap_or_default()).await {
             return plain(StatusCode::BAD_GATEWAY, "the activity's server has no address");
         }
-        let mut out = self.outside.request(method.clone(), url.clone()).headers(self.headers(&guest, &method, &url, headers));
+        let mut out = self.outside.request(method.clone(), url.clone()).headers(self.headers(&guest.ticket, &method, &url, headers));
         if length.is_some_and(|l| l > 0) || headers.contains_key("transfer-encoding") {
             out = out.body(reqwest::Body::wrap(Alone(Mutex::new(Body::from_stream(limited(body.into_data_stream(), MAX_BODY, &guest))))));
         }

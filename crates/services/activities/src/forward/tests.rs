@@ -222,10 +222,95 @@ impl World {
     }
 }
 
+/// The daily look is a request like any other one: a server that wants to
+/// show it a better page than people get has nothing to go by
+#[tokio::test]
+async fn the_look_at_a_page_is_like_a_person() {
+    use revolt_activity_ticket::{seal_ask_print, AskPrint};
+    type Seen = Arc<Mutex<Vec<(String, HeaderMap)>>>;
+    static NOW: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    let seen: Seen = Default::default();
+    let theirs = up(Router::new().fallback(any(|State(seen): State<Seen>, req: Request| async move {
+        let path = req.uri().path().to_owned();
+        seen.lock().unwrap().push((req.uri().to_string(), req.headers().clone()));
+        match path.as_str() {
+            "/" => (StatusCode::FOUND, [("location", "/play/?from=start")]).into_response(),
+            "/play/" => (0..20).map(|n| format!("<script src=/{n}.js></script>")).collect::<String>().into_response(),
+            _ => {
+                MOST.fetch_max(NOW.fetch_add(1, Relaxed) + 1, Relaxed);
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                NOW.fetch_sub(1, Relaxed);
+                path.into_response()
+            }
+        }
+    })).with_state(seen.clone())).await;
+    let w = World::new().await;
+    let ways = vec![("/".to_owned(), format!("http://{theirs}"))];
+    *w.api.ways.lock().unwrap() = ways.clone();
+
+    // a person's browser first
+    let seat = w.sit("look", "7").await;
+    let frame = w.get("/.zrzur/frame", &[("cookie", &seat)]).await.text().await.unwrap();
+    let start = frame.split("src=\"").nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&");
+    let browser = [("cookie", seat.as_str()), ("user-agent", "B"), ("accept", "text/html"), ("accept-language", "de"), ("accept-encoding", "gzip, br"), ("sec-fetch-dest", "iframe"), ("sec-fetch-site", "same-origin")];
+    assert_eq!(w.get(&start, &browser).await.status(), 302);
+    let script = [browser[0], browser[1], ("accept", "*/*"), browser[3], browser[4], ("sec-fetch-dest", "script")];
+    assert_eq!(w.get("/0.js", &script).await.status(), 200);
+    let person: Vec<_> = std::mem::take(&mut *seen.lock().unwrap());
+
+    let ask = seal_ask_print(KEY, &AskPrint { app: APP_ID.into(), ways, expires: now() + 30 });
+    let begun = Instant::now();
+    let r = w.ask(APP_ID, "POST", "/.zrzur/print", &[]).body(ask).send().await.unwrap();
+    let print: Print = r.json().await.unwrap();
+    assert_eq!((print.len(), print[1].1.as_str()), (21, revolt_activity_ticket::fingerprint(b"/0.js").as_str()));
+    assert!(print.iter().all(|(_, print)| print.len() == 64), "led on to its page as a browser is: {print:?}");
+    // a few at a time: neither one after the other nor all at once
+    assert!(begun.elapsed() < Duration::from_secs(5) && (2..=5).contains(&MOST.load(Relaxed)), "{:?} {MOST:?}", begun.elapsed());
+
+    let look = seen.lock().unwrap().clone();
+    let names = |all: &[(String, HeaderMap)], path: &str| {
+        let (_, headers) = all.iter().find(|(uri, _)| uri.split('?').next() == Some(path)).unwrap();
+        let mut names: Vec<String> = headers.keys().map(|name| name.to_string()).collect();
+        names.sort();
+        names
+    };
+    for path in ["/", "/0.js"] {
+        assert_eq!(names(&person, path), names(&look, path), "{path}");
+    }
+    let words = |uri: &str| uri.split_once('?').unwrap().1.split('&').map(|part| part.split('=').map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let starts: Vec<&(String, HeaderMap)> = look.iter().filter(|(uri, _)| uri.starts_with("/?")).collect();
+    let real = words(&person[0].0);
+    let mut people = HashSet::new();
+    for (uri, headers) in &starts {
+        let made = words(uri);
+        assert_eq!(made.iter().map(|w| &w[0]).collect::<Vec<_>>(), real.iter().map(|w| &w[0]).collect::<Vec<_>>());
+        assert!([1, 3, 4].iter().all(|n| made[*n][1].len() == 26 && made[*n][1].starts_with('0')), "{uri}");
+        // signed by us, for this very request
+        let signed = headers["x-zrzur-gateway"].to_str().unwrap();
+        let said: Passed = {
+            let digit = |b| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".iter().position(|own| *own == b).unwrap() as u32;
+            let four = |part: &[u8]| {
+                let bits = part.iter().fold(0, |bits, b| bits << 6 | digit(*b)) << (6 * (4 - part.len()));
+                bits.to_be_bytes()[1..part.len()].to_vec()
+            };
+            serde_json::from_slice(&signed.split('.').nth(1).unwrap().as_bytes().chunks(4).flat_map(four).collect::<Vec<u8>>()).unwrap()
+        };
+        assert_eq!(passing_key(KEY).sign_passed(&said), signed);
+        assert_eq!((said.path.as_str(), said.aud.as_str(), said.session.as_str(), said.sub.len()), (uri.as_str(), APP_ID, made[1][1].as_str(), 18));
+        people.insert(said.sub);
+    }
+    assert_eq!((starts.len(), people.len()), (2, 2), "another person each time");
+
+    // no page: said in a word of its own
+    let gone = seal_ask_print(KEY, &AskPrint { app: APP_ID.into(), ways: vec![("/".into(), "http://127.0.0.1:9".into())], expires: now() + 30 });
+    assert_eq!(w.ask(APP_ID, "POST", "/.zrzur/print", &[]).body(gone).send().await.unwrap().status(), 424);
+}
+
 /// The team is told of another start page or script; nobody else may ask
 #[tokio::test]
 async fn a_page_has_a_fingerprint() {
-    use revolt_activity_ticket::{seal_ask, seal_ask_print, Ask, AskPrint};
+    use revolt_activity_ticket::{fingerprint, seal_ask, seal_ask_print, Ask, AskPrint};
     static SCRIPT: Mutex<&str> = Mutex::new("one()");
     static TURN: AtomicUsize = AtomicUsize::new(0);
     let html = || ([("content-type", "text/html")], "<Script src='/main.js?v=1'></script><script type=module src=app/b.js ></script><script src=\"https://elsewhere.example/x.js\"></script><script>1</script><script src='/gone.js'></script>");

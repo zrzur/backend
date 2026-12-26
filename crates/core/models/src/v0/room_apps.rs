@@ -615,6 +615,10 @@ auto_derived! {
     /// What a person allowed one activity
     pub struct RoomAppAllowed {
         pub app_id: String,
+        /// For its version that is not reviewed yet; the published one has an
+        /// entry of its own. Taking it back takes back both
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub test: bool,
         pub name: String,
         pub developer: String,
         pub allowed: Vec<RoomAppPermission>,

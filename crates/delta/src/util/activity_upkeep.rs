@@ -10,7 +10,7 @@ use std::{collections::HashMap, sync::LazyLock, time::Duration};
 use redis_kiss::get_connection;
 use revolt_activity_ticket::{host_proof, seal_ask_print, AskPrint, Print};
 use revolt_config::{config, FeaturesRoomActivities};
-use revolt_database::{printed, proofs_seen, voice::end_app_sessions, Bot, Database, ProofsSeen, DNS_RECORD_PREFIX, WEBSITE_PATH};
+use revolt_database::{print_away, print_to_come, printed, proofs_seen, voice::end_app_sessions, Bot, Database, ProofsSeen, DNS_RECORD_PREFIX, WEBSITE_PATH};
 use revolt_models::v0::RoomApp;
 use revolt_result::Result;
 
@@ -56,14 +56,63 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
     }
     let bots = db.fetch_published_room_apps(APPS).await?;
     look_at_proofs(db, key, &settings.hosts.api, &bots, now).await;
+    look_at_pages(db, &settings.features.room_activities, &bots, now).await
+}
+
+/// The pages of these activities, against what they looked like before
+pub async fn look_at_pages(db: &Database, features: &FeaturesRoomActivities, bots: &[Bot], now: i64) -> Result<()> {
     for bot in bots {
-        // a server that is down today is no news
-        if let Some(parts) = print(&settings.features.room_activities, &bot).await {
-            let before = db.fetch_room_app_print(&bot.id).await?;
-            db.save_room_app_print(&printed(before, &bot.id, parts, now)).await?;
-        }
+        let look = look_at_page(features, bot).await;
+        let before = db.fetch_room_app_print(&bot.id).await?;
+        let record = match look {
+            Look::Page(parts) => printed(before, &bot.id, parts, now),
+            // the team hears of it when it goes on
+            Look::Away => print_away(before, &bot.id, now),
+            Look::NotAsked => continue,
+        };
+        db.save_room_app_print(&record).await?;
     }
     Ok(())
+}
+
+/// The team published this version: what its page looks like now is what every
+/// later look is compared with. Nobody waits for it, and until it is there the
+/// record says that the first look is missing.
+pub async fn approved(db: &Database, bot: &Bot) {
+    let now = revolt_database::safety_now();
+    let noted = async {
+        let before = db.fetch_room_app_print(&bot.id).await?;
+        db.save_room_app_print(&print_to_come(before, &bot.id, now)).await
+    };
+    if let Err(error) = noted.await {
+        log::error!("the first look at {} was not noted: {error:?}", bot.id);
+    }
+    let (db, bot) = (db.clone(), bot.clone());
+    tokio::spawn(async move {
+        // the daily round goes on where this ends
+        for wait in [0, 60, 10 * 60] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            match first_look(&db, &bot, now).await {
+                Ok(false) => {}
+                Ok(true) => return,
+                Err(error) => log::warn!("the first look at {} failed: {error:?}", bot.id),
+            }
+        }
+    });
+}
+
+/// Whether there is nothing more to do for the version published at `at`
+async fn first_look(db: &Database, bot: &Bot, at: i64) -> Result<bool> {
+    let look = look_at_page(&config().await.features.room_activities, bot).await;
+    let now = revolt_database::safety_now();
+    let before = db.fetch_room_app_print(&bot.id).await?;
+    // looked at meanwhile, published again, or gone
+    let Some(before) = before.filter(|before| before.parts.is_empty() && before.at == at) else { return Ok(true) };
+    match look {
+        Look::Page(parts) => db.save_room_app_print(&printed(Some(before), &bot.id, parts, now)).await.map(|_| true),
+        Look::Away => db.save_room_app_print(&print_away(Some(before), &bot.id, now)).await.map(|_| false),
+        Look::NotAsked => Ok(false),
+    }
 }
 
 /// Whether each proof is there
@@ -132,18 +181,38 @@ async fn settle(db: &Database, bot: &Bot, there: &There, now: i64) -> Result<()>
     Ok(())
 }
 
+/// What came of a look at a page
+#[derive(Clone)]
+pub enum Look {
+    Page(Print),
+    /// Its server gave no start page
+    Away,
+    /// Our own service did not answer: that says nothing about the page
+    NotAsked,
+}
+
+/// Tests: what the pages of these bots look like
+#[cfg(test)]
+pub static TEST_LOOKS: LazyLock<std::sync::Mutex<HashMap<String, Look>>> = LazyLock::new(Default::default);
+
 /// Asked through the service that forwards: only it speaks to these servers
-async fn print(features: &FeaturesRoomActivities, bot: &Bot) -> Option<Print> {
-    let ways = bot.room_app.as_ref()?.mappings.iter().map(|way| (way.prefix.clone(), way.target.clone())).collect();
+async fn look_at_page(features: &FeaturesRoomActivities, bot: &Bot) -> Look {
+    #[cfg(test)]
+    if let Some(look) = TEST_LOOKS.lock().unwrap().get(&bot.id) {
+        return look.clone();
+    }
+    let Some(app) = &bot.room_app else { return Look::NotAsked };
+    let ways = app.mappings.iter().map(|way| (way.prefix.clone(), way.target.clone())).collect();
     let ask = AskPrint { app: bot.id.clone(), ways, expires: revolt_database::voice::room_clock() / 1000 + 60 };
     let address = features.address.replace("{app}", &bot.id.to_ascii_lowercase());
     static CLIENT: LazyLock<reqwest::Client> =
         LazyLock::new(|| reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("client"));
-    let r = CLIENT.post(format!("{}/.zrzur/print", address.trim_end_matches('/'))).body(seal_ask_print(&features.key, &ask)).send().await.ok()?;
-    if !r.status().is_success() {
-        return None;
+    let r = CLIENT.post(format!("{}/.zrzur/print", address.trim_end_matches('/'))).body(seal_ask_print(&features.key, &ask)).send().await;
+    match r {
+        Ok(r) if r.status().is_success() => r.json().await.map_or(Look::NotAsked, Look::Page),
+        Ok(r) if r.status() == reqwest::StatusCode::FAILED_DEPENDENCY => Look::Away,
+        _ => Look::NotAsked,
     }
-    r.json().await.ok()
 }
 
 /// The proved hosts it forwards to

@@ -25,10 +25,12 @@ pub trait AbstractRoomApps: Sync + Send {
     async fn fetch_room_apps_in_testing(&self, user_id: &str) -> Result<Vec<Bot>>;
 
     async fn save_room_app_consent(&self, consent: &RoomAppConsent) -> Result<()>;
-    async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<Option<RoomAppConsent>>;
+    /// `test`: for the version that is not reviewed yet
+    async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str, test: bool) -> Result<Option<RoomAppConsent>>;
     /// Of these people, what each allowed this one activity
-    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String]) -> Result<Vec<RoomAppConsent>>;
+    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String], test: bool) -> Result<Vec<RoomAppConsent>>;
     async fn fetch_room_app_consents(&self, user_id: &str) -> Result<Vec<RoomAppConsent>>;
+    /// Both, that for the test version as well
     async fn delete_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<()>;
 
     /// An activity is gone: what people allowed it
@@ -37,8 +39,9 @@ pub trait AbstractRoomApps: Sync + Send {
     async fn fetch_room_app_days(&self, app: &str, from: &str) -> Result<Vec<RoomAppDayCount>>;
     async fn save_room_app_print(&self, print: &RoomAppPrint) -> Result<()>;
     async fn fetch_room_app_print(&self, app: &str) -> Result<Option<RoomAppPrint>>;
-    /// Those that changed at this time or later
-    async fn fetch_room_app_prints_changed(&self, since: i64) -> Result<Vec<RoomAppPrint>>;
+    /// Those that changed at `since` or later, those whose page has not come
+    /// since `away` or longer, and those nobody has seen since the review
+    async fn fetch_room_app_prints_to_check(&self, since: i64, away: i64) -> Result<Vec<RoomAppPrint>>;
     /// Its days and its fingerprints
     async fn delete_room_app_days(&self, app: &str) -> Result<()>;
 

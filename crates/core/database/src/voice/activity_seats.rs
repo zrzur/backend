@@ -16,7 +16,7 @@ use redis_kiss::{redis::cmd, AsyncCommands};
 use revolt_models::v0::RoomActivity;
 use revolt_result::{create_error, Result, ToRevoltError};
 
-use super::{change_room_activity, get_connection, leave, leave_slot, room_clock, room_of_slot, ActivityChange};
+use super::{change_room_activity, get_connection, leave, leave_slot, room_clock, room_of_slot, stop_watching_in, ActivityChange};
 
 pub(super) const SEATS: &str = "room_activity:seats";
 /// A seat lasts this long after a sign of life
@@ -124,13 +124,15 @@ pub async fn only_here(channel_id: &str, user_id: &str) -> Result<()> {
 }
 
 /// Out of the activity they are in, if it runs in one of these chats: they
-/// were kicked, banned, blocked, or may not write for a while
+/// were kicked, banned, blocked, or may not write for a while. Nor do they
+/// hear of the test versions there, whether they were in one or not
 pub async fn leave_activity_in(channels: &[String], user_id: &str) -> Result<()> {
     let here: Option<String> = get_connection().await?.get(of_key(user_id)).await.to_internal_error()?;
-    match here.filter(|here| channels.iter().any(|channel| channel == room_of_slot(here))) {
+    let left = match here.filter(|here| channels.iter().any(|channel| channel == room_of_slot(here))) {
         Some(here) => leave_slot(&here, user_id).await,
         None => Ok(()),
-    }
+    };
+    stop_watching_in(channels, user_id).await.and(left)
 }
 
 /// What runs in these chats and rooms, by channel

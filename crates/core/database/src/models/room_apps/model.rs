@@ -20,11 +20,15 @@ const REASON: usize = 120;
 auto_derived!(
     /// What one person allowed one activity (`room_app_consents`)
     pub struct RoomAppConsent {
-        /// `{user}:{app}`
+        /// `{user}:{app}`, with `:test` behind it for the test version
         #[serde(rename = "_id")]
         pub id: String,
         pub user: String,
         pub app: String,
+        /// For the version that is not reviewed yet: a yes to the published
+        /// one is none to this one, nor the other way round
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub test: bool,
         /// What it may have
         pub allowed: Vec<RoomAppPermission>,
         /// What the person was asked for; only something new is asked again
@@ -41,8 +45,8 @@ auto_derived!(
 );
 
 impl RoomAppConsent {
-    pub fn key(user: &str, app: &str) -> String {
-        format!("{user}:{app}")
+    pub fn key(user: &str, app: &str, test: bool) -> String {
+        format!("{user}:{app}{}", if test { ":test" } else { "" })
     }
 }
 

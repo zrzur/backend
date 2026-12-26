@@ -67,7 +67,7 @@ pub async fn open(gate: Arc<Gate>, guest: Guest, url: reqwest::Url, parts: &mut 
     let Ok(place) = guest.sockets.clone().try_acquire_owned() else { return plain(StatusCode::TOO_MANY_REQUESTS, "too many sockets") };
 
     let key = generate_key();
-    let mut ask = gate.headers(&guest, &Method::GET, &url, &headers);
+    let mut ask = gate.headers(&guest.ticket, &Method::GET, &url, &headers);
     ask.remove("accept-encoding");
     ask.remove("content-length");
     for (name, value) in [("connection", "Upgrade"), ("upgrade", "websocket"), ("sec-websocket-version", "13"), ("sec-websocket-key", key.as_str())] {

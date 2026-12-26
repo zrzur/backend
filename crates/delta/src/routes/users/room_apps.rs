@@ -30,6 +30,7 @@ pub async fn fetch_allowed(db: &State<Database>, user: User) -> Result<Json<Vec<
             .map(|c| RoomAppAllowed {
                 name: names.get(&c.app).cloned().unwrap_or_default(),
                 app_id: c.app,
+                test: c.test,
                 developer: c.developer,
                 allowed: c.allowed,
                 asked: c.asked,

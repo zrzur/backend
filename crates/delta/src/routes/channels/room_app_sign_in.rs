@@ -61,11 +61,12 @@ pub async fn authorize_in_room_app(
         }
     }
     let room = room_of(db, &user, &target).await?;
-    seat_in(db, features, &user, &room, app, &data.session).await?;
+    let (_, activity) = seat_in(db, features, &user, &room, app, &data.session).await?;
+    let test = activity.app.is_some_and(|app| app.test);
 
     let bot = db.fetch_bot(app).await?;
     let developer = bot.room_app.map(|app| app.developer).ok_or_else(|| create_error!(NotFound))?;
-    let mut consent = db.fetch_room_app_consent(&user.id, app).await?.ok_or_else(|| create_error!(NotFound))?;
+    let mut consent = db.fetch_room_app_consent(&user.id, app, test).await?.ok_or_else(|| create_error!(NotFound))?;
     if consent.developer != developer {
         // the start card comes first, with the new name on it
         return Err(create_error!(NotFound));

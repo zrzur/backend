@@ -25,6 +25,32 @@ pub const PASS_ON: [&str; 13] = [
     "user-agent",
     "x-requested-with",
 ];
+
+/// Whether the browser asks for a page, and not for a file of one
+pub fn for_a_page(headers: &HeaderMap) -> bool {
+    headers.get("sec-fetch-dest").is_some_and(|dest| matches!(dest.as_bytes(), b"iframe" | b"frame" | b"document"))
+}
+
+/// The headers of a usual browser on a computer, asking for a page or for a
+/// script of one
+pub fn as_a_browser(page: bool, now: u64) -> HeaderMap {
+    // a new Chromium about every four weeks; 143 came on 2025-12-02
+    let version = 143 + now.saturating_sub(1_764_633_600) / (28 * 24 * 60 * 60);
+    let agent = format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version}.0.0.0 Safari/537.36 Edg/{version}.0.0.0");
+    let mut headers = HeaderMap::new();
+    headers.insert("user-agent", HeaderValue::from_str(&agent).expect("plain text"));
+    headers.insert("accept-language", HeaderValue::from_static("en-US,en;q=0.9"));
+    headers.insert("accept-encoding", HeaderValue::from_static("gzip, deflate, br, zstd"));
+    let accept = if page {
+        headers.insert("sec-fetch-dest", HeaderValue::from_static("iframe"));
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+    } else {
+        "*/*"
+    };
+    headers.insert("accept", HeaderValue::from_static(accept));
+    headers
+}
+
 /// What is said about keeping an answer: the developer's words, but never that
 /// anybody besides this person's own browser may keep it
 pub fn kept_by_nobody_else(theirs: &HeaderMap) -> HeaderValue {

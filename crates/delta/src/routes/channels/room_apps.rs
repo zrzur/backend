@@ -18,7 +18,7 @@ use revolt_database::{
     util::{age, permissions::perms, reference::Reference},
     voice::{
         change_room_activity, find_session, get_room_activity, get_test_activities, join_app, leave_all, leave_slot, reviewing,
-        room_clock, room_of_slot, test_opens, test_slot, tested_app,
+        room_clock, room_of_slot, test_heard_by, test_opens, test_slot, tested_app,
     },
     Bot, Channel, Database, Member, RelationshipStatus, RoomAppConsent, Server, User,
 };
@@ -301,16 +301,18 @@ pub async fn fetch_room_apps(db: &State<Database>, user: User, target: Reference
     }))
 }
 
-/// What the person allows, or nothing if they have to be asked first
+/// What the person allows, or nothing if they have to be asked first. The
+/// version that nobody reviewed (`test`) is asked for on its own
 async fn allowed(
     db: &Database,
     user: &User,
     bot: &Bot,
     app: &RoomApp,
+    test: bool,
     given: Option<&[RoomAppPermission]>,
 ) -> Result<std::result::Result<Vec<RoomAppPermission>, Vec<RoomAppPermission>>> {
     let asks: Vec<RoomAppPermission> = app.permissions.iter().map(|ask| ask.id).collect();
-    let before = db.fetch_room_app_consent(&user.id, &bot.id).await?;
+    let before = db.fetch_room_app_consent(&user.id, &bot.id, test).await?;
     let Some(given) = given else {
         let still = |list: &[RoomAppPermission]| list.iter().copied().filter(|p| asks.contains(p)).collect::<Vec<_>>();
         return Ok(match before {
@@ -326,7 +328,8 @@ async fn allowed(
     }
     let allowed: Vec<RoomAppPermission> = asks.iter().copied().filter(|p| given.contains(p)).collect();
     db.save_room_app_consent(&RoomAppConsent {
-        id: RoomAppConsent::key(&user.id, &bot.id),
+        id: RoomAppConsent::key(&user.id, &bot.id, test),
+        test,
         user: user.id.clone(),
         app: bot.id.clone(),
         allowed: allowed.clone(),
@@ -481,14 +484,15 @@ pub async fn friends(db: &State<Database>, user: User, target: Reference<'_>, ap
     let may = |consent: &RoomAppConsent| {
         asks.as_ref().is_some_and(|app| app.developer == consent.developer) && consent.allowed.contains(&RoomAppPermission::FriendsRead)
     };
-    if !db.fetch_room_app_consent(&user.id, app).await?.is_some_and(|consent| may(&consent)) {
+    let test = activity.app.as_ref().is_some_and(|app| app.test);
+    if !db.fetch_room_app_consent(&user.id, app, test).await?.is_some_and(|consent| may(&consent)) {
         return Err(create_error!(NotPrivileged));
     }
     a_few("friends", &user.id, FRIENDS_A_MINUTE).await?;
     let is_friend = |one: &User, id: &str| one.relationship_with(id) == RelationshipStatus::Friend;
     let ids: Vec<String> = user.relations.iter().flatten().map(|r| r.id.clone()).filter(|id| is_friend(&user, id)).collect();
     let here = activity.app.map(|a| a.known_as).unwrap_or_default();
-    let ids: Vec<String> = db.fetch_room_app_consents_of(app, &ids).await?.into_iter().filter(may).map(|c| c.user).collect();
+    let ids: Vec<String> = db.fetch_room_app_consents_of(app, &ids, test).await?.into_iter().filter(may).map(|c| c.user).collect();
     let mut friends: Vec<RoomAppFriend> = db
         .fetch_users(&ids)
         .await?
@@ -566,7 +570,7 @@ pub async fn open_room_app(
         return Err(create_error!(InvalidOperation));
     }
     let bot_user = db.fetch_user(&bot.id).await?;
-    let allowed = match allowed(db, &user, &bot, &app, data.consents.as_deref()).await? {
+    let allowed = match allowed(db, &user, &bot, &app, test, data.consents.as_deref()).await? {
         Ok(allowed) => allowed,
         Err(allowed) => {
             let installed = match server {
@@ -697,6 +701,14 @@ pub(super) async fn still_in(db: &Database, app_id: &str, channel_id: &str, sess
         .collect()
         .await;
     let gone: Vec<String> = found.iter().filter(|(_, stays)| matches!(stays, Ok(false))).map(|(id, _)| id.clone()).collect();
+    // a tester may have lost the channel, or got it back, without ever having
+    // been in here; a fault changes nothing until the next question
+    if test && let Some((bot, channel, server)) = place {
+        let heard = async { test_heard_by(channel_id, &testers_in(db, bot, server, channel).await?).await };
+        if let Err(error) = heard.await {
+            log::warn!("who hears of a test version was not looked at anew: {error:?}");
+        }
+    }
     if !gone.is_empty() {
         leave_all(channel_id, session, &gone).await?;
     }
@@ -766,7 +778,7 @@ pub async fn avatar(db: &State<Database>, ask: String) -> Result<(ContentType, V
     let running = running.filter(|app| app.app_id == ask.app).ok_or_else(none)?;
     let user_id = running.known_as.iter().find(|(_, p)| p.id == ask.person).map(|(id, _)| id).ok_or_else(none)?;
     // the same yes as for their name: they read the card and came in
-    if db.fetch_room_app_consent(user_id, &ask.app).await?.is_none() {
+    if db.fetch_room_app_consent(user_id, &ask.app, running.test).await?.is_none() {
         return Err(none());
     }
     let here = match &running.server {

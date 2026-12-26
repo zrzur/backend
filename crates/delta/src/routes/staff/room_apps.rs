@@ -128,26 +128,58 @@ pub struct ActivityChanged {
     pub bot_id: String,
     pub name: String,
     pub changes: Vec<revolt_database::RoomAppPrintChange>,
+    /// Published, and its page has not come for two days or more: since when
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_since: Option<i64>,
+    /// Published, and its page has not been seen since then: there is nothing
+    /// yet to compare it with
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_first_look: bool,
 }
+
+/// Longer than this without a page is worth a word
+const AWAY_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 /// # Published activities whose pages changed
 ///
 /// Once a day the start page and its scripts are compared with the day
 /// before; these are other ones since then, in the last 30 days, the newest
 /// first. A change is no fault: games are updated. It says where to look.
+/// Before them those whose page cannot be looked at.
 #[get("/room-apps/changes")]
 pub async fn changes(db: &State<Database>, staff: StaffContext) -> Result<Json<Vec<ActivityChanged>>> {
     may_look(db, &staff).await?;
-    let since = revolt_database::safety_now() - 30 * 24 * 60 * 60 * 1000;
-    let mut prints = db.fetch_room_app_prints_changed(since).await?;
-    prints.sort_by_key(|print| std::cmp::Reverse(print.changes.last().map(|change| change.at)));
+    let now = revolt_database::safety_now();
+    let since = now - 30 * 24 * 60 * 60 * 1000;
+    let mut prints = db.fetch_room_app_prints_to_check(since, now - AWAY_MS).await?;
+    for print in &mut prints {
+        print.away_since = print.away_since.filter(|at| *at <= now - AWAY_MS);
+        print.changes.retain(|change| change.at >= since);
+    }
+    prints.sort_by_key(|print| {
+        let unseen = print.away_since.is_some() || print.parts.is_empty();
+        std::cmp::Reverse((unseen, print.changes.last().map(|change| change.at)))
+    });
     prints.truncate(100);
+    for print in prints.iter_mut().filter(|print| print.away_since.is_some() || print.parts.is_empty()) {
+        // nobody looks at one that is not open to everybody
+        let app = crate::routes::channels::room_apps::there(db.fetch_bot(&print.id).await)?.and_then(|bot| bot.room_app);
+        if app.is_none_or(|app| app.state != RoomAppState::Published) {
+            (print.away_since, print.parts) = (None, vec![Default::default()]);
+        }
+    }
+    prints.retain(|print| print.away_since.is_some() || print.parts.is_empty() || !print.changes.is_empty());
     let ids: Vec<String> = prints.iter().map(|print| print.id.clone()).collect();
     let names: std::collections::HashMap<String, String> = db.fetch_users(&ids).await?.into_iter().map(|user| (user.id, user.username)).collect();
     let shown = prints.into_iter().filter_map(|mut print| {
-        print.changes.retain(|change| change.at >= since);
         print.changes.reverse();
-        Some(ActivityChanged { name: names.get(&print.id)?.clone(), bot_id: print.id, changes: print.changes })
+        Some(ActivityChanged {
+            name: names.get(&print.id)?.clone(),
+            bot_id: print.id,
+            changes: print.changes,
+            away_since: print.away_since,
+            no_first_look: print.parts.is_empty(),
+        })
     });
     Ok(Json(shown.collect()))
 }
@@ -234,6 +266,10 @@ pub async fn decide(
         end_app_sessions(&bot.id).await?;
     }
     bot.room_app = Some(app);
+    // in the background: a server that is slow holds up no decision
+    if data.approve && !live {
+        crate::util::activity_upkeep::approved(db, &bot).await;
+    }
     let key = match (data.approve, live) {
         (true, false) => "bot.activity_published",
         (false, false) => "bot.activity_returned",

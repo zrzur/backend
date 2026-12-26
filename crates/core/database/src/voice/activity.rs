@@ -58,9 +58,18 @@ fn watchers_key(slot: &str) -> String {
 
 /// Before a test version is opened: `watchers` hear of it, nobody else does
 pub async fn test_opens(slot: &str, watchers: &[String]) -> Result<()> {
-    let (slots, heard) = (slots_key(room_of_slot(slot)), watchers_key(slot));
+    let slots = slots_key(room_of_slot(slot));
     let mut pipe = redis_kiss::redis::pipe();
-    pipe.atomic().sadd(&slots, slot).ignore().expire(&slots, 7 * KEEP_SECONDS).ignore().del(&heard).ignore();
+    pipe.atomic().sadd(&slots, slot).ignore().expire(&slots, 7 * KEEP_SECONDS).ignore();
+    pipe.query_async::<_, ()>(&mut get_connection().await?.into_inner()).await.to_internal_error()?;
+    test_heard_by(slot, watchers).await
+}
+
+/// These hear of the test version from now on, and nobody else
+pub async fn test_heard_by(slot: &str, watchers: &[String]) -> Result<()> {
+    let heard = watchers_key(slot);
+    let mut pipe = redis_kiss::redis::pipe();
+    pipe.atomic().del(&heard).ignore();
     if !watchers.is_empty() {
         pipe.sadd(&heard, watchers).ignore().expire(&heard, 7 * KEEP_SECONDS).ignore();
     }
@@ -70,6 +79,27 @@ pub async fn test_opens(slot: &str, watchers: &[String]) -> Result<()> {
 /// They hear of this test version no longer
 pub(super) async fn stop_watching(slot: &str, user_id: &str) -> Result<()> {
     get_connection().await?.srem::<_, _, ()>(watchers_key(slot), user_id).await.to_internal_error()
+}
+
+/// They hear of no test version in these channels any longer
+pub(super) async fn stop_watching_in(channels: &[String], user_id: &str) -> Result<()> {
+    if channels.is_empty() {
+        return Ok(());
+    }
+    let mut conn = get_connection().await?.into_inner();
+    let mut ask = redis_kiss::redis::pipe();
+    for channel in channels {
+        ask.smembers(slots_key(channel));
+    }
+    let slots: Vec<Vec<String>> = ask.query_async(&mut conn).await.to_internal_error()?;
+    let mut take = redis_kiss::redis::pipe();
+    for slot in slots.iter().flatten() {
+        take.srem(watchers_key(slot), user_id).ignore();
+    }
+    if slots.iter().all(Vec::is_empty) {
+        return Ok(());
+    }
+    take.query_async(&mut conn).await.to_internal_error()
 }
 
 /// Test versions that may run in this channel

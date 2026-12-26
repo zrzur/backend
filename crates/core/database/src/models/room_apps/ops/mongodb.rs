@@ -92,15 +92,15 @@ impl AbstractRoomApps for MongoDb {
             .map_err(|_| create_database_error!("replace_one", CONSENTS))
     }
 
-    async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<Option<RoomAppConsent>> {
+    async fn fetch_room_app_consent(&self, user_id: &str, app_id: &str, test: bool) -> Result<Option<RoomAppConsent>> {
         self.col::<RoomAppConsent>(CONSENTS)
-            .find_one(doc! { "_id": RoomAppConsent::key(user_id, app_id) })
+            .find_one(doc! { "_id": RoomAppConsent::key(user_id, app_id, test) })
             .await
             .map_err(|_| create_database_error!("find_one", CONSENTS))
     }
 
-    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String]) -> Result<Vec<RoomAppConsent>> {
-        let ids: Vec<String> = user_ids.iter().map(|user| RoomAppConsent::key(user, app_id)).collect();
+    async fn fetch_room_app_consents_of(&self, app_id: &str, user_ids: &[String], test: bool) -> Result<Vec<RoomAppConsent>> {
+        let ids: Vec<String> = user_ids.iter().map(|user| RoomAppConsent::key(user, app_id, test)).collect();
         self.col::<RoomAppConsent>(CONSENTS)
             .find(doc! { "_id": { "$in": ids } })
             .await
@@ -122,7 +122,8 @@ impl AbstractRoomApps for MongoDb {
     }
 
     async fn delete_room_app_consent(&self, user_id: &str, app_id: &str) -> Result<()> {
-        self.delete_consents(doc! { "_id": RoomAppConsent::key(user_id, app_id) }).await
+        let both = [false, true].map(|test| RoomAppConsent::key(user_id, app_id, test));
+        self.delete_consents(doc! { "_id": { "$in": both.to_vec() } }).await
     }
 
     async fn delete_room_app_consents(&self, app_id: &str) -> Result<()> {
@@ -239,9 +240,9 @@ impl AbstractRoomApps for MongoDb {
         self.col::<RoomAppPrint>(PRINTS).find_one(doc! { "_id": app }).await.map_err(|_| create_database_error!("find_one", PRINTS))
     }
 
-    async fn fetch_room_app_prints_changed(&self, since: i64) -> Result<Vec<RoomAppPrint>> {
+    async fn fetch_room_app_prints_to_check(&self, since: i64, away: i64) -> Result<Vec<RoomAppPrint>> {
         self.col::<RoomAppPrint>(PRINTS)
-            .find(doc! { "changes.at": { "$gte": since } })
+            .find(doc! { "$or": [{ "changes.at": { "$gte": since } }, { "away_since": { "$lte": away } }, { "parts": { "$size": 0 } }] })
             .await
             .map_err(|_| create_database_error!("find", PRINTS))?
             .try_collect()

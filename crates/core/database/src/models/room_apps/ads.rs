@@ -76,13 +76,17 @@ auto_derived!(
         /// The bot
         #[serde(rename = "_id")]
         pub id: String,
-        /// (path, fingerprint)
+        /// (path, fingerprint). None: it was published at `at`, and nobody
+        /// has seen its page since then
         pub parts: Vec<(String, String)>,
         /// The newest last, at most 20
         #[serde(default)]
         pub changes: Vec<RoomAppPrintChange>,
         /// When it was last looked at, in milliseconds since 1970
         pub at: i64,
+        /// Since when its page does not come
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub away_since: Option<i64>,
     }
 
     pub struct RoomAppPrintChange {
@@ -92,10 +96,26 @@ auto_derived!(
     }
 );
 
+/// A first look that takes longer than this is no longer one at what was
+/// reviewed
+const FIRST_LOOK: i64 = 60 * 60 * 1000;
+
+/// The team approved it as it is now: the next look is what later ones are
+/// compared with
+pub fn print_to_come(before: Option<RoomAppPrint>, app: &str, now: i64) -> RoomAppPrint {
+    RoomAppPrint { id: app.to_owned(), parts: vec![], changes: before.map(|b| b.changes).unwrap_or_default(), at: now, away_since: None }
+}
+
+/// Its page did not come
+pub fn print_away(before: Option<RoomAppPrint>, app: &str, now: i64) -> RoomAppPrint {
+    let before = before.unwrap_or_else(|| print_to_come(None, app, now));
+    RoomAppPrint { away_since: before.away_since.or(Some(now)), ..before }
+}
+
 /// The record after a look, and whether something changed
 pub fn printed(before: Option<RoomAppPrint>, app: &str, parts: Vec<(String, String)>, now: i64) -> RoomAppPrint {
     let Some(before) = before else {
-        return RoomAppPrint { id: app.to_owned(), parts, changes: vec![], at: now };
+        return RoomAppPrint { id: app.to_owned(), parts, changes: vec![], at: now, away_since: None };
     };
     let other = |these: &[(String, String)], those: &[(String, String)]| -> Vec<String> {
         these.iter().filter(|part| !those.contains(part)).map(|(path, _)| path.clone()).collect()
@@ -107,12 +127,13 @@ pub fn printed(before: Option<RoomAppPrint>, app: &str, parts: Vec<(String, Stri
         }
     }
     let mut changes = before.changes;
-    if !paths.is_empty() {
+    let first = before.parts.is_empty() && now - before.at <= FIRST_LOOK;
+    if !paths.is_empty() && !first {
         changes.push(RoomAppPrintChange { at: now, paths });
         let over = changes.len().saturating_sub(20);
         changes.drain(..over);
     }
-    RoomAppPrint { id: before.id, parts, changes, at: now }
+    RoomAppPrint { id: before.id, parts, changes, at: now, away_since: None }
 }
 
 pub(super) fn seen_word(what: RoomAppAdSeen) -> &'static str {
