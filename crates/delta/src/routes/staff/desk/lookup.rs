@@ -1162,7 +1162,8 @@ async fn queue_discover_view(
     staff: &StaffContext,
     input: &DeskInput,
 ) -> Result<DeskView> {
-    let list = discover::requests_core(db, staff).await?;
+    // on the heap: the list's future is large (desk_handler_futures_stay_small)
+    let list = on_heap(|| discover::requests_core(db, staff)).await?;
     Ok(paged(
         DeskView::new(w::T_DISCOVER.get(input.lang)),
         &items(json(&list)),
