@@ -837,6 +837,10 @@ mod tests {
         assert_eq!(submit_room_app(&back, false, 6, &look()).unwrap().note, None);
         assert_eq!(error(decide_room_app(&live, true, None, vec![], false)), "state");
         assert_eq!(error(decide_room_app(&app, true, None, vec![], false)), "state", "never without being sent in");
+        // sent in before names and pictures were kept with it
+        let bare = RoomApp { new_look: None, ..sent.clone() };
+        assert_eq!(error(decide_room_app(&bare, true, None, vec![], false)), "new_look");
+        assert!(decide_room_app(&bare, false, Some("send it again".into()), vec![], false).is_ok());
 
         // the owner's pause keeps where it was
         let off = pause_room_app(&live, true).unwrap();

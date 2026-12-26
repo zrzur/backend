@@ -1066,9 +1066,9 @@ async fn an_activity_that_asks_for_passwords() {
     let marker = format!("room_apps:alarm:{}", bot.id);
     for n in 1..=3 {
         let (_, session, _) = harness.new_user().await;
-        // one of them reports the bot's profile
+        // the one that makes it three reports the bot's profile
         let body = match n {
-            2 => serde_json::json!({ "target": { "kind": "User", "id": bot.id }, "category": "ScamFraud", "description": "Wants my password" }),
+            3 => serde_json::json!({ "target": { "kind": "User", "id": bot.id }, "category": "ScamFraud", "description": "Wants my password" }),
             _ => serde_json::json!({ "target": { "kind": "Application", "id": bot.id }, "category": "MisleadingApplication", "subcategory": "asks_password" }),
         };
         let (status, said) = post(&harness, &session, "/safety/reports", body.clone()).await;

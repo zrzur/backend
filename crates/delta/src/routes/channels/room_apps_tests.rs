@@ -196,6 +196,9 @@ async fn friends_who_play_it_too() {
         assert_eq!(ask(&s.a.1, &session).await.0, Status::Ok);
     }
     assert_eq!(ask(&s.a.1, &session).await.0, Status::TooManyRequests);
+    // out of the activity but still in the room, while b goes on in it
+    assert_eq!(s.call(&s.a.1, Method::Delete, &format!("/channels/{}/activity", s.room.id()), None).await.0, Status::NoContent);
+    assert_eq!(ask(&s.a.1, &session).await.0, Status::NotFound);
 }
 
 /// Not asked for any more: what was allowed before counts no longer
