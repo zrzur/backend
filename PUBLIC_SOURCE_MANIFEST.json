@@ -7486,8 +7486,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/lookup.rs",
-      "sha256": "2a35abc67acfe07c4f620992abd4751dfc170f79214658988d43089f85b799ba",
-      "bytes": 68122,
+      "sha256": "25f140c5a75f5468903a5dd03356f06ac0b124fbcab0f0f7fd6f1426c3711751",
+      "bytes": 68215,
       "category": "product-source-or-build-manifest"
     },
     {
