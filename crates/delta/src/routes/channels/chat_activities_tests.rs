@@ -143,6 +143,33 @@ async fn whoever_may_not_write_may_not_play() {
     assert_eq!(c.s.call(&c.s.b.1, Method::Post, &format!("/channels/{}/messages", room.id()), text).await.0, Status::Ok);
 }
 
+/// Everybody left: another one starts at once, and that counts as a start
+#[rocket::async_test]
+async fn an_empty_one_is_in_nobodys_way() {
+    let c = chats().await;
+    let (one, two) = (&c.s.a, &c.s.b);
+    let out = async |who| c.s.call(who, Method::Delete, &format!("/channels/{}/activity", c.text.id()), None).await.0;
+    let play = json!({ "consents": [] });
+    assert_eq!(c.play(&one.1, &c.text, play.clone()).await.0, Status::Ok);
+    assert_eq!(c.draw(&two.1, &c.text).await.1["type"], "AlreadyConnected", "somebody is in it");
+    assert_eq!(out(&one.1).await, Status::NoContent);
+    let before = get_room_activity(c.text.id()).await.unwrap().unwrap().id;
+    // back into the same one within its time, then another one
+    assert_eq!(c.play(&one.1, &c.text, play.clone()).await.1["session"]["_id"], json!(before));
+    out(&one.1).await;
+    let (status, body) = c.draw(&one.1, &c.text).await;
+    assert_eq!((status, &body["activity"]["kind"]), (Status::Ok, &json!("draw")), "{body}");
+    assert_ne!(body["activity"]["_id"], json!(before));
+    // to and fro is no way around the limit
+    let mut said = vec![];
+    for n in 0..4 {
+        out(&one.1).await;
+        said.push(if n % 2 == 0 { c.play(&one.1, &c.text, play.clone()).await } else { c.draw(&one.1, &c.text).await });
+    }
+    assert!(said[..3].iter().all(|(status, _)| *status == Status::Ok), "{said:?}");
+    assert_eq!(said[3].1["type"], "RateLimited", "{said:?}");
+}
+
 #[rocket::async_test]
 async fn nobody_starts_many() {
     let c = chats().await;
@@ -194,8 +221,8 @@ async fn a_private_chat_stays_private() {
     // a block ends it at once for both
     let block = format!("/users/{}/block", c.s.a.0.id);
     assert_eq!(c.s.call(&c.s.b.1, Method::Put, &block, None).await.0, Status::Ok);
+    assert!(get_room_activity(c.dm.id()).await.unwrap().is_none(), "over with the answer, not with the next round");
     heard.wait_for_event(|e| matches!(e, EventV1::RoomAppSessionEnd { id, server_id: None, .. } if *id == session)).await;
-    assert!(get_room_activity(c.dm.id()).await.unwrap().is_none());
     assert_ne!(c.play(&c.s.b.1, &c.dm, json!({ "consents": [] })).await.0, Status::Ok);
     assert_ne!(c.play(&c.s.a.1, &c.dm, json!({ "consents": [] })).await.0, Status::Ok);
 }

@@ -259,10 +259,17 @@ pub async fn end_room_activities(channels: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Whether what is there counts for somebody who wants this one (`same`) or
+/// another one: an empty one waits in a chat for people who come back to it,
+/// and is in nobody else's way
+pub fn stands(activity: &RoomActivity, same: bool) -> bool {
+    same || !activity.people.is_empty()
+}
+
 /// Go in, or start it. Someone else's running activity of another kind is
 /// left alone (`AlreadyConnected`).
 pub fn join(before: Option<RoomActivity>, kind: RoomActivityKind, place: Option<RoomAppPlace>, user_id: &str) -> Result<ActivityChange> {
-    let Some(mut activity) = before else {
+    let Some(mut activity) = before.filter(|a| stands(a, a.kind == kind)) else {
         return Ok(ActivityChange::To(Some(RoomActivity {
             id: Ulid::new().to_string(),
             kind,

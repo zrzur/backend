@@ -11,7 +11,7 @@ use revolt_models::v0::{RoomActivity, RoomActivityApp, RoomActivityKind, RoomApp
 use revolt_result::{create_error, Result, ToRevoltError};
 use ulid::Ulid;
 
-use super::{activity::all_slots, room_of_slot, tested_app, change_room_activity, get_connection, get_room_activity, leave, leave_slot, stop_watching, ActivityChange};
+use super::{activity::all_slots, room_of_slot, tested_app, change_room_activity, get_connection, get_room_activity, leave, leave_slot, stands, stop_watching, ActivityChange};
 use crate::events::client::EventV1;
 
 /// Longer than any room's state is kept
@@ -31,7 +31,8 @@ pub fn join_app(
     person: &RoomAppPerson,
     wanted: Option<&str>,
 ) -> Result<ActivityChange> {
-    let Some(mut activity) = before else {
+    let same = |a: &RoomActivity| a.app.as_ref().is_some_and(|running| running.app_id == app.app_id);
+    let Some(mut activity) = before.filter(|a| wanted.is_some() || stands(a, same(a))) else {
         if wanted.is_some() {
             return Err(create_error!(NotFound));
         }
@@ -325,6 +326,14 @@ mod tests {
         assert!(matches!(full.error_type, ErrorType::GroupTooLarge { max: 2 }));
         let other = join_app(Some(one.clone()), None, &app("y"), "b", &p("2"), None).err().unwrap();
         assert!(matches!(other.error_type, ErrorType::AlreadyConnected));
+        // nobody is in it: another activity takes the place, the same one goes on
+        let empty = RoomActivity { people: vec![], ..one.clone() };
+        let next = state(join_app(Some(empty.clone()), None, &app("y"), "b", &p("2"), None));
+        assert!(next.id != one.id && next.people == ["b"]);
+        assert_eq!(news("c", Some(&empty), Some(&next)).len(), 2, "one is over, one begins");
+        assert_eq!(state(join_app(Some(empty.clone()), None, &app("x"), "b", &p("2"), None)).id, one.id);
+        let meant = join_app(Some(empty), None, &app("y"), "b", &p("2"), Some(&one.id)).err().unwrap();
+        assert!(matches!(meant.error_type, ErrorType::AlreadyConnected), "they mean the session of another one");
         // a session that is over is not started again by joining it
         for before in [None, Some(one.clone())] {
             let gone = join_app(before, None, &app("x"), "b", &p("2"), Some("old")).err().unwrap();

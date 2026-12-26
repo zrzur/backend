@@ -21,7 +21,7 @@ use revolt_database::{
     },
     voice::{
         change_room_activity, for_outsiders, get_room_activity, is_in_voice_channel, is_stage_channel, join,
-        leave_room_activity, only_here, room_clock, steer, still_here, UserVoiceChannel, WatchStep,
+        leave_room_activity, only_here, room_clock, stands, steer, still_here, UserVoiceChannel, WatchStep,
     },
     Channel, Database, FileUsedForType, User,
 };
@@ -170,9 +170,9 @@ pub(super) fn goes_on(available: &[RoomActivityKind], place: Option<RoomAppPlace
 /// Before somebody goes into an activity of a chat: nobody starts many there.
 /// Joining one costs nothing. A start is no message, so the chat's slowmode
 /// has nothing to do with it.
-pub(super) async fn may_start(room: &Room, user: &User) -> Result<()> {
+pub(super) async fn may_start(room: &Room, user: &User, same: impl Fn(&RoomActivity) -> bool) -> Result<()> {
     let running = get_room_activity(room.channel.id()).await?;
-    if room.place.is_none() || running.is_some_and(|a| goes_on(&room.available, room.place, &a)) {
+    if room.place.is_none() || running.is_some_and(|a| goes_on(&room.available, room.place, &a) && stands(&a, same(&a))) {
         return Ok(());
     }
     a_few("starts", &user.id, STARTS_A_MINUTE).await
@@ -261,7 +261,7 @@ pub async fn join_activity(
     }
     require_in_room(&user, &room).await?;
 
-    may_start(&room, &user).await?;
+    may_start(&room, &user, |a| a.kind == kind).await?;
     let id = room.channel.id();
     let activity = change_room_activity(id, |before| {
         // one that was switched off meanwhile does not stand in the way

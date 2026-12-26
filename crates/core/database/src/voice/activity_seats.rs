@@ -226,7 +226,7 @@ mod tests {
     use super::*;
     use crate::voice::{get_room_activity, join};
     use revolt_models::v0::{RoomActivityKind, RoomAppPlace};
-    use RoomActivityKind::Watch;
+    use RoomActivityKind::{Draw, Watch};
 
     const CHAT: Option<RoomAppPlace> = Some(RoomAppPlace::Chat);
 
@@ -294,6 +294,22 @@ mod tests {
         come_due(&waits, room_clock() + EMPTY_MS + 1).await.unwrap();
         assert!(get_room_activity(&chat).await.unwrap().is_none());
         assert!(until(&waits).await.is_none());
+    }
+
+    /// Everybody left: another one may start at once, with nothing left over
+    #[tokio::test]
+    async fn an_empty_one_is_in_nobodys_way() {
+        let chat = id();
+        let one = change_room_activity(&chat, |now| join(now, Watch, CHAT, "a")).await.unwrap().unwrap();
+        assert!(change_room_activity(&chat, |now| join(now, Draw, CHAT, "b")).await.is_err(), "somebody is in it");
+        leave_slot(&chat, "a").await.unwrap();
+        let other = change_room_activity(&chat, |now| join(now, Draw, CHAT, "b")).await.unwrap().unwrap();
+        assert_ne!(other.id, one.id);
+        assert_eq!((other.kind, other.people, other.ends_at), (Draw, vec!["b".to_string()], None));
+        assert!(until(&seat(&chat, &one.id, EMPTY)).await.is_none() && until(&seat(&chat, &other.id, "b")).await.is_some());
+        // the round for the old one, already on its way, leaves the new one alone
+        come_due(&seat(&chat, &one.id, EMPTY), room_clock() + 10 * EMPTY_MS).await.unwrap();
+        assert_eq!(get_room_activity(&chat).await.unwrap().map(|a| a.id), Some(other.id));
     }
 
     #[tokio::test]

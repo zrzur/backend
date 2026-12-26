@@ -603,7 +603,7 @@ pub async fn open_room_app(
         known_as: Default::default(),
     };
     if data.join.is_none() {
-        may_start(&room, &user).await?;
+        may_start(&room, &user, |a| a.app.as_ref().is_some_and(|app| app.app_id == bot.id)).await?;
     }
     if beside {
         test_opens(&slot, &testers_in(db, &bot, server, &room.channel).await?).await?;
