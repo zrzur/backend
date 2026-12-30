@@ -40,7 +40,26 @@ Clients talk to **Delta** over HTTP and to **Bonfire** over WebSocket. **Autumn*
 - Safety tools: reports, AutoMod, privacy settings and age rules
 - Push notifications and timed cleanup daemons
 
-## What is inside
+## What is where
+
+| Folder or file | What it is |
+| --- | --- |
+| [`crates/`](./crates) | The server itself, in Rust; the table below lists its parts |
+| [`vendor/`](./vendor) | Our own copies of two foreign crates the server is built with |
+| [`docs/`](./docs) | The developer documentation site, and the documents about licences, changes and releases |
+| [`scripts/`](./scripts) | Image builds, the version check, the check of published files, and a Nix shell |
+| [`.github/`](./.github) | Checks that run on GitHub, how to contribute, and how to report a security problem |
+| [`compose.yml`](./compose.yml) | Databases and other services for your own machine |
+| [`livekit.example.yml`](./livekit.example.yml), [`Revolt.docker.toml.example`](./Revolt.docker.toml.example) | Example settings to copy |
+| [`Dockerfile`](./Dockerfile) | Builds the container images |
+| [`.mise/`](./.mise), [`.config/`](./.config) | Short commands for development, and the test runner's settings |
+| [`Cargo.toml`](./Cargo.toml), [`Cargo.lock`](./Cargo.lock), [`rust-toolchain.toml`](./rust-toolchain.toml), [`clippy.toml`](./clippy.toml), [`deny.toml`](./deny.toml) | Settings of the Rust tools |
+| [`ZRZUR_VERSION`](./ZRZUR_VERSION), [`RELEASE.json`](./RELEASE.json) | The version of this source |
+| [`PUBLIC_SOURCE_MANIFEST.json`](./PUBLIC_SOURCE_MANIFEST.json) | The list of reviewed files; `scripts/publication_guard.py` checks it |
+| [`CHANGELOG.md`](./CHANGELOG.md) | What changed in every version |
+| [`LICENSE`](./LICENSE), [`NOTICE`](./NOTICE) | The licence, and where the code comes from |
+
+### The parts of the server
 
 | Crate | Role | Local port |
 | --- | --- | :---: |
@@ -93,7 +112,7 @@ Stop with Ctrl+C, then `mise docker:stop`.
 
 - Sign-up emails of the local stack: http://localhost:14080
 - A client to talk to it: [Zrzur Web](https://github.com/zrzur/web)
-- Nix users: `nix develop`
+- Nix users: `nix develop ./scripts/nix`
 - Faster linking with [mold](https://github.com/rui314/mold) (optional), in `.env`: `BUILDER = "mold --run cargo"`
 
 Ports of the data services from `compose.yml`:
@@ -190,16 +209,16 @@ OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:14318"
 
 - What changed: [CHANGELOG.md](./CHANGELOG.md). Downloads and release notes: [GitHub Releases](https://github.com/zrzur/backend/releases).
 - Zrzur products share one version in the form **YY.M.N**: the year (`26` is 2026), the release line within that year, and the release in that line. For example `26.4.0`. Pre-releases add `-beta.N`. Tags are `v` plus the version, such as `v26.4.0`.
-- The current version is in [`ZRZUR_VERSION`](./ZRZUR_VERSION) and [`RELEASE.json`](./RELEASE.json). [ZRZUR_RELEASE.md](./ZRZUR_RELEASE.md) lists the components of the release and its known limits.
+- The current version is in [`ZRZUR_VERSION`](./ZRZUR_VERSION) and [`RELEASE.json`](./RELEASE.json). [ZRZUR_RELEASE.md](./docs/ZRZUR_RELEASE.md) lists the components of the release and its known limits.
 - `main` is the released version; `beta` is what comes next. Container images are published to `ghcr.io/zrzur` from `main`.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](./CONTRIBUTING.md) first. Open pull requests into `beta`, keep changes focused and keep the attribution. This project follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
+Read [CONTRIBUTING.md](./.github/CONTRIBUTING.md) first. Open pull requests into `beta`, keep changes focused and keep the attribution. This project follows the [Code of Conduct](https://github.com/zrzur/.github/blob/main/CODE_OF_CONDUCT.md).
 
 ## Security
 
-Do not open a public issue for a security problem. Follow [SECURITY.md](./SECURITY.md).
+Do not open a public issue for a security problem. Follow [SECURITY.md](./.github/SECURITY.md).
 
 ## License
 
@@ -207,7 +226,7 @@ Zrzur is an independent chat platform based on the open-source Stoat software (f
 
 - Licence: AGPL-3.0-or-later, see [LICENSE](./LICENSE). Individual crates may supply their own licences.
 - Upstream: [stoatchat/stoatchat](https://github.com/stoatchat/stoatchat), basis tag `v0.16.2`.
-- Notices and changes: [NOTICE](./NOTICE), [MODIFICATIONS.md](./MODIFICATIONS.md), [THIRD-PARTY-LICENSES.md](./THIRD-PARTY-LICENSES.md).
+- Notices and changes: [NOTICE](./NOTICE), [MODIFICATIONS.md](./docs/MODIFICATIONS.md), [THIRD-PARTY-LICENSES.md](./docs/THIRD-PARTY-LICENSES.md).
 
 ## Links
 

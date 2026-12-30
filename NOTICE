@@ -17,7 +17,7 @@ Upstream source (forked on 2026-10-19):
 Original authors: Paul (Pawel) Makles and the Stoat/Revolt contributors.
 All upstream copyright notices are retained in the files concerned.
 Git history was not carried over; this repository starts with a single initial
-commit. Modifications are summarised in MODIFICATIONS.md.
+commit. Modifications are summarised in docs/MODIFICATIONS.md.
 
 
 "Stoat", the Stoat logo and "Toast" are trademarks of Revolt Platforms Ltd.

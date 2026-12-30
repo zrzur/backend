@@ -8,8 +8,6 @@ rust = "1.92.0"
 "github:nextest-rs/nextest" = { version = "0.9.122", version_prefix = "cargo-nextest-" }
 "github:cargo-bins/cargo-quickinstall" = { version = "0.13.13", version_prefix = "cargo-edit-" }
 
-"github:git-town/git-town" = "22.7.1"
-
 [settings]
 experimental = true
 idiomatic_version_file_enable_tools = ["rust"]
