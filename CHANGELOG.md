@@ -4,6 +4,12 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- Voice rooms: a status line, one short text for what a room is doing (`PUT /channels/{id}/voice_status`, up to 100 characters). People in the call who may speak, and those with Manage Channel, can set it; the word filter and the server's AutoMod check it; it goes when the last person leaves.
+- Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
+- Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
+
 ## [27.0.2] - 2026-12-24
 
 ### Added

@@ -631,6 +631,15 @@ pub enum EventV1 {
         id: String,
         data: revolt_models::v0::StageChange,
     },
+    /// The status line of a voice room changed; none: cleared. Not sent when
+    /// the last person leaves, which clears it too
+    VoiceStatusUpdate {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        /// Who changed it
+        user: String,
+    },
     /// Clips or recording in a voice room changed (the whole state)
     VoiceCaptureUpdate {
         id: String,
@@ -641,6 +650,13 @@ pub enum EventV1 {
         channel_id: String,
         sound_id: String,
         user: String,
+    },
+    /// Someone in a call reacted: shown for a moment, never stored
+    VoiceReaction {
+        channel_id: String,
+        user: String,
+        /// A Unicode emoji or the id of a custom one
+        emoji: String,
     },
     /// User's active slowmodes
     UserSlowmodes {

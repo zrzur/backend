@@ -721,6 +721,17 @@ auto_derived!(
         pub id: String,
         /// The states of the users who are connected to the channel
         pub participants: Vec<UserVoiceState>,
+        /// What the people in the room say they are doing
+        #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+        pub status: Option<String>,
+    }
+
+    /// Change the status line of a voice room
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
+    pub struct DataVoiceStatus {
+        /// New line (at most 100 characters); none or an empty one clears it
+        #[cfg_attr(feature = "validator", validate(length(max = 100)))]
+        pub status: Option<String>,
     }
 
     /// Join a voice channel
@@ -751,6 +762,10 @@ auto_derived!(
         pub muted: Option<bool>,
         /// You deafened (true) or undeafened (false) yourself
         pub deafened: Option<bool>,
+        /// The people in this call whose shared screen you have open now (the
+        /// whole list; empty: none). People who are not sharing in this call,
+        /// and yourself, are left out.
+        pub watching: Option<Vec<String>>,
     }
 
     pub struct ChannelSlowmode {
