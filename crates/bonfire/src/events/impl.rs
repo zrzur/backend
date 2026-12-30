@@ -657,8 +657,65 @@ impl State {
         Ok(ready)
     }
 
-    /// Voice states bring their participants into `users` and `members`, so
-    /// a bot without the intent must not even look them up
+    /// Whether what the person may see changed between Ready and now. A ban
+    /// or a role taken away in that time was told to nobody here: the
+    /// session followed nothing yet. `all`: read servers and channels again
+    /// too, not only the memberships.
+    pub async fn rights_changed(&self, db: &Database, all: bool) -> bool {
+        self.compare_rights(db, all).await.unwrap_or_else(|error| {
+            log::warn!("could not read the rights again: {error:?}");
+            false
+        })
+    }
+
+    async fn compare_rights(&self, db: &Database, all: bool) -> Result<bool> {
+        let cache = &self.cache;
+        let members = db.fetch_all_memberships(&cache.user_id).await?;
+        let same = members.len() == cache.members.len()
+            && members.iter().all(|now| {
+                cache.members.get(&now.id.server).is_some_and(|before| {
+                    before.roles == now.roles && before.timeout == now.timeout
+                })
+            });
+        if !same || !all {
+            return Ok(!same);
+        }
+
+        let ids: Vec<String> = cache.servers.keys().cloned().collect();
+        let servers = db.fetch_servers(&ids).await?;
+        let same = servers.len() == cache.servers.len()
+            && servers.iter().all(|now| {
+                cache.servers.get(&now.id).is_some_and(|before| {
+                    before.owner == now.owner
+                        && before.default_permissions == now.default_permissions
+                        && before.roles == now.roles
+                })
+            });
+        if !same {
+            return Ok(true);
+        }
+
+        fn rights(channel: &Channel) -> Option<impl PartialEq + '_> {
+            match channel {
+                Channel::TextChannel {
+                    default_permissions,
+                    role_permissions,
+                    nsfw,
+                    ..
+                } => Some((default_permissions, role_permissions, nsfw)),
+                _ => None,
+            }
+        }
+        let ids: Vec<String> = cache.channels.keys().cloned().collect();
+        let channels = db.fetch_channels(&ids).await?;
+        Ok(channels.iter().any(|now| {
+            cache
+                .channels
+                .get(now.id())
+                .is_some_and(|before| rights(before) != rights(now))
+        }))
+    }
+
     /// What happened in the voice rooms between Ready and the moment this
     /// session followed their topics, as events (once, right after the
     /// first subscribe). Ready is read and sent before the session listens,
@@ -683,6 +740,8 @@ impl State {
         (!events.is_empty()).then_some(EventV1::Bulk { v: events })
     }
 
+    /// Voice states bring their participants into `users` and `members`, so
+    /// a bot without the intent must not even look them up
     pub fn wants_voice_states(&self, fields: &ReadyPayloadFields) -> bool {
         fields.voice_states && self.cache.has_intent(GatewayIntents::VOICE_STATES)
     }

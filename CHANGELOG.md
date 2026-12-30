@@ -13,6 +13,8 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Changed
 
 - Gateway: one Redis connection for the whole service instead of one for every connected person, and each live event is read once instead of once for every reader. Far more people fit on one server, with less memory for each.
+- Gateway: after a break in the connection to Redis everybody starts again with fresh data, some at a time. Before, what was sent during the break was missing without a word.
+- Gateway: a server left or a role lost while a session is starting counts at once.
 - Live events are no longer also copied to RabbitMQ, where nothing of Zrzur reads them. If a consumer of your own does, set `copy_events = true` under `[rabbit]`.
 - Each service may hold up to 100 connections to MongoDB (before 10); `maxPoolSize` in its address still decides.
 

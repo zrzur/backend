@@ -103,6 +103,9 @@ pub struct State {
     /// The voice rooms as Ready told them, until the session follows its
     /// topics: what changed in between is sent then (see `voice_catch_up`)
     pub ready_voice: Option<Vec<(Channel, Vec<v0::UserVoiceState>)>>,
+
+    /// When what the person may see was read for Ready
+    pub rights_read_at: std::time::Instant,
 }
 
 impl State {
@@ -128,6 +131,7 @@ impl State {
             private_topic,
             state: SubscriptionStateChange::Reset,
             ready_voice: None,
+            rights_read_at: std::time::Instant::now(),
         }
     }
 

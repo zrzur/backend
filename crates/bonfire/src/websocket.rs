@@ -56,6 +56,9 @@ const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Longest the reader waits for the session's first subscribe before it
 /// reads the socket anyway
 const LISTEN_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// Past this between reading what a person may see and listening, servers
+/// and channels are read again too, not only their memberships
+const RIGHTS_READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(3);
 /// `Ready` payloads built at the same time; the others wait their turn
 static READY_AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 /// Longest the missed events of a resume may take to send
@@ -487,9 +490,7 @@ async fn client_session(
         .then(|| ulid::Ulid::new().to_string());
 
     // Notify socket we have authenticated.
-    if report_internal_error!(write.lock().await.send(config.encode(&EventV1::Authenticated)).await)
-        .is_err()
-    {
+    if !send_in_time(&write, config.encode(&EventV1::Authenticated), addr).await {
         return;
     }
 
@@ -497,6 +498,7 @@ async fn client_session(
     // so many at a time: after a restart everybody comes back at once, and
     // each needs a dozen questions to the database
     let turn = READY_AT_ONCE.acquire().await;
+    state.rights_read_at = Instant::now();
     let ready_payload = state
         .generate_ready_payload(db, config.get_ready_payload_fields())
         .await;
@@ -511,14 +513,14 @@ async fn client_session(
 
     // serialised (and compressed) before the socket is locked
     let ready_frame = config.encode(&ready_payload);
-    if report_internal_error!(write.lock().await.send(ready_frame).await).is_err() {
+    if !send_in_time(&write, ready_frame, addr).await {
         return;
     }
 
     let slowmodes = fetch_user_slowmodes(&user_id).await.unwrap_or_default();
     if !slowmodes.is_empty() {
         let event = EventV1::UserSlowmodes { slowmodes };
-        if report_internal_error!(write.lock().await.send(config.encode(&event)).await).is_err() {
+        if !send_in_time(&write, config.encode(&event), addr).await {
             return;
         }
     }
@@ -1040,6 +1042,16 @@ async fn listen(
                 break 'out;
             }
 
+            // the same for what the person may see: they left a server or
+            // lost a role meanwhile. They start again with a fresh Ready.
+            if state.rights_changed(db, state.rights_read_at.elapsed() > RIGHTS_READ_AGAIN).await {
+                info!("{addr:?}: rights changed before the session listened, it starts again");
+                if let Some(outlet) = &delivery.outlet {
+                    send_in_time(&outlet.write, lagged_close(), addr).await;
+                }
+                break 'out;
+            }
+
             // the voice rooms changed while Ready was on its way: those
             // events were published before this session listened. Every
             // topic is followed now, so read the rooms again and send what
@@ -1445,12 +1457,10 @@ async fn end_session_socket(
     write: &Mutex<WsWriter>,
 ) {
     info!("Session of {addr:?} is closed or expired, ending the socket");
-    let mut write = write.lock().await;
-    write.send(config.encode(&EventV1::Logout)).await.ok();
-    write
-        .send(async_tungstenite::tungstenite::Message::Close(None))
-        .await
-        .ok();
+    if send_in_time(write, config.encode(&EventV1::Logout), addr).await {
+        let close = async_tungstenite::tungstenite::Message::Close(None);
+        send_in_time(write, close, addr).await;
+    }
 }
 
 async fn fetch_user_slowmodes(user_id: &str) -> Option<Vec<v0::ChannelSlowmode>> {

@@ -16,6 +16,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex as SyncMutex,
     },
+    time::Duration,
 };
 
 use fred::{
@@ -28,7 +29,7 @@ use redis_kiss::{PayloadType, REDIS_PAYLOAD_TYPE, REDIS_URI};
 use revolt_config::report_internal_error;
 use revolt_database::events::client::EventV1;
 use sentry::Level;
-use tokio::sync::{broadcast::error::RecvError, mpsc, Mutex};
+use tokio::sync::{broadcast::error::RecvError, mpsc, Mutex, Notify};
 
 /// Messages the one reader may be behind before some are lost. It does
 /// little for each one, so this is seconds of a very busy service.
@@ -40,6 +41,14 @@ const READER_QUEUE: usize = 16_384;
 /// few, 512 held for a person in 221 servers (2026-11-23). Room is only
 /// taken for what really waits.
 const SESSION_QUEUE: usize = 2048;
+
+/// Longest Redis may take to follow or leave topics. The others wait their
+/// turn behind it, so it must not be for ever.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// After a break in the connection every session starts again, this many
+/// every tenth of a second: all at once would be too much for the database
+const RESTARTS_AT_ONCE: usize = 100;
 
 static HUB: Mutex<Option<Arc<Hub>>> = Mutex::const_new(None);
 
@@ -59,11 +68,25 @@ pub enum Received {
     Closed,
 }
 
+/// How many events a session missed, and the bell that tells it
+#[derive(Default)]
+struct Missed {
+    count: AtomicU64,
+    bell: Notify,
+}
+
+impl Missed {
+    fn add(&self, count: u64) {
+        self.count.fetch_add(count, Ordering::Relaxed);
+        self.bell.notify_one();
+    }
+}
+
 /// The way to one session
 #[derive(Clone)]
 struct Mailbox {
     queue: mpsc::Sender<Heard>,
-    lost: Arc<AtomicU64>,
+    missed: Arc<Missed>,
 }
 
 #[derive(Default)]
@@ -123,7 +146,7 @@ impl Directory {
         for mailbox in followers.values() {
             // never wait for one session: the others would wait with it
             if mailbox.queue.try_send(heard.clone()).is_err() {
-                mailbox.lost.fetch_add(1, Ordering::Relaxed);
+                mailbox.missed.add(1);
             }
         }
     }
@@ -147,12 +170,13 @@ impl Hub {
             .unwrap_or(REDIS_URI.to_string());
 
         let mut builder = fred::types::Builder::from_config(RedisConfig::from_url(&url)?);
-        builder.set_policy(ReconnectPolicy::new_exponential(8, 100, 30_000, 2));
+        // for as long as it takes: giving up would leave everybody deaf
+        builder.set_policy(ReconnectPolicy::new_exponential(0, 100, 5_000, 2));
         builder.with_performance_config(|performance| {
             performance.broadcast_channel_capacity = READER_QUEUE;
         });
         let client = builder.build_subscriber_client()?;
-        client.init().await?;
+        let connection = client.init().await?;
 
         // Let Fred automatically re-subscribe to tracked channels on reconnect.
         client.manage_subscriptions();
@@ -164,14 +188,37 @@ impl Hub {
             next_id: Default::default(),
         });
 
+        // the connection's own task: it ends only when nothing will come
+        // from Redis any more
         let closing = hub.clone();
-        hub.client.on_error(move |error| {
+        tokio::spawn(async move {
+            let end = connection.await;
+            error!("The event reader's connection to Redis ended: {end:?}");
+            closing.close();
+        });
+
+        hub.client.on_error(|error| {
             warn!("Redis subscriber error: {error:?}");
-            // Transient errors (IO, timeout) are handled by the reconnect policy.
-            if let RedisErrorKind::Canceled = error.kind() {
-                closing.close();
-            }
             Ok(())
+        });
+
+        // What was sent while the connection was down reached nobody: a ban
+        // or a closed session may be among it, so every session starts again
+        let mut reconnects = hub.client.reconnect_rx();
+        let restarting = hub.clone();
+        tokio::spawn(async move {
+            while !matches!(reconnects.recv().await, Err(RecvError::Closed)) {
+                let sessions: Vec<_> = {
+                    let directory = restarting.directory();
+                    let sessions = directory.sessions.values();
+                    sessions.map(|mailbox| mailbox.missed.clone()).collect()
+                };
+                warn!("Redis is back: {} sessions start again", sessions.len());
+                for some in sessions.chunks(RESTARTS_AT_ONCE) {
+                    some.iter().for_each(|missed| missed.add(1));
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
         });
 
         let mut messages = hub.client.message_rx();
@@ -184,7 +231,7 @@ impl Hub {
                         // whose they were is not known: every session starts again
                         error!("The event reader fell behind and lost {missed} events");
                         for mailbox in reading.directory().sessions.values() {
-                            mailbox.lost.fetch_add(missed, Ordering::Relaxed);
+                            mailbox.missed.add(missed);
                         }
                     }
                     Err(RecvError::Closed) => break reading.close(),
@@ -246,7 +293,7 @@ impl Hub {
         if fresh.is_empty() {
             return Ok(());
         }
-        let result = self.client.subscribe(names(&fresh)).await;
+        let result = in_time(self.client.subscribe(names(&fresh))).await;
         if result.is_err() {
             self.directory().remove(id, &topics);
         }
@@ -266,8 +313,16 @@ impl Hub {
         if empty.is_empty() {
             return Ok(());
         }
-        self.client.unsubscribe(names(&empty)).await
+        in_time(self.client.unsubscribe(names(&empty))).await
     }
+}
+
+async fn in_time(
+    command: impl std::future::Future<Output = Result<(), RedisError>>,
+) -> Result<(), RedisError> {
+    tokio::time::timeout(COMMAND_TIMEOUT, command)
+        .await
+        .unwrap_or_else(|_| Err(RedisError::new(RedisErrorKind::Timeout, "no answer in time")))
 }
 
 fn names(topics: &[Arc<str>]) -> Vec<String> {
@@ -280,7 +335,7 @@ pub struct Listener {
     id: u64,
     topics: HashSet<Arc<str>>,
     queue: mpsc::Receiver<Heard>,
-    lost: Arc<AtomicU64>,
+    missed: Arc<Missed>,
 }
 
 impl Listener {
@@ -299,7 +354,7 @@ impl Listener {
 
         let id = hub.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, queue) = mpsc::channel(SESSION_QUEUE);
-        let lost = Arc::new(AtomicU64::new(0));
+        let missed = Arc::new(Missed::default());
         {
             let mut directory = hub.directory();
             // (closed in this very moment: the queue has no sender and ends)
@@ -308,7 +363,7 @@ impl Listener {
                     id,
                     Mailbox {
                         queue: sender,
-                        lost: lost.clone(),
+                        missed: missed.clone(),
                     },
                 );
             }
@@ -318,7 +373,7 @@ impl Listener {
             id,
             topics: HashSet::new(),
             queue,
-            lost,
+            missed,
         })
     }
 
@@ -366,14 +421,24 @@ impl Listener {
         self.follow(topics).await
     }
 
-    /// The next event. (Dropping the future loses none.)
+    /// The next event of a topic it (still) follows. (Dropping the future
+    /// loses none.)
     pub async fn next(&mut self) -> Received {
-        match self.queue.recv().await {
-            None => Received::Closed,
-            Some(heard) => match self.lost.load(Ordering::Relaxed) {
-                0 => Received::Message(heard),
-                lost => Received::Lagged(lost),
-            },
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.missed.bell.notified() => {
+                    return Received::Lagged(self.missed.count.load(Ordering::Relaxed));
+                }
+                heard = self.queue.recv() => match heard {
+                    None => return Received::Closed,
+                    Some(heard) if self.topics.contains(&heard.topic) => {
+                        return Received::Message(heard);
+                    }
+                    // it waited while the topic was left: not theirs any more
+                    Some(_) => {}
+                },
+            }
         }
     }
 }
@@ -406,7 +471,7 @@ mod tests {
         (
             Mailbox {
                 queue,
-                lost: Default::default(),
+                missed: Default::default(),
             },
             receiver,
         )
@@ -435,7 +500,7 @@ mod tests {
             assert_eq!(&*first_queue.try_recv().unwrap().topic, "a");
         }
         assert!(second_queue.try_recv().is_ok() && second_queue.try_recv().is_err());
-        assert_eq!(second.lost.load(Ordering::Relaxed), 2);
+        assert_eq!(second.missed.count.load(Ordering::Relaxed), 2);
 
         assert_eq!(&*directory.remove(1, &topics)[0], "b");
         assert_eq!(directory.remove(2, &topics).len(), 1);
@@ -474,6 +539,10 @@ mod tests {
         redis_kiss::publish(topic.clone(), event(2)).await.unwrap();
         assert_eq!(heard(&mut stays).await, 2);
 
+        // what waited is not given out once its topic is left
+        redis_kiss::publish(topic.clone(), event(2)).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
         // and what is left is really left
         let other = format!("{topic}-other");
         stays.follow_only(HashSet::from([other.clone()])).await.unwrap();
@@ -486,5 +555,28 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let directory = hub.directory();
         assert!(directory.topics.is_empty() && directory.sessions.is_empty());
+    }
+
+    /// Redis goes away and comes back: nobody stays deaf without knowing.
+    /// Run by hand while Redis is restarted (`sleep 5; docker restart …`).
+    #[tokio::test]
+    #[ignore]
+    async fn a_restart_of_redis_starts_every_session_again() {
+        let topic = format!("hub-{}", ulid::Ulid::new());
+        let mut listener = Listener::new().await.unwrap();
+        listener.follow([topic.clone()]).await.unwrap();
+        println!("restart Redis now");
+        let next = tokio::time::timeout(Duration::from_secs(120), listener.next());
+        assert!(matches!(next.await.unwrap(), Received::Lagged(_)));
+
+        // the same connection goes on, for this session and for new ones
+        let mut fresh = Listener::new().await.unwrap();
+        assert!(Arc::ptr_eq(&listener.hub, &fresh.hub));
+        let other = format!("{topic}-other");
+        fresh.follow([topic.clone(), other.clone()]).await.unwrap();
+        for (n, topic) in [topic, other].into_iter().enumerate() {
+            redis_kiss::publish(topic, event(n)).await.unwrap();
+            assert_eq!(heard(&mut fresh).await, n);
+        }
     }
 }
