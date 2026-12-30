@@ -1694,6 +1694,7 @@ impl State {
             | EventV1::StageUpdate { .. }
             | EventV1::VoiceCaptureUpdate { .. }
             | EventV1::SoundboardPlay { .. }
+            | EventV1::VoiceReaction { .. }
             | EventV1::UserVoiceStateUpdate { .. } => {
                 return cache.has_intent(GatewayIntents::VOICE_STATES)
             }

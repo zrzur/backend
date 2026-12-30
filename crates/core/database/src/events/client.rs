@@ -642,6 +642,13 @@ pub enum EventV1 {
         sound_id: String,
         user: String,
     },
+    /// Someone in a call reacted: shown for a moment, never stored
+    VoiceReaction {
+        channel_id: String,
+        user: String,
+        /// A Unicode emoji or the id of a custom one
+        emoji: String,
+    },
     /// User's active slowmodes
     UserSlowmodes {
         slowmodes: Vec<ChannelSlowmode>,
