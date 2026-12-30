@@ -6890,7 +6890,6 @@ dependencies = [
 [[package]]
 name = "redis"
 version = "0.23.3"
-source = "git+https://github.com/revoltchat/redis-rs?rev=523b2937367e17bd0073722bf6e23d06042cb4e4#523b2937367e17bd0073722bf6e23d06042cb4e4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7805,7 +7804,6 @@ dependencies = [
 [[package]]
 name = "rocket_cors"
 version = "0.6.0"
-source = "git+https://github.com/lawliet89/rocket_cors?rev=072d90359b23e9b291df6b672c07c93de9c46011#072d90359b23e9b291df6b672c07c93de9c46011"
 dependencies = [
  "http 0.2.12",
  "log",

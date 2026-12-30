@@ -214,20 +214,20 @@
     },
     {
       "path": "Cargo.lock",
-      "sha256": "04a938482c36d36ac166edd882a41b6e2e8e94f48665a1caa0ad04e987d67fde",
-      "bytes": 264905,
+      "sha256": "ef8e536de45b64764ac29b2a853ec28a862869cfbac7cd6124d0e3b4a908d554",
+      "bytes": 264623,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "f8dd673284b68d94da061c086b32131c9d90e145aa6a3d7c2819045f53fa9a52",
-      "bytes": 4744,
+      "sha256": "be178716c988d77787125adf8e2172481c775de85c3e37b065402a9e0e37f3e8",
+      "bytes": 4765,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "Dockerfile",
-      "sha256": "d99844c8ee3f859f6c744a82ebdd60323c5d241b90df47ec78498b8d0f54f087",
-      "bytes": 2317,
+      "sha256": "548e04540aadb04dd6a631cbb61e2a5af589fb6d001f07976686c96e7eaddf6f",
+      "bytes": 2338,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9085,6 +9085,258 @@
       "sha256": "013233534001c5179b26e7cad6b389d3badcddf9cd8fa5ce4d1f79d9cddb9a3e",
       "bytes": 6663,
       "category": "reviewed-build-and-ci"
+    },
+    {
+      "path": "vendor/README.md",
+      "sha256": "8314fe4ad1fd455b65c3421f7c8075c50cdb856d180ca5b23e9decd168969690",
+      "bytes": 792,
+      "category": "public-documentation"
+    },
+    {
+      "path": "vendor/redis/CHANGELOG.md",
+      "sha256": "6e476c37b8dd039799ec8230770becfc150481b4e2e7185e74fe9cf2bd1770fe",
+      "bytes": 33529,
+      "category": "public-documentation"
+    },
+    {
+      "path": "vendor/redis/Cargo.toml",
+      "sha256": "aaeb8d38d0599e2cd2c891f33474c8e4721b312af6d07a33ac5f05c25cf718df",
+      "bytes": 3981,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/LICENSE",
+      "sha256": "500d6bc35e93b68ea9c8b41c37ba2de9357b19f701e1e0acb66a13e92b88144d",
+      "bytes": 1564,
+      "category": "license-and-attribution"
+    },
+    {
+      "path": "vendor/redis/src/acl.rs",
+      "sha256": "24d04e75faf2af3bd8c7076e083a61cb1d3b00bde5ee921c06cc99306f1ee18a",
+      "bytes": 9299,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/aio/async_std.rs",
+      "sha256": "9415e63e1990c1204b0c7eefd1e1e109bdcedd81ec6e7ca3ef006a8a58bc1b48",
+      "bytes": 7842,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/aio/connection.rs",
+      "sha256": "f1d560020b720c19457e4b26fa130a8da1e652631d0a7e7d2b4d0a56776028dd",
+      "bytes": 14285,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/aio/connection_manager.rs",
+      "sha256": "bead8aeb5c60472e0f5cfc684a9419afcb0663e523b8d764c138891924c61cd0",
+      "bytes": 8915,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/aio/mod.rs",
+      "sha256": "16646f1dff8a4257f0f3f8db61b612195feba1950c5194c081f49035e423048f",
+      "bytes": 4603,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/aio/multiplexed_connection.rs",
+      "sha256": "448afd49758e7dec6a89753cc907eaa64a475f01eb318e181852abbfd745098b",
+      "bytes": 13030,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/aio/runtime.rs",
+      "sha256": "e30a56f37dfb226dfde4d90d19e028b6a12c7c8e01f52cb48baf9e16a0621770",
+      "bytes": 1425,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/aio/tokio.rs",
+      "sha256": "a795419ee8405fed70fb33b3171401628299e43b7b3b1aaba7b7a0342e7e2eeb",
+      "bytes": 5895,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/client.rs",
+      "sha256": "e8e59ed599f0a8c7397ed9b2a694003e09d82636655c3203772ae9a15ed59ff0",
+      "bytes": 12266,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/cluster.rs",
+      "sha256": "e0a3f17ccac8a1f289f0e5192108b934867cab6980c70da5da3d2dacb0473df2",
+      "bytes": 28933,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/cluster_async/LICENSE",
+      "sha256": "7f4d8ae1bbfc175954345b1596873417dd9d9ecea31862137e5e2af0d0ccde64",
+      "bytes": 1071,
+      "category": "license-and-attribution"
+    },
+    {
+      "path": "vendor/redis/src/cluster_async/mod.rs",
+      "sha256": "585dd982617daf5dca6d5b3dc2e78f842ac631a94e7f8fe46bff058eb0e678b7",
+      "bytes": 42937,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/cluster_client.rs",
+      "sha256": "8ace0630598494955444c66986b77454885d3af88355931e3a7cd71c3f23c4c1",
+      "bytes": 11822,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/cluster_pipeline.rs",
+      "sha256": "bae2dcddc7a5372e88b48c9cc9536825ae822b9c5deffb1fd5f2d7a41fa51dc9",
+      "bytes": 5655,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/cluster_routing.rs",
+      "sha256": "3803dab9767ce3649720927cdb82c7af2e2c996d2c73f03743aac3e728016187",
+      "bytes": 14930,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/cmd.rs",
+      "sha256": "30321b6ace9c7839aff7c95fdbddf01c3fb217837261b62f26d8332390edd6aa",
+      "bytes": 19240,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/commands/json.rs",
+      "sha256": "ecad9e2655574e06ee9db18040ba99d5384ba314bc1e4bf4d45136be0442de4f",
+      "bytes": 13983,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/commands/macros.rs",
+      "sha256": "dcfc007e18c39c5f2fa194fb6695bb2bd40f621964f12aa47e9a0faba81b788e",
+      "bytes": 12006,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/commands/mod.rs",
+      "sha256": "d3b7fe97eebbe6c0f1f0e0f66c1747feeac85207c7dbf0a19d6cf5728479f886",
+      "bytes": 73188,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/connection.rs",
+      "sha256": "2311e019e294ed7cfa66753c75f161aca1058b10030abe3cefbc47dea5fa14b1",
+      "bytes": 49064,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/geo.rs",
+      "sha256": "e5a2a3b13ec8587ad92122068856721e0b5e555dd2b539b0799c4969de88f2a8",
+      "bytes": 8663,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/lib.rs",
+      "sha256": "b24cf15b23cdfb82f9fa84c64ecd9e7893e7842b81f1f07b7ac0f253612ce29f",
+      "bytes": 15643,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/macros.rs",
+      "sha256": "e4c67b82fbef372829a6c79e4c6b0029115be566cd8c95bd37413457093f9046",
+      "bytes": 302,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/parser.rs",
+      "sha256": "5acb13b5e3ffad6e73ccd4e75f0e4835f2866849cb5d33e3b9e723351f78d1c7",
+      "bytes": 11897,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/pipeline.rs",
+      "sha256": "bde66df66be2d4f44c6f4939774b25613e2b18f6425d063c9be3669537c4e5fb",
+      "bytes": 11625,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/r2d2.rs",
+      "sha256": "d35b9858d262e938cd5bb6ca2c48b529b9c750ec3b955bc9a19e420d8c02d563",
+      "bytes": 1021,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/script.rs",
+      "sha256": "3c5cbd8ad224614ae812c54aa18883bfd2b1fcbe4d4131125fee7fbecd04019a",
+      "bytes": 6506,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/sentinel.rs",
+      "sha256": "0e71538c72c9ff1d6e5867e2b40bad0aabc51c086d6284a1189aca016d5bc592",
+      "bytes": 28300,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/streams.rs",
+      "sha256": "4cee62e60142eb11949e0f02e98e23c61680eb163a9270ce539358581774c572",
+      "bytes": 21592,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/redis/src/types.rs",
+      "sha256": "24603637e60b684c3df01b4672426e7e4e54d01e2cedd12bc8d38f38ba8a76e5",
+      "bytes": 51092,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/rocket_cors/CHANGELOG.md",
+      "sha256": "8c66aa58a46ab4bcab77450b0750323965d55686b77d8f34e6955f1fd7364312",
+      "bytes": 5674,
+      "category": "public-documentation"
+    },
+    {
+      "path": "vendor/rocket_cors/Cargo.toml",
+      "sha256": "df7938dc78b39be3756f716989a01bae54aa1d57a43c0da4c88e05adee692627",
+      "bytes": 1029,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/rocket_cors/LICENSE-APACHE",
+      "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "bytes": 11357,
+      "category": "license-and-attribution"
+    },
+    {
+      "path": "vendor/rocket_cors/LICENSE-MIT",
+      "sha256": "e8ed52613ea3a375086b2c693e0aed522daaa289d17fbc785934d346517f1db2",
+      "bytes": 1084,
+      "category": "license-and-attribution"
+    },
+    {
+      "path": "vendor/rocket_cors/README.md",
+      "sha256": "974aaaeb82c92a6f2dfc6717f38790220efac4fc917fae3d14188d7c3c0ec99b",
+      "bytes": 1326,
+      "category": "public-documentation"
+    },
+    {
+      "path": "vendor/rocket_cors/src/fairing.rs",
+      "sha256": "b39d488d233122f34d4e6a58439d9abe35899078581859eccb65c634b8cf9c85",
+      "bytes": 4552,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/rocket_cors/src/headers.rs",
+      "sha256": "b193e5e5a3a4b0b29d1aef1edaf2b947103afe9e1b2995c2b08ad4323c35126a",
+      "bytes": 8175,
+      "category": "product-source-or-build-manifest"
+    },
+    {
+      "path": "vendor/rocket_cors/src/lib.rs",
+      "sha256": "e9555e3e6006281823441d57a3b94549ab24e81dcd578804db6bc30a42c026ee",
+      "bytes": 74082,
+      "category": "product-source-or-build-manifest"
     }
   ],
   "submodules": []
