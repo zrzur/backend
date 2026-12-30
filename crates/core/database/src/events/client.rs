@@ -784,6 +784,15 @@ impl EventV1 {
         }
     }
 
+    /// Send to the people connected now. When Redis can't be reached the
+    /// event is lost for them, but what caused it is already saved: the
+    /// request must not fail, nor the task behind it end.
+    async fn live(&self, channel: String) {
+        if let Err(e) = redis_kiss::publish(channel, self).await {
+            log::error!("A live event was not delivered: {e:?}");
+        }
+    }
+
     /// Publish helper wrapper
     pub async fn p(self, channel: String) {
         #[cfg(debug_assertions)]
@@ -791,7 +800,7 @@ impl EventV1 {
 
         let redis_channel = self.redis_suffix(channel.clone());
 
-        redis_kiss::publish(redis_channel, &self).await.unwrap();
+        self.live(redis_channel).await;
 
         if let Err(e) = get_amqp().publish_event(channel, &self).await {
             if cfg!(debug_assertions) {
@@ -808,7 +817,7 @@ impl EventV1 {
 
         for channel in &channels {
             let redis_channel = self.redis_suffix(channel.clone());
-            redis_kiss::publish(redis_channel, &self).await.unwrap();
+            self.live(redis_channel).await;
         }
 
         if let Err(e) = get_amqp().publish_event_broadcast(channels, &self).await {
@@ -825,7 +834,7 @@ impl EventV1 {
         #[cfg(debug_assertions)]
         info!("Publishing event to {user}!: {self:?}");
 
-        redis_kiss::publish(format!("{user}!"), &self).await.unwrap();
+        self.live(format!("{user}!")).await;
 
         if let Err(e) = get_amqp().publish_event(user, &self).await {
             if cfg!(debug_assertions) {
@@ -844,7 +853,7 @@ impl EventV1 {
     pub async fn private_broadcast(self, users: Vec<String>) {
         for chunk in users.chunks(PRIVATE_BROADCAST_CHUNK) {
             for user in chunk {
-                redis_kiss::publish(format!("{user}!"), &self).await.unwrap();
+                self.live(format!("{user}!")).await;
             }
             if let Err(e) = get_amqp()
                 .publish_event_broadcast(chunk.to_vec(), &self)

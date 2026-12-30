@@ -40,7 +40,14 @@ const CONNECT_PATIENCE: Duration = Duration::from_secs(60);
 /// the services: they used to panic at once and were restarted over and over
 /// until it was there. They now try again for a minute; after that they fail
 /// as before, so a wrong address or password still shows.
+///
+/// This connection does not come back by itself when it is lost: a service
+/// that reads from queues exits then and is started again (see pushd).
 pub async fn connect_rabbit() -> Connection {
+    connect_with(ConnectionProperties::default()).await
+}
+
+async fn connect_with(properties: ConnectionProperties) -> Connection {
     let config = config().await;
     let uri = format!(
         "amqp://{}:{}@{}:{}",
@@ -51,7 +58,7 @@ pub async fn connect_rabbit() -> Connection {
     );
 
     retry_for(CONNECT_PATIENCE, || {
-        Connection::connect(&uri, ConnectionProperties::default())
+        Connection::connect(&uri, properties.clone())
     })
     .await
     .expect("Failed to connect to RabbitMQ")
@@ -119,7 +126,13 @@ impl AMQP {
     }
 
     pub async fn new_auto() -> Self {
-        Self::new(Arc::new(connect_rabbit().await)).await
+        // only sends: a queue that restarts, or a channel it closes, comes
+        // back by itself. Before, everything sent through it (notifications,
+        // calls, read states) failed until this service was restarted
+        Self::new(Arc::new(
+            connect_with(ConnectionProperties::default().enable_auto_recover()).await,
+        ))
+        .await
     }
 
     /// Make sure the exchanges we publish to exist.
@@ -620,5 +633,28 @@ mod tests {
         assert_eq!(result, Err("refused"));
         // 0.5 + 1 s waited; the next pause of 2 s would pass the end
         assert!(started.elapsed() >= Duration::from_millis(1500));
+    }
+
+    /// Needs a RabbitMQ that is restarted while this runs (by hand):
+    /// sending goes on by itself afterwards, and never waits long meanwhile.
+    #[tokio::test]
+    #[ignore]
+    async fn sending_survives_a_restart_of_the_queue() {
+        let amqp = AMQP::new_auto().await;
+        let (mut failed, mut slowest, mut last) = (0, Duration::ZERO, false);
+        for _ in 0..150 {
+            let started = tokio::time::Instant::now();
+            last = amqp
+                .publish_event("trial".to_string(), &EventV1::Pong {
+                        data: crate::events::client::Ping::Number(1),
+                    })
+                .await
+                .is_ok();
+            slowest = slowest.max(started.elapsed());
+            failed += usize::from(!last);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        println!("failed {failed} of 150, slowest {slowest:?}, last sent {last}");
+        assert!(last && slowest < Duration::from_secs(3));
     }
 }

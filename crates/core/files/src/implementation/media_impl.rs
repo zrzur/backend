@@ -1,5 +1,8 @@
 use anyhow::Result;
-use image::{imageops::FilterType, AnimationDecoder, DynamicImage, ImageBuffer, ImageReader};
+use image::{
+    imageops::FilterType, AnimationDecoder, DynamicImage, ImageBuffer, ImageDecoder, ImageReader,
+    Limits,
+};
 use jxl_oxide::integration::JxlDecoder;
 use revolt_config::report_internal_error;
 use std::io::{BufRead, Read, Seek};
@@ -8,6 +11,10 @@ use tiny_skia::Pixmap;
 use usvg::Transform;
 
 use crate::{MediaError, MediaRepository};
+
+/// The memory one decoded picture may take: the limit the `image` crate has
+/// for the formats it reads itself
+const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
 
 pub struct MediaImpl {
     config: revolt_config::Files,
@@ -92,8 +99,21 @@ impl MediaRepository for MediaImpl {
     ) -> Result<DynamicImage, MediaError> {
         match mime {
             "image/jxl" => {
-                let decoder =
+                let mut decoder =
                     JxlDecoder::new(reader).map_err(|e| MediaError::from(anyhow::anyhow!(e)))?;
+
+                // unlike the other formats it starts without a limit: a
+                // small file could claim a picture that fills the memory
+                if decoder.total_bytes() > MAX_DECODED_BYTES {
+                    return Err(MediaError::ImageProcessingFailed {
+                        cause: "the decoded image is too large".to_string(),
+                    });
+                }
+                let mut limits = Limits::default();
+                limits.max_alloc = Some(MAX_DECODED_BYTES);
+                decoder
+                    .set_limits(limits)
+                    .map_err(|e| MediaError::from(anyhow::anyhow!(e)))?;
 
                 DynamicImage::from_decoder(decoder)
                     .map_err(|e| MediaError::from(anyhow::anyhow!(e)))
@@ -152,6 +172,9 @@ impl MediaRepository for MediaImpl {
     fn is_valid_image<R: Read + BufRead + Seek>(&self, reader: &mut R, mime: &str) -> bool {
         match mime {
             "image/jxl" => jxl_oxide::JxlImage::builder()
+                .alloc_tracker(jxl_oxide::AllocTracker::with_limit(
+                    MAX_DECODED_BYTES as usize,
+                ))
                 .read(reader)
                 .inspect_err(|err| tracing::error!("Failed to read JXL! {err:?}"))
                 .is_ok(),
@@ -248,6 +271,34 @@ mod tests {
         let mut reader = Cursor::new(buf);
         let image = media.decode_image(&mut reader, "image/jpeg").unwrap();
         media.create_thumbnail(image, "attachments");
+    }
+
+    /// The start of a JPEG XL file that claims 2^30 x 2^30 pixels: refused
+    /// before memory is taken for them
+    #[tokio::test]
+    async fn a_jxl_claiming_a_huge_picture_is_refused() {
+        // signature, then the size header, lowest bit first: not "small",
+        // height selector 3 (30 bits), height - 1, ratio 0, the same width
+        let mut bits: Vec<bool> = vec![false, true, true];
+        bits.extend([true; 30]);
+        bits.extend([false; 3]);
+        bits.extend([true, true]);
+        bits.extend([true; 30]);
+        // everything else at its default
+        bits.extend([true, true]);
+        bits.resize(4096, false);
+
+        let mut file = vec![0xff, 0x0a];
+        file.extend(bits.chunks(8).map(|byte| {
+            byte.iter()
+                .enumerate()
+                .fold(0u8, |all, (at, bit)| all | (u8::from(*bit) << at))
+        }));
+
+        let media = MediaImpl::from_config().await;
+        assert!(media
+            .decode_image(&mut Cursor::new(&file), "image/jxl")
+            .is_err());
     }
 
     #[tokio::test]

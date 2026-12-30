@@ -10,6 +10,18 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
 
+### Security
+
+- Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.
+- JPEG XL images have a memory limit when they are read, like the other formats: a small file can no longer claim a picture that fills the memory of the media services.
+- AutoMod reads the address of a link the way browsers do, so a link written in an unusual way is still recognised.
+
+### Fixed
+
+- Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
+- A short outage of Redis no longer makes a request fail whose change is already saved.
+- The words of an AutoMod rule can be separated with the Arabic comma.
+
 ## [27.0.2] - 2026-12-24
 
 ### Added
