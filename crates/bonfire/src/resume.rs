@@ -93,6 +93,7 @@ fn kept_for_resume(event: &EventV1) -> bool {
         EventV1::ChannelStartTyping { .. }
             | EventV1::ChannelStopTyping { .. }
             | EventV1::SoundboardPlay { .. }
+            | EventV1::VoiceReaction { .. }
     )
 }
 
@@ -412,10 +413,12 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
             Scope::Channel(channel_id)
         }
         UserMoveVoiceChannel { to, .. } => Scope::Channel(to),
-        StageUpdate { id, .. } => Scope::Channel(id),
+        StageUpdate { id, .. } | VoiceStatusUpdate { id, .. } => Scope::Channel(id),
         VoiceCaptureUpdate { id, .. } => Scope::Channel(id),
         RoomActivityUpdate { id, .. } | RoomTestActivityUpdate { id, .. } => Scope::Channel(id),
-        SoundboardPlay { channel_id, .. } => Scope::Channel(channel_id),
+        SoundboardPlay { channel_id, .. } | VoiceReaction { channel_id, .. } => {
+            Scope::Channel(channel_id)
+        }
         SoundboardSoundCreate(sound) | SoundboardSoundUpdate(sound) => Scope::Server(&sound.server),
         StickerCreate(sticker) | StickerUpdate(sticker) => Scope::Server(&sticker.server),
         StickerDelete { server, .. } => Scope::Server(server),

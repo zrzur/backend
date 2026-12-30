@@ -221,7 +221,7 @@ pub mod sound_library;
 pub mod tasks;
 
 mod amqp;
-pub use amqp::amqp::AMQP;
+pub use amqp::amqp::{connect_rabbit, AMQP};
 
 #[cfg(feature = "voice")]
 pub mod voice;

@@ -7,6 +7,9 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Added
 
 - Activities in voice rooms of servers (proposal 0067), off by default: a host switches them on with `[features.room_activities]`, then each server with `activities_enabled` (Manage Server). "Watch together" keeps one list and one moment for everyone in it (YouTube links and videos sent in a message the person can read); "Draw and guess" is our own drawing game, served by the new service `activities` (port 14710) on an address of its own. New routes `GET/DELETE /channels/<id>/activity`, `PUT /channels/<id>/activity/<watch|draw>`, `POST /channels/<id>/activity/watch`, and the event `RoomActivityUpdate`. The game's page gets a ticket that works once, for 30 seconds, with a display name and an id that is different in every session; never an account, a session token or a picture's address.
+- Voice rooms: a status line, one short text for what a room is doing (`PUT /channels/{id}/voice_status`, up to 100 characters). People in the call who may speak, and those with Manage Channel, can set it; the word filter and the server's AutoMod check it; it goes when the last person leaves.
+- Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
+- Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
 
 ## [27.0.2] - 2026-12-24
 

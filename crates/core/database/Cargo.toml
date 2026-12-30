@@ -93,7 +93,7 @@ async-trait = { workspace = true }
 async-recursion = { workspace = true }
 
 # Async
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["time"], optional = true }
 
 # Axum Impl
 axum = { workspace = true, optional = true }

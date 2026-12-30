@@ -111,6 +111,12 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("channels", Some(id), _) if matches!(extra, Some("activity" | "room_apps")) => ("room_activity", Some(id)),
                 ("room_apps", _, Method::Post) => ("room_app_ads", None),
                 ("room_apps", _, _) => ("room_app_shelf", None),
+                ("channels", Some(_), Method::Post) if extra == Some("call_reactions") => {
+                    ("call_react", None)
+                }
+                ("channels", Some(id), Method::Put) if extra == Some("voice_status") => {
+                    ("voice_status", Some(id))
+                }
                 // stage hands and speakers: their own bucket per stage
                 ("channels", Some(id), _) if extra == Some("stage") => ("stage", Some(id)),
                 ("channels", Some(id), _) => {
@@ -275,6 +281,8 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "channels" => 15,
             "e2ee" => 60,
             "soundboard_play" => 4,
+            "call_react" => 10,
+            "voice_status" => 3,
             "stage" => 20,
             "room_activity" => 25,
             "room_app_shelf" | "room_app_ads" => 20,
