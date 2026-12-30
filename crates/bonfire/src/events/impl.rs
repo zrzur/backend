@@ -1692,6 +1692,7 @@ impl State {
             | EventV1::VoiceChannelMove { .. }
             | EventV1::VoiceCallUpdate { .. }
             | EventV1::StageUpdate { .. }
+            | EventV1::VoiceStatusUpdate { .. }
             | EventV1::VoiceCaptureUpdate { .. }
             | EventV1::SoundboardPlay { .. }
             | EventV1::VoiceReaction { .. }

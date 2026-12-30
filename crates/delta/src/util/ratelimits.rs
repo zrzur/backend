@@ -109,6 +109,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("channels", Some(_), Method::Post) if extra == Some("call_reactions") => {
                     ("call_react", None)
                 }
+                ("channels", Some(id), Method::Put) if extra == Some("voice_status") => {
+                    ("voice_status", Some(id))
+                }
                 // stage hands and speakers: their own bucket per stage
                 ("channels", Some(id), _) if extra == Some("stage") => ("stage", Some(id)),
                 ("channels", Some(id), _) => {
@@ -271,6 +274,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "e2ee" => 60,
             "soundboard_play" => 4,
             "call_react" => 10,
+            "voice_status" => 3,
             "stage" => 20,
             "servers" => 5,
             "server_import" => 3,

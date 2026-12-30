@@ -52,6 +52,7 @@ mod voice_capture_tests;
 mod voice_join;
 mod voice_rooms;
 mod voice_state;
+mod voice_status;
 mod voice_stop_ring;
 pub(crate) mod webhook_create;
 mod webhook_fetch_all;
@@ -115,6 +116,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         voice_rooms::unmute_in_room,
         voice_stop_ring::stop_ring,
         voice_state::update,
+        voice_status::set_status,
         soundboard_play::play_sound,
         call_react::react_in_call,
         stream_preview::set_preview,

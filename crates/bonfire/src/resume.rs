@@ -413,7 +413,7 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
             Scope::Channel(channel_id)
         }
         UserMoveVoiceChannel { to, .. } => Scope::Channel(to),
-        StageUpdate { id, .. } => Scope::Channel(id),
+        StageUpdate { id, .. } | VoiceStatusUpdate { id, .. } => Scope::Channel(id),
         VoiceCaptureUpdate { id, .. } => Scope::Channel(id),
         SoundboardPlay { channel_id, .. } | VoiceReaction { channel_id, .. } => {
             Scope::Channel(channel_id)

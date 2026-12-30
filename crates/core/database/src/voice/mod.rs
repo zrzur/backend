@@ -23,12 +23,14 @@ mod preview;
 mod ring;
 mod rooms;
 mod stage;
+mod status;
 mod voice_client;
 pub use capture::*;
 pub use preview::*;
 pub use ring::*;
 pub use rooms::*;
 pub use stage::*;
+pub use status::*;
 pub use voice_client::VoiceClient;
 
 /// The most people one voice room holds, whatever its own limit says and
@@ -342,6 +344,7 @@ redis.call('DEL', KEYS[3])
 local speaker = redis.call('SREM', KEYS[10], ARGV[1])
 local hand = redis.call('ZREM', KEYS[11], ARGV[1])
 redis.call('DEL', KEYS[12], KEYS[13])
+if redis.call('SCARD', KEYS[1]) == 0 then redis.call('DEL', KEYS[14]) end
 if redis.call('GET', KEYS[4]) == ARGV[3] then
     redis.call('DEL', KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8], KEYS[9])
 end
@@ -434,7 +437,7 @@ async fn delete_voice_seat(channel: &UserVoiceChannel, user_id: &str) -> Result<
 
     cmd("EVAL")
         .arg(DELETE_VOICE_STATE_SCRIPT)
-        .arg(13)
+        .arg(14)
         .arg(format!("vc_members:{}", &channel.id))
         .arg(format!("vc:{user_id}"))
         .arg(voice_session_key(&channel.id, user_id))
@@ -450,6 +453,8 @@ async fn delete_voice_seat(channel: &UserVoiceChannel, user_id: &str) -> Result<
         // and so does the preview of their screen share
         .arg(preview::preview_key(&channel.id, user_id))
         .arg(preview::cooldown_key(&channel.id, user_id))
+        // the last one out takes the room's status line along
+        .arg(status::status_key(&channel.id))
         .arg(user_id)
         .arg(channel)
         .arg(&channel.id)
@@ -519,6 +524,7 @@ pub async fn delete_channel_voice_state(
     let mut pipeline = Pipeline::new();
     pipeline.del(format!("vc_members:{}", &channel.id));
     pipeline.del(format!("node:{}", &channel.id));
+    pipeline.del(status::status_key(&channel.id));
     // the room is gone: so is its stage
     pipeline.del(stage::topic_key(&channel.id));
     pipeline.del(stage::speakers_key(&channel.id));
@@ -833,6 +839,7 @@ pub async fn get_channel_voice_state(
 
         Ok(Some(v0::ChannelVoiceState {
             id: channel.id.clone(),
+            status: get_voice_status(&channel.id).await?,
             participants,
         }))
     } else {
