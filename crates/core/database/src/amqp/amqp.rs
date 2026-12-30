@@ -1,6 +1,8 @@
 use std::{
     collections::HashSet,
+    future::Future,
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 
 use crate::events::{client::EventV1, rabbit::*};
@@ -27,6 +29,56 @@ pub fn get_amqp() -> &'static AMQP {
 /// never a panic, where none was set up)
 pub fn try_get_amqp() -> Option<&'static AMQP> {
     AMQP_INSTANCE.get()
+}
+
+/// How long a starting service waits for RabbitMQ
+const CONNECT_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Connect to the RabbitMQ of the configuration.
+///
+/// After a restart of the whole server RabbitMQ needs longer to come up than
+/// the services: they used to panic at once and were restarted over and over
+/// until it was there. They now try again for a minute; after that they fail
+/// as before, so a wrong address or password still shows.
+pub async fn connect_rabbit() -> Connection {
+    let config = config().await;
+    let uri = format!(
+        "amqp://{}:{}@{}:{}",
+        &config.rabbit.username,
+        &config.rabbit.password,
+        &config.rabbit.host,
+        &config.rabbit.port,
+    );
+
+    retry_for(CONNECT_PATIENCE, || {
+        Connection::connect(&uri, ConnectionProperties::default())
+    })
+    .await
+    .expect("Failed to connect to RabbitMQ")
+}
+
+/// Run `attempt` until it succeeds or `patience` is over (then its last
+/// error); the pause between two tries doubles from half a second to four.
+async fn retry_for<T, E, F, Fut>(patience: Duration, mut attempt: F) -> std::result::Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::result::Result<T, E>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut pause = Duration::from_millis(500);
+
+    loop {
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(error) if started.elapsed() + pause > patience => return Err(error),
+            Err(error) => {
+                warn!("RabbitMQ is not ready, trying again in {pause:?}: {error}");
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(4));
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -67,24 +119,7 @@ impl AMQP {
     }
 
     pub async fn new_auto() -> Self {
-        let config = revolt_config::config().await;
-
-        let connection = Arc::new(
-            Connection::connect(
-                &format!(
-                    "amqp://{}:{}@{}:{}",
-                    &config.rabbit.username,
-                    &config.rabbit.password,
-                    &config.rabbit.host,
-                    &config.rabbit.port,
-                ),
-                ConnectionProperties::default(),
-            )
-            .await
-            .expect("Failed to connect to RabbitMQ"),
-        );
-
-        Self::new(connection).await
+        Self::new(Arc::new(connect_rabbit().await)).await
     }
 
     /// Make sure the exchanges we publish to exist.
@@ -555,5 +590,35 @@ impl AMQP {
             .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waits_until_it_is_there() {
+        let mut tries = 0;
+        let result = retry_for(Duration::from_secs(60), || {
+            tries += 1;
+            let ready = tries == 3;
+            async move { if ready { Ok("connected") } else { Err("refused") } }
+        })
+        .await;
+
+        assert_eq!(result, Ok("connected"));
+        assert_eq!(tries, 3);
+    }
+
+    #[tokio::test]
+    async fn gives_up_with_the_last_error() {
+        let started = tokio::time::Instant::now();
+        let result: std::result::Result<(), _> =
+            retry_for(Duration::from_secs(2), || async { Err("refused") }).await;
+
+        assert_eq!(result, Err("refused"));
+        // 0.5 + 1 s waited; the next pause of 2 s would pass the end
+        assert!(started.elapsed() >= Duration::from_millis(1500));
     }
 }
