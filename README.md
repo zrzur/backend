@@ -23,7 +23,7 @@
 
 ## What is this
 
-This repository is the server side of [Zrzur](https://zrzur.com), an open-source chat platform for friends and communities. Every Zrzur app talks to it: [web](https://github.com/zrzur/web), [desktop](https://github.com/zrzur/desktop), [mobile](https://github.com/zrzur/mobile), and bots built with [sdk-js](https://github.com/zrzur/sdk-js). To run your own instance, use [self-hosted](https://github.com/zrzur/self-hosted), which starts the container images built from this repository.
+This repository is the server side of [Zrzur](https://zrzur.com), an open-source chat platform for friends and communities. Every Zrzur app talks to it: [web](https://github.com/zrzur/web), [native](https://github.com/zrzur/native), [mobile](https://github.com/zrzur/mobile), and bots built with [sdk-js](https://github.com/zrzur/sdk-js). To run your own instance, use [self-hosted](https://github.com/zrzur/self-hosted), which starts the container images built from this repository.
 
 Clients talk to **Delta** over HTTP and to **Bonfire** over WebSocket. **Autumn** serves files. MongoDB, Redis or Valkey, and RabbitMQ sit behind them.
 
@@ -213,4 +213,4 @@ Zrzur is an independent chat platform based on the open-source Stoat software (f
 - Web app: https://app.zrzur.com
 - Developers: https://developers.zrzur.com
 - Official server: https://zrzur.cc/zrzur
-- Other repositories: [web](https://github.com/zrzur/web) · [desktop](https://github.com/zrzur/desktop) · [mobile](https://github.com/zrzur/mobile) · [voice](https://github.com/zrzur/voice) · [sdk-js](https://github.com/zrzur/sdk-js) · [self-hosted](https://github.com/zrzur/self-hosted) · [website](https://github.com/zrzur/website)
+- Other repositories: [web](https://github.com/zrzur/web) · [native](https://github.com/zrzur/native) · [mobile](https://github.com/zrzur/mobile) · [voice](https://github.com/zrzur/voice) · [sdk-js](https://github.com/zrzur/sdk-js) · [self-hosted](https://github.com/zrzur/self-hosted) · [website](https://github.com/zrzur/website)
