@@ -56,6 +56,8 @@ const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Longest the reader waits for the session's first subscribe before it
 /// reads the socket anyway
 const LISTEN_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// `Ready` payloads built at the same time; the others wait their turn
+static READY_AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 /// Longest the missed events of a resume may take to send
 const REPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Refused resumes one socket may try before it is closed
@@ -492,11 +494,14 @@ async fn client_session(
     }
 
     // Download required data to local cache and send Ready payload.
-    let mut ready_payload = match report_internal_error!(
-        state
-            .generate_ready_payload(db, config.get_ready_payload_fields())
-            .await
-    ) {
+    // so many at a time: after a restart everybody comes back at once, and
+    // each needs a dozen questions to the database
+    let turn = READY_AT_ONCE.acquire().await;
+    let ready_payload = state
+        .generate_ready_payload(db, config.get_ready_payload_fields())
+        .await;
+    drop(turn);
+    let mut ready_payload = match report_internal_error!(ready_payload) {
         Ok(ready_payload) => ready_payload,
         Err(_) => return,
     };
@@ -1731,6 +1736,68 @@ mod socket_tests {
     async fn expect_logout_and_close(socket: &mut Socket) {
         wait_for(socket, "Logout").await;
         assert!(next_event(socket).await.is_none(), "the socket stayed open");
+    }
+
+    /// What one connected person costs, and how long an event takes when many
+    /// are connected. Run by hand, in a process of its own:
+    /// `SESSIONS=1000 <test binary> --ignored --nocapture what_a_person_costs`
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn what_a_person_costs() {
+        use futures::{stream, TryFutureExt};
+        fn kib() -> usize {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|line| line.starts_with("VmRSS")).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse().unwrap()
+        }
+        let count: usize = std::env::var("SESSIONS").map_or(1000, |n| n.parse().unwrap());
+        let db = database().await;
+        let people: Vec<Session> = stream::iter(0..count)
+            .map(|_| async { tokio::spawn(person(db)).await.unwrap() })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+
+        let (before, started) = (kib(), std::time::Instant::now());
+        let mut sockets: Vec<(String, Socket)> = stream::iter(people)
+            .map(|person| async move {
+                let mut socket = connect(db, &person.token, NEVER).await;
+                wait_for(&mut socket, "Ready").await;
+                (person.user_id, socket)
+            })
+            .buffer_unordered(32)
+            .collect()
+            .await;
+        tokio::time::sleep(StdDuration::from_secs(3)).await;
+        println!(
+            "{count} people in {:?}, {} KiB each (both ends of the socket)",
+            started.elapsed() - StdDuration::from_secs(3),
+            (kib() - before) / count
+        );
+        let clients: String = redis_kiss::redis::cmd("INFO")
+            .arg("clients")
+            .query_async(&mut redis_kiss::get_connection().await.unwrap().into_inner())
+            .map_ok(|info: String| info.lines().find(|l| l.starts_with("connected_clients")).unwrap().to_owned())
+            .await
+            .unwrap();
+        println!("Redis: {clients}");
+
+        // one event for each of them, all at once
+        let started = std::time::Instant::now();
+        let sending = stream::iter(sockets.iter().map(|(user, _)| user.clone()).collect::<Vec<_>>())
+            .for_each_concurrent(8, |user| async move {
+                super::EventV1::ChannelAck {
+                    id: "load".to_owned(),
+                    user: user.clone(),
+                    message_id: "load".to_owned(),
+                }
+                .private(user)
+                .await;
+            });
+        let hearing = stream::iter(sockets.iter_mut())
+            .for_each_concurrent(None, |(_, socket)| wait_for(socket, "ChannelAck"));
+        futures::join!(sending, hearing);
+        println!("an event to each of them: {:?} until the last had it", started.elapsed());
     }
 
     #[tokio::test]
