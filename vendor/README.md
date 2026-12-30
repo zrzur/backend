@@ -4,8 +4,8 @@ The server is built with these two crates in versions that crates.io does not
 have. They came from repositories other people own; a deleted or closed
 repository would have stopped every build of ours, so a copy is kept here.
 The source is unchanged but for one line in each `src/lib.rs` that keeps
-their old compiler warnings from failing our build. Benchmarks, examples, tests and what only they need are left
-out of the folder and of `Cargo.toml`.
+their old compiler warnings from failing our build. Benchmarks, examples,
+tests (those inside the source files too) and what only they need are left out.
 
 | Folder | From | Commit | Licence |
 |---|---|---|---|

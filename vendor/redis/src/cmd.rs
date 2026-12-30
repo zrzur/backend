@@ -605,25 +605,3 @@ pub fn pack_command(args: &[Vec<u8>]) -> Vec<u8> {
 pub fn pipe() -> Pipeline {
     Pipeline::new()
 }
-
-#[cfg(test)]
-#[cfg(feature = "cluster")]
-mod tests {
-    use super::Cmd;
-
-    #[test]
-    fn test_cmd_arg_idx() {
-        let mut c = Cmd::new();
-        assert_eq!(c.arg_idx(0), None);
-
-        c.arg("SET");
-        assert_eq!(c.arg_idx(0), Some(&b"SET"[..]));
-        assert_eq!(c.arg_idx(1), None);
-
-        c.arg("foo").arg("42");
-        assert_eq!(c.arg_idx(1), Some(&b"foo"[..]));
-        assert_eq!(c.arg_idx(2), Some(&b"42"[..]));
-        assert_eq!(c.arg_idx(3), None);
-        assert_eq!(c.arg_idx(4), None);
-    }
-}
