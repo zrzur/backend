@@ -586,8 +586,8 @@
     },
     {
       "path": "crates/core/database/Cargo.toml",
-      "sha256": "7c742db774f82b71fd045daf361098c12dbd70f2bce131fc362c4179abf211bd",
-      "bytes": 4019,
+      "sha256": "251b6d4086492b604a52521de04bb83c8212ec169bec33717d93aabc9c6065fa",
+      "bytes": 4040,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -1390,14 +1390,14 @@
     },
     {
       "path": "crates/core/database/src/amqp/amqp.rs",
-      "sha256": "8cd01934a795fbcde263aa2f793a28b2c94aa33411dc8bcb85cdafe06d886202",
-      "bytes": 18115,
+      "sha256": "5fb3ddce2581d7ad5771f537e36ee23afa919ec606e08538eccd9b7d63cbc1d9",
+      "bytes": 20305,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/core/database/src/amqp/mod.rs",
-      "sha256": "2f77047976ae28c4a12e00f779902b603d5d8d82bf9a94ea54b3a622aae1d494",
-      "bytes": 95,
+      "sha256": "279a60edd72f79a94efd0d1dc5154d329125466df1d0d62c50ea3b182127d97f",
+      "bytes": 111,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -1444,8 +1444,8 @@
     },
     {
       "path": "crates/core/database/src/lib.rs",
-      "sha256": "791f24f8d2152b95b2d68bb9536a326586b6d20336049e49363c2b413ea975c0",
-      "bytes": 6424,
+      "sha256": "39ab6786a769310094eba40b911507ca8a10a698c8690b5c13c5e831c3d05475",
+      "bytes": 6442,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5194,8 +5194,8 @@
     },
     {
       "path": "crates/daemons/pushd/src/main.rs",
-      "sha256": "7be38ee8a40f2a4df8644600a1eb1c00fbac7ee8b86060d988fcd92a29bd0181",
-      "bytes": 8131,
+      "sha256": "8d69e92ac9e4d02a26f37728bb13a3224f46beb7a6b188aa4d6dba2eb6493e54",
+      "bytes": 7763,
       "category": "product-source-or-build-manifest"
     },
     {

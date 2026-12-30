@@ -6,7 +6,7 @@ use std::sync::Arc;
 use lapin::{
     options::{BasicConsumeOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions},
     types::{AMQPValue, FieldTable},
-    Channel, Connection, ConnectionProperties,
+    Channel, Connection,
 };
 use revolt_config::{config, Settings};
 use revolt_database::Database;
@@ -35,20 +35,7 @@ async fn main() {
 
     let config = config().await;
 
-    let connection = Arc::new(
-        Connection::connect(
-            &format!(
-                "amqp://{}:{}@{}:{}",
-                &config.rabbit.username,
-                &config.rabbit.password,
-                &config.rabbit.host,
-                &config.rabbit.port,
-            ),
-            ConnectionProperties::default(),
-        )
-        .await
-        .expect("Failed to connect to RabbitMQ"),
-    );
+    let connection = Arc::new(revolt_database::connect_rabbit().await);
 
     // The consumers never come back after the connection to RabbitMQ is
     // lost: exit, and the container is restarted (`restart: always`)
