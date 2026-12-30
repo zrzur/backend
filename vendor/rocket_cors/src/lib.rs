@@ -1,3 +1,6 @@
+// Zrzur: the one change to this copy. A crate from elsewhere is built without its
+// warnings; this folder counts as ours, and they stopped the build.
+#![allow(warnings)]
 /*!
 [![Continuous integration](https://github.com/lawliet89/rocket_cors/actions/workflows/rust.yml/badge.svg)](https://github.com/lawliet89/rocket_cors/actions/workflows/rust.yml)
 [![Repository](https://img.shields.io/github/tag/lawliet89/rocket_cors.svg)](https://github.com/lawliet89/rocket_cors)

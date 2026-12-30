@@ -293,6 +293,9 @@
 //! # }
 //! ```
 //!
+// Zrzur: the one change to this copy. A crate from elsewhere is built without its
+// warnings; this folder counts as ours, and they stopped the build.
+#![allow(warnings, dependency_on_unit_never_type_fallback)]
 #![cfg_attr(
     feature = "script",
     doc = r##"
