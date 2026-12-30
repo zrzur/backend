@@ -7170,6 +7170,7 @@ dependencies = [
 name = "revolt-activity-ticket"
 version = "0.16.2"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
  "ed25519-dalek",
  "hmac 0.12.1",
