@@ -90,9 +90,15 @@ impl DatabaseInfo {
             DatabaseInfo::Reference => Ok(Database::Reference(Default::default())),
             #[cfg(feature = "mongodb")]
             DatabaseInfo::MongoDb { uri, database_name } => {
-                let client = ::mongodb::Client::with_uri_str(uri)
+                let failed = |_| "Failed to init db connection.".to_string();
+                let mut options = ::mongodb::options::ClientOptions::parse(uri)
                     .await
-                    .map_err(|_| "Failed to init db connection.".to_string())?;
+                    .map_err(failed)?;
+                // the driver's own limit is 10 for a whole service, too few
+                // when many people come back at once; `maxPoolSize` in the
+                // address still decides
+                options.max_pool_size.get_or_insert(100);
+                let client = ::mongodb::Client::with_options(options).map_err(failed)?;
 
                 Ok(Database::MongoDb(MongoDb(client, database_name)))
             }

@@ -40,6 +40,9 @@ username = "rabbituser"
 # EXAMPLE ONLY, not for production. A release run with this value refuses to start.
 password = "rabbitpass"
 default_exchange = "revolt.default"
+# Also send every live event to the "events" queue below, for a consumer of
+# your own. Nothing of Zrzur reads it.
+copy_events = false
 
 [rabbit.queues]
 acks = "internal.ack"

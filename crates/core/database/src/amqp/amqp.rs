@@ -554,7 +554,16 @@ impl AMQP {
         Ok(())
     }
 
+    /// The copy of a live event for a consumer of the operator's own, if
+    /// they want it (`rabbit.copy_events`)
     pub async fn publish_event(&self, channel: String, event: &EventV1) -> Result<(), AMQPError> {
+        if !config().await.rabbit.copy_events {
+            return Ok(());
+        }
+        self.copy_event(channel, event).await
+    }
+
+    async fn copy_event(&self, channel: String, event: &EventV1) -> Result<(), AMQPError> {
         let mut headers = FieldTable::default();
         headers.insert("c".into(), AMQPValue::LongString(channel.into()));
 
@@ -578,6 +587,10 @@ impl AMQP {
         channels: Vec<String>,
         event: &EventV1,
     ) -> Result<(), AMQPError> {
+        if !config().await.rabbit.copy_events {
+            return Ok(());
+        }
+
         let mut headers = FieldTable::default();
         headers.insert(
             "c".into(),
@@ -645,7 +658,7 @@ mod tests {
         for _ in 0..150 {
             let started = tokio::time::Instant::now();
             last = amqp
-                .publish_event("trial".to_string(), &EventV1::Pong {
+                .copy_event("trial".to_string(), &EventV1::Pong {
                         data: crate::events::client::Ping::Number(1),
                     })
                 .await

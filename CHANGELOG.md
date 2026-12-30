@@ -10,6 +10,12 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
 
+### Changed
+
+- Gateway: one Redis connection for the whole service instead of one for every connected person, and each live event is read once instead of once for every reader. Far more people fit on one server, with less memory for each.
+- Live events are no longer also copied to RabbitMQ, where nothing of Zrzur reads them. If a consumer of your own does, set `copy_events = true` under `[rabbit]`.
+- Each service may hold up to 100 connections to MongoDB (before 10); `maxPoolSize` in its address still decides.
+
 ### Security
 
 - Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.

@@ -94,6 +94,10 @@ pub struct Rabbit {
     pub username: String,
     pub password: String,
     pub default_exchange: String,
+    /// Also send every live event to the `events` queue, for a consumer of
+    /// your own; nothing of ours reads it
+    #[serde(default)]
+    pub copy_events: bool,
     pub queues: RabbitQueues,
 }
 
