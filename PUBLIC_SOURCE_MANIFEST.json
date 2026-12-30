@@ -9088,8 +9088,8 @@
     },
     {
       "path": "vendor/README.md",
-      "sha256": "353a8c0c6eaca82dcb575e2b91ac804a7fc1e611499889d62d19eebbd98dc4b4",
-      "bytes": 690,
+      "sha256": "461463eb72aa310e5f0283eb4071b5bb16a93569613db036e7cec5e5e42acf1d",
+      "bytes": 790,
       "category": "public-documentation"
     },
     {
@@ -9238,8 +9238,8 @@
     },
     {
       "path": "vendor/redis/src/lib.rs",
-      "sha256": "e79dc2ee15d71df1e4f7619df884384c425f416f54b4f1eca0fb04b14bd063bd",
-      "bytes": 15431,
+      "sha256": "b24cf15b23cdfb82f9fa84c64ecd9e7893e7842b81f1f07b7ac0f253612ce29f",
+      "bytes": 15643,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9334,8 +9334,8 @@
     },
     {
       "path": "vendor/rocket_cors/src/lib.rs",
-      "sha256": "5664a55d5d4bee365b8af26806c7015f8cf792e4e4499c3bd81c558c57b4b156",
-      "bytes": 105733,
+      "sha256": "682a62580d2de98e73a3f37ae927f5d0443b1b706a6f43447b9cf62efed26929",
+      "bytes": 105905,
       "category": "product-source-or-build-manifest"
     },
     {
