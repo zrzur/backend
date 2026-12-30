@@ -751,6 +751,10 @@ auto_derived!(
         pub muted: Option<bool>,
         /// You deafened (true) or undeafened (false) yourself
         pub deafened: Option<bool>,
+        /// The people in this call whose shared screen you have open now (the
+        /// whole list; empty: none). People who are not sharing in this call,
+        /// and yourself, are left out.
+        pub watching: Option<Vec<String>>,
     }
 
     pub struct ChannelSlowmode {
