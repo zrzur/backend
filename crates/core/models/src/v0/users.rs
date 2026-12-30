@@ -777,6 +777,13 @@ auto_derived_partial!(
         pub is_publishing: bool,
         pub screensharing: bool,
         pub camera: bool,
+        /// Whose shared screens this person has open (user ids), as their app
+        /// says; the person sharing sees who is watching
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "Vec::is_empty", default)
+        )]
+        pub watching: Vec<String>,
     },
     "PartialUserVoiceState"
 );

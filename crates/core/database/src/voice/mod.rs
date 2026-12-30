@@ -301,6 +301,7 @@ pub async fn create_voice_state(
         is_publishing: false,
         screensharing: false,
         camera: false,
+        watching: vec![],
     };
 
     Pipeline::new()
@@ -326,6 +327,7 @@ pub async fn create_voice_state(
             voice_state.screensharing,
         )
         .set(format!("camera:{unique_key}"), voice_state.camera)
+        .del(format!("watching:{unique_key}"))
         .query_async::<_, ()>(&mut get_connection().await?.into_inner())
         .await
         .to_internal_error()?;
@@ -344,9 +346,9 @@ redis.call('DEL', KEYS[3])
 local speaker = redis.call('SREM', KEYS[10], ARGV[1])
 local hand = redis.call('ZREM', KEYS[11], ARGV[1])
 redis.call('DEL', KEYS[12], KEYS[13])
-if redis.call('SCARD', KEYS[1]) == 0 then redis.call('DEL', KEYS[14]) end
+if redis.call('SCARD', KEYS[1]) == 0 then redis.call('DEL', KEYS[15]) end
 if redis.call('GET', KEYS[4]) == ARGV[3] then
-    redis.call('DEL', KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8], KEYS[9])
+    redis.call('DEL', KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8], KEYS[9], KEYS[14])
 end
 return speaker * 2 + hand
 ";
@@ -437,7 +439,7 @@ async fn delete_voice_seat(channel: &UserVoiceChannel, user_id: &str) -> Result<
 
     cmd("EVAL")
         .arg(DELETE_VOICE_STATE_SCRIPT)
-        .arg(14)
+        .arg(15)
         .arg(format!("vc_members:{}", &channel.id))
         .arg(format!("vc:{user_id}"))
         .arg(voice_session_key(&channel.id, user_id))
@@ -453,6 +455,7 @@ async fn delete_voice_seat(channel: &UserVoiceChannel, user_id: &str) -> Result<
         // and so does the preview of their screen share
         .arg(preview::preview_key(&channel.id, user_id))
         .arg(preview::cooldown_key(&channel.id, user_id))
+        .arg(format!("watching:{unique_key}"))
         // the last one out takes the room's status line along
         .arg(status::status_key(&channel.id))
         .arg(user_id)
@@ -549,6 +552,7 @@ pub async fn delete_channel_voice_state(
             format!("is_receiving:{unique_key}"),
             format!("screensharing:{unique_key}"),
             format!("camera:{unique_key}"),
+            format!("watching:{unique_key}"),
             unique_key.clone(),
         ]);
     }
@@ -621,6 +625,16 @@ pub async fn update_voice_state(
 
     if let Some(is_receiving) = &partial.is_receiving {
         pipeline.set(format!("is_receiving:{unique_key}"), is_receiving);
+    }
+
+    if let Some(watching) = &partial.watching {
+        let key = format!("watching:{unique_key}");
+        // user ids hold no comma
+        if watching.is_empty() {
+            pipeline.del(key);
+        } else {
+            pipeline.set(key, watching.join(","));
+        }
     }
 
     if let Some(screensharing) = &partial.screensharing {
@@ -777,7 +791,14 @@ pub async fn get_voice_state(
         channel.server_id.as_ref().unwrap_or(&channel.id)
     );
 
-    let (joined_at, is_publishing, is_receiving, screensharing, camera) = get_connection()
+    let (joined_at, is_publishing, is_receiving, screensharing, camera, watching): (
+        _,
+        _,
+        _,
+        _,
+        _,
+        Option<String>,
+    ) = get_connection()
         .await?
         .mget(&[
             format!("joined_at:{unique_key}"),
@@ -785,6 +806,7 @@ pub async fn get_voice_state(
             format!("is_receiving:{unique_key}"),
             format!("screensharing:{unique_key}"),
             format!("camera:{unique_key}"),
+            format!("watching:{unique_key}"),
         ])
         .await
         .to_internal_error()?;
@@ -811,9 +833,39 @@ pub async fn get_voice_state(
             is_publishing,
             screensharing,
             camera,
+            // absent: watching nobody (or a seat from before this was kept)
+            watching: watching
+                .map(|ids| ids.split(',').map(str::to_string).collect())
+                .unwrap_or_default(),
         })),
         _ => Ok(None),
     }
+}
+
+/// The most shared screens one person is shown to watch at once
+pub const WATCHING_MAX: usize = 12;
+
+/// Of the people someone says they watch: those who share their screen in
+/// this channel now, each once, without themselves
+pub async fn watched_screens(
+    channel: &UserVoiceChannel,
+    user_id: &str,
+    said: &[String],
+) -> Result<Vec<String>> {
+    let present = get_voice_channel_members(channel).await?.unwrap_or_default();
+    let mut watching: Vec<String> = Vec::new();
+    for id in said.iter().take(WATCHING_MAX) {
+        if id != user_id
+            && present.contains(id)
+            && !watching.contains(id)
+            && get_voice_state(channel, id)
+                .await?
+                .is_some_and(|state| state.screensharing)
+        {
+            watching.push(id.clone());
+        }
+    }
+    Ok(watching)
 }
 
 pub async fn get_channel_voice_state(
