@@ -23,14 +23,14 @@ async fn main() -> Result<(), rocket::Error> {
         let reconcile_amqp = amqp.clone();
         rocket::tokio::spawn(async move {
             let mut interval = rocket::tokio::time::interval(revolt_voice_ingress::reconcile::INTERVAL);
+            // no quick passes to catch up: several looks in a row must be minutes apart
+            interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
+            let mut reconciler = revolt_voice_ingress::reconcile::Reconciler::default();
             loop {
                 interval.tick().await;
-                if let Err(error) = revolt_voice_ingress::reconcile::reconcile(
-                    &reconcile_client,
-                    &reconcile_db,
-                    &reconcile_amqp,
-                )
-                .await
+                if let Err(error) = reconciler
+                    .pass(&reconcile_client, &reconcile_db, &reconcile_amqp)
+                    .await
                 {
                     log::warn!("voice reconcile failed: {error:?}");
                 }
