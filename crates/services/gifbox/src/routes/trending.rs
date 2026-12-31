@@ -23,7 +23,7 @@ pub struct TrendingQueryParams {
 /// Trending GIFs
 #[utoipa::path(
     get,
-    path = "/featured",
+    path = "/trending",
     tag = "GIFs",
     security(("User Token" = []), ("Bot Token" = [])),
     params(TrendingQueryParams),
