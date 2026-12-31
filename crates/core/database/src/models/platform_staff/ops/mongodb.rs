@@ -578,15 +578,10 @@ impl AbstractPlatformStaff for MongoDb {
     }
 
     async fn staff_users_by_username_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<User>> {
-        // a range on the case-blind `username` index: from the prefix to
-        // the prefix with its last character one higher
-        let Some(last) = prefix.chars().last() else {
+        // a range on the case-blind `username` index
+        let Some(upper) = crate::staff_prefix_upper(prefix) else {
             return Ok(vec![]);
         };
-        let Some(next) = char::from_u32(last as u32 + 1) else {
-            return Ok(vec![]);
-        };
-        let upper = format!("{}{next}", &prefix[..prefix.len() - last.len_utf8()]);
         self.find_with_options(
             "users",
             doc! { "username": { "$gte": prefix, "$lt": upper } },

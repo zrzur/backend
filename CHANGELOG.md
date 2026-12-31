@@ -10,6 +10,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
 
+### Fixed
+
+- Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
+
 ## [27.0.2] - 2026-12-24
 
 ### Added
