@@ -431,6 +431,7 @@ emojis = [128, 128]
 decorations = [512, 512]
 effects = [256, 456]
 stickers = [320, 320]
+previews = [1280, 1280]
 
 [files.s3]
 # Configuration for S3
@@ -638,6 +639,7 @@ banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
 stickers = 512_000
+previews = 8_000_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -681,6 +683,7 @@ banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
 stickers = 512_000
+previews = 8_000_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -708,6 +711,7 @@ banners = 6_000_000
 emojis = 500_000
 sounds = 512_000
 stickers = 512_000
+previews = 8_000_000
 decorations = 2_500_000
 effects = 2_000_000
 
@@ -732,6 +736,39 @@ max_listeners_total = 500
 # Listeners who also get the screen share; past it a listener's join answers
 # `video: false` and the client subscribes to audio only
 max_screen_viewers_total = 150
+
+[features.room_activities]
+# Activities in voice rooms (proposal 0067): a drawing game and watching a
+# video together. Off by default; a server owner switches them on for the
+# server too (Server.activities_enabled).
+enabled = false
+# Watching together: YouTube videos and videos sent on this host
+watch = false
+# "Draw & Guess": needs the activities service (crates/services/activities)
+draw = false
+# Address of that service, one host name per activity. Use a domain of its own,
+# never one below the web app's. Locally: "http://{app}.localhost:14710"
+address = ""
+# Shared with that service, at least 32 random characters. Keep it secret.
+# The service does not read this file: give it ACTIVITIES_ADDRESS and
+# ACTIVITIES_KEY (the same two values) and ACTIVITIES_API (this API's address).
+key = ""
+# Activities of bots: a bot's owner names a web page, people in a voice room
+# open it together through the activities service. Each server switches it on
+# for itself (Server.room_apps).
+apps = false
+# Signs the launch token developers check on their own server: 32 random bytes
+# in Base64 (openssl rand -base64 32). Only the API needs it. Keep it secret.
+launch_key = ""
+# Development on one computer only: activities may point at localhost. Ignored
+# unless `address` is a .localhost name.
+allow_local_targets = false
+# Ads in the shelf of activities, made in the admin console and the same for
+# everybody. Needs `key`: how often one was seen is counted without people.
+ads = false
+# Activities in text channels, direct messages and groups too, not only in
+# voice rooms. Needs voice-ingress, which ends what nobody is in any more.
+chats = false
 
 [features.rich_presence]
 # Rich presence: others see what a person is doing right now ("Playing ...",

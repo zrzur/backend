@@ -11,6 +11,7 @@ use revolt_result::{Result, ValidationProblem, create_error, failed_validation};
 use rocket::{State, serde::json::Json};
 use serde::Serialize;
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{StaffContext, reason};
 use crate::routes::leagues::leagues_enabled;
@@ -108,7 +109,7 @@ async fn check_overlap(db: &Database, season: &v0::LeagueSeason) -> Result<()> {
 pub async fn create(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<v0::DataCreateLeagueSeason>,
+    data: Form<v0::DataCreateLeagueSeason, may::Operations>,
 ) -> Result<Json<v0::LeagueSeasonView>> {
     leagues_enabled().await?;
     staff.require(db, StaffPermission::OperationsManage).await?;
@@ -182,7 +183,7 @@ pub async fn edit(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<v0::DataEditLeagueSeason>,
+    data: Form<v0::DataEditLeagueSeason, may::Operations>,
 ) -> Result<Json<v0::LeagueSeasonView>> {
     leagues_enabled().await?;
     staff.require(db, StaffPermission::OperationsManage).await?;
@@ -252,7 +253,7 @@ pub async fn close(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<super::DataReason>,
+    data: Form<super::DataReason, may::Operations>,
 ) -> Result<Json<v0::LeagueSeasonView>> {
     leagues_enabled().await?;
     staff.require(db, StaffPermission::OperationsManage).await?;
@@ -284,7 +285,7 @@ pub async fn delete(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<super::DataReason>,
+    data: Form<super::DataReason, may::Operations>,
 ) -> Result<Json<LeagueDeleted>> {
     leagues_enabled().await?;
     staff.require(db, StaffPermission::OperationsManage).await?;

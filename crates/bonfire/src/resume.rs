@@ -415,6 +415,7 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         UserMoveVoiceChannel { to, .. } => Scope::Channel(to),
         StageUpdate { id, .. } | VoiceStatusUpdate { id, .. } => Scope::Channel(id),
         VoiceCaptureUpdate { id, .. } => Scope::Channel(id),
+        RoomActivityUpdate { id, .. } | RoomTestActivityUpdate { id, .. } => Scope::Channel(id),
         SoundboardPlay { channel_id, .. } | VoiceReaction { channel_id, .. } => {
             Scope::Channel(channel_id)
         }
@@ -427,6 +428,7 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         }
         EphemeralMessageDelete { channel_id, .. }
         | InteractionModal { channel_id, .. }
+        | InteractionLaunchActivity { channel_id, .. }
         | InteractionStateUpdate { channel_id, .. } => Scope::Channel(channel_id),
         EmojiUpdate { id, .. } => Scope::Emoji(id),
         WebhookCreate(webhook) => Scope::Webhooks(&webhook.channel_id),

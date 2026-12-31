@@ -16,6 +16,10 @@ pub mod oauth_scopes {
     /// Add the app's bot to a server the user manages
     pub const BOT_INSTALL: &str = "bot.install";
 
+    /// What the page of an activity may ask for inside a session. Never
+    /// `bot.install`: nobody is shown a consent page there
+    pub const IN_A_SESSION: [&str; 2] = [IDENTIFY, SERVERS_READ];
+
     pub const ALL: [&str; 4] = [IDENTIFY, SERVERS_READ, APPLICATIONS_COMMANDS, BOT_INSTALL];
 }
 
@@ -23,6 +27,11 @@ pub mod oauth_scopes {
 pub mod oauth_limits {
     /// Authorization codes are single use and live 10 minutes
     pub const CODE_LIFETIME_SECS: i64 = 10 * 60;
+    /// Those of an activity are for its own server at once: 1 minute
+    pub const SESSION_CODE_LIFETIME_SECS: i64 = 60;
+    /// The token of an activity ends with the session. There is none to
+    /// refresh it, so it lasts for a long evening
+    pub const SESSION_TOKEN_LIFETIME_SECS: i64 = 12 * 60 * 60;
     /// Access tokens live 1 hour
     pub const ACCESS_TOKEN_LIFETIME_SECS: i64 = 60 * 60;
     /// Refresh tokens live 30 days and are replaced on every use
@@ -120,7 +129,9 @@ auto_derived!(
         pub access_token: String,
         pub token_type: String,
         pub expires_in: i64,
-        pub refresh_token: String,
+        /// None for a code made inside a session of an activity
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub refresh_token: Option<String>,
         pub scope: String,
     }
 
@@ -134,6 +145,10 @@ auto_derived!(
         pub display_name: Option<String>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub avatar: Option<File>,
+        /// With a token from inside an activity: the person's number there, as
+        /// in the launch token and the list of participants
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub activity_user_id: Option<String>,
     }
 
     /// An application the user authorized

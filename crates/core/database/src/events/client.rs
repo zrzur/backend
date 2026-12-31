@@ -645,6 +645,39 @@ pub enum EventV1 {
         id: String,
         data: revolt_models::v0::VoiceCaptureState,
     },
+    /// The activity of a voice room or a chat changed (the whole state; none: it ended)
+    RoomActivityUpdate {
+        id: String,
+        activity: Option<revolt_models::v0::RoomActivity>,
+        /// Server time in milliseconds since 1970
+        now: u64,
+    },
+    /// Only to the owner and the testers of a published activity: its test
+    /// version in this room changed (none: it ended). It runs beside what
+    /// `RoomActivityUpdate` tells of, one for each app
+    RoomTestActivityUpdate {
+        id: String,
+        app_id: String,
+        activity: Option<revolt_models::v0::RoomActivity>,
+        /// Server time in milliseconds since 1970
+        now: u64,
+    },
+    /// To a bot only: its activity was opened in a room
+    RoomAppSessionStart {
+        session: revolt_models::v0::RoomAppSession,
+    },
+    /// To a bot only: people came or went
+    RoomAppSessionUpdate {
+        session: revolt_models::v0::RoomAppSession,
+    },
+    /// To a bot only: the session is over
+    RoomAppSessionEnd {
+        id: String,
+        app_id: String,
+        channel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_id: Option<String>,
+    },
     /// Someone played a soundboard sound in a voice channel
     SoundboardPlay {
         channel_id: String,
@@ -708,6 +741,13 @@ pub enum EventV1 {
         channel_id: String,
         modal: revolt_models::v0::Modal,
     },
+    /// The bot answered a press with its activity: show its start card (sent
+    /// to the invoking user only). Nothing has started yet
+    InteractionLaunchActivity {
+        interaction_id: String,
+        channel_id: String,
+        app_id: String,
+    },
     /// Suggestions for the option being typed into (sent to the invoking user only)
     InteractionAutocompleteResult {
         id: String,
@@ -753,6 +793,16 @@ pub enum EventV1 {
 /// People named in one queue message of `EventV1::private_broadcast`
 pub const PRIVATE_BROADCAST_CHUNK: usize = 100;
 
+/// Tell others about something that is done. Publishing panics when Redis or
+/// (in a debug build) the queue is gone; what happened stays so, and whoever
+/// did it has to hear that and not a fault.
+pub async fn told(news: impl std::future::Future<Output = ()>) {
+    use futures::FutureExt as _;
+    if std::panic::AssertUnwindSafe(news).catch_unwind().await.is_err() {
+        log::error!("something changed, but its event was not sent");
+    }
+}
+
 impl EventV1 {
     // Shim for legacy redis channel names
     fn redis_suffix(&self, channel: String) -> String {
@@ -776,6 +826,7 @@ impl EventV1 {
             | EphemeralMessageUpdate { .. }
             | EphemeralMessageDelete { .. }
             | InteractionModal { .. }
+            | InteractionLaunchActivity { .. }
             | InteractionAutocompleteResult { .. }
             | ChannelCreate(Channel::DirectMessage { .. } | Channel::Group { .. })
             | ServerCreate { .. } => format!("{channel}!"),

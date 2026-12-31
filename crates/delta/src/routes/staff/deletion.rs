@@ -24,6 +24,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::{StaffContext, reason};
 
 pub(super) const PERMISSION: StaffPermission = StaffPermission::ServersRestrict;
@@ -97,7 +98,7 @@ pub async fn delete_owned(
     voice_client: &State<VoiceClient>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDeleteOwned>,
+    data: Form<DataDeleteOwned, may::Own>,
 ) -> Result<Json<DeleteOwnedResult>> {
     delete_owned_core(db, voice_client, &staff, id, data.into_inner(), None)
         .await
@@ -327,7 +328,7 @@ pub async fn delete_request(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDeletionRequest>,
+    data: Form<DataDeletionRequest, may::DeleteUsers>,
 ) -> Result<Json<ScheduledDeletion>> {
     delete_request_core(db, &staff, id, data.into_inner(), None)
         .await
@@ -462,7 +463,7 @@ pub async fn cancel_delete_request(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDeletionRequest>,
+    data: Form<DataDeletionRequest, may::Own>,
 ) -> Result<Json<ScheduledDeletion>> {
     cancel_delete_request_core(db, &staff, id, data.into_inner())
         .await

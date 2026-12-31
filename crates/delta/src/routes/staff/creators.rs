@@ -17,6 +17,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::Deserialize;
 
+use super::form::{may, Form};
 use super::{StaffContext, reason};
 use crate::routes::community::admin::{creator_change, creator_list};
 
@@ -85,7 +86,7 @@ pub async fn change(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataCreatorChange>,
+    data: Form<DataCreatorChange, may::Creators>,
 ) -> Result<Json<CreatorRecord>> {
     change_core(db, &staff, id, data.into_inner())
         .await

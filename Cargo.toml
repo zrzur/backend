@@ -196,6 +196,7 @@ sha1 = "0.10.6"
 futures-lite = "2.6.1"
 
 # Local packages
+revolt-activity-ticket = { version = "0.16.2", path = "crates/core/activity-ticket" }
 revolt-coalesced = { version = "0.16.2", path = "crates/core/coalesced" }
 revolt-config = { version = "0.16.2", path = "crates/core/config" }
 revolt-database = { version = "0.16.2", path = "crates/core/database" }

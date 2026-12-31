@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use validator::Validate;
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{StaffContext, reason};
 use crate::routes::users::change_requests::{as_edit, status_of, view};
@@ -95,7 +96,7 @@ pub async fn create(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataChangeRequest>,
+    data: Form<DataChangeRequest, may::Support>,
 ) -> Result<Json<StaffChangeRequest>> {
     create_core(db, &staff, id, data.into_inner())
         .await
@@ -286,7 +287,7 @@ pub async fn security(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSecurityChange>,
+    data: Form<DataSecurityChange, may::Support>,
 ) -> Result<Json<StaffChangeRequest>> {
     security_core(db, &staff, id, data.into_inner())
         .await

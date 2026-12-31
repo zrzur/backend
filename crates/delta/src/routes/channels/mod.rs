@@ -35,6 +35,21 @@ mod permissions_set;
 mod permissions_set_member;
 mod permissions_set_default;
 mod permissions_sync;
+mod room_activity;
+pub(crate) mod room_app_shelf;
+mod room_app_sign_in;
+pub(super) mod running_activities;
+pub(crate) mod room_apps;
+#[cfg(test)]
+mod room_apps_tests;
+#[cfg(test)]
+mod room_app_shelf_tests;
+#[cfg(test)]
+mod chat_activities_tests;
+#[cfg(test)]
+mod activities_off_tests;
+#[cfg(test)]
+mod room_activity_tests;
 mod soundboard_play;
 mod stage;
 mod stream_preview;
@@ -79,6 +94,16 @@ mod invite_defaults_tests;
 #[cfg(test)]
 mod masquerade_member_tests;
 
+/// For the activities service only, not in the API's documentation
+pub fn activity_service_routes() -> Vec<Route> {
+    rocket::routes![room_activity::still_there, room_apps::place, room_apps::avatar, room_apps::launch_keys]
+}
+
+/// `/room_apps`: the shelf, for every kind of chat
+pub fn shelf_routes() -> (Vec<Route>, OpenApi) {
+    openapi_get_routes_spec![room_app_shelf::fetch_shelf, room_app_shelf::fetch_card, room_app_shelf::ad_seen]
+}
+
 pub fn routes() -> (Vec<Route>, OpenApi) {
     openapi_get_routes_spec![
         channel_ack::ack,
@@ -121,6 +146,16 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         call_react::react_in_call,
         stream_preview::set_preview,
         stream_preview::fetch_preview,
+        room_activity::fetch_activity,
+        room_activity::join_activity,
+        room_activity::leave_activity,
+        room_activity::steer_watch,
+        room_apps::fetch_room_apps,
+        room_apps::open_room_app,
+        room_apps::fresh_launch_token,
+        room_apps::friends,
+        room_app_sign_in::authorize_in_room_app,
+        room_app_sign_in::authenticate_in_room_app,
         voice_capture::fetch_capture,
         voice_capture::switch_clips,
         voice_capture::set_consent,

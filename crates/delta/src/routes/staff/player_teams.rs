@@ -14,6 +14,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{StaffContext, reason};
 use crate::routes::teams::validate::{check_name, check_tag};
@@ -89,7 +90,7 @@ pub async fn act(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataTeamAction>,
+    data: Form<DataTeamAction, may::RestrictServers>,
 ) -> Result<Json<TeamActionResult>> {
     staff.require(db, StaffPermission::ServersRestrict).await?;
     let data = data.into_inner();

@@ -78,6 +78,7 @@ pub async fn edit(
         && data.role_name_styles_disabled.is_none()
         && data.forums_disabled.is_none()
         && data.events_enabled.is_none()
+        && data.activities_enabled.is_none()
         && data.media_filter.is_none()
         && data.tournaments.is_none()
         && data.default_notifications.is_none()
@@ -105,6 +106,7 @@ pub async fn edit(
         || data.role_name_styles_disabled.is_some()
         || data.forums_disabled.is_some()
         || data.events_enabled.is_some()
+        || data.activities_enabled.is_some()
         || data.media_filter.is_some()
         || data.tournaments.is_some()
         || data.default_notifications.is_some()
@@ -115,6 +117,13 @@ pub async fn edit(
         || !data.remove.is_empty()
     {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageServer)?;
+    }
+
+    // nothing to switch on where the host has none; off again always works
+    if data.activities_enabled == Some(true) && !revolt_config::config().await.features.room_activities.enabled {
+        return Err(create_error!(FeatureDisabled {
+            feature: "room_activities".to_string()
+        }));
     }
 
     // Discover lists only servers anyone can join: a server that needs
@@ -168,6 +177,7 @@ pub async fn edit(
         role_name_styles_disabled,
         forums_disabled,
         events_enabled,
+        activities_enabled,
         media_filter,
         tournaments,
         default_notifications,
@@ -206,6 +216,7 @@ pub async fn edit(
         role_name_styles_disabled,
         forums_disabled,
         events_enabled,
+        activities_enabled,
         media_filter,
         tournaments,
         default_notifications,
@@ -482,6 +493,11 @@ pub async fn edit(
         if let Err(error) = revolt_database::cancel_all_of_server(db, &server.id, &user.id).await {
             log::error!("cancelling the tournaments of {}: {error:?}", server.id);
         }
+    }
+
+    // activities switched off: what runs in the rooms is over
+    if partial.activities_enabled == Some(false) {
+        revolt_database::voice::end_room_activities(&server.channels).await?;
     }
 
     // a new ticket bot joins every ticket; the old one leaves them

@@ -19,6 +19,7 @@ use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{StaffContext, reason};
 
@@ -195,7 +196,7 @@ pub async fn edit(
     staff: StaffContext,
     name: &str,
     id: &str,
-    data: Json<DataEditDocument>,
+    data: Form<DataEditDocument, may::Own>,
 ) -> Result<Json<Value>> {
     staff.require_owner_step_up(db).await?;
     let c = collection(name)?;

@@ -29,7 +29,7 @@ mod root;
 pub(crate) mod safety;
 mod servers;
 mod soundboard_library;
-mod staff;
+pub(crate) mod staff;
 mod support;
 mod sync;
 pub(crate) mod teams;
@@ -88,6 +88,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/interactions" => interactions::routes(),
             "/oauth2" => oauth::routes(),
             "/channels" => channels::routes(),
+            "/room_apps" => channels::shelf_routes(),
             "/servers" => servers::routes(),
             "/teams" => teams::routes(),
             "/leagues" => leagues::routes(),
@@ -130,6 +131,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
             "/interactions" => interactions::routes(),
             "/oauth2" => oauth::routes(),
             "/channels" => channels::routes(),
+            "/room_apps" => channels::shelf_routes(),
             "/servers" => servers::routes(),
             "/teams" => teams::routes(),
             "/leagues" => leagues::routes(),
@@ -166,6 +168,7 @@ pub fn mount(config: Settings, mut rocket: Rocket<Build>) -> Rocket<Build> {
     // owner's badge command: kept out of the public OpenAPI document
     rocket
         .mount("/staff", staff::routes())
+        .mount("/activities", channels::activity_service_routes())
         .mount("/discover/review", discover_review::routes())
         .mount("/team/desk", team_desk::routes())
         .mount("/badges/command", badges::command::routes())

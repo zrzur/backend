@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use crate::{
-    events::client::EventV1, Category, Database, File, PartialServer, Server, SystemMessage, User,
+    events::client::{told, EventV1}, Category, Database, File, PartialServer, Server, SystemMessage, User,
     AMQP,
 };
 
@@ -1431,6 +1431,10 @@ impl Channel {
                 }
 
                 db.remove_user_from_group(id, &user.id).await?;
+                #[cfg(feature = "voice")]
+                if let Err(error) = crate::voice::leave_activity_in(std::slice::from_ref(id), &user.id).await {
+                    log::warn!("still in the activity of a group they left: {error:?}");
+                }
 
                 EventV1::ChannelGroupLeave {
                     id: id.to_string(),
@@ -1476,6 +1480,11 @@ impl Channel {
 
     /// Delete a channel
     pub async fn delete(&self, db: &Database) -> Result<()> {
+        // what runs in the room is over at once, whatever LiveKit says
+        #[cfg(feature = "voice")]
+        if let Err(error) = crate::voice::end_all_in(&[self.id().to_string()]).await {
+            log::error!("ending the activity of room {}: {error:?}", self.id());
+        }
         // a channel's threads (and forum posts) go with it
         if let Channel::TextChannel { parent: None, .. } = self {
             for archived in [false, true] {
@@ -1485,12 +1494,9 @@ impl Channel {
                         break;
                     }
                     for thread in threads {
-                        EventV1::ChannelDelete {
-                            id: thread.id().to_string(),
-                        }
-                        .p(thread.id().to_string())
-                        .await;
                         db.delete_channel(&thread).await?;
+                        let id = thread.id().to_string();
+                        told(EventV1::ChannelDelete { id: id.clone() }.p(id)).await;
                     }
                 }
             }
@@ -1533,11 +1539,13 @@ impl Channel {
             db.delete_e2ee_channel(self.id()).await?;
         }
 
-        let id = self.id().to_string();
-        EventV1::ChannelDelete { id: id.clone() }.p(id).await;
         // TODO: missing functionality:
         // - group invites
-        db.delete_channel(self).await
+        db.delete_channel(self).await?;
+        // only now: an event that cannot be sent must not keep the room
+        let id = self.id().to_string();
+        told(EventV1::ChannelDelete { id: id.clone() }.p(id)).await;
+        Ok(())
     }
 }
 

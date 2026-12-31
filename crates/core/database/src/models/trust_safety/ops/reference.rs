@@ -133,6 +133,19 @@ impl AbstractTrustSafety for ReferenceDb {
         Ok(cases)
     }
 
+    async fn fetch_safety_reporters_since(&self, target_id: &str, since: i64) -> Result<Vec<String>> {
+        let store = self.trust_safety.lock().await;
+        let mut people: Vec<String> = store
+            .cases
+            .iter()
+            .filter(|c| c.target.id == target_id && c.created_at >= since && c.public_reporter.is_none())
+            .map(|c| c.reporter_id.clone())
+            .collect();
+        people.sort();
+        people.dedup();
+        Ok(people)
+    }
+
     async fn count_safety_reporters(
         &self,
         kind: SafetyTargetKind,

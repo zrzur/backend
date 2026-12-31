@@ -23,14 +23,14 @@ async fn main() -> Result<(), rocket::Error> {
         let reconcile_amqp = amqp.clone();
         rocket::tokio::spawn(async move {
             let mut interval = rocket::tokio::time::interval(revolt_voice_ingress::reconcile::INTERVAL);
+            // no quick passes to catch up: several looks in a row must be minutes apart
+            interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
+            let mut reconciler = revolt_voice_ingress::reconcile::Reconciler::default();
             loop {
                 interval.tick().await;
-                if let Err(error) = revolt_voice_ingress::reconcile::reconcile(
-                    &reconcile_client,
-                    &reconcile_db,
-                    &reconcile_amqp,
-                )
-                .await
+                if let Err(error) = reconciler
+                    .pass(&reconcile_client, &reconcile_db, &reconcile_amqp)
+                    .await
                 {
                     log::warn!("voice reconcile failed: {error:?}");
                 }
@@ -42,6 +42,19 @@ async fn main() -> Result<(), rocket::Error> {
             }
         });
     }
+
+    // Seats of activities in chats that ran out. Several of these daemons share the work.
+    rocket::tokio::spawn(async move {
+        let mut interval = rocket::tokio::time::interval(std::time::Duration::from_secs(5));
+        interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let now = revolt_database::voice::room_clock();
+            if let Err(error) = revolt_database::voice::sweep_activity_seats(now).await {
+                log::warn!("activity seats: {error:?}");
+            }
+        }
+    });
 
     let _rocket = build()
         .manage(database)

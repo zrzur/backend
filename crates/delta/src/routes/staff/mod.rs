@@ -18,10 +18,11 @@ mod content;
 mod creators;
 mod data;
 mod deletion;
-mod desk;
+pub(crate) mod desk;
 mod detail;
 mod discover;
 mod emails;
+mod form;
 mod guard;
 mod health;
 mod metrics;
@@ -37,6 +38,8 @@ mod policies;
 mod ranks;
 mod review;
 mod room;
+mod room_app_ads;
+mod room_apps;
 mod safety;
 mod security;
 mod server_content;
@@ -54,6 +57,7 @@ pub(crate) use desk::{
     CODE_FIELD as DESK_CODE_FIELD, answers_privately as desk_answers_privately,
     hides_field_from_bot as desk_hides_field_from_bot, keeps_options as desk_keeps_options,
 };
+use form::{may, Form};
 pub use guard::StaffContext;
 pub use metrics::Metrics;
 
@@ -183,6 +187,20 @@ pub fn routes() -> Vec<Route> {
         bots::verifications,
         bots::decide_verification,
         bots::unverify,
+        room_app_ads::list,
+        room_app_ads::detail,
+        room_app_ads::create,
+        room_app_ads::change,
+        room_app_ads::plan,
+        room_app_ads::stop,
+        room_app_ads::numbers,
+        room_apps::list,
+        room_apps::changes,
+        room_apps::detail,
+        room_apps::decide,
+        room_apps::take_up,
+        room_apps::stop,
+        room_apps::resume,
         bots::delete,
         deletion::delete_owned,
         deletion::delete_request,
@@ -714,7 +732,7 @@ async fn set_member(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSetMember>,
+    data: Form<DataSetMember, may::Staff>,
 ) -> Result<Json<StaffMember>> {
     set_member_core(db, &staff, id, data.into_inner())
         .await
@@ -850,7 +868,7 @@ async fn disable_member(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::Staff>,
 ) -> Result<()> {
     disable_member_core(db, &staff, id, data.into_inner()).await
 }
@@ -910,7 +928,7 @@ async fn revoke_member_sessions(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::Staff>,
 ) -> Result<Json<usize>> {
     revoke_member_sessions_core(db, &staff, id, data.into_inner())
         .await

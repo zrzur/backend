@@ -132,6 +132,18 @@ pub struct RevoltFeatures {
     /// activity
     #[serde(default)]
     pub rich_presence_steam: bool,
+    /// Activities in voice rooms may be used here (each server switches them
+    /// on for itself)
+    pub room_activities: bool,
+    /// Activities of bots may be used here (each server switches them on for
+    /// itself)
+    #[serde(default)]
+    pub room_apps: bool,
+    /// Ads may be shown in the shelf of activities
+    #[serde(default)]
+    pub room_app_ads: bool,
+    /// Activities in text channels, direct messages and groups too
+    pub room_activity_chats: bool,
     /// Voice on a weak connection: whether the app steps down, and when
     pub voice_weak_network: VoiceWeakNetworkFeature,
     /// Whether voice clips are on
@@ -329,6 +341,11 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
                 && config.features.server_import.link_fetch,
             saved_reminders: config.features.saved_reminders.enabled,
             rich_presence: config.features.rich_presence.enabled,
+            room_activities: config.features.room_activities.watch_on()
+                || config.features.room_activities.draw_on(&config.hosts.app),
+            room_apps: crate::routes::bots::room_app::apps_on(&config).is_ok(),
+            room_app_ads: config.features.room_activities.ads_on(),
+            room_activity_chats: config.features.room_activities.chats_on(),
             rich_presence_steam: config.features.rich_presence.enabled
                 && config.features.rich_presence.steam_enabled
                 && config.api.connections.steam.enabled(),

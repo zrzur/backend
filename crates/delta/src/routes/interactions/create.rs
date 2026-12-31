@@ -357,6 +357,8 @@ async fn command(
     }
 
     let options = match command.kind {
+        // the app opens the start card itself; the bot hears of the session
+        ApplicationCommandType::EntryPoint => return Err(create_error!(InvalidOperation)),
         ApplicationCommandType::ChatInput => {
             if data.target_id.is_some() {
                 return Err(create_error!(InvalidOperation));

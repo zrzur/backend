@@ -156,7 +156,7 @@ impl StaffRole {
 }
 
 impl StaffPermission {
-    pub const ALL: [StaffPermission; 35] = [
+    pub const ALL: [StaffPermission; 36] = [
         StaffPermission::DashboardRead,
         StaffPermission::AnalyticsRead,
         StaffPermission::UsersRead,
@@ -186,6 +186,7 @@ impl StaffPermission {
         StaffPermission::BadgesManage,
         StaffPermission::CreatorsManage,
         StaffPermission::OfficialManage,
+        StaffPermission::AdsManage,
         StaffPermission::TeamManage,
         StaffPermission::ReviewsDecide,
         StaffPermission::ReviewsDesigns,
@@ -226,6 +227,7 @@ impl StaffPermission {
             BadgesManage => "platform.badges.manage",
             CreatorsManage => "platform.creators.manage",
             OfficialManage => "platform.official.manage",
+            AdsManage => "platform.ads.manage",
             TeamManage => "platform.team.manage",
             ReviewsDecide => "platform.reviews.decide",
             ReviewsDesigns => "platform.reviews.designs",

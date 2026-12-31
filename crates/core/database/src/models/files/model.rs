@@ -83,6 +83,11 @@ auto_derived!(
         RoleIcon,
         CommunityItem,
         ServerEventCover,
+        RoomAppCover,
+        RoomAppPreview,
+        RoomAppIcon,
+        /// Icon, cover or preview of an ad in the shelf of activities
+        RoomAppAd,
         TeamLogo,
         TeamBanner,
         SoundboardSound,
@@ -394,6 +399,65 @@ impl File {
             FileUsedFor {
                 id: parent.to_owned(),
                 object_type: FileUsedForType::ServerEventCover,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for the cover of a bot's activity (same rules as a server
+    /// banner)
+    pub async fn use_room_app_cover(db: &Database, id: &str, parent: &str, uploader_id: &str) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "banners",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::RoomAppCover,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for the preview of a bot's activity
+    pub async fn use_room_app_preview(db: &Database, id: &str, parent: &str, uploader_id: &str) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            "previews",
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::RoomAppPreview,
+            },
+            uploader_id.to_owned(),
+        )
+        .await
+    }
+
+    /// A copy of a bot's picture for its activity. It stays when the bot takes
+    /// another one
+    pub async fn copy_room_app_icon(db: &Database, avatar: &File, bot_id: &str) -> Result<File> {
+        let copy = File::copy_unused(db, avatar, bot_id).await?;
+        db.find_and_use_attachment(
+            &copy.id,
+            &copy.tag,
+            FileUsedFor {
+                id: bot_id.to_owned(),
+                object_type: FileUsedForType::RoomAppIcon,
+            },
+            bot_id.to_owned(),
+        )
+        .await
+    }
+
+    /// Use a file for an ad in the shelf (`icons`, `banners` or `previews`)
+    pub async fn use_room_app_ad(db: &Database, tag: &str, id: &str, parent: &str, uploader_id: &str) -> Result<File> {
+        db.find_and_use_attachment(
+            id,
+            tag,
+            FileUsedFor {
+                id: parent.to_owned(),
+                object_type: FileUsedForType::RoomAppAd,
             },
             uploader_id.to_owned(),
         )

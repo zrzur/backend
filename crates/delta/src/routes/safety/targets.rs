@@ -15,7 +15,7 @@ use revolt_database::{
     SAFETY_EVIDENCE_RETENTION_MS,
 };
 use revolt_models::v0::{
-    DataSafetyTarget, MessageSort, SafetyContextMessage, SafetyEvidence, SafetyEvidenceFile,
+    DataSafetyTarget, MessageSort, RoomAppAd, RoomAppAdState, SafetyContextMessage, SafetyEvidence, SafetyEvidenceFile,
     SafetyProfileFacet, SafetyTarget, SafetyTargetKind,
 };
 use revolt_database::util::bridge::v0::ProfileViewer;
@@ -198,6 +198,19 @@ pub(crate) fn community_item_evidence(item: &CommunityItem, now: i64) -> SafetyE
     snap.files = vec![file_ref(&item.file)];
     snap.metadata.insert("kind".into(), format!("{:?}", item.kind));
     snap.metadata.insert("revision".into(), item.revision.to_string());
+    snap
+}
+
+pub(crate) fn ad_evidence(ad: &RoomAppAd, now: i64) -> SafetyEvidence {
+    let mut snap = evidence(SafetyTargetKind::RoomAppAd, &ad.id, now);
+    snap.title = Some(if ad.name.is_empty() { ad.advertiser.clone() } else { ad.name.clone() });
+    snap.content = ad.words.get("en").map(|words| format!("{}\n{}", words.line, words.text));
+    for (what, value) in [("advertiser", Some(&ad.advertiser)), ("payer", ad.payer.as_ref()), ("url", ad.url.as_ref()), ("app_id", ad.app_id.as_ref())] {
+        if let Some(value) = value {
+            snap.metadata.insert(what.into(), value.clone());
+        }
+    }
+    snap.metadata.insert("revision".into(), ad.revision.to_string());
     snap
 }
 
@@ -572,7 +585,14 @@ pub async fn resolve(
             }
             let visible = if input.kind == SafetyTargetKind::DiscoverBot {
                 bot.discoverable
-            } else if bot.public || bot.discoverable {
+            } else if bot.public
+                || bot.discoverable
+                // everybody can open its activity, or could before it was
+                // paused or changed; a tester opens it earlier than that
+                || bot.room_app.as_ref().is_some_and(|app| {
+                    app.state == revolt_models::v0::RoomAppState::Published || app.look.is_some() || app.testers.contains(&reporter.id)
+                })
+            {
                 true
             } else if let Some(server_id) = &input.server_id {
                 // a private bot is visible to people who share a server with it
@@ -598,6 +618,16 @@ pub async fn resolve(
                 resolved.evidence.push(message_evidence(db, &message, now).await?);
                 set_channel(&mut resolved, channel);
             }
+        }
+
+        SafetyTargetKind::RoomAppAd => {
+            // made by the platform's team: there is no owner to act against,
+            // the team stops the ad
+            let ad = db.fetch_room_app_ad(id).await.map_err(not_found)?;
+            if matches!(ad.state, RoomAppAdState::Draft) {
+                return Err(create_error!(NotFound));
+            }
+            resolved.evidence.push(ad_evidence(&ad, now));
         }
 
         SafetyTargetKind::CommunityItem => {

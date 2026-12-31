@@ -3774,3 +3774,12 @@ async fn nobody_decides_about_their_own_listing() {
     assert_eq!(old_route(listed[0].clone()).await, Status::NoContent);
     assert_eq!(records(&harness, "Success").await, 2);
 }
+
+#[path = "test_room_apps.rs"]
+mod room_apps_tests;
+
+#[path = "test_room_app_ads.rs"]
+mod room_app_ads_tests;
+
+#[path = "test_form.rs"]
+mod test_form;

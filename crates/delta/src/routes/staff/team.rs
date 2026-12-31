@@ -26,6 +26,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::StaffContext;
 use crate::routes::team_desk::{
     self, IdentityView, identity_view, length_problem, member_word, no_identity, role_name,
@@ -432,7 +433,7 @@ pub async fn counting(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataCounting>,
+    data: Form<DataCounting, may::Team>,
 ) -> Result<Json<StaffTeamPerson>> {
     counting_core(db, &staff, id, data.into_inner())
         .await
@@ -497,7 +498,7 @@ pub async fn away(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataAway>,
+    data: Form<DataAway, may::Team>,
 ) -> Result<Json<StaffTeamPerson>> {
     away_core(db, &staff, id, data.into_inner()).await.map(Json)
 }
@@ -569,7 +570,7 @@ pub async fn note(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataNote>,
+    data: Form<DataNote, may::Team>,
 ) -> Result<Json<StaffTeamPerson>> {
     note_core(db, &staff, id, data.into_inner()).await.map(Json)
 }
@@ -623,7 +624,7 @@ pub async fn remove(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataRemoveVolunteer>,
+    data: Form<DataRemoveVolunteer, may::Team>,
 ) -> Result<Json<StaffTeamPerson>> {
     remove_core(db, &staff, id, data.into_inner())
         .await

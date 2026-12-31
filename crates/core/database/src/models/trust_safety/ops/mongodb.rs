@@ -210,6 +210,16 @@ impl AbstractTrustSafety for MongoDb {
         .await
     }
 
+    async fn fetch_safety_reporters_since(&self, target_id: &str, since: i64) -> Result<Vec<String>> {
+        let filter = doc! { "target.id": target_id, "created_at": { "$gte": since }, "reporter_id": { "$ne": "public" } };
+        let people = self
+            .col::<SafetyCase>(CASES)
+            .distinct("reporter_id", filter)
+            .await
+            .map_err(|_| create_database_error!("distinct", CASES))?;
+        Ok(people.into_iter().filter_map(|id| id.as_str().map(str::to_owned)).collect())
+    }
+
     async fn count_safety_reporters(
         &self,
         kind: SafetyTargetKind,

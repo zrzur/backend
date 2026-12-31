@@ -204,6 +204,17 @@ auto_derived_partial!(
             serde(skip_serializing_if = "crate::if_false", default)
         )]
         pub events_enabled: bool,
+        /// Activities (games and watching together) may be opened in the
+        /// voice rooms of this server (missing = off)
+        #[cfg_attr(
+            feature = "serde",
+            serde(skip_serializing_if = "crate::if_false", default)
+        )]
+        pub activities_enabled: bool,
+        /// Activities of bots: the switch and those not wanted here
+        /// (missing = off). Changed with `PATCH /servers/{id}/room_apps`
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub room_apps: Option<super::ServerRoomApps>,
         /// Members' apps blur pictures their on-device check flags, also
         /// for members who chose to see them (missing = off)
         #[cfg_attr(
@@ -1295,6 +1306,9 @@ auto_derived!(
         /// Switch scheduled events on (or back off) in this server; needs
         /// Manage Server
         pub events_enabled: Option<bool>,
+        /// Switch activities in voice rooms on (or back off); needs Manage
+        /// Server
+        pub activities_enabled: Option<bool>,
         /// Blur flagged pictures for every member (or stop); needs Manage
         /// Server
         pub media_filter: Option<bool>,

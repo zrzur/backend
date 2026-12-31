@@ -23,6 +23,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::guard::OWNER_ONLY;
 use super::{StaffContext, reason};
@@ -178,7 +179,7 @@ pub async fn remove_2fa(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataRecovery>,
+    data: Form<DataRecovery, may::Recover>,
 ) -> Result<Json<RecoveryDone>> {
     require_recover(db, &staff, true).await?;
     let why = length("reason", &data.reason, REASON_MIN, REASON_MAX)?;
@@ -233,7 +234,7 @@ pub async fn set_email(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSetEmail>,
+    data: Form<DataSetEmail, may::Recover>,
 ) -> Result<Json<RecoveryDone>> {
     require_recover(db, &staff, true).await?;
     let why = length("reason", &data.reason, REASON_MIN, REASON_MAX)?;
@@ -376,7 +377,7 @@ pub async fn revoke_session(
     staff: StaffContext,
     id: &str,
     session_id: &str,
-    data: Json<super::DataReason>,
+    data: Form<super::DataReason, may::SignOutOrRecover>,
 ) -> Result<()> {
     if staff.has(StaffPermission::UsersSessionsRevoke) {
         staff.require_step_up(db, StaffPermission::UsersSessionsRevoke).await?;

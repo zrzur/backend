@@ -17,6 +17,31 @@ use super::{clean_text, log, save_case, targets, validate, SYSTEM_ACTOR};
 /// Distinct open reporters that raise a case to High
 const REPORTERS_FOR_HIGH: usize = 3;
 
+/// So many people report one activity within a day: the team looks at once
+const REPORTERS_FOR_ALARM: usize = 3;
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// Whether the team is called now: enough people, and it was not called for
+/// this one within a day. Asked after the report is stored, so that of two at
+/// once the later one sees both. It stops nothing by itself: a few people
+/// could take a game away from everybody else
+pub(super) async fn calls_the_team(db: &Database, target_id: &str, now: i64) -> Result<bool> {
+    if db.fetch_safety_reporters_since(target_id, now - DAY).await?.len() < REPORTERS_FOR_ALARM {
+        return Ok(false);
+    }
+    // without Redis: rather twice than not at all
+    let Ok(conn) = redis_kiss::get_connection().await else { return Ok(true) };
+    let first: redis_kiss::redis::RedisResult<Option<String>> = redis_kiss::redis::cmd("SET")
+        .arg(format!("room_apps:alarm:{target_id}"))
+        .arg(1)
+        .arg("NX")
+        .arg("PX")
+        .arg(DAY)
+        .query_async(&mut conn.into_inner())
+        .await;
+    Ok(!matches!(first, Ok(None)))
+}
+
 pub(crate) fn receipt(case: &SafetyCase, existing: bool) -> SafetyReceipt {
     SafetyReceipt {
         id: case.id.clone(),
@@ -206,6 +231,25 @@ pub(crate) async fn file_report(
         ),
     )
     .await;
+    // a bot is reported as what it is, or as the person it looks like
+    let of_a_bot = matches!(kind, SafetyTargetKind::Application | SafetyTargetKind::Bot | SafetyTargetKind::DiscoverBot | SafetyTargetKind::User);
+    if of_a_bot
+        && db.fetch_bot(&case.target.id).await.is_ok_and(|bot| bot.room_app.is_some())
+        // the report is stored; a fault here must not make them send it again
+        && calls_the_team(db, &case.target.id, now).await.unwrap_or(true)
+    {
+        log::warn!("activity {} was reported by {REPORTERS_FOR_ALARM} people within a day", case.target.id);
+        revolt_database::util::staff_inbox::announce(
+            db,
+            "reports",
+            format!(
+                "🚨 **{REPORTERS_FOR_ALARM} people reported the activity of bot {} within a day.** Please look at it now: open it, and stop it if it is true (Activities, Stop).{}",
+                case.target.id,
+                revolt_database::util::staff_inbox::tag("case", &case.id)
+            ),
+        )
+        .await;
+    }
 
     Ok(receipt(&case, false))
 }

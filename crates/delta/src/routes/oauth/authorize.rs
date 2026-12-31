@@ -185,6 +185,7 @@ pub async fn authorize(
 
     let code = nanoid::nanoid!(48);
     db.insert_oauth_code(&OAuthCode {
+        session: None,
         code_hash: hash_secret(&code),
         application_id: request.bot.id.clone(),
         user_id: user.id.clone(),
