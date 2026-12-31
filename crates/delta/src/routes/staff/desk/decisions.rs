@@ -49,6 +49,7 @@ use super::registry::{
     counted,
 };
 use super::view::DeskView;
+use crate::routes::discover::decide::own_listing;
 use crate::util::on_heap::on_heap;
 
 const fn t(en: &'static str, ar: &'static str, de: &'static str) -> Text {
@@ -89,6 +90,11 @@ mod w {
         "Take a bot's mark away",
         "سحب علامة توثيق بوت",
         "Bot-Markierung entfernen",
+    );
+    pub const T_EDIT: Text = t(
+        "Edit a bot's profile",
+        "تعديل ملف بوت",
+        "Bot-Profil bearbeiten",
     );
     pub const T_DESIGN: Text = t("Review a design", "مراجعة تصميم", "Design prüfen");
     pub const T_PLUGIN: Text = t("Review a plugin", "مراجعة إضافة", "Plugin prüfen");
@@ -142,6 +148,32 @@ mod w {
         "Takes the verified mark away from the bot {bot} ({id}), owned by {owner}; the owner is told.",
         "يسحب علامة التوثيق من البوت {bot} ({id}) الذي يملكه {owner}؛ ويُبلَّغ المالك.",
         "Entfernt die Verifizierung des Bots {bot} ({id}) von {owner}; die Besitzer werden informiert.",
+    );
+    pub const EDIT: Text = t(
+        "Changes the profile of the bot {bot} ({id}).",
+        "يغيّر الملف الشخصي للبوت {bot} ({id}).",
+        "Ändert das Profil des Bots {bot} ({id}).",
+    );
+    pub const EDIT_NAME: Text = t(
+        "Name: {before} becomes {after}",
+        "الاسم: {before} يصبح {after}",
+        "Name: aus {before} wird {after}",
+    );
+    pub const EDIT_DESCRIPTION: Text = t(
+        "Description ({length} characters): {start}",
+        "الوصف (عدد الأحرف {length}): {start}",
+        "Beschreibung ({length} Zeichen): {start}",
+    );
+    pub const EDIT_LINKS: Text = t("Links: {links}", "الروابط: {links}", "Links: {links}");
+    pub const EDIT_PRIVACY: Text = t(
+        "Privacy policy: {link}",
+        "سياسة الخصوصية: {link}",
+        "Datenschutzerklärung: {link}",
+    );
+    pub const EDIT_TERMS: Text = t(
+        "Terms of service: {link}",
+        "شروط الخدمة: {link}",
+        "Nutzungsbedingungen: {link}",
     );
     pub const DESIGN: Text = t(
         "Decides the design {name} ({kind}, {id}) by {creator}: {decision}.",
@@ -483,17 +515,6 @@ const CREATOR_DONE: &[Show] = &[show("/user/username", w::USER), show("/creator"
 
 // ---- Discover ----
 
-/// Zrzur Desk's own rule (the console has none): nobody decides about
-/// their own server's or bot's listing
-async fn own_listing(db: &Database, staff: &StaffContext, kind: &str, id: &str) -> bool {
-    let owner = match kind {
-        "server" => db.fetch_server(id).await.map(|s| s.owner).ok(),
-        "bot" => db.fetch_bot(id).await.map(|b| b.owner).ok(),
-        _ => None,
-    };
-    owner.as_deref() == Some(staff.user.id.as_str())
-}
-
 async fn discover_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
     let lang = input.lang;
     let kind = required(input, "kind")?;
@@ -514,7 +535,7 @@ async fn discover_card(db: &Database, staff: &StaffContext, input: &DeskInput) -
     }
     db.fetch_discover_request_by_item_id(request_type, &id)
         .await?;
-    if own_listing(db, staff, &kind, &id).await {
+    if own_listing(db, &staff.user.id, &kind, &id).await {
         return Err(create_error!(NotPrivileged));
     }
     let name = match kind.as_str() {
@@ -569,7 +590,7 @@ async fn discover_self(
     input: &DeskInput,
 ) -> Result<Option<&'static str>> {
     let (kind, id) = (required(input, "kind")?, required(input, "id")?);
-    Ok(own_listing(db, staff, &kind, &id)
+    Ok(own_listing(db, &staff.user.id, &kind, &id)
         .await
         .then_some(w::ABOUT_YOURSELF))
 }
@@ -771,7 +792,7 @@ async fn approve_waiting_run(
             .fetch_discover_request_by_item_id(request_type, id)
             .await
             .is_ok_and(|request| still_waiting(&request.status));
-        if !waiting || own_listing(db, staff, kind, id).await {
+        if !waiting || own_listing(db, &staff.user.id, kind, id).await {
             skipped += 1;
             continue;
         }
@@ -900,6 +921,225 @@ async fn unverify_run(db: &Database, staff: &StaffContext, input: &DeskInput) ->
 }
 boxed!(bot_unverify_card, unverify_card, Prepared);
 boxed!(bot_unverify, unverify_run, DeskView);
+
+// ---- a bot's profile ----
+
+/// Longest description of a bot's profile, as for anyone's profile
+const DESCRIPTION_MAX: usize = 2000;
+
+/// What an edit of a bot's profile changes; `None`: stays as it is
+struct BotEdit {
+    bot: revolt_database::Bot,
+    user: User,
+    /// Empty: no description
+    description: Option<String>,
+    links: Option<Vec<String>>,
+    name: Option<String>,
+    /// Empty: no link
+    privacy: Option<String>,
+    terms: Option<String>,
+}
+
+/// A reviewer fixes a bot's public description and links, its shown name
+/// and its privacy and terms links, before deciding or when someone misused
+/// them: the same checks as anyone's own profile (clean links, the
+/// platform's word list, https, no name that passes for Zrzur). Never their
+/// own bot; an official bot, or one of a staff member, only by an Owner.
+async fn bot_edit(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<BotEdit> {
+    let bot = db.fetch_bot(&required(input, "bot")?).await?;
+    let user = db.fetch_user(&bot.id).await?;
+    let own = bot.owner == staff.user.id;
+    let official = revolt_database::staff_deletion::is_official_bot(&bot) || user.official;
+    let staff_owner = db
+        .fetch_staff_grant(&bot.owner)
+        .await?
+        .is_some_and(|grant| grant.is_active(staff.now));
+    if own || ((official || staff_owner) && !staff.is_owner().await) {
+        let mut record = staff.record("staff.bot.profile.edit", Some(P::ReviewsBots));
+        record.target_kind = Some("bot".to_string());
+        record.target_id = Some(bot.id.clone());
+        record.summary = Some(format!("owner={}", bot.owner));
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotPrivileged));
+    }
+
+    let profile = user.profile.clone().unwrap_or_default();
+    // "-" takes a text away
+    let given = |name: &str| {
+        input
+            .raw_text(name)
+            .map(|v| if v.trim() == "-" { String::new() } else { v.trim().to_string() })
+    };
+    let description =
+        given("description").filter(|d| d != profile.content.as_deref().unwrap_or_default());
+    if description
+        .as_ref()
+        .is_some_and(|d| d.chars().count() > DESCRIPTION_MAX)
+    {
+        return Err(create_error!(FailedValidation {
+            error: format!("the description is longer than {DESCRIPTION_MAX} characters")
+        }));
+    }
+    let links = match given("links") {
+        Some(links) => {
+            let raw: Vec<String> = links.split_whitespace().map(str::to_string).collect();
+            Some(crate::routes::users::profile_fields::clean_links(&raw)?)
+        }
+        None => None,
+    }
+    .filter(|links| links != &profile.links);
+    let name = optional(input, "name").filter(|n| user.display_name.as_deref() != Some(n.as_str()));
+    if let Some(name) = &name {
+        let length = name.chars().count();
+        if !(2..=32).contains(&length) || !revolt_models::v0::RE_DISPLAY_NAME.is_match(name) {
+            return Err(create_error!(FailedValidation {
+                error: "the name is 2 to 32 characters, on one line".to_string()
+            }));
+        }
+        if revolt_database::passes_for_official(name) {
+            return Err(create_error!(InvalidUsername));
+        }
+    }
+    let link = |option: &str, field: &str| -> Result<Option<String>> {
+        match optional(input, option).as_deref() {
+            None => Ok(None),
+            Some("-") => Ok(Some(String::new())),
+            Some(link) => crate::routes::bots::verification::required_link(link, field).map(Some),
+        }
+    };
+    let privacy = link("privacy", "privacy_policy_url")?.filter(|p| p != &bot.privacy_policy_url);
+    let terms = link("terms", "terms_of_service_url")?.filter(|t| t != &bot.terms_of_service_url);
+    for text in description
+        .iter()
+        .chain(links.iter().flatten())
+        .chain(name.iter())
+    {
+        if let Some(category) = revolt_database::check_platform_words(db, text).await? {
+            return Err(create_error!(ProfileTextFiltered {
+                category: format!("{category:?}")
+            }));
+        }
+    }
+    Ok(BotEdit {
+        bot,
+        user,
+        description,
+        links,
+        name,
+        privacy,
+        terms,
+    })
+}
+
+async fn edit_card(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<Prepared> {
+    let lang = input.lang;
+    let edit = on_heap(|| bot_edit(db, staff, input)).await?;
+    let shown = |value: &str| if value.is_empty() { "-".to_string() } else { value.to_string() };
+    let mut lines = vec![w::EDIT.fill(
+        lang,
+        &[("bot", &edit.user.username), ("id", &edit.bot.id)],
+    )];
+    if let Some(name) = &edit.name {
+        let before = edit.user.display_name.as_deref().unwrap_or(&edit.user.username);
+        lines.push(w::EDIT_NAME.fill(lang, &[("before", before), ("after", name)]));
+    }
+    if let Some(description) = &edit.description {
+        // up to 2000 characters: the card tells how long it is and how it starts
+        let start: String = description.chars().take(200).collect();
+        lines.push(w::EDIT_DESCRIPTION.fill(
+            lang,
+            &[
+                ("length", &description.chars().count().to_string()),
+                ("start", &shown(&start)),
+            ],
+        ));
+    }
+    if let Some(links) = &edit.links {
+        lines.push(w::EDIT_LINKS.fill(lang, &[("links", &shown(&links.join(" ")))]));
+    }
+    if let Some(privacy) = &edit.privacy {
+        lines.push(w::EDIT_PRIVACY.fill(lang, &[("link", &shown(privacy))]));
+    }
+    if let Some(terms) = &edit.terms {
+        lines.push(w::EDIT_TERMS.fill(lang, &[("link", &shown(terms))]));
+    }
+    Ok(prepared("bot", &edit.bot.id, w::T_EDIT, lang, lines))
+}
+
+async fn edit_run(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<DeskView> {
+    let id = on_heap(|| save_bot_edit(db, staff, input)).await?;
+    Ok(DeskView::new(w::DONE.get(input.lang)).field(w::ID.get(input.lang), id))
+}
+
+/// Recorded in the platform audit log first, with what it was before
+async fn save_bot_edit(db: &Database, staff: &StaffContext, input: &DeskInput) -> Result<String> {
+    let BotEdit {
+        mut bot,
+        mut user,
+        description,
+        links,
+        name,
+        privacy,
+        terms,
+    } = bot_edit(db, staff, input).await?;
+    let or_none = |link: &str| if link.is_empty() { "none".to_string() } else { link.to_string() };
+    let mut profile = user.profile.clone().unwrap_or_default();
+    let mut summary = format!(
+        "desk: profile edited (before: {} chars, links {})",
+        profile.content.as_deref().unwrap_or_default().chars().count(),
+        or_none(&profile.links.join(" ")),
+    );
+    if name.is_some() {
+        let before = user.display_name.as_deref().unwrap_or(&user.username);
+        summary.push_str(&format!("; name (was {before})"));
+    }
+    if privacy.is_some() {
+        summary.push_str(&format!("; privacy link (was {})", or_none(&bot.privacy_policy_url)));
+    }
+    if terms.is_some() {
+        summary.push_str(&format!("; terms link (was {})", or_none(&bot.terms_of_service_url)));
+    }
+    let mut record = staff.record("staff.bot.profile.edit", Some(P::ReviewsBots));
+    record.target_kind = Some("bot".to_string());
+    record.target_id = Some(bot.id.clone());
+    record.summary = Some(summary);
+    let id = bot.id.clone();
+    super::super::audited::audited(db, record, async {
+        if let Some(description) = description {
+            profile.content = Some(description).filter(|d| !d.is_empty());
+        }
+        if let Some(links) = links {
+            profile.links = links;
+        }
+        user.update(
+            db,
+            revolt_database::PartialUser {
+                profile: Some(profile),
+                display_name: name,
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await?;
+        if privacy.is_some() || terms.is_some() {
+            bot.update(
+                db,
+                revolt_database::PartialBot {
+                    privacy_policy_url: privacy,
+                    terms_of_service_url: terms,
+                    ..Default::default()
+                },
+                vec![],
+            )
+            .await?;
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(id)
+}
+boxed!(bot_edit_card, edit_card, Prepared);
+boxed!(bot_edit_save, edit_run, DeskView);
 
 // ---- designs and plugins ----
 
@@ -2185,6 +2425,52 @@ pub static ENTRIES: &[DeskCommand] = &[
         true,
         Some(bot_unverify_card),
         bot_unverify,
+    ),
+    // also the review room's form (`zd:act:bot-edit:<bot id>`)
+    entry(
+        "bot",
+        "edit",
+        t("Edit a bot's profile", "تعديل ملف بوت", "Bot-Profil bearbeiten"),
+        &[
+            id("bot"),
+            text("name", false, 32, t("Name", "الاسم", "Name")),
+            text(
+                "description",
+                false,
+                DESCRIPTION_MAX as u32,
+                t("Description (- removes it)", "الوصف (- يحذفه)", "Beschreibung (- entfernt sie)"),
+            ),
+            text(
+                "links",
+                false,
+                1000,
+                t("Links (- removes them)", "الروابط (- يحذفها)", "Links (- entfernt sie)"),
+            ),
+            text(
+                "privacy",
+                false,
+                300,
+                t(
+                    "Privacy policy link (- removes it)",
+                    "رابط سياسة الخصوصية (- يحذفه)",
+                    "Link zur Datenschutzerklärung (- entfernt ihn)",
+                ),
+            ),
+            text(
+                "terms",
+                false,
+                300,
+                t(
+                    "Terms of service link (- removes it)",
+                    "رابط شروط الخدمة (- يحذفه)",
+                    "Link zu den Nutzungsbedingungen (- entfernt ihn)",
+                ),
+            ),
+        ],
+        P::ReviewsBots,
+        false,
+        Some(bot_edit_card),
+        bot_edit_save,
     ),
     // the console asks for a step-up on every design decision
     entry(

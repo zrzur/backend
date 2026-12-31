@@ -102,7 +102,7 @@ pub async fn webhook_edit(
     };
 
     if let Some(avatar) = avatar {
-        let file = File::use_webhook_avatar(db, &avatar, &webhook.id, &webhook.creator_id).await?;
+        let file = File::use_webhook_avatar(db, &avatar, &webhook.id, &user.id).await?;
         partial.avatar = Some(file)
     }
 

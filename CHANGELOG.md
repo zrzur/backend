@@ -24,6 +24,12 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.
 - JPEG XL images have a memory limit when they are read, like the other formats: a small file can no longer claim a picture that fills the memory of the media services.
 - AutoMod reads the address of a link the way browsers do, so a link written in an unusual way is still recognised.
+- Stricter checks for staff actions: account changes asked for by support, edits of a bot's profile (now with a confirmation card) and decisions about something of one's own. The older staff routes for billing and Discover write the staff audit log.
+- Staff sign-in counts each code before it checks it.
+- Server settings: a new log or announcement channel must be one the person choosing it can see and write in, and naming default reviewers for application forms that give roles needs Assign Roles.
+- An uploaded file is used only by the account that uploaded it.
+- Team invites: names are shown as plain text, and one person sends at most 50 a day (`TeamConflict`, `too_many_invites`). Tournament team invitations respect blocks and send one push per person and tournament.
+- The emoji limit of a server holds when several are added at once, and a bulk delete with an impossible message ID answers `InvalidOperation`.
 
 ### Fixed
 

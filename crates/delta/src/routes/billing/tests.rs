@@ -3664,3 +3664,33 @@ async fn the_included_wing_comes_and_goes_with_plus() {
     assert_eq!(count(second.id.clone()).await, 0);
     assert!(harness.db.fetch_supercharges_by_user(&user.id).await.unwrap().is_empty());
 }
+
+/// The older staff routes that change something write the platform audit
+/// log, as the staff console does
+#[rocket::async_test]
+async fn older_staff_billing_routes_are_recorded() {
+    let (harness, _mock) = sandbox(|_| {}).await;
+    let (_, buyer, _) = harness.new_user().await;
+    let (staff, staff_user, _) = staff_session(&harness).await;
+    let (status, checkout) = buy(&harness, &buyer, json!({ "type": "Plus" })).await;
+    assert_eq!(status, Status::Ok, "{checkout}");
+    let order = checkout["order"]["_id"].as_str().unwrap().to_string();
+    // not paid: refused, and recorded with how it ended
+    post_json(&harness, &staff, &format!("/billing/admin/orders/{order}/deliver"), json!({})).await;
+    let (status, body) = post_json(&harness, &staff, "/billing/admin/reconcile", json!({})).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let actions: Vec<String> = harness
+        .db
+        .fetch_platform_audit(revolt_database::PlatformAuditQuery {
+            limit: 100,
+            actor_id: Some(staff_user.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.action)
+        .collect();
+    assert!(actions.iter().any(|a| a == "staff.billing.deliver"), "{actions:?}");
+    assert!(actions.iter().any(|a| a == "staff.billing.reconcile"), "{actions:?}");
+}

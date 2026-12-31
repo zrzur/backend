@@ -266,8 +266,9 @@ pub fn clean_domain(value: &str) -> Option<String> {
                 && !label.ends_with('-')
                 && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         })
-        // the last label is never all digits (no IPv4 address)
-        && !labels.last().unwrap_or(&"").chars().all(|c| c.is_ascii_digit());
+        // never an IPv4 address, also not as a browser reads one (a last
+        // label like `0x1` is a number too)
+        && reqwest::Url::parse(&format!("https://{domain}")).is_ok_and(|url| url.domain() == Some(domain.as_str()));
     valid.then_some(domain)
 }
 
@@ -1447,4 +1448,18 @@ pub async fn bot_programs_ended(db: &Database, bot_id: &str, owner: &str, reason
         log::error!("verified developer badge for {owner}: {:?}", error.error_type);
     }
     ended
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::clean_domain;
+
+    #[test]
+    fn a_domain_is_never_an_address() {
+        assert_eq!(clean_domain(" Example.ORG. ").as_deref(), Some("example.org"));
+        assert_eq!(clean_domain("xn--mgbh0fb.xn--kgbechtv").as_deref(), Some("xn--mgbh0fb.xn--kgbechtv"));
+        for address in ["127.0.0.1", "127.1", "10.0x1", "0x7f.0x0.0x0.0x1", "localhost", "a.org:80", "a.org/x"] {
+            assert_eq!(clean_domain(address), None, "{address}");
+        }
+    }
 }

@@ -122,6 +122,9 @@ pub async fn edit(
         refuse_listed_words(db, text).await?;
     }
 
+    // the files of the edit are uploaded by whoever makes it
+    let editor_id = user.id.clone();
+
     // If we want to edit a different user than self, ensure we have
     // permissions and subsequently replace the user in question
     if target.id != "@me" && target.id != user.id {
@@ -310,7 +313,7 @@ pub async fn edit(
 
     // 2. Apply new avatar
     if let Some(avatar) = data.avatar {
-        partial.avatar = Some(File::use_user_avatar(db, &avatar, &user.id, &user.id).await?);
+        partial.avatar = Some(File::use_user_avatar(db, &avatar, &user.id, &editor_id).await?);
     }
 
     // 3. Apply new status
@@ -379,7 +382,7 @@ pub async fn edit(
 
         if let Some(background) = &profile.background {
             new_profile.background =
-                Some(File::use_background(db, background, &user.id, &user.id).await?);
+                Some(File::use_background(db, background, &user.id, &editor_id).await?);
         }
 
         super::profile_fields::apply(&mut new_profile, &profile)?;

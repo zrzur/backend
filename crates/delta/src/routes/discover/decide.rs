@@ -1,4 +1,7 @@
-use revolt_database::{Database, DiscoverRequestStatus, DiscoverRequestType, User};
+use revolt_database::{
+    record_platform_audit, AuditOutcome, AuditRecord, Database, DiscoverRequestStatus,
+    DiscoverRequestType, User,
+};
 use revolt_models::v0;
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
@@ -6,6 +9,7 @@ use rocket_empty::EmptyResponse;
 use validator::Validate;
 
 use super::listing::set_discoverable;
+use crate::routes::staff::audited::audited;
 
 /// # Decide Discover request
 ///
@@ -24,8 +28,33 @@ pub async fn decide(
     if !user.privileged {
         return Err(create_error!(NotPrivileged));
     }
-    decide_request(db, kind, id, data.into_inner()).await?;
+    let data = data.into_inner();
+    let record = AuditRecord {
+        actor_id: user.id.clone(),
+        action: "staff.discover.decide".to_string(),
+        target_kind: Some(kind.to_string()),
+        target_id: Some(id.to_string()),
+        reason: data.reason.as_deref().map(|r| r.chars().take(500).collect()),
+        summary: data.decision.as_ref().map(|d| format!("{d:?}")),
+        ..Default::default()
+    };
+    if own_listing(db, &user.id, kind, id).await {
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotPrivileged));
+    }
+    audited(db, record, decide_request(db, kind, id, data)).await?;
     Ok(EmptyResponse)
+}
+
+/// Whether the server's or bot's listing is the user's own: nobody decides
+/// about it themselves (staff console, Zrzur Desk and the route above)
+pub(crate) async fn own_listing(db: &Database, user_id: &str, kind: &str, id: &str) -> bool {
+    let owner = match kind {
+        "server" => db.fetch_server(id).await.map(|s| s.owner).ok(),
+        "bot" => db.fetch_bot(id).await.map(|b| b.owner).ok(),
+        _ => None,
+    };
+    owner.as_deref() == Some(user_id)
 }
 
 /// Apply a moderation decision to a request (callers check who may)

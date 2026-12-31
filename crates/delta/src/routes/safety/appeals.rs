@@ -264,6 +264,10 @@ pub(crate) async fn decide_as(
     if appeal.status != SafetyAppealStatus::Pending {
         return Err(create_error!(InvalidOperation));
     }
+    // nobody decides about themselves
+    if appeal.user_id == user.id {
+        return Err(create_error!(NotPrivileged));
+    }
     let action = db.fetch_safety_action(&appeal.action_id).await?;
     // the decision as it stood, for the email (the action may be revoked below)
     let decided = Box::new(action.clone());

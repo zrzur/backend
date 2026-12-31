@@ -8,18 +8,31 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
     admin_summary, epoch_ms, fulfil_order, grant_plus, process_webhook_event, reconcile,
-    request_refund, Database, OrderSearch, User, ValidatedTicket, WebhookEventStatus,
+    request_refund, AuditRecord, Database, OrderSearch, User, ValidatedTicket, WebhookEventStatus,
 };
 use revolt_models::v0::{self, OrderStatus};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use validator::Validate;
 
+use crate::routes::staff::audited::audited;
+
 fn staff(user: &User) -> Result<()> {
     if user.bot.is_some() || !user.privileged {
         Err(create_error!(NotPrivileged))
     } else {
         Ok(())
+    }
+}
+
+/// The platform audit record of a change made here, as the staff console's
+fn record(user: &User, action: &str, target: Option<(&str, &str)>) -> AuditRecord {
+    AuditRecord {
+        actor_id: user.id.clone(),
+        action: action.to_string(),
+        target_kind: target.map(|(kind, _)| kind.to_string()),
+        target_id: target.map(|(_, id)| id.to_string()),
+        ..Default::default()
     }
 }
 
@@ -145,7 +158,9 @@ pub async fn refund(
 #[post("/admin/orders/<id>/deliver")]
 pub async fn deliver(db: &State<Database>, user: User, id: &str) -> Result<Json<v0::AdminOrder>> {
     staff(&user)?;
-    fulfil_order(db, id).await?;
+    db.fetch_order(id).await?;
+    let record = record(&user, "staff.billing.deliver", Some(("order", id)));
+    audited(db, record, fulfil_order(db, id)).await?;
     Ok(Json(db.fetch_order(id).await?.into()))
 }
 
@@ -192,10 +207,14 @@ pub async fn retry_webhook(
     if event.status != WebhookEventStatus::Failed {
         return Err(create_error!(InvalidOperation));
     }
-    let now = epoch_ms(Timestamp::now_utc());
-    db.finish_webhook_event(id, WebhookEventStatus::Received, None, now, None, now)
-        .await?;
-    process_webhook_event(db, id).await?;
+    let record = record(&user, "staff.billing.webhook_retry", Some(("webhook", id)));
+    audited(db, record, async {
+        let now = epoch_ms(Timestamp::now_utc());
+        db.finish_webhook_event(id, WebhookEventStatus::Received, None, now, None, now)
+            .await?;
+        process_webhook_event(db, id).await
+    })
+    .await?;
     Ok(Json(
         db.fetch_webhook_event(id)
             .await?
@@ -215,7 +234,8 @@ pub async fn reconcile_now(
     user: User,
 ) -> Result<Json<Vec<v0::ReconciliationIssue>>> {
     staff(&user)?;
-    let report = reconcile(db).await?;
+    let record = record(&user, "staff.billing.reconcile", None);
+    let report = audited(db, record, reconcile(db)).await?;
     log::info!("billing: reconciliation by {}: {report:?}", user.id);
     Ok(Json(db.fetch_reconciliation_issues(false, 200).await?))
 }

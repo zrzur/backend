@@ -3625,3 +3625,152 @@ mod player_teams_tests;
 
 #[path = "test_leagues.rs"]
 mod leagues_tests;
+
+/// Support asks for a new email or a two-factor reset only for people who
+/// can do no more than they can: checked and recorded when they ask, and
+/// again when the link is confirmed
+#[rocket::async_test]
+async fn a_security_change_of_higher_staff_is_refused() {
+    use rocket::http::Method::Post;
+    let harness = TestHarness::new().await;
+    let support = member(&harness, vec![StaffRole::Support]).await;
+    let owner = member(&harness, vec![StaffRole::Owner]).await;
+    let token = sign_in(&harness, &support, -1).await;
+    let (status, _) = send(&harness, &support, &token, Post, "/staff/session/step-up", json!({ "totp_code": code(0) })).await;
+    assert_eq!(status, Status::Ok);
+    let denied = |entries: Vec<(String, String)>| {
+        entries.iter().filter(|(a, o)| a == "staff.user.security_request" && o == "Denied").count()
+    };
+
+    let (status, body) = send(&harness, &support, &token, Post,
+        &format!("/staff/users/{}/security-requests", owner.user.id),
+        json!({ "kind": "two_factor", "reason": "Lost their phone" })).await;
+    assert_eq!(status, Status::Forbidden, "{body}");
+    assert_eq!(body["type"], "NotPrivileged", "{body}");
+    assert!(harness.db.fetch_account_change_requests_for_user(&owner.user.id).await.unwrap().is_empty());
+    assert_eq!(denied(audit_actions(&harness).await), 1);
+
+    // asked while they were an ordinary person, who became staff since
+    let raw = TestHarness::rand_string() + &"r".repeat(40);
+    let target = member(&harness, vec![]).await;
+    harness
+        .db
+        .insert_account_change_request(&revolt_database::AccountChangeRequest {
+            id: ulid::Ulid::new().to_string(),
+            user_id: target.user.id.clone(),
+            requested_by: support.user.id.clone(),
+            reason: "Lost their phone".to_string(),
+            changes: revolt_database::AccountChanges { reset_totp: true, ..Default::default() },
+            status: revolt_database::AccountChangeStatus::Pending,
+            created_at: staff_now(),
+            expires_at: staff_now() + revolt_database::ACCOUNT_SECURITY_CHANGE_TTL_MS,
+            decided_at: None,
+            token_hash: Some(revolt_database::staff_token_hash(&raw)),
+        })
+        .await
+        .unwrap();
+    grant(&harness, &target.user.id, vec![StaffRole::Owner]).await;
+    let confirm = || async {
+        harness
+            .client
+            .post(format!("/auth/account/change-request/{raw}"))
+            .header(ContentType::JSON)
+            .body(json!({ "accept": true }).to_string())
+            .dispatch()
+            .await
+            .status()
+    };
+    assert_eq!(confirm().await, Status::Forbidden);
+    assert!(harness.db.fetch_account(&target.user.id).await.unwrap().mfa.is_active());
+    assert_eq!(denied(audit_actions(&harness).await), 2);
+
+    // an ordinary person again: the same link works
+    grant(&harness, &target.user.id, vec![]).await;
+    assert_eq!(confirm().await, Status::Ok);
+    assert!(!harness.db.fetch_account(&target.user.id).await.unwrap().mfa.is_active());
+}
+
+/// An answer counts before it is checked: the audit log, which is written
+/// after, is not needed to stop the sixth
+#[rocket::async_test]
+async fn staff_codes_are_counted_before_they_are_checked() {
+    let harness = TestHarness::new().await;
+    let m = member(&harness, vec![StaffRole::Support]).await;
+    let grant = harness.db.fetch_staff_grant(&m.user.id).await.unwrap().unwrap();
+    // no code of now or of the steps beside it
+    let wrong = (0..10)
+        .map(|n| format!("{n}{n}{n}{n}{n}{n}"))
+        .find(|guess| (-3..=3).all(|offset| &code(offset) != guess))
+        .unwrap();
+    for _ in 0..5 {
+        let error = super::check_code(&harness.db, &grant, &wrong).await.unwrap_err();
+        assert!(matches!(error.error_type, revolt_result::ErrorType::InvalidCredentials), "{error:?}");
+    }
+    let error = super::check_code(&harness.db, &grant, &code(0)).await.unwrap_err();
+    assert!(matches!(error.error_type, revolt_result::ErrorType::LockedOut), "{error:?}");
+    // a right code clears the count
+    let other = member(&harness, vec![StaffRole::Support]).await;
+    let grant = harness.db.fetch_staff_grant(&other.user.id).await.unwrap().unwrap();
+    for _ in 0..4 {
+        super::check_code(&harness.db, &grant, &wrong).await.unwrap_err();
+    }
+    super::check_code(&harness.db, &grant, &code(0)).await.unwrap();
+    let error = super::check_code(&harness.db, &grant, &wrong).await.unwrap_err();
+    assert!(matches!(error.error_type, revolt_result::ErrorType::InvalidCredentials), "{error:?}");
+}
+
+/// Nobody decides about the listing of their own server, in the console or
+/// through the older route; both write the audit log
+#[rocket::async_test]
+async fn nobody_decides_about_their_own_listing() {
+    use rocket::http::Method::Post;
+    let harness = TestHarness::new().await;
+    let ts = member(&harness, vec![StaffRole::TrustSafety]).await;
+    let token = sign_in(&harness, &ts, 0).await;
+    let (_, privileged, moderator) = harness.new_user().await;
+    harness.make_privileged(&moderator.id).await;
+    async fn records(harness: &TestHarness, outcome: &str) -> usize {
+        let entries = audit_actions(harness).await;
+        entries.iter().filter(|(a, o)| a == "staff.discover.decide" && o == outcome).count()
+    }
+
+    let mut listed = vec![];
+    for owner in [&ts.user, &moderator] {
+        let (server, _) = harness.new_server(owner).await;
+        harness.complete_listing(&server.id).await;
+        let session = if owner.id == ts.user.id { &ts.session } else { &privileged };
+        let res = harness
+            .client
+            .put(format!("/servers/{}/discover", server.id))
+            .header(Header::new("x-session-token", session.token.clone()))
+            .header(ContentType::JSON)
+            .body(r##"{"tags":["Gaming"],"category":"gaming","language":"ar"}"##)
+            .dispatch()
+            .await;
+        assert_eq!(res.status(), Status::Ok);
+        listed.push(server.id);
+    }
+    let old_route = |server: String| {
+        let request = harness
+            .client
+            .post(format!("/discover/requests/server/{server}"))
+            .header(Header::new("x-session-token", privileged.token.clone()))
+            .header(ContentType::JSON)
+            .body(json!({ "decision": "Approve" }).to_string());
+        async move { request.dispatch().await.status() }
+    };
+
+    let (status, body) = send(&harness, &ts, &token, Post, &format!("/staff/discover/requests/server/{}", listed[0]), json!({ "decision": "Approve" })).await;
+    assert_eq!((status, body["type"].as_str()), (Status::Forbidden, Some("NotPrivileged")), "{body}");
+    assert_eq!(old_route(listed[1].clone()).await, Status::Forbidden);
+    for id in &listed {
+        assert!(!harness.db.fetch_server(id).await.unwrap().discoverable);
+    }
+    assert_eq!(records(&harness, "Denied").await, 2);
+
+    // each other's: decided, and recorded either way
+    let (status, body) = send(&harness, &ts, &token, Post, &format!("/staff/discover/requests/server/{}", listed[1]), json!({ "decision": "Approve" })).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    assert_eq!(old_route(listed[0].clone()).await, Status::NoContent);
+    assert_eq!(records(&harness, "Success").await, 2);
+}

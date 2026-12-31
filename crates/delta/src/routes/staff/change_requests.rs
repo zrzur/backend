@@ -312,6 +312,7 @@ pub(super) async fn security_core(
     if subject.id == staff.user.id {
         return Err(create_error!(CannotReportYourself));
     }
+    super::account_support::protect_owner(db, staff, &subject.id, "staff.user.security_request").await?;
     let account = db.fetch_account(&subject.id).await?;
 
     let mut changes = AccountChanges::default();

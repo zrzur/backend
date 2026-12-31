@@ -1079,7 +1079,7 @@ impl Message {
                 }
             }
             attachments
-                .push(File::use_attachment(db, attachment_id, &message_id, author.id()).await?);
+                .push(message.claim_file(db, attachment_id).await?);
         }
 
         if !attachments.is_empty() {
@@ -1242,6 +1242,19 @@ impl Message {
         Ok(Embed::Text(self.sendable_to_text(db, embed).await?))
     }
 
+    /// Claim an uploaded file for this message: one its author uploaded, or
+    /// for a webhook also one of the account that made the webhook
+    async fn claim_file(&self, db: &Database, id: &str) -> Result<File> {
+        if self.webhook.is_some() {
+            let uploader = db.fetch_attachment("attachments", id).await?.uploader_id;
+            if uploader.as_ref().is_some_and(|uploader| uploader != &self.author) {
+                let creator = db.fetch_webhook(&self.author).await?.creator_id;
+                return File::use_attachment(db, id, &self.id, &creator).await;
+            }
+        }
+        File::use_attachment(db, id, &self.id, &self.author).await
+    }
+
     /// Turn a sendable embed into a text embed, claiming its uploaded files
     async fn sendable_to_text(&self, db: &Database, embed: SendableEmbed) -> Result<Text> {
         embed
@@ -1249,13 +1262,13 @@ impl Message {
             .map_err(|error| create_error!(FailedValidation { error }))?;
 
         let media = if let Some(id) = embed.media {
-            Some(File::use_attachment(db, &id, &self.id, &self.author).await?)
+            Some(self.claim_file(db, &id).await?)
         } else {
             None
         };
 
         let thumbnail = if let Some(id) = embed.thumbnail {
-            Some(File::use_attachment(db, &id, &self.id, &self.author).await?)
+            Some(self.claim_file(db, &id).await?)
         } else {
             None
         };

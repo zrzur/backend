@@ -4,14 +4,14 @@
 //! confirms.
 
 use revolt_database::{
-    staff_token_hash, util::email::normalise_email, AccountChangeRequest, AccountChangeStatus,
-    Database, Totp,
+    record_platform_audit, staff_token_hash, util::email::normalise_email, AccountChangeRequest,
+    AccountChangeStatus, AuditOutcome, AuditRecord, Database, StaffPermission, Totp,
 };
 use revolt_models::v0::{AccountSecurityChangeView, DataAnswerChangeRequest};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 
-use crate::routes::users::change_requests::status_of;
+use crate::routes::{staff::account_support::recovery_refusal, users::change_requests::status_of};
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -28,6 +28,25 @@ async fn by_token(db: &Database, token: &str) -> Result<AccountChangeRequest> {
     db.fetch_account_change_request_by_token(&staff_token_hash(token))
         .await?
         .ok_or_else(|| create_error!(NotFound))
+}
+
+/// The rule of the request holds when it is confirmed too: whoever asked may
+/// still ask for this account (access may have changed since on either side)
+async fn still_allowed(db: &Database, request: &AccountChangeRequest, now: i64) -> Result<()> {
+    let Some(why) = recovery_refusal(db, &request.requested_by, &request.user_id, now).await? else {
+        return Ok(());
+    };
+    let record = AuditRecord {
+        actor_id: request.requested_by.clone(),
+        action: "staff.user.security_request".to_string(),
+        permission: Some(StaffPermission::SupportManage),
+        target_kind: Some("user".to_string()),
+        target_id: Some(request.user_id.clone()),
+        summary: Some(format!("when confirmed: {why}")),
+        ..Default::default()
+    };
+    record_platform_audit(db, record, AuditOutcome::Denied).await?;
+    Err(create_error!(NotPrivileged))
 }
 
 fn view(request: &AccountChangeRequest, now: i64) -> AccountSecurityChangeView {
@@ -70,6 +89,7 @@ pub async fn answer(
     }
     let mut account = db.fetch_account(&request.user_id).await?;
     if data.accept {
+        still_allowed(db, &request, now).await?;
         if let Some(email) = &request.changes.email {
             // someone may have taken the address since the request
             if db

@@ -5004,3 +5004,78 @@ async fn a_season_past_its_end_closes_and_keeps_its_table() {
     }
     assert_eq!(with_badge, 4, "ranks 1, 2, 3, 3");
 }
+
+/// Someone invited, taken back and invited again gets one push; and nobody
+/// invites a person who blocked them, or whom they blocked
+#[rocket::async_test]
+async fn invitations_push_once_and_respect_blocks() {
+    let t = T::new().await;
+    let id = t.open(json!({ "team_size": 3 })).await;
+    let (captain, invited, blocker) = (t.person().await, t.person().await, t.person().await);
+    let (_, team) = t.register(&id, &captain, json!({ "team_name": "Falcons" })).await;
+    let pid = team["_id"].as_str().unwrap().to_string();
+    let invite = t.path(&format!("/{id}/teams/{pid}/invite"));
+    for _ in 0..3 {
+        let (status, body) = t
+            .call(Method::Post, &invite, &captain.session, Some(json!({ "user": invited.user.id })))
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        let (status, _) = t
+            .call(
+                Method::Delete,
+                &t.path(&format!("/{id}/teams/{pid}/invites/{}", invited.user.id)),
+                &captain.session,
+                None,
+            )
+            .await;
+        assert_eq!(status, Status::NoContent);
+    }
+    assert_eq!(revolt_database::sent_tournament_notices::of(&id).len(), 1);
+
+    let (status, _) = t
+        .call(Method::Put, &format!("/users/{}/block", captain.user.id), &blocker.session, None)
+        .await;
+    assert_eq!(status, Status::Ok);
+    for path in [invite, t.path(&format!("/{id}/teams/{pid}/substitutes"))] {
+        let (status, body) = t
+            .call(Method::Post, &path, &captain.session, Some(json!({ "user": blocker.user.id })))
+            .await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        assert_eq!(body["type"], "BlockedByOther", "{body}");
+    }
+}
+
+/// An organiser announces only where they can write themselves
+#[rocket::async_test]
+async fn an_announcement_channel_is_one_the_organiser_sees() {
+    let t = T::new().await;
+    let organiser = t.person().await;
+    t.grant(&organiser.user.id, ChannelPermission::ManageTournaments as u64).await;
+    let server = t.harness.db.fetch_server(&t.server.id).await.unwrap();
+    let hidden = t.harness.new_channel(&server).await.id().to_string();
+    let (status, body) = t
+        .owner_call(
+            Method::Put,
+            &format!("/channels/{hidden}/permissions/default"),
+            Some(json!({ "permissions": { "allow": 0, "deny": ChannelPermission::ViewChannel as u64 } })),
+        )
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    let (status, answer) = t
+        .call(Method::Post, &t.path(""), &organiser.session, Some(body_with(&hidden)))
+        .await;
+    assert_eq!((status, answer["type"].as_str()), (Status::Forbidden, Some("MissingPermission")), "{answer}");
+    let id = t.create(json!({})).await;
+    let path = t.path(&format!("/{id}"));
+    let (status, answer) = t
+        .call(Method::Patch, &path, &organiser.session, Some(json!({ "announce_channel": hidden })))
+        .await;
+    assert_eq!((status, answer["type"].as_str()), (Status::Forbidden, Some("MissingPermission")), "{answer}");
+    let (status, answer) = t.owner_call(Method::Patch, &path, Some(json!({ "announce_channel": hidden }))).await;
+    assert_eq!(status, Status::Ok, "{answer}");
+}
+
+fn body_with(channel: &str) -> Value {
+    body(json!({ "announce_channel": channel }))
+}
