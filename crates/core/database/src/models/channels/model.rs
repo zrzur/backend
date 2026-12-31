@@ -203,6 +203,9 @@ auto_derived!(
         /// message, so an update never archives old threads all at once.
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub archive_at: Option<i64>,
+        /// Forum post kept at the top of its forum
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub pinned: bool,
     }
 
     /// State of a ticket

@@ -8,6 +8,23 @@ use revolt_permissions::OverrideField;
 mod mongodb;
 mod reference;
 
+/// Which posts of a forum, see [`AbstractChannels::fetch_forum_posts`]
+#[derive(Default)]
+pub struct ForumPostQuery<'a> {
+    pub forum: &'a str,
+    pub archived: bool,
+    pub pinned: bool,
+    /// By the last message instead of by when they were made
+    pub by_activity: bool,
+    /// Only what comes after this one: a message id by activity, else a post id
+    pub before: Option<&'a str>,
+    /// Any of these; empty: all posts
+    pub tags: &'a [&'a str],
+    /// Part of the title
+    pub title: Option<&'a str>,
+    pub limit: i64,
+}
+
 #[async_trait]
 pub trait AbstractChannels: Sync + Send {
     /// Insert a new channel in the database
@@ -38,6 +55,9 @@ pub trait AbstractChannels: Sync + Send {
         limit: i64,
         viewer: Option<&str>,
     ) -> Result<Vec<Channel>>;
+
+    /// Posts of a forum in the order asked for
+    async fn fetch_forum_posts(&self, query: &ForumPostQuery<'_>) -> Result<Vec<Channel>>;
 
     /// Active threads of these channels, newest first. Private ones only when
     /// `viewer` was added to them, or their parent is one of `moderated`.

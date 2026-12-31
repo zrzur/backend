@@ -60,6 +60,7 @@ mod stream_preview_tests;
 mod stage_tests;
 #[cfg(test)]
 mod voice_chat_tests;
+mod forum_posts;
 mod threads;
 mod typing;
 mod voice_capture;
@@ -179,6 +180,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         permissions_sync::sync_permissions,
         threads::create_thread,
         threads::list_threads,
+        forum_posts::forum_posts,
         threads::edit_thread,
         threads::add_thread_member,
         threads::remove_thread_member,

@@ -4649,6 +4649,12 @@ pub async fn create_thread_state_indexes(db: &crate::mongodb::Database) {
                 "name": "parent_state_newest",
                 "partialFilterExpression": { "parent": { "$exists": true } },
             },
+            // the posts of a forum by what was written last
+            {
+                "key": { "parent": 1_i32, "last_message_id": -1_i32 },
+                "name": "parent_last_written",
+                "partialFilterExpression": { "parent": { "$exists": true } },
+            },
             {
                 "key": { "thread.archive_at": 1_i32 },
                 "name": "thread_archive_at",

@@ -2878,6 +2878,7 @@ impl From<crate::ThreadInformation> for ThreadInformation {
             message_count: value.message_count,
             private: value.private,
             auto_archive_minutes: value.auto_archive_minutes,
+            pinned: value.pinned,
         }
     }
 }
@@ -2894,6 +2895,7 @@ impl From<ThreadInformation> for crate::ThreadInformation {
             private: value.private,
             auto_archive_minutes: value.auto_archive_minutes,
             archive_at: None,
+            pinned: value.pinned,
         }
     }
 }

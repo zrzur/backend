@@ -197,7 +197,7 @@ pub async fn create_thread(
     // The first message is an ordinary message of this user in the thread:
     // what message send allows or refuses (Send Embeds, components for bots
     // only, Mention Roles for a role ping) applies as it is
-    if data.content.is_some() || data.embeds.is_some() || data.components.is_some() {
+    if data.content.is_some() || data.attachments.is_some() || data.embeds.is_some() || data.components.is_some() {
         let first = super::message_send::send(
             db,
             amqp,
@@ -206,7 +206,7 @@ pub async fn create_thread(
             Json(v0::DataMessageSend {
                 content: data.content,
                 nonce: None,
-                attachments: None,
+                attachments: data.attachments,
                 replies: None,
                 embeds: data.embeds,
                 masquerade: None,
@@ -321,6 +321,23 @@ pub async fn edit_thread(
             }));
         }
         next.locked = locked;
+    }
+    if let Some(pinned) = data.pinned {
+        if !moderator {
+            return Err(create_error!(MissingPermission {
+                permission: "ManageMessages".to_string()
+            }));
+        }
+        let forum = db.fetch_channel(&parent_id).await?;
+        if !matches!(forum, Channel::TextChannel { forum: Some(_), .. }) {
+            return Err(create_error!(InvalidOperation));
+        }
+        if pinned && !next.pinned && super::forum_posts::pinned(db, &parent_id).await?.len() >= super::forum_posts::PINNED {
+            return Err(revolt_result::failed_validation(vec![
+                revolt_result::ValidationProblem::new("pinned", "too_many"),
+            ]));
+        }
+        next.pinned = pinned;
     }
     if let Some(archived) = data.archived {
         // a locked thread is reopened by moderators only

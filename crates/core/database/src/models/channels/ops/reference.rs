@@ -1,6 +1,6 @@
 use std::collections::hash_map::Entry;
 
-use super::AbstractChannels;
+use super::{AbstractChannels, ForumPostQuery};
 use crate::util::ChunkedDatabaseGenerator;
 use crate::ReferenceDb;
 use crate::{Channel, FieldsChannel, Invite, PartialChannel, ThreadInformation};
@@ -90,6 +90,33 @@ impl AbstractChannels for ReferenceDb {
         threads.sort_by(|a, b| b.id().cmp(a.id()));
         threads.truncate(limit.max(0) as usize);
         Ok(threads)
+    }
+
+    async fn fetch_forum_posts(&self, query: &ForumPostQuery<'_>) -> Result<Vec<Channel>> {
+        let place = |channel: &Channel| match channel {
+            Channel::TextChannel { last_message_id, .. } if query.by_activity => last_message_id.clone(),
+            other => Some(other.id().to_string()),
+        };
+        let title = query.title.map(str::to_lowercase);
+        let channels = self.channels.lock().await;
+        let mut posts: Vec<Channel> = channels
+            .values()
+            .filter(|channel| match channel {
+                Channel::TextChannel { parent: Some(of), thread: Some(thread), name, .. } => {
+                    of == query.forum
+                        && thread.archived == query.archived
+                        && thread.pinned == query.pinned
+                        && query.before.is_none_or(|before| place(channel).is_some_and(|at| at.as_str() < before))
+                        && (query.tags.is_empty() || thread.tags.iter().any(|tag| query.tags.contains(&tag.as_str())))
+                        && title.as_ref().is_none_or(|title| name.to_lowercase().contains(title))
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect();
+        posts.sort_by_key(|post| std::cmp::Reverse(place(post)));
+        posts.truncate(query.limit.max(0) as usize);
+        Ok(posts)
     }
 
     /// Active threads of these channels, newest first
