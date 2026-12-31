@@ -1,3 +1,7 @@
 # Test idempotency keys in the billing tests, not secrets (26.5 release)
 9f76c49e41f0b08177ae658a5184fab6a87b3661:crates/delta/src/routes/billing/tests.rs:generic-api-key:1438
 20acd5b3848a06bcc7ebaa9b8b13f352541c5ee9:crates/delta/src/routes/billing/tests.rs:generic-api-key:2668
+# Revolt.test.toml: made-up keys of the activities tests ("test-…", and the bytes 0, 1, 2, …)
+8bc605642f55bad7e67cfcbf759efca8f0cac651:crates/core/config/Revolt.test.toml:generic-api-key:41
+fd776ed13c95da83033c6e74555f8951ba156fdb:crates/core/config/Revolt.test.toml:generic-api-key:44
+4dba54b2be79ae06caca116c8366f447543692d7:crates/core/config/Revolt.test.toml:generic-api-key:41
