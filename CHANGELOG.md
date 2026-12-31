@@ -41,8 +41,8 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.
 - JPEG XL images have a memory limit when they are read, like the other formats: a small file can no longer claim a picture that fills the memory of the media services.
 - AutoMod reads the address of a link the way browsers do, so a link written in an unusual way is still recognised.
-- Calls: whoever is kicked, banned, disconnected or leaves a server is taken out of every room of it, also a bot that sits in several. When LiveKit does not answer, voice-ingress asks again until it is done; the kick or ban itself never waits for that.
-- Calls: a join token lives ten minutes instead of six hours, and what `join_call` checks is checked again when it is used (Connect, a timeout, the room's limit, age, verification level). A moderator's move still gets into a full room.
+- Calls: whoever is kicked, banned, disconnected or leaves a server is taken out of every room of it, also a bot that sits in several. When LiveKit does not answer, voice-ingress asks again until it is done; the kick or ban itself never waits for that. A removal is about the session of then: somebody let in again keeps the new one.
+- Calls: a join token lives ten minutes instead of six hours, and what `join_call` checks is checked again when it is used (Connect, a timeout, the room's limit, age, verification level). A moderator's move of somebody else gets into a full room, and past nothing else; a move asks for the target's age and verification level as a join does.
 - Calls: suspending, banning, disabling or scheduling the deletion of an account ends its calls and those of its bots, and such accounts cannot join.
 - Calls: the clean-up in voice-ingress now also takes out who is in a LiveKit room without a seat, or without the right to be there any more.
 - voice-ingress writes the contents of LiveKit's webhooks to its log only at the `trace` level.

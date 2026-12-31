@@ -32,10 +32,27 @@ pub struct Server {
     /// Who was taken out, room and person, in the order asked for; tries too
     pub removed: Vec<(String, String)>,
     pub tries: usize,
+    /// Room and person: their session, and when it came (ms)
+    pub sessions: HashMap<(String, String), (String, i64)>,
     /// Who came in just now; everybody else ten minutes ago
     pub fresh: HashSet<String>,
     /// Rooms another program made
     pub foreign: HashSet<String>,
+}
+
+/// A number as protobuf writes it
+fn varint(mut value: u64) -> Vec<u8> {
+    let mut out = vec![];
+    while value > 127 {
+        out.push(value as u8 | 128);
+        value >>= 7;
+    }
+    out.push(value as u8);
+    out
+}
+
+fn number(tag: u64, value: u64) -> Vec<u8> {
+    [varint(tag << 3), varint(value)].concat()
 }
 
 fn field(tag: u8, bytes: &[u8]) -> Vec<u8> {
@@ -57,29 +74,41 @@ fn texts(mut body: &[u8]) -> Vec<String> {
 
 impl Server {
     /// Somebody connects
+    /// They are in the room since ten minutes
     pub fn enter(&mut self, room: &str, person: &str) {
+        self.enter_at(room, person, crate::api::now_millis() - 600_000);
+    }
+
+    /// A new session, in the place of the one they had there; its id
+    pub fn enter_at(&mut self, room: &str, person: &str, at: i64) -> String {
+        let session = format!("PA_{}", Ulid::new());
+        self.sessions.insert((room.to_string(), person.to_string()), (session.clone(), at));
         let (count, people) = self.listed.entry(room.to_string()).or_default();
+        people.retain(|id| id != person);
         people.push(person.to_string());
         *count = people.len() as u8;
         self.rooms.insert(room.to_string());
         self.people.insert(person.to_string());
+        session
     }
 
     pub fn inside(&self, room: &str, person: &str) -> bool {
         self.listed.get(room).is_some_and(|(_, people)| people.iter().any(|id| id == person))
     }
 
-    /// `ParticipantInfo`: identity and joined_at
-    fn person(&self, id: &str) -> Vec<u8> {
-        let ago = if self.fresh.contains(id) { 1 } else { 600 };
-        let mut since = (crate::api::now_millis() / 1000 - ago) as u64;
-        let mut out = field(2, id.as_bytes());
-        out.push(6 << 3);
-        while since > 127 {
-            out.push(since as u8 | 128);
-            since >>= 7;
-        }
-        out.push(since as u8);
+    /// `ParticipantInfo`: sid, identity, joined_at and joined_at_ms
+    fn person(&self, room: &str, id: &str) -> Vec<u8> {
+        let now = crate::api::now_millis();
+        let (session, at) = self
+            .sessions
+            .get(&(room.to_string(), id.to_string()))
+            .cloned()
+            .unwrap_or((String::new(), now - 600_000));
+        let at = if self.fresh.contains(id) { now - 1000 } else { at };
+        let mut out = field(1, session.as_bytes());
+        out.extend(field(2, id.as_bytes()));
+        out.extend(number(6, (at / 1000) as u64));
+        out.extend(number(17, at as u64));
         out
     }
 
@@ -104,8 +133,10 @@ impl Server {
             _ if self.confused => (500, br#"{"code":"internal","msg":"redis: connection refused"}"#.to_vec()),
             "ListParticipants" => {
                 let people = self.listed.get(&asked[0]).map(|(_, people)| people.clone()).unwrap_or_default();
-                (200, people.iter().flat_map(|id| field(1, &self.person(id))).collect())
+                (200, people.iter().flat_map(|id| field(1, &self.person(&asked[0], id))).collect())
             }
+            "GetParticipant" if self.inside(&asked[0], &asked[1]) => (200, self.person(&asked[0], &asked[1])),
+            "GetParticipant" => (404, br#"{"code":"not_found","msg":"participant does not exist"}"#.to_vec()),
             "RemoveParticipant" | "DeleteRoom" => {
                 self.tries += 1;
                 if self.failing > 0 {

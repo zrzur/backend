@@ -103,7 +103,7 @@ pub async fn may_stay_in_room(db: &Database, user: &User, channel: &Channel) -> 
 
 /// Whether someone may come into a room now, with a token that was given out
 /// a while ago: what `join_call` asks, again. `moved_in`: a moderator brought
-/// them, past the room's own limit.
+/// them, past the room's own limit and nothing else.
 pub async fn may_join_room(db: &Database, user: &User, channel: &Channel, moved_in: bool) -> Result<bool> {
     let Some(voice) = channel.voice() else {
         return Ok(false);
@@ -136,10 +136,8 @@ pub async fn may_join_room(db: &Database, user: &User, channel: &Channel, moved_
     if others >= VOICE_ROOM_MAX_USERS {
         return Ok(false);
     }
-    if moved_in {
-        return Ok(true);
-    }
-    if others >= voice_room_limit(voice.max_users)
+    if !moved_in
+        && others >= voice_room_limit(voice.max_users)
         && !may.has_channel_permission(ChannelPermission::MoveMembers)
         && voice.temporary.as_deref() != Some(user.id.as_str())
     {

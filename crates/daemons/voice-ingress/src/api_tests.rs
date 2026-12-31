@@ -6,7 +6,8 @@ use livekit_protocol::{ParticipantInfo, Room};
 use redis_kiss::{redis::cmd, AsyncCommands};
 use revolt_database::{
     voice::{
-        delete_voice_state, get_channel_voice_state, get_user_voice_channels, is_voice_removal_waiting,
+        clear_voice_reentry, delete_voice_channel, delete_voice_state, finish_closing,
+        get_channel_voice_state, get_user_voice_channels, is_voice_removal_waiting,
         note_moved_in, remove_user_from_server_voice, run_voice_removals, set_channel_node,
         sync_user_voice_permissions, update_voice_state,
     },
@@ -53,12 +54,12 @@ impl World {
 
     /// They connect, and the voice server says so
     async fn connects(&self, user: &User, room: &Channel) {
-        self.voice.lock().unwrap().enter(room.id(), &user.id);
+        let sid = self.voice.lock().unwrap().enter_at(room.id(), &user.id, now_millis());
         let event = WebhookEvent {
             event: "participant_joined".to_string(),
             room: Some(Room { name: room.id().to_string(), ..Default::default() }),
             participant: Some(ParticipantInfo {
-                sid: format!("PA_{}", Ulid::new()),
+                sid,
                 identity: user.id.clone(),
                 ..Default::default()
             }),
@@ -192,17 +193,81 @@ async fn a_refused_join_is_tried_until_they_are_out() {
     assert!(!w.sits(&user, &room).await);
 }
 
-#[rocket::async_test]
-async fn who_may_come_back_is_not_thrown_out_by_an_old_removal() {
+/// Taken out while the voice server does not listen, then let in again by
+/// `join_call`; the removal still waits
+async fn let_in_again() -> (World, User, Channel) {
     let w = world().await;
     let (user, _) = w.member().await;
     let room = w.room(None).await;
     w.connects(&user, &room).await;
     w.voice.lock().unwrap().failing = 1;
     remove_user_from_server_voice(&w.client, &w.community.id, &user.id).await.unwrap();
-    // join_call lets them in again
-    revolt_database::voice::clear_voice_reentry(room.id(), &user.id).await.unwrap();
-    assert!(!is_voice_removal_waiting(room.id(), &user.id).await.unwrap());
+    clear_voice_reentry(room.id(), &user.id).await.unwrap();
+    assert!(w.inside(&user, &room));
+    assert!(is_voice_removal_waiting(room.id(), &user.id).await.unwrap(), "still to be done");
+    rocket::tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    (w, user, room)
+}
+
+#[rocket::async_test]
+async fn the_old_session_goes_although_they_may_come_back() {
+    let (w, user, room) = let_in_again().await;
+    w.removals(&user, &[&room]).await;
+    assert!(!w.inside(&user, &room));
+}
+
+#[rocket::async_test]
+async fn who_came_back_is_not_thrown_out_by_an_old_removal() {
+    let (w, user, room) = let_in_again().await;
+    w.connects(&user, &room).await;
+    w.removals(&user, &[&room]).await;
+    assert!(w.sits(&user, &room).await);
+}
+
+#[rocket::async_test]
+async fn a_room_that_has_to_close_does_so_before_anybody_new() {
+    let w = world().await;
+    let ((old, _), (new, _)) = (w.member().await, w.member().await);
+    let room = w.room(None).await;
+    w.connects(&old, &room).await;
+    w.voice.lock().unwrap().failing = 2;
+    delete_voice_channel(&w.client, &UserVoiceChannel::from_channel(&room)).await.unwrap();
+    assert!(w.inside(&old, &room));
+
+    // one person being let in calls nothing off
+    clear_voice_reentry(room.id(), &new.id).await.unwrap();
+    assert!(is_voice_removal_waiting(room.id(), "").await.unwrap());
+    // it cannot be closed: nobody comes in
+    assert!(finish_closing(&w.client, room.id()).await.is_err());
+    assert!(w.inside(&old, &room) && is_voice_removal_waiting(room.id(), "").await.unwrap());
+    // (another test's list worker may be at it for a moment)
+    for _ in 0..100 {
+        if finish_closing(&w.client, room.id()).await.is_ok() {
+            break;
+        }
+        rocket::tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!w.inside(&old, &room) && !is_voice_removal_waiting(room.id(), "").await.unwrap());
+
+    // and the one opened after it stays
+    set_channel_node(room.id(), &w.node).await.unwrap();
+    w.connects(&new, &room).await;
+    finish_closing(&w.client, room.id()).await.unwrap();
+    assert!(w.sits(&new, &room).await);
+}
+
+#[rocket::async_test]
+async fn a_move_opens_no_room_that_is_closed_to_them() {
+    let w = world().await;
+    let (minor, _) = w.member().await;
+    let room = w.room(None).await;
+    // no account here that says how old they are
+    let mature = revolt_database::PartialChannel { nsfw: Some(true), ..Default::default() };
+    let mut closed = room.clone();
+    closed.update(&w.db, mature, vec![]).await.unwrap();
+    note_moved_in(room.id(), &minor.id).await.unwrap();
+    w.connects(&minor, &room).await;
+    assert!(!w.sits(&minor, &room).await);
 }
 
 #[rocket::async_test]
@@ -220,7 +285,7 @@ async fn a_token_from_before_the_kick_opens_nothing() {
     join(&w.db, &w.community, &user).await;
     w.connects(&user, &room).await;
     assert!(!w.sits(&user, &room).await);
-    revolt_database::voice::clear_voice_reentry(room.id(), &user.id).await.unwrap();
+    clear_voice_reentry(room.id(), &user.id).await.unwrap();
     w.connects(&user, &room).await;
     assert!(w.sits(&user, &room).await);
 }
@@ -281,7 +346,7 @@ async fn a_suspended_owner_and_their_bot_leave_and_stay_out() {
 
     // not only because of the note that their tokens are used up
     for (who, room) in [(&user, &one), (&bot, &one), (&bot, &two)] {
-        revolt_database::voice::clear_voice_reentry(room.id(), &who.id).await.unwrap();
+        clear_voice_reentry(room.id(), &who.id).await.unwrap();
         w.connects(who, room).await;
         assert!(!w.inside(who, room));
     }

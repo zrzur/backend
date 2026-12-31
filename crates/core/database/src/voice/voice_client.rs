@@ -28,13 +28,12 @@ pub const JOIN_TOKEN_SECS: u64 = 10 * 60;
 /// Whoever kicks or bans waits no longer; it is tried again (removals.rs).
 const REMOVAL_WAIT: Duration = Duration::from_secs(3);
 
-/// Whether it was done; false: there was nothing to do, the voice server does
-/// not know the room or the person
-async fn removed(answer: impl Future<Output = ServiceResult<()>>) -> Result<bool> {
+/// What the voice server said; None: it does not know the room or the person
+async fn known<T>(answer: impl Future<Output = ServiceResult<T>>) -> Result<Option<T>> {
     match tokio::time::timeout(REMOVAL_WAIT, answer).await {
-        Ok(Ok(())) => Ok(true),
+        Ok(Ok(it)) => Ok(Some(it)),
         Ok(Err(ServiceError::Twirp(TwirpError::Twirp(error)))) if error.code == TwirpErrorCode::NOT_FOUND => {
-            Ok(false)
+            Ok(None)
         }
         Ok(Err(error)) => {
             log::warn!("the voice server did not remove: {error:?}");
@@ -42,6 +41,17 @@ async fn removed(answer: impl Future<Output = ServiceResult<()>>) -> Result<bool
         }
         Err(_) => Err(create_error!(LiveKitUnavailable)),
     }
+}
+
+/// Whether someone came in after they were to be taken out: another session
+/// than the one meant, and a younger one
+fn came_later(person: &ParticipantInfo, session: &str, asked_ms: i64) -> bool {
+    let joined = match person.joined_at_ms {
+        // an older voice server knows the second only: its end
+        0 => person.joined_at * 1000 + 999,
+        at => at,
+    };
+    person.sid != session && joined > asked_ms
 }
 
 #[derive(Debug)]
@@ -196,14 +206,34 @@ impl VoiceClient {
     pub async fn remove_user(&self, node: &str, user_id: &str, channel_id: &str) -> Result<bool> {
         let room = self.get_node(node)?;
 
-        removed(room.client.remove_participant(channel_id, user_id)).await
+        Ok(known(room.client.remove_participant(channel_id, user_id)).await?.is_some())
+    }
+
+    /// Take out the session of someone that was there at `asked_ms`, not one
+    /// they came back with since; false: it is gone
+    pub async fn remove_session(
+        &self,
+        node: &str,
+        user_id: &str,
+        channel_id: &str,
+        session: &str,
+        asked_ms: i64,
+    ) -> Result<bool> {
+        let room = self.get_node(node)?;
+
+        match known(room.client.get_participant(channel_id, user_id)).await? {
+            Some(person) if !came_later(&person, session, asked_ms) => {
+                self.remove_user(node, user_id, channel_id).await
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Close a room; false: there was none
     pub async fn delete_room(&self, node: &str, channel_id: &str) -> Result<bool> {
         let room = self.get_node(node)?;
 
-        removed(room.client.delete_room(channel_id)).await
+        Ok(known(room.client.delete_room(channel_id)).await?.is_some())
     }
 
     pub async fn get_room_participants(

@@ -321,11 +321,9 @@ pub async fn was_moved_in(channel_id: &str, user_id: &str) -> Result<bool> {
         .to_internal_error()
 }
 
-/// They may come back in: also ends a removal still being tried
-/// (removals.rs), or it would throw out the new session
+/// They may come back in. A removal still being tried (removals.rs) goes on:
+/// it is about the session of before, not the one they come back with.
 pub async fn clear_voice_reentry(channel_id: &str, user_id: &str) -> Result<()> {
-    forget_voice_removal(channel_id, user_id).await?;
-    forget_voice_removal(channel_id, "").await?;
     get_connection()
         .await?
         .del(voice_reentry_key(channel_id, user_id))
@@ -571,6 +569,15 @@ pub async fn set_voice_session(channel_id: &str, user_id: &str, session_id: &str
         .to_internal_error()
 }
 
+/// The session that holds someone's seat in a channel
+async fn get_voice_session(channel_id: &str, user_id: &str) -> Result<Option<String>> {
+    get_connection()
+        .await?
+        .get(voice_session_key(channel_id, user_id))
+        .await
+        .to_internal_error()
+}
+
 /// True when the user's voice seat (in any channel) is held by a LiveKit
 /// session other than `session_id`: another tab or device joined while this
 /// one was offline.
@@ -590,11 +597,7 @@ pub async fn is_stale_voice_session(
     user_id: &str,
     session_id: &str,
 ) -> Result<bool> {
-    let current: Option<String> = get_connection()
-        .await?
-        .get(voice_session_key(channel_id, user_id))
-        .await
-        .to_internal_error()?;
+    let current = get_voice_session(channel_id, user_id).await?;
 
     Ok(current.is_some_and(|current| !session_id.is_empty() && current != session_id))
 }
@@ -1084,7 +1087,7 @@ pub async fn sync_user_voice_permissions(
         // this; a call already running must too.
         if !permissions.has_channel_permission(ChannelPermission::ViewChannel) {
             revoke_voice_reentry(channel_id, &user.id).await?;
-            take_out_of_room(voice_client, Some(node), channel_id, &user.id).await?;
+            take_out_of_room(voice_client, Some(node), channel_id, &user.id, None).await?;
             return Ok(());
         }
 
@@ -1261,7 +1264,7 @@ pub async fn remove_user_from_voice_channel(
     user_id: &str,
 ) -> Result<()> {
     let node = get_channel_node(&channel.id).await?;
-    take_out_of_room(voice_client, node.as_deref(), &channel.id, user_id).await?;
+    take_out_of_room(voice_client, node.as_deref(), &channel.id, user_id, None).await?;
 
     delete_voice_state(channel, user_id).await?;
 

@@ -320,7 +320,7 @@ impl Reconciler {
                 let node = seated.get(&key).map(String::as_str);
                 let out = async {
                     revoke_voice_reentry(channel_id, user_id).await?;
-                    take_out_of_room(voice_client, node, channel_id, user_id).await
+                    take_out_of_room(voice_client, node, channel_id, user_id, None).await
                 };
                 if let Err(error) = out.await {
                     log::warn!("voice reconcile: could not take {user_id} out of {channel_id}: {error:?}");

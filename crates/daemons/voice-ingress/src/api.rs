@@ -29,9 +29,15 @@ use crate::guard::AuthHeader;
 /// Nobody who may not be here: out, and tried again until it is done
 /// (removals.rs of the database crate), so the webhook can be acknowledged.
 /// Fails only when that could not be noted: LiveKit then sends it again.
-async fn refuse(voice_client: &VoiceClient, node: &str, user_id: &str, channel_id: &str) -> Result<EmptyResponse> {
+async fn refuse(
+    voice_client: &VoiceClient,
+    node: &str,
+    user_id: &str,
+    channel_id: &str,
+    session: Option<&str>,
+) -> Result<EmptyResponse> {
     log::info!("{user_id} may not be in the voice room {channel_id}: out");
-    take_out_of_room(voice_client, Some(node), channel_id, user_id).await?;
+    take_out_of_room(voice_client, Some(node), channel_id, user_id, session).await?;
     Ok(EmptyResponse)
 }
 
@@ -87,6 +93,7 @@ async fn handle(
 ) -> Result<EmptyResponse> {
     let channel_id = event.room.as_ref().map(|r| &r.name);
     let user_id = event.participant.as_ref().map(|r| &r.identity);
+    let session = event.participant.as_ref().map(|r| r.sid.as_str());
     let room_metadata = if let Some(room) = event.room.as_ref() {
         serde_json::from_str::<RoomMetadata>(&room.metadata).ok()
     } else {
@@ -105,13 +112,13 @@ async fn handle(
 
             // A moderator disconnect invalidates the previous token. join_call clears this.
             if is_voice_reentry_revoked(channel_id, user_id).await? {
-                return refuse(voice_client, node, user_id, channel_id).await;
+                return refuse(voice_client, node, user_id, channel_id, session).await;
             }
 
             // the room was deleted, or the account, after the token was made
             let channel = match Reference::from_unchecked(channel_id).as_channel(db).await {
                 Err(error) if matches!(error.error_type, ErrorType::NotFound) => {
-                    return refuse(voice_client, node, user_id, channel_id).await;
+                    return refuse(voice_client, node, user_id, channel_id, session).await;
                 }
                 channel => channel?,
             };
@@ -123,14 +130,14 @@ async fn handle(
 
             let joined_user = match Reference::from_unchecked(user_id).as_user(db).await {
                 Err(error) if matches!(error.error_type, ErrorType::NotFound) => {
-                    return refuse(voice_client, node, user_id, channel_id).await;
+                    return refuse(voice_client, node, user_id, channel_id, session).await;
                 }
                 user => user?,
             };
             // what join_call checked when it made the token, again
             let moved_in = was_moved_in(channel_id, user_id).await?;
             if !may_join_room(db, &joined_user, &channel, moved_in).await? {
-                return refuse(voice_client, node, user_id, channel_id).await;
+                return refuse(voice_client, node, user_id, channel_id, session).await;
             }
             let moved_from = get_user_moved_to_voice(channel_id, user_id).await?;
 
@@ -148,7 +155,7 @@ async fn handle(
                         .await?
                         .is_some_and(|state| state.joined_at > joined_at)
                     {
-                        return refuse(voice_client, node, user_id, channel_id).await;
+                        return refuse(voice_client, node, user_id, channel_id, session).await;
                     }
                 }
 
@@ -239,7 +246,7 @@ async fn handle(
                 revolt_config::capture_internal_error!(&error);
                 log::error!("removing {user_id} from {channel_id}: voice permissions could not be applied");
                 // not taken out now: tried again until it is
-                return refuse(voice_client, node, user_id, channel_id).await;
+                return refuse(voice_client, node, user_id, channel_id, session).await;
             }
 
             let participants = voice_client.get_room_participants(node, channel_id).await?;
@@ -586,7 +593,7 @@ async fn handle(
                 if disconnect {
                     log::debug!("Removing user {user_id} from channel {channel_id} due to forbidden track.");
 
-                    take_out_of_room(voice_client, Some(node), channel_id, user_id).await?;
+                    take_out_of_room(voice_client, Some(node), channel_id, user_id, session).await?;
                     delete_voice_state(&channel, user_id).await?;
 
                     return Ok(());
