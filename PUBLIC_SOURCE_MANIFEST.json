@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "93138cd3646a353876c8d6725a38db1ef2fbe33b8ca3de94a65ef2148ae3af10",
-      "bytes": 248967,
+      "sha256": "ee9c9b42fc78f0332ed5e64fa23e460d13537c5e8a6621dc9835faa593b0a555",
+      "bytes": 249094,
       "category": "public-documentation"
     },
     {
@@ -1984,8 +1984,8 @@
     },
     {
       "path": "crates/core/database/src/models/channel_unreads/model.rs",
-      "sha256": "71aacfc58cb653c3675146242ce1e940d021f9fa42010ef176a0e5a6f943219f",
-      "bytes": 10510,
+      "sha256": "2a180683e1ce524b1d55f48b3a313da7a657e07008f30ffcb7f4eaf9bcaae96b",
+      "bytes": 12524,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3874,8 +3874,8 @@
     },
     {
       "path": "crates/core/database/src/tasks/ack.rs",
-      "sha256": "9e4cce32e6eb1a86ea18a40d2104fba73330309f437957ef341b0658a1fd13d2",
-      "bytes": 13216,
+      "sha256": "7442742dadaef1c59db1f9c4754dc5618aaf673634a0370bc30adf459b9c9707",
+      "bytes": 13676,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5266,8 +5266,8 @@
     },
     {
       "path": "crates/daemons/pushd/src/consumers/inbound/mass_mention.rs",
-      "sha256": "721b134ea51d3f93cce568e42287030ce68f25438820ad35c25f9d19560f4722",
-      "bytes": 11363,
+      "sha256": "2f5a651e6e166ad21990e272bd672fb8297eea5ec964c398f9659da9e1abe71c",
+      "bytes": 11840,
       "category": "product-source-or-build-manifest"
     },
     {
