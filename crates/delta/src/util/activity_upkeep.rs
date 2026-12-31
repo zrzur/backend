@@ -54,6 +54,7 @@ pub async fn run_once(db: &Database, now: i64) -> Result<()> {
     if !settings.features.room_activities.apps_on() {
         return Ok(());
     }
+    crate::routes::bots::room_app_links::forget(db, None, now).await?;
     let bots = db.fetch_published_room_apps(APPS).await?;
     look_at_proofs(db, key, &settings.hosts.api, &bots, now).await;
     look_at_pages(db, &settings.features.room_activities, &bots, now).await
@@ -211,7 +212,15 @@ async fn look_at_page(features: &FeaturesRoomActivities, bot: &Bot) -> Look {
     match r {
         Ok(r) if r.status().is_success() => r.json().await.map_or(Look::NotAsked, Look::Page),
         Ok(r) if r.status() == reqwest::StatusCode::FAILED_DEPENDENCY => Look::Away,
-        _ => Look::NotAsked,
+        // the API runs without it, but no changed page would ever be noticed
+        Ok(r) => {
+            log::warn!("the activities service answered {} to the API: pages are not compared today", r.status());
+            Look::NotAsked
+        }
+        Err(error) => {
+            log::warn!("the API does not reach features.room_activities.address from where it runs, so pages are not compared: {}", error.without_url());
+            Look::NotAsked
+        }
     }
 }
 

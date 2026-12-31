@@ -748,6 +748,8 @@ watch = false
 draw = false
 # Address of that service, one host name per activity. Use a domain of its own,
 # never one below the web app's. Locally: "http://{app}.localhost:14710"
+# The API asks it too, once a day whether a page changed: the names have to lead
+# there from inside the API's container as well.
 address = ""
 # Shared with that service, at least 32 random characters. Keep it secret.
 # The service does not read this file: give it ACTIVITIES_ADDRESS and

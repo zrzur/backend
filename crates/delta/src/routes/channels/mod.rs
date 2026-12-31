@@ -41,7 +41,7 @@ mod room_app_sign_in;
 pub(super) mod running_activities;
 pub(crate) mod room_apps;
 #[cfg(test)]
-mod room_apps_tests;
+pub(crate) mod room_apps_tests;
 #[cfg(test)]
 mod room_app_shelf_tests;
 #[cfg(test)]
@@ -101,7 +101,7 @@ pub fn activity_service_routes() -> Vec<Route> {
 
 /// `/room_apps`: the shelf, for every kind of chat
 pub fn shelf_routes() -> (Vec<Route>, OpenApi) {
-    openapi_get_routes_spec![room_app_shelf::fetch_shelf, room_app_shelf::fetch_card, room_app_shelf::ad_seen]
+    openapi_get_routes_spec![room_app_shelf::fetch_shelf, room_app_shelf::fetch_card, room_app_shelf::fetch_link, room_app_shelf::ad_seen]
 }
 
 pub fn routes() -> (Vec<Route>, OpenApi) {

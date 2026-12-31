@@ -518,6 +518,10 @@ auto_derived! {
             /// opens it: 7 days, closed for everybody but us
             #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
             referrer: Option<String>,
+            /// Whose link the person came by: their number in this activity,
+            /// as the page hears it in its address
+            #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+            referrer_id: Option<String>,
             allowed: Vec<RoomAppPermission>,
         },
     }

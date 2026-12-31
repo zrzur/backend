@@ -211,7 +211,7 @@ impl<'r> FromRequest<'r> for StaffContext {
             path,
         };
         // for the body, which is read after this
-        if is_change(request.method(), &staff.path) {
+        if !matches!(request.method(), Method::Get | Method::Head | Method::Options) {
             request.local_cache(|| super::form::Asked(Some(staff.clone())));
         }
         Outcome::Success(staff)

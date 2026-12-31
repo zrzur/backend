@@ -21,29 +21,31 @@ async fn main() -> Result<(), rocket::Error> {
     if reconcile_client.is_enabled() {
         let reconcile_db = database.clone();
         let reconcile_amqp = amqp.clone();
-        // on a thread of its own: one of LiveKit's calls (`send_data`) cannot
-        // move between threads while it waits
+        // a thread of its own: LiveKit's library asks its rooms with something
+        // that may not move to another thread halfway
         let runtime = rocket::tokio::runtime::Handle::current();
-        std::thread::spawn(move || runtime.block_on(async move {
-            let mut interval = rocket::tokio::time::interval(revolt_voice_ingress::reconcile::INTERVAL);
-            // no quick passes to catch up: several looks in a row must be minutes apart
-            interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
-            let mut reconciler = revolt_voice_ingress::reconcile::Reconciler::default();
-            loop {
-                interval.tick().await;
-                if let Err(error) = reconciler
-                    .pass(&reconcile_client, &reconcile_db, &reconcile_amqp)
-                    .await
-                {
-                    log::warn!("voice reconcile failed: {error:?}");
+        std::thread::spawn(move || {
+            runtime.block_on(async move {
+                let mut interval = rocket::tokio::time::interval(revolt_voice_ingress::reconcile::INTERVAL);
+                // no quick passes to catch up: several looks in a row must be minutes apart
+                interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
+                let mut reconciler = revolt_voice_ingress::reconcile::Reconciler::default();
+                loop {
+                    interval.tick().await;
+                    if let Err(error) = reconciler
+                        .pass(&reconcile_client, &reconcile_db, &reconcile_amqp)
+                        .await
+                    {
+                        log::warn!("voice reconcile failed: {error:?}");
+                    }
+                    if let Err(error) =
+                        revolt_voice_ingress::reconcile::sweep_rings(&reconcile_amqp).await
+                    {
+                        log::warn!("ring sweep failed: {error:?}");
+                    }
                 }
-                if let Err(error) =
-                    revolt_voice_ingress::reconcile::sweep_rings(&reconcile_amqp).await
-                {
-                    log::warn!("ring sweep failed: {error:?}");
-                }
-            }
-        }));
+            });
+        });
     }
 
     // Who has to leave a room and could not be taken out yet. Several of these

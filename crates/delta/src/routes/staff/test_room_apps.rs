@@ -378,7 +378,9 @@ async fn a_reviewer_of_bots_reaches_these_only() {
         }
         let asked: String = path.split('/').skip(1).map(|part| format!("/{}", if part.starts_with('<') { id.as_str() } else { part })).collect();
         let (status, _) = if route.method == Get {
-            get(&h, &reviewer, &token, &format!("/staff{asked}")).await
+            // these two want to be asked about something
+            let about = match path { "/stats/daily" => "?metric=users", "/official/name-conflicts" => "?list=users", _ => "" };
+            get(&h, &reviewer, &token, &format!("/staff{asked}{about}")).await
         } else {
             send(&h, &reviewer, &token, route.method, &format!("/staff{asked}"), any.clone()).await
         };

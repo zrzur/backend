@@ -1,4 +1,4 @@
-use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppState};
+use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppLink, RoomAppState};
 use revolt_result::Result;
 
 use crate::{Bot, RoomAppAdCount, RoomAppConsent, RoomAppDayCount, RoomAppPrint};
@@ -63,6 +63,19 @@ pub trait AbstractRoomApps: Sync + Send {
         before: Option<&str>,
         limit: i64,
     ) -> Result<Vec<RoomAppAd>>;
+
+    async fn insert_room_app_link(&self, link: &RoomAppLink) -> Result<()>;
+    /// A link of this activity that is still good at `now`
+    async fn fetch_room_app_link(&self, app: &str, id: &str, now: i64) -> Result<Option<RoomAppLink>>;
+    /// Those that stay until their owner takes them away, the oldest first
+    async fn fetch_room_app_links(&self, app: &str) -> Result<Vec<RoomAppLink>>;
+    /// How many there are that stay, or that run out
+    async fn count_room_app_links(&self, app: &str, stay: bool) -> Result<u64>;
+    /// The link that was there
+    async fn delete_room_app_link(&self, app: &str, id: &str) -> Result<Option<RoomAppLink>>;
+    /// All of one activity (`app`), or a thousand of those that ran out at
+    /// `now`: the links that were there
+    async fn delete_room_app_links(&self, app: Option<&str>, now: i64) -> Result<Vec<RoomAppLink>>;
 
     /// One more in the numbers of that day
     async fn count_room_app_ad(&self, ad: &str, day: &str, what: RoomAppAdSeen) -> Result<()>;
