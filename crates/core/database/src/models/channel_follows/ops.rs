@@ -31,8 +31,13 @@ pub trait AbstractChannelFollows: Sync + Send {
     /// Nobody follows this channel any more
     async fn delete_channel_followers(&self, origin: &str) -> Result<()>;
 
-    /// Everything this person set up that follows channels of this server
-    async fn delete_channel_follows_by(&self, origin_server: &str, creator: &str) -> Result<()>;
+    /// Everything this person set up that follows channels of this server, or
+    /// of any (`None`)
+    async fn delete_channel_follows_by(
+        &self,
+        origin_server: Option<&str>,
+        creator: &str,
+    ) -> Result<()>;
 
     /// Queue a job, or start it again from the beginning
     async fn queue_follow_job(&self, job: &ChannelFollowJob) -> Result<()>;

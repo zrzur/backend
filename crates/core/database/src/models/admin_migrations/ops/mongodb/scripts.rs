@@ -4665,7 +4665,7 @@ pub async fn create_channel_follow_indexes(db: &crate::mongodb::Database) {
             vec![
                 doc! { "key": { "origin": 1_i32, "_id": 1_i32 }, "name": "origin" },
                 doc! { "key": { "channel": 1_i32, "origin": 1_i32 }, "name": "channel_origin", "unique": true },
-                doc! { "key": { "origin_server": 1_i32, "creator_id": 1_i32 }, "name": "server_creator" },
+                doc! { "key": { "creator_id": 1_i32, "origin_server": 1_i32 }, "name": "creator_server" },
             ],
         ),
         (

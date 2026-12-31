@@ -1386,6 +1386,11 @@ impl User {
         }
     }
 
+    /// Flags of an account that is suspended, banned or deleted
+    pub const HELD: i32 = UserFlags::SuspendedUntil as i32
+        | UserFlags::Banned as i32
+        | UserFlags::Deleted as i32;
+
     /// Update user data; a new avatar or name also goes to every server
     /// the user is in (see [`User::announce_appearance`])
     pub async fn update(
@@ -1416,6 +1421,10 @@ impl User {
 
         self.apply_options(partial.clone());
         db.update_user(&self.id, &partial, remove.clone()).await?;
+        // suspended, banned or deleted: what they follow in other servers ends
+        if partial.flags.is_some_and(|flags| flags & Self::HELD != 0) {
+            db.delete_channel_follows_by(None, &self.id).await?;
+        }
 
         let appearance = Self::changes_appearance(&partial, &remove);
 

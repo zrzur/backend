@@ -2,7 +2,9 @@
 //! leaves a channel that is not (or no longer) public.
 
 use crate::{rocket, util::test::TestHarness};
-use revolt_database::{now_ms, run_follow_job, Channel, Database, Message, Server, User};
+use revolt_database::{
+    now_ms, run_follow_job, Channel, Database, MemberCompositeKey, Message, Server, ServerBan, User,
+};
 use rocket::http::{
     ContentType, Header,
     Method::{Delete, Get, Patch, Post, Put},
@@ -138,6 +140,16 @@ impl Setup {
         )
         .await
         .0
+    }
+
+    /// Edit a message and let the change reach the copies
+    async fn edit(&self, message: &str, text: &str) {
+        let path = format!("/channels/{}/messages/{message}", self.origin);
+        let (status, body) = self
+            .call(&self.publisher.0, Patch, path, Some(json!({ "content": text })))
+            .await;
+        assert_eq!(status, Status::Ok, "{body}");
+        drain(&self.harness.db).await;
     }
 
     async fn copies(&self, message: &str) -> Vec<Message> {
@@ -432,4 +444,100 @@ async fn publishing_is_paced_and_only_for_what_can_be_copied() {
     };
     s.harness.db.insert_message(&one_more).await.unwrap();
     assert_eq!(s.publish(&s.publisher.0, &one_more.id).await, Status::TooManyRequests);
+}
+
+#[rocket::async_test]
+async fn an_edit_never_brings_mature_words_where_they_may_not_be() {
+    // the origin becomes mature after it was copied
+    let s = setup().await;
+    s.followed().await;
+    let mature = |channel: &str, on: bool| (format!("/channels/{channel}"), Some(json!({ "nsfw": on })));
+    let id = s.send(json!({ "content": "for everyone" })).await;
+    assert_eq!(s.publish(&s.publisher.0, &id).await, Status::NoContent);
+    drain(&s.harness.db).await;
+    assert_eq!(s.copies(&id).await.len(), 1);
+    let (path, body) = mature(&s.origin, true);
+    assert_eq!(s.call(&s.publisher.0, Patch, path, body).await.0, Status::Ok);
+    s.edit(&id, "for adults").await;
+    assert!(s.copies(&id).await.is_empty(), "the copy goes");
+
+    // the channel it arrives in stops being mature
+    let (path, body) = mature(&s.channel, true);
+    assert_eq!(s.call(&s.follower.0, Patch, path, body).await.0, Status::Ok);
+    let id = s.send(json!({ "content": "for adults" })).await;
+    assert_eq!(s.publish(&s.publisher.0, &id).await, Status::NoContent);
+    drain(&s.harness.db).await;
+    s.edit(&id, "still for adults").await;
+    assert_eq!(s.copies(&id).await[0].content.as_deref(), Some("still for adults"));
+    let (path, body) = mature(&s.channel, false);
+    assert_eq!(s.call(&s.follower.0, Patch, path, body).await.0, Status::Ok);
+    s.edit(&id, "more for adults").await;
+    assert!(s.copies(&id).await.is_empty());
+}
+
+#[rocket::async_test]
+async fn who_is_put_out_of_the_server_loses_their_follows() {
+    // kicked
+    let s = setup().await;
+    s.followed().await;
+    let member = format!("/servers/{}/members/{}", s.origin_server.id, s.follower.1.id);
+    assert_eq!(s.call(&s.publisher.0, Delete, member, None).await.0, Status::NoContent);
+    assert_eq!(s.followers().await, 0);
+
+    // who leaves keeps them; a ban after that, whoever makes it, ends them
+    let s = setup().await;
+    s.followed().await;
+    let server = format!("/servers/{}", s.origin_server.id);
+    assert_eq!(s.call(&s.follower.0, Delete, server, None).await.0, Status::NoContent);
+    assert_eq!(s.followers().await, 1);
+    ServerBan::create(&s.harness.db, &s.origin_server, &s.follower.1.id, None).await.unwrap();
+    assert_eq!(s.followers().await, 0);
+}
+
+#[rocket::async_test]
+async fn a_suspended_account_loses_its_follows() {
+    let s = setup().await;
+    s.followed().await;
+    s.follower.1.clone().suspend(&s.harness.db, Some(3)).await.unwrap();
+    assert_eq!(s.followers().await, 0);
+}
+
+#[rocket::async_test]
+async fn a_deleted_account_loses_its_follows() {
+    let s = setup().await;
+    s.followed().await;
+    s.follower.1.clone().mark_deleted(&s.harness.db).await.unwrap();
+    assert_eq!(s.followers().await, 0);
+}
+
+/// A follow that slipped by a ban: nothing goes there all the same
+#[rocket::async_test]
+async fn nothing_is_copied_for_somebody_banned() {
+    for edit in [false, true] {
+        let s = setup().await;
+        s.followed().await;
+        let id = s.send(json!({ "content": "before" })).await;
+        if edit {
+            assert_eq!(s.publish(&s.publisher.0, &id).await, Status::NoContent);
+            drain(&s.harness.db).await;
+        }
+        let ban = ServerBan {
+            id: MemberCompositeKey {
+                server: s.origin_server.id.clone(),
+                user: s.follower.1.id.clone(),
+            },
+            reason: None,
+        };
+        s.harness.db.insert_ban(&ban).await.unwrap();
+        assert_eq!(s.followers().await, 1);
+        if edit {
+            s.edit(&id, "after").await;
+            assert_eq!(s.copies(&id).await[0].content.as_deref(), Some("before"));
+        } else {
+            assert_eq!(s.publish(&s.publisher.0, &id).await, Status::NoContent);
+            drain(&s.harness.db).await;
+            assert!(s.copies(&id).await.is_empty());
+        }
+        assert_eq!(s.followers().await, 0);
+    }
 }

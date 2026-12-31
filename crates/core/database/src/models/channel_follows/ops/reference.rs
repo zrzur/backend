@@ -65,12 +65,17 @@ impl AbstractChannelFollows for ReferenceDb {
         Ok(())
     }
 
-    async fn delete_channel_follows_by(&self, origin_server: &str, creator: &str) -> Result<()> {
+    async fn delete_channel_follows_by(
+        &self,
+        origin_server: Option<&str>,
+        creator: &str,
+    ) -> Result<()> {
         self.channel_follows
             .lock()
             .await
             .retain(|_, follow| {
-                follow.origin_server != origin_server || follow.creator_id != creator
+                follow.creator_id != creator
+                    || origin_server.is_some_and(|server| follow.origin_server != server)
             });
         Ok(())
     }

@@ -386,6 +386,13 @@ impl Member {
         intention: RemovalIntention,
         silent: bool,
     ) -> Result<()> {
+        // Put out of the server: the follows of its announcement channels they
+        // set up elsewhere end. Who leaves by themselves keeps them: a follow
+        // belongs to the channel it arrives in and carries only what everyone
+        // here sees; a ban later still ends it.
+        if !matches!(intention, RemovalIntention::Leave) {
+            db.delete_channel_follows_by(Some(&server.id), &self.id.user).await?;
+        }
         db.soft_delete_member(&self.id).await?;
         #[cfg(feature = "voice")]
         if let Err(error) = crate::voice::leave_activity_in(&server.channels, &self.id.user).await {

@@ -91,9 +91,17 @@ impl AbstractChannelFollows for MongoDb {
             .map_err(|_| create_database_error!("delete_many", FOLLOWS))
     }
 
-    async fn delete_channel_follows_by(&self, origin_server: &str, creator: &str) -> Result<()> {
+    async fn delete_channel_follows_by(
+        &self,
+        origin_server: Option<&str>,
+        creator: &str,
+    ) -> Result<()> {
+        let mut filter = doc! { "creator_id": creator };
+        if let Some(server) = origin_server {
+            filter.insert("origin_server", server);
+        }
         self.col::<Document>(FOLLOWS)
-            .delete_many(doc! { "origin_server": origin_server, "creator_id": creator })
+            .delete_many(filter)
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("delete_many", FOLLOWS))

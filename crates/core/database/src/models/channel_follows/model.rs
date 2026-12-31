@@ -22,7 +22,7 @@ use ulid::Ulid;
 use crate::{
     events::client::EventV1, now_ms,
     util::{automod, link_safety},
-    Channel, Database, File, FileUsedFor, FileUsedForType, Message, PartialMessage, Server,
+    Channel, Database, File, FileUsedFor, FileUsedForType, Message, PartialMessage, Server, User,
 };
 
 /// The bit of [`MessageFlags::Published`]
@@ -460,6 +460,17 @@ async fn sender_avatar(db: &Database, server: &Server) -> Option<String> {
     .map(|file| file.id)
 }
 
+/// Whether the person who set up a follow may still have it: not banned from
+/// the followed server, and an account that is neither closed nor suspended.
+/// Their follows end when that happens; this holds for one that slipped by.
+async fn creator_in_standing(db: &Database, follow: &ChannelFollow) -> Result<bool> {
+    if found(db.fetch_ban(&follow.origin_server, &follow.creator_id).await)?.is_some() {
+        return Ok(false);
+    }
+    Ok(found(db.fetch_user(&follow.creator_id).await)?
+        .is_some_and(|user| user.flags.unwrap_or_default() & User::HELD == 0))
+}
+
 /// Put one copy into one channel. `Ok` also when it does not belong there
 /// (any more).
 async fn copy_to(
@@ -478,7 +489,7 @@ async fn copy_to(
         db.delete_channel_follow(&follow.id).await?;
         return Ok(());
     };
-    if !channel.can_follow() {
+    if !channel.can_follow() || !creator_in_standing(db, follow).await? {
         db.delete_channel_follow(&follow.id).await?;
         return Ok(());
     }
@@ -584,16 +595,16 @@ async fn edit_batch(db: &Database, job: &ChannelFollowJob) -> Result<Batch> {
         return Ok(Batch::Done);
     };
     // a channel that went private tells the outside nothing new
-    if origin_of(db, job).await?.is_none() {
+    let Some((origin, server)) = origin_of(db, job).await? else {
         return Ok(Batch::Done);
-    }
+    };
     let copies = db
         .fetch_followed_copies(&job.message, job.after.as_deref(), BATCH)
         .await?;
     let mut after = job.after.clone();
     for mut copy in copies.iter().cloned() {
         let channel = copy.channel.clone();
-        if let Err(error) = edit_copy(db, &message, &mut copy).await {
+        if let Err(error) = edit_copy(db, &message, &origin, &server, &mut copy).await {
             return Ok(Batch::Failed {
                 after,
                 at: channel,
@@ -608,7 +619,13 @@ async fn edit_batch(db: &Database, job: &ChannelFollowJob) -> Result<Batch> {
     })
 }
 
-async fn edit_copy(db: &Database, message: &Message, copy: &mut Message) -> Result<()> {
+async fn edit_copy(
+    db: &Database,
+    message: &Message,
+    origin: &Channel,
+    origin_server: &Server,
+    copy: &mut Message,
+) -> Result<()> {
     let Some(channel) = found(db.fetch_channel(&copy.channel).await)? else {
         return Ok(());
     };
@@ -627,9 +644,16 @@ async fn edit_copy(db: &Database, message: &Message, copy: &mut Message) -> Resu
     else {
         return Ok(());
     };
-    // an edit the server would not have let in takes the copy away, rather
-    // than leaving words standing that the original no longer says
-    if !passes_automod(db, &server, &follow, message).await? {
+    if !creator_in_standing(db, &follow).await? {
+        db.delete_channel_follow(&follow.id).await?;
+        return Ok(());
+    }
+    // an edit the channel would not have let in (either side became mature or
+    // stopped being so, or AutoMod) takes the copy away, rather than leaving
+    // words standing that the original no longer says
+    if !maturity_allows(origin, origin_server, &channel, &server)
+        || !passes_automod(db, &server, &follow, message).await?
+    {
         return copy.delete(db).await;
     }
     let mut files = Files::new(&copy.id);
