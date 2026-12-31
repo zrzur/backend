@@ -8,6 +8,9 @@ extern crate serde_json;
 pub mod routes;
 pub mod util;
 
+#[cfg(test)]
+mod isolation;
+
 use revolt_config::config;
 use revolt_database::AMQP;
 use revolt_ratelimits::rocket as ratelimiter;

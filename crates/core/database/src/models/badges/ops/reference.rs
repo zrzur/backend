@@ -11,7 +11,7 @@ use crate::{
 use super::{AbstractBadges, BugReportQuery};
 
 /// In-memory badge, beta and bug report data of the reference database
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct BadgeStore {
     pub grants: HashMap<String, BadgeGrant>,
     pub log: Vec<BadgeLogEntry>,

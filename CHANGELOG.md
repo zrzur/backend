@@ -43,6 +43,11 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - An uploaded file is used only by the account that uploaded it.
 - Team invites: names are shown as plain text, and one person sends at most 50 a day (`TeamConflict`, `too_many_invites`). Tournament team invitations respect blocks and send one push per person and tournament.
 - The emoji limit of a server holds when several are added at once, and a bulk delete with an impossible message ID answers `InvalidOperation`.
+- Wrong passwords given by a signed-in session (new password, new email address, new username, birthday) are counted for the account: five in fifteen minutes, then `LockedOut` for a while.
+- Service logs name messages and uploads by ID only.
+- Gateway: after a reconnect, changes to the members of an encrypted chat are sent again only to people who are still in it.
+- Media proxy: answers carry `X-Content-Type-Options` and a strict content policy, and Teredo addresses are refused like other private ones.
+- Tests go through every mounted route with outsiders, removed and banned people and the staff and bots of another server; a new route without a line in `crates/delta/src/isolation/routes.txt` fails them.
 
 ### Fixed
 
