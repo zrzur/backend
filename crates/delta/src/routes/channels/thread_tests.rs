@@ -350,7 +350,10 @@ async fn a_forum_shows_its_posts() {
         posts.push(post["_id"].as_str().unwrap().to_string());
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    s.send(&s.owner, &posts[0], "Me too").await;
+    // the server moves a post up a moment later (tasks::last_message_id); no
+    // worker runs in a test
+    let (_, answer) = s.send(&s.owner, &posts[0], "Me too").await;
+    s.harness.db.update_last_messsage_id(&posts[0], answer["_id"].as_str()).await.unwrap();
 
     let page = async |query: &str| {
         let (status, page) = s.call(&s.member, Get, format!("/channels/{forum}/posts{query}"), None).await;
