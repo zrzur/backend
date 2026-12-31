@@ -15,6 +15,7 @@ use revolt_database::{
 use revolt_presence::{create_session, delete_session};
 
 use revolt_result::create_error;
+use sentry::Level;
 use tokio::{
     net::TcpStream,
     sync::{Mutex, RwLock},
@@ -498,7 +499,7 @@ async fn client_session(
     // so many at a time: after a restart everybody comes back at once, and
     // each needs a dozen questions to the database
     let turn = READY_AT_ONCE.acquire().await;
-    state.rights_read_at = Instant::now();
+    state.rights_read_at = std::time::Instant::now();
     let ready_payload = state
         .generate_ready_payload(db, config.get_ready_payload_fields())
         .await;

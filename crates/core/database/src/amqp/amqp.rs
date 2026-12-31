@@ -129,10 +129,22 @@ impl AMQP {
         // only sends: a queue that restarts, or a channel it closes, comes
         // back by itself. Before, everything sent through it (notifications,
         // calls, read states) failed until this service was restarted
-        Self::new(Arc::new(
-            connect_with(ConnectionProperties::default().enable_auto_recover()).await,
-        ))
-        .await
+        //
+        // Once in the plain way first: it ends after a minute and says why (a
+        // wrong password, say), which the endless tries below never would
+        let _ = connect_rabbit().await.close(200, "it answers".into()).await;
+
+        // by itself the library gives up for good after 16 tries (about a
+        // quarter of an hour) and waits up to a minute between two of them
+        let properties = ConnectionProperties::default()
+            .configure_backoff(|tries| {
+                tries
+                    .with_min_delay(Duration::from_millis(500))
+                    .with_max_delay(Duration::from_secs(5))
+                    .without_max_times()
+            })
+            .enable_auto_recover();
+        Self::new(Arc::new(connect_with(properties).await)).await
     }
 
     /// Make sure the exchanges we publish to exist.
@@ -654,20 +666,26 @@ mod tests {
     #[ignore]
     async fn sending_survives_a_restart_of_the_queue() {
         let amqp = AMQP::new_auto().await;
-        let (mut failed, mut slowest, mut last) = (0, Duration::ZERO, false);
-        for _ in 0..150 {
+        let (mut sent, mut failed, mut slowest) = (0, 0, Duration::ZERO);
+        // it was cut off once, and 25 messages in a row went out afterwards
+        let mut in_a_row = 0;
+        let end = tokio::time::Instant::now() + Duration::from_secs(120);
+        while tokio::time::Instant::now() < end && (failed == 0 || in_a_row < 25) {
             let started = tokio::time::Instant::now();
-            last = amqp
+            let ok = amqp
                 .copy_event("trial".to_string(), &EventV1::Pong {
                         data: crate::events::client::Ping::Number(1),
                     })
                 .await
                 .is_ok();
             slowest = slowest.max(started.elapsed());
-            failed += usize::from(!last);
+            sent += usize::from(ok);
+            failed += usize::from(!ok);
+            in_a_row = if ok { in_a_row + 1 } else { 0 };
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        println!("failed {failed} of 150, slowest {slowest:?}, last sent {last}");
-        assert!(last && slowest < Duration::from_secs(3));
+        println!("sent {sent}, failed {failed}, slowest {slowest:?}, in a row {in_a_row}");
+        assert!(failed > 0, "the queue was not restarted");
+        assert!(in_a_row >= 25 && slowest < Duration::from_secs(3));
     }
 }
