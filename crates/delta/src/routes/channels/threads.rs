@@ -163,13 +163,16 @@ pub async fn create_thread(
         ..Default::default()
     };
     state.archive_at = Some(state.next_archive_at());
+    let id = ulid::Ulid::new().to_string();
     let thread = Channel::TextChannel {
-        id: ulid::Ulid::new().to_string(),
+        // a post has its place in the forum from the start (a page of posts
+        // goes by the last message)
+        last_message_id: forum.is_some().then(|| id.clone()),
+        id,
         server: server.clone(),
         name,
         description: None,
         icon: None,
-        last_message_id: None,
         default_permissions: None,
         role_permissions: HashMap::new(),
         member_permissions: if data.private {
@@ -225,12 +228,18 @@ pub async fn create_thread(
             true,
         )
         .await;
-        if let Err(error) = first {
-            // the first message was refused (slow mode, AutoMod, ...): no
-            // empty thread is left behind
-            thread.delete(db).await?;
-            return Err(error);
-        }
+        let first = match first {
+            Ok(first) => first,
+            Err(error) => {
+                // the first message was refused (slow mode, AutoMod, ...): no
+                // empty thread is left behind
+                thread.delete(db).await?;
+                return Err(error);
+            }
+        };
+        // at once, not with the next round of the queue: the pages of a forum
+        // go by it
+        db.update_last_messsage_id(thread.id(), Some(&first.id)).await?;
         let thread = db.fetch_channel(thread.id()).await?;
         return Ok(Json(thread.into()));
     }

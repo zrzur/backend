@@ -1858,11 +1858,13 @@ impl Message {
                     last_message_id, ..
                 } => {
                     if last_message_id.is_some() && last_message_id.as_ref().unwrap() == &self.id {
-                        let new_last_message_id =
-                            db.fetch_last_message(channel.id()).await.unwrap();
-
-                        db.update_last_messsage_id(channel.id(), new_last_message_id.as_deref())
-                            .await?;
+                        let new_last_message_id = db.fetch_last_message(channel.id()).await?;
+                        // a thread without messages keeps its place in the
+                        // forum: the time it was made
+                        let place = new_last_message_id.as_deref().or_else(|| {
+                            matches!(&channel, Channel::TextChannel { thread: Some(_), .. }).then(|| channel.id())
+                        });
+                        db.update_last_messsage_id(channel.id(), place).await?;
 
                         if new_last_message_id.is_some() {
                             EventV1::ChannelUpdate {

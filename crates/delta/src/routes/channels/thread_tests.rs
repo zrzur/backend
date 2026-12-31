@@ -378,6 +378,31 @@ async fn a_forum_shows_its_posts() {
     assert_eq!(page("?tags=idea,bug&query=CRASH").await.0, of(&[0, 2]));
     assert_eq!(page("?query=(mode").await.0, of(&[1]));
 
+    // a new post has its place at once, and keeps one when its messages are
+    // gone: every page after the next, each post once
+    let last = |id: &str| {
+        let (db, id) = (s.harness.db.clone(), id.to_string());
+        async move {
+            match db.fetch_channel(&id).await.unwrap() {
+                Channel::TextChannel { last_message_id, .. } => last_message_id,
+                _ => None,
+            }
+        }
+    };
+    assert!(last(&posts[2]).await.is_some_and(|at| at > posts[2]));
+    let first = s.harness.db.fetch_last_message(&posts[1]).await.unwrap().unwrap();
+    s.harness.db.update_last_messsage_id(&posts[1], Some(&first)).await.unwrap();
+    s.harness.db.fetch_message(&first).await.unwrap().delete(&s.harness.db).await.unwrap();
+    assert_eq!(last(&posts[1]).await.as_deref(), Some(posts[1].as_str()));
+    let (mut seen, mut query) = (vec![], "?limit=1".to_string());
+    loop {
+        let (ids, one) = page(&query).await;
+        seen.extend(ids);
+        let Some(next) = one["next"].as_str() else { break };
+        query = format!("?limit=1&before={next}");
+    }
+    assert_eq!(seen, of(&[0, 2, 1]));
+
     // pinned by moderators only, then at the top and only on the first page
     let s = &s;
     let pin = |token: &str, on: bool| {

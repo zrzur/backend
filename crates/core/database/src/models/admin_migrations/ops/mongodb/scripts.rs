@@ -2982,6 +2982,7 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
     if revision <= PENDING_THREAD_FOLLOW_INDEXES {
         info!("Running migration [revision {PENDING_THREAD_FOLLOW_INDEXES} / 31-12-2026]: Indexes for quiet and private threads and followed channels");
         create_thread_state_indexes(&db.db()).await;
+        place_threads_without_messages(&db.db()).await;
         create_channel_follow_indexes(&db.db()).await;
     }
 
@@ -4669,6 +4670,18 @@ pub async fn create_thread_state_indexes(db: &crate::mongodb::Database) {
     })
     .await
     .expect("Failed to create the thread state indexes");
+}
+
+/// Threads whose messages are all gone go by the time they were made: the
+/// pages of a forum would pass over them
+async fn place_threads_without_messages(db: &crate::mongodb::Database) {
+    db.collection::<Document>("channels")
+        .update_many(
+            doc! { "parent": { "$exists": true }, "thread": { "$exists": true }, "last_message_id": null },
+            vec![doc! { "$set": { "last_message_id": "$_id" } }],
+        )
+        .await
+        .expect("Failed to give threads without messages their place");
 }
 
 /// Followed announcement channels and the copies still to be made
