@@ -23,7 +23,7 @@ use revolt_activity_ticket::{beside, open_ask_print, Fingerprint, Print, AWAY, R
 };
 use tokio::sync::{watch, Semaphore};
 
-use crate::{cookie, now, page, plain, secret, Page};
+use crate::{apps::{self, Apps}, cookie, now, page, plain, secret, Page};
 
 mod names;
 pub mod patient;
@@ -34,6 +34,7 @@ mod tests;
 
 use names::Names;
 use rules::Way;
+pub use rules::seat_cookie;
 
 /// How often the API is asked who is still there
 const ASK_EVERY: Duration = Duration::from_secs(4);
@@ -179,6 +180,8 @@ struct Guest {
     files: String,
     lang: String,
     platform: &'static str,
+    /// the app in a browser that shows it in a frame; none: the desktop app
+    app: Option<String>,
     ways: Arc<[Way]>,
     purse: Purse,
     requests: Arc<Semaphore>,
@@ -213,6 +216,8 @@ pub struct Gate {
     /// where developers' servers are
     names: Arc<Names>,
     limits: Limits,
+    /// the apps that may show an activity in a frame
+    apps: Arc<Apps>,
     /// everything the API is asked at once
     asks: Semaphore,
     /// of these, by activity
@@ -249,9 +254,7 @@ fn wrapper(guest: &Guest) -> Page {
         .collect();
     let body = format!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?{}{link}"></iframe><script nonce="{nonce}">
-const app=window.chrome&&window.chrome.webview,f=document.getElementById('f');
-addEventListener('message',e=>{{if(e.source===f.contentWindow&&e.origin===location.origin&&app)app.postMessage(JSON.stringify(e.data))}});
-if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,location.origin));
+{}
 </script></html>"#,
         start_query(
             &word(&guest.ticket.session),
@@ -261,8 +264,9 @@ if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,loca
             &word(&guest.lang),
         )
         .replace('&', "&amp;"),
+        apps::messenger(guest.app.as_deref()),
     );
-    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock");
+    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors {}; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock", guest.app.as_deref().unwrap_or("'none'"));
     let mut page = page(StatusCode::OK, "text/html; charset=utf-8", body, &csp);
     with_gamepad(&mut page);
     // only here, where no developer has a word
@@ -311,7 +315,7 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 impl Gate {
     /// `address` has been checked: `https://{app}.<zone>`, or a local one.
-    pub fn new(address: &str, api: &str, key: &str, local: bool, limits: Limits) -> Self {
+    pub fn new(address: &str, api: &str, key: &str, local: bool, limits: Limits, apps: Arc<Apps>) -> Self {
         let address = address.trim_end_matches('/').to_ascii_lowercase();
         let zone = address.split_once("{app}").map_or("", |(_, zone)| zone).to_owned();
         let on_this_computer = zone.split(':').next().is_some_and(|host| host.ends_with(".localhost"));
@@ -332,6 +336,7 @@ impl Gate {
             spent: Mutex::default(),
             names: names.clone(),
             limits,
+            apps,
             asks: Semaphore::new(ASKS_AT_ONCE),
             asks_of: Mutex::default(),
             asking: Mutex::default(),
@@ -426,7 +431,7 @@ impl Gate {
     }
 
     /// Takes a ticket for a seat
-    async fn sit(&self, app: &str, query: &str) -> Result<String, Page> {
+    async fn sit(&self, app: &str, query: &str, shown_by: Option<String>) -> Result<String, Page> {
         let of = |name: &str| query.split('&').find_map(|part| part.strip_prefix(name)?.strip_prefix('='));
         let no = || plain(StatusCode::FORBIDDEN, "this ticket is used or too old");
         let ticket = open_ticket(&self.key, of("ticket").unwrap_or(""), now()).filter(|t| t.app == app).ok_or_else(no)?;
@@ -465,6 +470,7 @@ impl Gate {
             files: place.files,
             lang: lang.unwrap_or("en").to_owned(),
             platform: if of("platform") == Some("mobile") { "mobile" } else { "desktop" },
+            app: shown_by,
             ways: ways.into(),
             purse,
             requests: Arc::new(Semaphore::new(MAX_REQUESTS)),
@@ -704,13 +710,15 @@ impl Gate {
             return page(StatusCode::OK, "application/json", self.signer.jwks().to_string(), "default-src 'none'; sandbox");
         }
         if path == "/.zrzur/start" && method == Method::GET {
-            let id = match self.sit(&app, parts.uri.query().unwrap_or("")).await {
+            let Ok(shown_by) = self.apps.opens(&headers) else { return plain(StatusCode::FORBIDDEN, "not in this frame") };
+            let framed = shown_by.is_some();
+            let id = match self.sit(&app, parts.uri.query().unwrap_or(""), shown_by).await {
                 Ok(id) => id,
                 Err(no) => return no,
             };
             let mut r = page(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "", "default-src 'none'; sandbox");
             r.headers_mut().insert("location", HeaderValue::from_static("/.zrzur/frame"));
-            r.headers_mut().insert("set-cookie", HeaderValue::from_str(&rules::seat_cookie(&id)).expect("plain text"));
+            r.headers_mut().insert("set-cookie", HeaderValue::from_str(&rules::seat_cookie(&id, framed)).expect("plain text"));
             let test = self.seats.lock().unwrap().get(&id).is_some_and(|seat| beside(&seat.guest.ticket.channel));
             if test {
                 // the same origin as the published one: no file of that may
@@ -723,6 +731,9 @@ impl Gate {
             return self.print(&app, body).await;
         }
         let Some(guest) = self.guest(&app, &headers) else { return plain(StatusCode::FORBIDDEN, "no seat in this session") };
+        if guest.app.is_some() && !apps::from_the_page(&method, &headers, &self.origin(&app), path == "/.zrzur/frame") {
+            return plain(StatusCode::FORBIDDEN, "foreign origin");
+        }
         if path == "/.zrzur/frame" && method == Method::GET {
             return wrapper(&guest);
         }
@@ -801,7 +812,7 @@ impl Gate {
             }
         }
         for value in r.headers().get_all("set-cookie").iter().take(20) {
-            if let Some(own) = value.to_str().ok().and_then(rules::own_cookie).and_then(|own| HeaderValue::from_str(&own).ok()) {
+            if let Some(own) = value.to_str().ok().and_then(|cookie| rules::own_cookie(cookie, guest.app.is_some())).and_then(|own| HeaderValue::from_str(&own).ok()) {
                 back.append("set-cookie", own);
             }
         }
@@ -810,7 +821,7 @@ impl Gate {
             let _held = &place;
             part
         });
-        let rules = rules::page_rules(&self.host(&guest.ticket.app), self.secure);
+        let rules = rules::page_rules(&self.host(&guest.ticket.app), self.secure, guest.app.as_deref());
         let mut page = page(status, "application/octet-stream", Body::from_stream(answer), &rules);
         with_gamepad(&mut page);
         for name in back.keys() {

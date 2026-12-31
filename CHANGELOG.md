@@ -15,6 +15,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
 - Links to an activity with a title, a line and a picture of their own (`/bots/{id}/room_app_links`): 50 that stay for its owner, and for its bot, while people play, ones that are good for 30 days (`GET /room_apps/{app}/links/{link}` for the card). Whoever opens an activity by a link is told whose it was (`referrer_id`).
 - A bot can answer a button press in its private chat with its activity (`LaunchActivity`), where the activity names private chats as a place. In a chat with a bot only that bot's own activity can be opened.
+- Activities in the web app: `ACTIVITIES_APPS` names the origins of the web app that may show pages of activities in a frame (a list with commas, on the service `activities`). Empty, the default: only the desktop app, as before. Our own drawing game is told `web` as its platform there.
 
 ### Changed
 

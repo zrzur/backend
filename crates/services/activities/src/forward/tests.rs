@@ -120,6 +120,11 @@ async fn developer(req: Request) -> axum::response::Response {
 
 impl World {
     async fn new() -> Self {
+        Self::shown_by("").await
+    }
+
+    /// A service whose activities these apps may show in a frame
+    async fn shown_by(apps: &str) -> Self {
         let dev = up(Router::new().fallback(any(developer))).await;
         let api = Arc::new(Api {
             people: Mutex::new(vec!["7".into(), "8".into()]),
@@ -171,8 +176,8 @@ impl World {
             ([("content-type", kind)], vec![1u8; size]).into_response()
         }
         let inside = up(Router::new().route("/activities/avatar", post(avatar)).route("/activities/place", post(place)).route("/activities/still_there", post(still)).with_state(api.clone())).await;
-        let mut s = Service::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY);
-        s.gate = Arc::new(Gate::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY, true, LIMITS));
+        let mut s = Service::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY, Apps::read(apps, "http://{app}.localhost:14710"));
+        s.gate = Arc::new(Gate::new("http://{app}.localhost:14710", &format!("http://{inside}"), KEY, true, LIMITS, Arc::new(Apps::read(apps, "http://{app}.localhost:14710"))));
         let s = Arc::new(s);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
@@ -935,9 +940,127 @@ async fn never_to_an_address_inside() {
         assert_eq!(w.get(&start, &[]).await.status(), 502, "{bad}");
     }
     // local ones only while our own address is local too
-    assert!(!Gate::new("https://{app}.birds-apps.com", "http://api", KEY, true, LIMITS).local);
-    let public = Gate::new("https://{app}.birds-apps.com", "http://api", KEY, true, LIMITS);
+    assert!(!Gate::new("https://{app}.birds-apps.com", "http://api", KEY, true, LIMITS, Arc::default()).local);
+    let public = Gate::new("https://{app}.birds-apps.com", "http://api", KEY, true, LIMITS, Arc::default());
     assert_eq!(public.app(&format!("{}.birds-apps.com", APP_ID.to_ascii_lowercase())).as_deref(), Some(APP_ID));
     assert_eq!(public.app("draw.birds-apps.com"), None, "our own activity is not a bot's");
     assert!(public.origin(APP_ID).starts_with("https://01k"));
+}
+
+/// Everything of these answers, one after the other: what changes every time
+/// is written as `#`
+async fn all_of(w: &World) -> String {
+    let own = "draw.localhost:14710";
+    let of_ours = Ticket { app: "draw".into(), channel: "ROOM".into(), session: "s".into(), person: "7".into(), name: "Lina".into(), id: "own".into(), expires: now() + 30, custom_id: None, referrer_id: None };
+    let mut all = String::new();
+    for (app, ticket) in [(own, seal_ticket(KEY, &of_ours)), (APP_ID, w.ticket("bot", "7", "s"))] {
+        let mut seat = String::new();
+        let start = format!("/.zrzur/start?ticket={ticket}");
+        for path in [start.as_str(), start.as_str(), "/.zrzur/frame", "/", "/evil", "/style.css", "/none", "/.zrzur/x"] {
+            let dest = if path.starts_with("/.zrzur") { "document" } else { "iframe" };
+            let r = w.ask(app, "GET", path, &[("cookie", &seat), ("sec-fetch-dest", dest), ("sec-fetch-site", if dest == "document" { "none" } else { "same-origin" })]).send().await.unwrap();
+            if let Some(set) = r.headers().get("set-cookie").filter(|_| path == start) {
+                seat = set.to_str().unwrap().split(';').next().unwrap().to_owned();
+            }
+            let mut lines: Vec<_> = r.headers().iter().filter(|(name, _)| *name != "date").map(|(name, value)| format!("{name}: {}", value.to_str().unwrap())).collect();
+            lines.sort();
+            all += &format!("== {app} {} {}\n{}\n", path.split('?').next().unwrap(), r.status().as_u16(), lines.join("\n"));
+            if path == "/.zrzur/frame" {
+                all += &format!("\n{}\n", r.text().await.unwrap());
+            }
+        }
+    }
+    let mut masked = String::new();
+    for part in all.split_inclusive(|c: char| !c.is_ascii_hexdigit()) {
+        let hex = part.trim_end_matches(|c: char| !c.is_ascii_hexdigit());
+        masked += &if matches!(hex.len(), 16 | 48) { format!("#{}", &part[hex.len()..]) } else { part.to_owned() };
+    }
+    masked
+}
+
+/// `as_ever.txt` was written by the service as it was before a browser could
+/// show an activity: nothing set, nothing different, to the last letter
+#[tokio::test]
+async fn without_an_app_everything_is_as_ever() {
+    assert_eq!(all_of(&World::new().await).await, include_str!("as_ever.txt").replace("\r\n", "\n"));
+    // and the desktop app gets the same where a browser may show it too
+    assert_eq!(all_of(&World::shown_by(WEB).await).await, include_str!("as_ever.txt").replace("\r\n", "\n"));
+}
+
+const WEB: &str = "http://localhost:5173";
+
+impl World {
+    /// A seat in a frame of the app in a browser
+    async fn frame(&self, app: &str, ticket: &str, referer: &str) -> reqwest::Response {
+        self.ask(app, "GET", &format!("/.zrzur/start?ticket={ticket}"), &[("sec-fetch-dest", "iframe"), ("sec-fetch-site", "cross-site"), ("referer", referer)]).send().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn in_a_frame_of_the_app() {
+    let w = World::shown_by(&format!("{WEB} https://app.example")).await;
+    let ours = |id: &str| seal_ticket(KEY, &Ticket { app: "draw".into(), channel: "ROOM".into(), session: "s".into(), person: "7".into(), name: "Lina".into(), id: id.into(), expires: now() + 30, custom_id: None, referrer_id: None });
+    for (app, first, second) in [("draw.localhost:14710", ours("a"), ours("b")), (APP_ID, w.ticket("a", "7", "s"), w.ticket("b", "7", "s"))] {
+        for bad in ["http://evil.example/", "http://localhost:5174/", "http://localhost:5173.evil.example/"] {
+            let r = w.frame(app, &first, bad).await;
+            assert!(r.status() == 403 && !r.headers().contains_key("set-cookie"), "{bad}");
+        }
+        // it did not cost the ticket
+        let r = w.frame(app, &first, "http://localhost:5173/").await;
+        assert_eq!(r.status(), 303);
+        let set = r.headers()["set-cookie"].to_str().unwrap().to_owned();
+        assert!(set.starts_with("__Host-zrzur-activity=") && set.ends_with("; Path=/; Secure; HttpOnly; SameSite=None; Partitioned"), "{set}");
+        let seat = set.split(';').next().unwrap().to_owned();
+        let c = ("cookie", seat.as_str());
+        let ask = async |method: &str, path: &str, headers: &[(&str, &str)]| w.ask(app, method, path, &[&[c], headers].concat()).send().await.unwrap();
+
+        let r = ask("GET", "/.zrzur/frame", &[("sec-fetch-dest", "iframe"), ("sec-fetch-site", "cross-site")]).await;
+        let csp = r.headers()["content-security-policy"].to_str().unwrap().to_owned();
+        assert!(csp.contains(&format!("; frame-ancestors {WEB};")) && !csp.contains("app.example") && !csp.contains('*'), "only the app that opened it: {csp}");
+        let body = r.text().await.unwrap();
+        for part in [format!("const app='{WEB}'"), "parent.postMessage(JSON.stringify(e.data),app)".into(), "e.source===parent&&e.origin===app".into()] {
+            assert!(body.contains(&part), "{part}: {body}");
+        }
+        assert!(!body.contains("webview") && !body.contains(seat.split('=').nth(1).unwrap()));
+        // a page of ours may be told `web`; those of developers know two words
+        assert_eq!(body.contains("platform=web"), app != APP_ID);
+
+        let r = ask("GET", "/", &[("sec-fetch-dest", "iframe"), ("sec-fetch-site", "same-origin")]).await;
+        assert_eq!(r.status(), 200);
+        assert!(r.headers()["content-security-policy"].to_str().unwrap().contains(&format!("; frame-ancestors 'self' {WEB};")));
+
+        // another site with the person's seat
+        for site in ["cross-site", "same-site", "none"] {
+            for path in ["/", "/style.css", "/echo", "/.zrzur/avatar/7"] {
+                assert_eq!(ask("GET", path, &[("sec-fetch-site", site), ("sec-fetch-dest", "iframe")]).await.status(), 403, "{site} {path}");
+            }
+        }
+        assert_eq!(ask("GET", "/", &[]).await.status(), 403);
+        assert_eq!(ask("GET", "/.zrzur/frame", &[("sec-fetch-dest", "document"), ("sec-fetch-site", "none")]).await.status(), 403);
+        for headers in [&[("sec-fetch-site", "same-origin")][..], &[("sec-fetch-site", "cross-site"), ("origin", WEB)], &[("sec-fetch-site", "same-origin"), ("origin", "null")]] {
+            assert!(matches!(ask("POST", "/echo", headers).await.status().as_u16(), 403 | 405), "{headers:?}");
+        }
+        // a seat taken again in the desktop app is one of the desktop app
+        let r = w.ask(app, "GET", &format!("/.zrzur/start?ticket={second}"), &[("sec-fetch-dest", "document")]).send().await.unwrap();
+        assert!(r.headers()["set-cookie"].to_str().unwrap().ends_with("; SameSite=Lax"));
+        assert_eq!(ask("GET", "/", &[("sec-fetch-site", "same-origin")]).await.status(), 403, "the old one is gone");
+    }
+}
+
+#[tokio::test]
+async fn a_developers_page_in_a_frame() {
+    let w = World::shown_by(WEB).await;
+    let r = w.frame(APP_ID, &w.ticket("1", "7", "s"), "http://localhost:5173/").await;
+    let seat = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let own = format!("http://{}.localhost:14710", APP_ID.to_ascii_lowercase());
+    let (c, site) = (("cookie", seat.as_str()), ("sec-fetch-site", "same-origin"));
+    let r = w.get("/evil", &[c, site]).await;
+    let cookies: Vec<_> = r.headers().get_all("set-cookie").iter().collect();
+    assert_eq!(cookies, ["a=1; Path=/; Secure; SameSite=None; Partitioned"], "never wider than its own address, and never ours");
+    assert_eq!(w.ask(APP_ID, "POST", "/echo", &[c, site, ("origin", &own)]).send().await.unwrap().status(), 200);
+    // sockets: only with its own origin, whatever else is said
+    assert!(w.socket(&seat, "", "/live").await.is_ok());
+    for origin in [WEB, "http://evil.example", "null", "http://draw.localhost:14710"] {
+        assert_eq!(w.socket(&seat, origin, "/live").await.err(), Some(403), "{origin}");
+    }
 }

@@ -275,8 +275,8 @@ fn ours(cookie: &str) -> bool {
 }
 
 /// A developer's cookie stays on the activity's own address and can't
-/// replace ours
-pub fn own_cookie(cookie: &str) -> Option<String> {
+/// replace ours. `framed`: the page is in a frame of the app in a browser
+pub fn own_cookie(cookie: &str, framed: bool) -> Option<String> {
     let mut parts = cookie.split(';').map(str::trim);
     let first = parts.next()?;
     if !first.contains('=') || first.starts_with('=') || ours(first) || first.len() > 4096 {
@@ -284,9 +284,11 @@ pub fn own_cookie(cookie: &str) -> Option<String> {
     }
     let kept = parts.filter(|part| {
         let name = part.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
-        matches!(name.as_str(), "path" | "max-age" | "expires" | "httponly" | "secure")
+        // said once, below, where it has to be there
+        matches!(name.as_str(), "path" | "max-age" | "expires" | "httponly") || name == "secure" && !framed
     });
-    Some(std::iter::once(first).chain(kept).chain(["SameSite=Lax"]).collect::<Vec<_>>().join("; "))
+    let same_site: &[&str] = if framed { &["Secure", crate::apps::IN_A_FRAME] } else { &["SameSite=Lax"] };
+    Some(std::iter::once(first).chain(kept).chain(same_site.iter().copied()).collect::<Vec<_>>().join("; "))
 }
 
 /// One header with a number, or none: two lengths are an attack
@@ -300,19 +302,21 @@ pub fn length(headers: &HeaderMap) -> Result<Option<u64>, StatusCode> {
     number.map(Some).ok_or(StatusCode::BAD_REQUEST)
 }
 
-/// What the page may do: talk to its own address and nothing else
-pub fn page_rules(host: &str, secure: bool) -> String {
+/// What the page may do: talk to its own address and nothing else. `app`: who
+/// shows it in a frame, besides our own page around it
+pub fn page_rules(host: &str, secure: bool, app: Option<&str>) -> String {
+    let app = app.map(|app| format!(" {app}")).unwrap_or_default();
     let ws = if secure { "wss" } else { "ws" };
     format!(
         "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
          font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' {ws}://{host} data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; \
-         manifest-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; \
+         manifest-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'{app}; webrtc 'block'; \
          sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock"
     )
 }
 
-pub fn seat_cookie(id: &str) -> String {
-    format!("{COOKIE}={id}; Path=/; Secure; HttpOnly; SameSite=Lax")
+pub fn seat_cookie(id: &str, framed: bool) -> String {
+    format!("{COOKIE}={id}; Path=/; Secure; HttpOnly; {}", if framed { crate::apps::IN_A_FRAME } else { "SameSite=Lax" })
 }
 
 #[cfg(test)]
@@ -383,10 +387,13 @@ mod tests {
 
     #[test]
     fn cookies() {
-        assert_eq!(own_cookie("a=1; Domain=zrzur.example; Path=/; SameSite=None; Partitioned").as_deref(), Some("a=1; Path=/; SameSite=Lax"));
+        assert_eq!(own_cookie("a=1; Domain=zrzur.example; Path=/; SameSite=None; Partitioned", false).as_deref(), Some("a=1; Path=/; SameSite=Lax"));
         for bad in ["__Host-zrzur-activity=x", "__HOST-zrzur-activity =x", "a", "=__Host-zrzur-activity=x"] {
-            assert_eq!(own_cookie(bad), None, "{bad}");
+            assert_eq!(own_cookie(bad, true).or(own_cookie(bad, false)), None, "{bad}");
         }
+        let framed = |cookie| own_cookie(cookie, true);
+        assert_eq!(framed("a=1; Domain=pages.example; Path=/; secure; HttpOnly; SameSite=Strict").as_deref(), Some("a=1; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"));
+        assert_eq!(framed("a=1").as_deref(), Some("a=1; Secure; SameSite=None; Partitioned"), "kept for this app alone, never without that");
         let mut headers = HeaderMap::new();
         headers.insert("cookie", "a=1; __Host-zrzur-activity=S; b=2".parse().unwrap());
         assert_eq!((crate::cookie(&headers), other_cookies(&headers).as_str()), (Some("S"), "a=1; b=2"));

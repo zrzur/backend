@@ -16,8 +16,10 @@ use axum::{
 use futures::{SinkExt as _, StreamExt as _};
 use revolt_activity_ticket::{Answer, Ask, Ticket, open_ticket, seal_ask};
 
+mod apps;
 mod draw;
 mod forward;
+use apps::Apps;
 use draw::{Game, Player, post};
 
 const APP: &str = "draw";
@@ -56,6 +58,8 @@ struct Seat {
     since: Instant,
     /// when its last socket was opened
     socket: Option<Instant>,
+    /// the app in a browser that shows it in a frame; none: the desktop app
+    app: Option<String>,
 }
 
 struct Service {
@@ -71,6 +75,8 @@ struct Service {
     /// by session
     games: Mutex<HashMap<String, Game>>,
     http: reqwest::Client,
+    /// the apps that may show an activity in a frame
+    apps: Arc<Apps>,
     /// activities of bots
     gate: Arc<forward::Gate>,
 }
@@ -116,7 +122,8 @@ fn cookie(h: &HeaderMap) -> Option<&str> {
 }
 
 impl Service {
-    fn new(address: &str, api: &str, key: &str) -> Self {
+    fn new(address: &str, api: &str, key: &str, apps: Apps) -> Self {
+        let apps = Arc::new(apps);
         let origin = address.replace("{app}", APP).trim_end_matches('/').to_ascii_lowercase();
         let host = origin.split_once("://").map_or("", |(_, h)| h).to_owned();
         Self {
@@ -128,18 +135,20 @@ impl Service {
             used: Mutex::default(),
             games: Mutex::default(),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(5)).build().expect("client"),
+            apps: apps.clone(),
             gate: Arc::new(forward::Gate::new(
                 address,
                 api,
                 key,
                 std::env::var("ACTIVITIES_LOCAL_TARGETS").is_ok_and(|v| v == "1"),
                 forward::Limits::read(|name| std::env::var(name).ok()),
+                apps,
             )),
         }
     }
 
     /// Takes a ticket for a seat; `None` when it is false, old or used.
-    fn sit(&self, sealed: &str) -> Option<String> {
+    fn sit(&self, sealed: &str, app: Option<String>) -> Option<String> {
         let now = now();
         let ticket = open_ticket(&self.key, sealed, now).filter(|t| t.app == APP)?;
         {
@@ -156,12 +165,12 @@ impl Service {
             return None;
         }
         let id = secret();
-        seats.insert(id.clone(), Seat { ticket, since: Instant::now(), socket: None });
+        seats.insert(id.clone(), Seat { ticket, since: Instant::now(), socket: None, app });
         Some(id)
     }
 
-    fn seat(&self, h: &HeaderMap) -> Option<Ticket> {
-        self.seats.lock().unwrap().get(cookie(h)?).map(|s| s.ticket.clone())
+    fn seat(&self, h: &HeaderMap) -> Option<(Ticket, Option<String>)> {
+        self.seats.lock().unwrap().get(cookie(h)?).map(|s| (s.ticket.clone(), s.app.clone()))
     }
 
     /// Puts out everyone the API does not name any more in the sessions it
@@ -253,18 +262,18 @@ impl Service {
 
 /// Our page around the activity's page. It passes messages on and holds no
 /// secret: the page inside could reach it, so the app believes neither.
-fn wrapper(ticket: &Ticket) -> Page {
+fn wrapper(ticket: &Ticket, app: Option<&str>) -> Page {
     let nonce = secret();
     let body = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?frame_id={}&amp;instance_id={}&amp;platform=desktop"></iframe><script nonce="{nonce}">
-const app=window.chrome&&window.chrome.webview,f=document.getElementById('f');
-addEventListener('message',e=>{{if(e.source===f.contentWindow&&e.origin===location.origin&&app)app.postMessage(JSON.stringify(e.data))}});
-if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,location.origin));
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>activity</title><style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block;overflow:hidden;background:#0a0b12}}</style><iframe id="f" src="/?frame_id={}&amp;instance_id={}&amp;platform={}"></iframe><script nonce="{nonce}">
+{}
 </script></html>"#,
         &secret()[..16],
         ticket.session.chars().filter(char::is_ascii_alphanumeric).collect::<String>(),
+        if app.is_some() { "web" } else { "desktop" },
+        apps::messenger(app),
     );
-    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms");
+    let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors {}; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms", app.unwrap_or("'none'"));
     page(StatusCode::OK, "text/html; charset=utf-8", body, &csp)
 }
 
@@ -284,17 +293,23 @@ async fn serve(State(s): State<S>, req: Request) -> Page {
     }
     let path = parts.uri.path().to_owned();
     if path == "/.zrzur/start" {
-        let Some(id) = parts.uri.query().and_then(|q| q.strip_prefix("ticket=")).and_then(|t| s.sit(t)) else {
+        let Ok(app) = s.apps.opens(h) else { return plain(StatusCode::FORBIDDEN, "not in this frame") };
+        let set = |id: &str| forward::seat_cookie(id, app.is_some());
+        let Some(set) = parts.uri.query().and_then(|q| q.strip_prefix("ticket=")).and_then(|t| s.sit(t, app.clone())).map(|id| set(&id)) else {
             return plain(StatusCode::FORBIDDEN, "this ticket is used or too old");
         };
         let mut r = page(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "", "default-src 'none'; sandbox");
         r.headers_mut().insert("location", HeaderValue::from_static("/.zrzur/frame"));
-        r.headers_mut().insert("set-cookie", HeaderValue::from_str(&format!("{COOKIE}={id}; Path=/; Secure; HttpOnly; SameSite=Lax")).expect("plain text"));
+        r.headers_mut().insert("set-cookie", HeaderValue::from_str(&set).expect("plain text"));
         return r;
     }
-    let Some(ticket) = s.seat(h) else { return plain(StatusCode::FORBIDDEN, "no seat in this session") };
+    let Some((ticket, app)) = s.seat(h) else { return plain(StatusCode::FORBIDDEN, "no seat in this session") };
+    let framed = app.as_deref().map(|app| format!(" {app}"));
+    if framed.is_some() && !apps::from_the_page(&parts.method, h, &s.origin, path == "/.zrzur/frame") {
+        return plain(StatusCode::FORBIDDEN, "foreign origin");
+    }
     if path == "/.zrzur/frame" {
-        return wrapper(&ticket);
+        return wrapper(&ticket, app.as_deref());
     }
     if path == "/api/play" {
         if h.get("origin").and_then(|v| v.to_str().ok()) != Some(&s.origin) {
@@ -307,7 +322,7 @@ async fn serve(State(s): State<S>, req: Request) -> Page {
     }
     let Some((kind, body)) = file(&path) else { return plain(StatusCode::NOT_FOUND, "nothing here") };
     let ws = s.origin.replacen("http", "ws", 1);
-    let csp = format!("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' {ws}; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms");
+    let csp = format!("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' {ws}; base-uri 'none'; form-action 'self'; frame-ancestors 'self'{}; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms", framed.unwrap_or_default());
     page(StatusCode::OK, kind, body, &csp)
 }
 
@@ -407,6 +422,8 @@ struct Own {
     key: String,
     api: String,
     port: u16,
+    /// origins of the app in a browser; empty: only the desktop app
+    apps: String,
 }
 
 impl Own {
@@ -417,6 +434,7 @@ impl Own {
             key: of("ACTIVITIES_KEY")?,
             api: of("ACTIVITIES_API")?,
             port: of("ACTIVITIES_PORT").map_or(Some(14710), |p| p.parse().ok())?,
+            apps: of("ACTIVITIES_APPS").unwrap_or_default(),
         };
         let safe = own.address.starts_with("https://{app}.") || own.address.starts_with("http://{app}.localhost");
         (safe && own.key.len() >= 32).then_some(own)
@@ -430,7 +448,7 @@ async fn main() -> std::io::Result<()> {
         println!("activities are switched off: ACTIVITIES_ADDRESS (https, with {{app}}), ACTIVITIES_API and ACTIVITIES_KEY (32 letters or more) are needed");
         return std::future::pending().await;
     };
-    let s = Arc::new(Service::new(&own.address, &own.api, &own.key));
+    let s = Arc::new(Service::new(&own.address, &own.api, &own.key, Apps::read(&own.apps, &own.address)));
     tokio::spawn(s.clone().watch_seats());
     tokio::spawn(s.clone().run_games());
     tokio::spawn(s.gate.clone().watch_seats());
@@ -447,7 +465,7 @@ mod tests {
     const KEY: &str = "a-key-for-tests-of-32-characters!!";
 
     fn service() -> S {
-        Arc::new(Service::new("http://{app}.localhost:14710", "http://127.0.0.1:9", KEY))
+        Arc::new(Service::new("http://{app}.localhost:14710", "http://127.0.0.1:9", KEY, Apps::default()))
     }
     fn ticket(id: &str, person: &str) -> Ticket {
         Ticket { app: APP.into(), channel: "c".into(), session: "s".into(), person: person.into(), name: "Lina".into(), id: id.into(), expires: now() + 30, custom_id: None, referrer_id: None }
@@ -488,7 +506,7 @@ mod tests {
     #[tokio::test]
     async fn who_left_the_room_is_out() {
         let s = service();
-        let (a, b) = (s.sit(&seal_ticket(KEY, &ticket("1", "7"))).unwrap(), s.sit(&seal_ticket(KEY, &ticket("2", "8"))).unwrap());
+        let (a, b) = (s.sit(&seal_ticket(KEY, &ticket("1", "7")), None).unwrap(), s.sit(&seal_ticket(KEY, &ticket("2", "8")), None).unwrap());
         let (tx, mut rx) = post();
         s.games.lock().unwrap().entry("s".into()).or_insert_with(Game::new).enter("8", Player::new("Omar".into(), "x".into(), tx));
         let asked = Instant::now() + Duration::from_millis(1);
@@ -497,7 +515,7 @@ mod tests {
         assert!(s.games.lock().unwrap().is_empty());
         while rx.recv().await.is_some() {}
         // someone who came after the question stays for now
-        let c = s.sit(&seal_ticket(KEY, &ticket("3", "9"))).unwrap();
+        let c = s.sit(&seal_ticket(KEY, &ticket("3", "9")), None).unwrap();
         s.keep_only(asked - Duration::from_secs(1), &["s".to_owned()], &HashMap::new());
         assert!(s.seats.lock().unwrap().contains_key(&c));
     }
@@ -519,7 +537,7 @@ mod tests {
         let sit = |s: &S, id: &str, session: &str| {
             let mut ticket = ticket(id, "7");
             ticket.session = session.into();
-            s.sit(&seal_ticket(KEY, &ticket)).unwrap()
+            s.sit(&seal_ticket(KEY, &ticket), None).unwrap()
         };
         let (a, b) = (sit(&s, "1", "broken"), sit(&s, "2", "fine"));
         let here = |s: &S, seat: &str| s.seats.lock().unwrap().contains_key(seat);
@@ -582,8 +600,8 @@ mod tests {
     #[test]
     fn one_seat_per_person() {
         let s = service();
-        let a = s.sit(&seal_ticket(KEY, &ticket("1", "7"))).unwrap();
-        let b = s.sit(&seal_ticket(KEY, &ticket("2", "7"))).unwrap();
+        let a = s.sit(&seal_ticket(KEY, &ticket("1", "7")), None).unwrap();
+        let b = s.sit(&seal_ticket(KEY, &ticket("2", "7")), None).unwrap();
         let seats = s.seats.lock().unwrap();
         assert!(!seats.contains_key(&a) && seats.contains_key(&b));
     }

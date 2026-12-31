@@ -754,6 +754,8 @@ address = ""
 # Shared with that service, at least 32 random characters. Keep it secret.
 # The service does not read this file: give it ACTIVITIES_ADDRESS and
 # ACTIVITIES_KEY (the same two values) and ACTIVITIES_API (this API's address).
+# For activities in the web app: ACTIVITIES_APPS, its origins with commas
+# between them ("https://app.example.com"), and VITE_SANDBOX_DOMAIN there.
 key = ""
 # Activities of bots: a bot's owner names a web page, people in a voice room
 # open it together through the activities service. Each server switches it on
