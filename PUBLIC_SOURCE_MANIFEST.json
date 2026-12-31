@@ -2242,8 +2242,8 @@
     },
     {
       "path": "crates/core/database/src/models/emojis/model.rs",
-      "sha256": "9d8a374478c3bf973a6c4c512b4f34ecc958c31d28ee7b0541997bfc569d4a5a",
-      "bytes": 7799,
+      "sha256": "fd9d34ff43261d6debb723b40c9496d4e560fdedff878302da07d7e71e6c345c",
+      "bytes": 8037,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -3568,8 +3568,8 @@
     },
     {
       "path": "crates/core/database/src/models/tournaments/notices.rs",
-      "sha256": "b39380682a97540f1c7b5a90be8d1fc3c120693e818901df2999bbc3f2045410",
-      "bytes": 10858,
+      "sha256": "b3427a0752abdc7077a101ff08554124335626772337184a3ca6f2323c17a6c4",
+      "bytes": 10834,
       "category": "license-and-attribution"
     },
     {
@@ -6664,8 +6664,8 @@
     },
     {
       "path": "crates/delta/src/routes/safety/test.rs",
-      "sha256": "532da91e195913bea00af8217c2ccbefd07518f9f82bdd008f6f30ebf379789c",
-      "bytes": 90555,
+      "sha256": "12baa0ebca094e683398e37f0be8a7f62fcbeeb737a8543aa140929f60d76e21",
+      "bytes": 90375,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7426,8 +7426,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/tests.rs",
-      "sha256": "36460e8b2d70a1f5028267231574f0145482a4626849b5de77179c4eedba859d",
-      "bytes": 55525,
+      "sha256": "0d8e93e1f617e257b176202bda0d9b48fc0d5af4b137e36e6738bc4f5002abf2",
+      "bytes": 55527,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7594,8 +7594,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/test.rs",
-      "sha256": "ffbcaefd8d2cbb0f32f286cad6497e60924f8318dbf33f209280b47e5f824371",
-      "bytes": 184079,
+      "sha256": "2a311c21b6298ca29ea1e42241d90cf9a86eaf60ed9be7da9a161a58251e5784",
+      "bytes": 184094,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8092,8 +8092,8 @@
     },
     {
       "path": "crates/delta/src/routes/webhooks/embed_tests.rs",
-      "sha256": "6064a1b4266a3241beef41ed9c8133c4d66fbba5fc9b155208e51276e36bed7c",
-      "bytes": 21121,
+      "sha256": "014ca1237e98c91ece06d860cf8ba5db2a5fa9dfa00a1d4abfa193355937d53b",
+      "bytes": 21128,
       "category": "product-source-or-build-manifest"
     },
     {
