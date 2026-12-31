@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "50273f333a6682abc094ff737db5f2153b28835e95d14597906eadeb70c34835",
-      "bytes": 245256,
+      "sha256": "5735b6a50d479119480844e2d045484bd9154284d6fb70d28121fa48868b0c38",
+      "bytes": 245443,
       "category": "public-documentation"
     },
     {
@@ -4210,8 +4210,8 @@
     },
     {
       "path": "crates/core/database/src/voice/access.rs",
-      "sha256": "b724c6b4784752c782f3e3c17be840567c7fcd0f71ee0b3afc5e8711564c32f7",
-      "bytes": 5623,
+      "sha256": "d97cf01f82b48e4ae107adfaf1d0a0ddad5d0ff61542c55d5a4c54fbde363822",
+      "bytes": 5612,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4234,8 +4234,8 @@
     },
     {
       "path": "crates/core/database/src/voice/mod.rs",
-      "sha256": "0070c091a41eab9896ccdcc709649483556e4aaa92387487e7c349a00cab467f",
-      "bytes": 46805,
+      "sha256": "c56c5d020591493ebd9398c3a954716fc0ff27942764d7f7ba837806b2c248bb",
+      "bytes": 46921,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4246,8 +4246,8 @@
     },
     {
       "path": "crates/core/database/src/voice/removals.rs",
-      "sha256": "93e8db15075ee12389a04665eddda9f943b6038bc10678960f2a74c41a527708",
-      "bytes": 9481,
+      "sha256": "52c34ea4dda00e444a2bc4be7878c42925ac73ad3c77e163d0f518ac153c6c52",
+      "bytes": 14154,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -4282,8 +4282,8 @@
     },
     {
       "path": "crates/core/database/src/voice/voice_client.rs",
-      "sha256": "10a6ae47f915232045a433eac48d3d5930ff091f9a0ccce7d143c56ae678a211",
-      "bytes": 7618,
+      "sha256": "eacec64ff2722716eff7be5fb539e5b98648138340d54298be254d0f1403d143",
+      "bytes": 8679,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5314,14 +5314,14 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/api.rs",
-      "sha256": "a811c42df197324e480c9d2cc453c5aca3daf1770c046d1db52d73a56614b6e3",
-      "bytes": 31177,
+      "sha256": "95cb4071ff7c905f89b04ddc412391615e5c0d17ba973a0c5533b703215296d9",
+      "bytes": 31365,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/daemons/voice-ingress/src/api_tests.rs",
-      "sha256": "a68f56886491e7282e66459ab71debc6b7f3a6747a005b7f36f0b49b08d62421",
-      "bytes": 15017,
+      "sha256": "b8e5bdf82180adb0d72f31cf2f347169e944874718e454eff99e1c5c31e33a92",
+      "bytes": 17619,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5350,8 +5350,8 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/reconcile.rs",
-      "sha256": "884ef890bac2e9873a5626f8a8df54c17ed09da09f47885922b0ed73c22697c6",
-      "bytes": 21206,
+      "sha256": "6ae7526c43eecd1febe45cb920ef24899c038dd5d618e041150f28d1d134af9e",
+      "bytes": 21212,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5362,8 +5362,8 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/test_support.rs",
-      "sha256": "78c84802ce1fad795a2440b055e4b849ea8d4f47e944c2256a0a323d5df7537b",
-      "bytes": 8833,
+      "sha256": "6cfb0e26b7f3a08d6d0f85e8cdb4f602d8036682087d53adf37299d0073e8d2d",
+      "bytes": 10168,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -6256,8 +6256,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/voice_join.rs",
-      "sha256": "b79f041be2a56cecf6cffc05b621fd8e870ce5f97d09a68a3f438cfb5b7e4191",
-      "bytes": 28277,
+      "sha256": "ab921f90379dfdb98b0dc092bca8c55eaee3c85cc50798050c43a3d794bab427",
+      "bytes": 29065,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7048,8 +7048,8 @@
     },
     {
       "path": "crates/delta/src/routes/servers/member_edit.rs",
-      "sha256": "1d72d2328ebc3c7807ba86adccd303d4da04d2f72585c04fa2bc5e78137de50a",
-      "bytes": 36919,
+      "sha256": "8e247de2f6f2f6a32d2c928286f05f7d9e54817bd583809c2012a5df901f0258",
+      "bytes": 41221,
       "category": "product-source-or-build-manifest"
     },
     {
