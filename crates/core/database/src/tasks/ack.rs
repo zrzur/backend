@@ -177,6 +177,11 @@ pub async fn handle_ack_event(
                 info!("Added {} mentions for user {}", message_ids.len(), &user);
             }
 
+            // mentions are written down seconds after the message: one that was
+            // deleted meanwhile takes its mention back and is not pushed
+            let ids: Vec<String> = messages.iter().map(|(_, message, ..)| message.id.clone()).collect();
+            let gone = crate::ChannelUnread::take_back_mentions_of_deleted(db, channel, &ids).await?;
+
             let mut mass_mentions = vec![];
 
             // Notifications from mature channels carry content, so they only
@@ -189,6 +194,10 @@ pub async fn handle_ack_event(
             };
 
             for (push, message, recipients, silenced) in messages {
+                if gone.contains(&message.id) {
+                    continue;
+                }
+
                 let filtered;
                 let recipients = if mature {
                     filtered = crate::util::age::filter_mature_recipients(db, recipients).await;

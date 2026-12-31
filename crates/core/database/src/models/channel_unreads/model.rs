@@ -1,3 +1,9 @@
+use std::collections::HashSet;
+
+use revolt_result::Result;
+
+use crate::Database;
+
 auto_derived!(
     /// Channel Unread
     pub struct ChannelUnread {
@@ -22,6 +28,29 @@ auto_derived!(
         pub user: String,
     }
 );
+
+impl ChannelUnread {
+    /// Mentions are written down some seconds after their message. Call this
+    /// right after writing them: those of messages deleted meanwhile are taken
+    /// back. Returns the ids of the messages that are gone.
+    pub async fn take_back_mentions_of_deleted(
+        db: &Database,
+        channel_id: &str,
+        message_ids: &[String],
+    ) -> Result<HashSet<String>> {
+        let here: HashSet<String> = db
+            .fetch_messages_by_id(message_ids)
+            .await?
+            .into_iter()
+            .map(|message| message.id)
+            .collect();
+        let gone: Vec<String> = message_ids.iter().filter(|id| !here.contains(*id)).cloned().collect();
+        if !gone.is_empty() {
+            db.remove_mentions_of_messages(channel_id, &gone).await?;
+        }
+        Ok(gone.into_iter().collect())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -105,6 +134,28 @@ mod tests {
                 let there = db.fetch_unread(reader, &other).await.unwrap().unwrap();
                 assert_eq!(there.mentions, Some(vec![first.clone(), second.clone()]));
             }
+        });
+    }
+
+    /// Deleted within the seconds before the task writes the mention down
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
+    async fn a_mention_written_after_its_message_was_deleted_is_taken_back() {
+        database_test!(|db| async move {
+            let (channel, reader, gone) = (next_id(), next_id(), next_id());
+            let here = crate::Message {
+                id: next_id(),
+                channel: channel.clone(),
+                author: next_id(),
+                ..Default::default()
+            };
+            db.insert_message(&here).await.unwrap();
+            let ids = [here.id.clone(), gone.clone()];
+            db.add_mention_to_unread(&channel, &reader, &ids).await.unwrap();
+            let taken = crate::ChannelUnread::take_back_mentions_of_deleted(&db, &channel, &ids).await.unwrap();
+            assert_eq!(taken.into_iter().collect::<Vec<_>>(), vec![gone]);
+            let unread = db.fetch_unread(&reader, &channel).await.unwrap().unwrap();
+            assert_eq!(unread.mentions, Some(vec![here.id]));
         });
     }
 
