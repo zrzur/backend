@@ -87,6 +87,10 @@
     "title": "🎮 Your activity is published",
     "body": "“{name}” can be opened by everybody now, on servers that allow activities."
   },
+  "bot.activity_approved_off": {
+    "title": "🎮 Your activity is approved",
+    "body": "“{name}” passed the review. You have it switched off, so nobody can open it yet. When you are ready, switch it on in the Developer Portal → your bot → Activity."
+  },
   "bot.activity_returned": {
     "title": "✏️ Your activity needs changes",
     "body": "The team tried “{name}” and asks for changes before it can be published:\n{note}\n\nOpen the Developer Portal → your bot → Activity, make the changes and send it in again. There is no waiting time."

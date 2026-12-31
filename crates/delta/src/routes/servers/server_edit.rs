@@ -97,6 +97,13 @@ pub async fn edit(
         permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageServer)?;
     }
 
+    // nothing to switch on where the host has none; off again always works
+    if data.activities_enabled == Some(true) && !revolt_config::config().await.features.room_activities.enabled {
+        return Err(create_error!(FeatureDisabled {
+            feature: "room_activities".to_string()
+        }));
+    }
+
     // Discover lists only servers anyone can join: a server that needs
     // approval or is locked can never be listed
     let access = data.access.or(server.access).unwrap_or_default();

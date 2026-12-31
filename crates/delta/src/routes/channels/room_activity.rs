@@ -55,6 +55,8 @@ pub(super) struct Room {
     pub(super) available: Vec<RoomActivityKind>,
     /// None: a voice room
     pub(super) place: Option<RoomAppPlace>,
+    /// A private chat with this bot: only its own activity runs there
+    pub(super) with_bot: Option<String>,
     /// May they be in it at all (not while in timeout)
     permissions: PermissionValue,
 }
@@ -77,16 +79,25 @@ pub(super) fn right_in(channel: &Channel) -> ChannelPermission {
     }
 }
 
-/// Private chats with activities: between people, and not while one of them
-/// has not taken up the conversation yet
-pub(super) async fn chat_of_people(db: &Database, channel: &Channel) -> Result<bool> {
+/// Whose activities may run in a private chat
+pub(super) enum Company {
+    People,
+    /// A chat with this bot: its own, and nothing else
+    Bot(String),
+    /// None: somebody has not taken up the conversation yet, or it is no chat
+    /// with anybody
+    Nobody,
+}
+
+pub(super) async fn company_in(db: &Database, channel: &Channel) -> Result<Company> {
     Ok(match channel {
-        Channel::DirectMessage { request_for: Some(_), .. } => false,
+        Channel::DirectMessage { request_for: Some(_), .. } => Company::Nobody,
         Channel::DirectMessage { recipients, .. } => {
-            !db.fetch_users(recipients).await?.iter().any(|user| user.bot.is_some())
+            let bot = db.fetch_users(recipients).await?.into_iter().find(|user| user.bot.is_some());
+            bot.map_or(Company::People, |bot| Company::Bot(bot.id))
         }
-        Channel::Group { .. } => true,
-        _ => false,
+        Channel::Group { .. } => Company::People,
+        _ => Company::Nobody,
     })
 }
 
@@ -111,18 +122,23 @@ pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) 
     if (none && place.is_some()) || (place == Some(RoomAppPlace::Chat) && !features.chats_on()) {
         return Err(create_error!(NotAVoiceChannel));
     }
-    let mut available = vec![];
+    let (mut available, mut with_bot) = (vec![], None);
     if channel.server().is_none() {
-        if features.chats_on() && chat_of_people(db, &channel).await? {
-            if features.apps_on() {
-                available.push(RoomActivityKind::App);
+        let company = if features.chats_on() { company_in(db, &channel).await? } else { Company::Nobody };
+        if features.apps_on() && !matches!(company, Company::Nobody) {
+            available.push(RoomActivityKind::App);
+        }
+        match company {
+            Company::People => {
+                if features.watch_on() {
+                    available.push(RoomActivityKind::Watch);
+                }
+                if features.draw_on(&config.hosts.app) {
+                    available.push(RoomActivityKind::Draw);
+                }
             }
-            if features.watch_on() {
-                available.push(RoomActivityKind::Watch);
-            }
-            if features.draw_on(&config.hosts.app) {
-                available.push(RoomActivityKind::Draw);
-            }
+            Company::Bot(id) => with_bot = Some(id),
+            Company::Nobody => {}
         }
     // no stages: their audience only listens
     } else if let Some(server) = channel.server().filter(|_| !is_stage_channel(&channel)) {
@@ -144,6 +160,7 @@ pub(super) async fn room_of(db: &Database, user: &User, target: &Reference<'_>) 
         features: (**features).clone(),
         available,
         place,
+        with_bot,
         permissions,
     })
 }
@@ -508,7 +525,7 @@ async fn still_drawing(db: &Database, key: &str, channel: &str, session: &str) -
     }
     match channel.server() {
         Some(server) if !there(db.fetch_server(server).await)?.is_some_and(|server| server.activities_enabled) => return Ok(None),
-        None if !chat_of_people(db, &channel).await? => return Ok(None),
+        None if !matches!(company_in(db, &channel).await?, Company::People) => return Ok(None),
         _ => {}
     }
     Ok(Some(activity.people.iter().map(|id| person_number(key, DRAW, id)).collect()))

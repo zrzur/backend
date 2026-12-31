@@ -47,6 +47,8 @@ mod room_app_shelf_tests;
 #[cfg(test)]
 mod chat_activities_tests;
 #[cfg(test)]
+mod activities_off_tests;
+#[cfg(test)]
 mod room_activity_tests;
 mod soundboard_play;
 mod stage;

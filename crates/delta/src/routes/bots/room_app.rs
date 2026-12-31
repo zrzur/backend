@@ -332,6 +332,7 @@ pub async fn pause_room_app_route(
 #[openapi(tag = "Bot Activities")]
 #[get("/<target>/room_app/days?<days>")]
 pub async fn room_app_days(db: &State<Database>, user: User, target: Reference<'_>, days: Option<i64>) -> Result<Json<RoomAppDays>> {
+    apps_on(&config().await)?;
     let bot = owned(db, &user, &target).await?;
     bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
     let from = room_app_ad_day_before(revolt_database::safety_now(), days.unwrap_or(30).clamp(1, 90));

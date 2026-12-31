@@ -156,7 +156,7 @@ pub async fn answer(
                 .await;
         }
         InteractionCallbackType::LaunchActivity => {
-            may_launch(db, &interaction.application_id, interaction.server_id.as_deref()).await?;
+            may_launch(db, &interaction.application_id, interaction.server_id.as_deref(), &interaction.channel_id).await?;
             claim(db, &interaction, InteractionStatus::Responded, Default::default()).await?;
             EventV1::InteractionLaunchActivity {
                 interaction_id: interaction.id.clone(),

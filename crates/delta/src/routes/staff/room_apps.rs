@@ -5,20 +5,22 @@
 //!   them
 //! - `platform.reviews.bots`: open one that waits, publish it (with every
 //!   point of `CHECKS` ticked), or send it back with a note
-//! - `platform.reports.resolve`: stop one (it ends in every room) and lift
-//!   that again
+//! - `platform.reviews.bots` or `platform.reports.resolve`: stop one (it ends
+//!   in every room)
+//! - `platform.reports.resolve`: lift that again
 //!
 //! Nobody decides about their own. Every change is in the platform audit log;
 //! the owner is never told who it was.
 
 use revolt_database::{
-    decide_room_app, look_of, room_app_refused, stop_room_app, voice::{end_app_sessions, take_up_review}, Bot, Database, StaffPermission,
+    decide_room_app, look_of, room_app_refused, room_app_waits, stop_room_app, voice::{end_app_sessions, take_up_review}, Bot, Database, StaffPermission,
 };
 use revolt_models::v0::{RoomApp, RoomAppState};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::{audited::audited, reason, StaffContext};
 
 const PAGE: i64 = 50;
@@ -48,7 +50,18 @@ pub(super) fn ticked(points: &[&'static str], checks: &[String], all: bool) -> R
 /// Who may look: the ones who see servers, and the ones who review bots
 pub(super) async fn may_look(db: &Database, staff: &StaffContext) -> Result<()> {
     let reviewer = staff.has(StaffPermission::ReviewsBots) && !staff.has(StaffPermission::ServersRead);
-    staff.require(db, if reviewer { StaffPermission::ReviewsBots } else { StaffPermission::ServersRead }).await
+    staff.require(db, if reviewer { StaffPermission::ReviewsBots } else { StaffPermission::ServersRead }).await?;
+    on().await
+}
+
+/// None of these pages is there while this host has no activities. Asked after
+/// the permission.
+pub(super) async fn on() -> Result<()> {
+    if revolt_config::config().await.features.room_activities.enabled {
+        Ok(())
+    } else {
+        Err(create_error!(FeatureDisabled { feature: "room_activities".to_string() }))
+    }
 }
 
 #[derive(Serialize)]
@@ -215,9 +228,10 @@ pub async fn decide(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDecide>,
+    data: Form<DataDecide, may::ReviewBots>,
 ) -> Result<Json<ActivityEntry>> {
     staff.require(db, StaffPermission::ReviewsBots).await?;
+    on().await?;
     let note = match data.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         Some(note) => Some(reason(note)?),
         None if data.approve => None,
@@ -246,7 +260,8 @@ pub async fn decide(
     // a note to an approval is for the log only
     let app = decide_room_app(&old, data.approve, note.clone().filter(|_| !data.approve), points.iter().map(|p| p.to_string()).collect(), local)?;
     // only its name and picture were asked about: it goes on
-    let live = old.state == RoomAppState::Published;
+    let live = room_app_waits(&old) == Some(RoomAppState::Published);
+    let off = old.state == RoomAppState::Paused;
     let mut record = staff.record("staff.room_app.review", Some(StaffPermission::ReviewsBots));
     record.target_kind = Some("bot".to_string());
     record.target_id = Some(bot.id.clone());
@@ -258,6 +273,9 @@ pub async fn decide(
     }
     if live {
         summary += " name and picture only";
+    }
+    if off {
+        summary += " while its owner has it off";
     }
     record.summary = Some(summary);
     audited(db, record, crate::routes::bots::room_app::keep(db, &bot.id, &old, &app)).await?;
@@ -271,6 +289,7 @@ pub async fn decide(
         crate::util::activity_upkeep::approved(db, &bot).await;
     }
     let key = match (data.approve, live) {
+        (true, false) if off => "bot.activity_approved_off",
         (true, false) => "bot.activity_published",
         (false, false) => "bot.activity_returned",
         (true, true) => "bot.activity_look_approved",
@@ -293,14 +312,15 @@ pub struct DataTakeUp {
 /// one: with the addresses that would be published. Another revision or a
 /// decision ends it.
 #[post("/room-apps/<id>/take-up", data = "<data>")]
-pub async fn take_up(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataTakeUp>) -> Result<Json<ActivityEntry>> {
+pub async fn take_up(db: &State<Database>, staff: StaffContext, id: &str, data: Form<DataTakeUp, may::ReviewBots>) -> Result<Json<ActivityEntry>> {
     staff.require(db, StaffPermission::ReviewsBots).await?;
+    on().await?;
     let bot = db.fetch_bot(id).await?;
     if bot.owner == staff.user.id {
         return Err(create_error!(NotPrivileged));
     }
     let app = bot.room_app.as_ref().ok_or_else(|| create_error!(NotFound))?;
-    if app.state != RoomAppState::Review || app.revision != data.revision {
+    if room_app_waits(app) != Some(RoomAppState::Review) || app.revision != data.revision {
         return Err(create_error!(OperationFailed));
     }
     let mut record = staff.record("staff.room_app.take_up", Some(StaffPermission::ReviewsBots));
@@ -327,9 +347,9 @@ pub struct DataReason {
 /// # Stop an activity
 ///
 /// Nobody can open it any more and it ends in every room at once. Works in
-/// every state, also with the feature switched off.
+/// every state, also while bots' activities (`apps`) are switched off.
 #[post("/room-apps/<id>/stop", data = "<data>")]
-pub async fn stop(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataReason>) -> Result<Json<ActivityEntry>> {
+pub async fn stop(db: &State<Database>, staff: StaffContext, id: &str, data: Form<DataReason, may::StopActivities>) -> Result<Json<ActivityEntry>> {
     switch(db, &staff, id, &data.reason, true).await
 }
 
@@ -338,12 +358,21 @@ pub async fn stop(db: &State<Database>, staff: StaffContext, id: &str, data: Jso
 /// It is back where it was before; what its owner changed meanwhile needs a
 /// new review.
 #[post("/room-apps/<id>/resume", data = "<data>")]
-pub async fn resume(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataReason>) -> Result<Json<ActivityEntry>> {
+pub async fn resume(db: &State<Database>, staff: StaffContext, id: &str, data: Form<DataReason, may::Reports>) -> Result<Json<ActivityEntry>> {
     switch(db, &staff, id, &data.reason, false).await
 }
 
+/// Who may stop one: the ones who close reports, and the ones who review bots,
+/// who see first that something is wrong. Lifting it is not a reviewer's.
+pub(super) fn stops_with(staff: &StaffContext) -> StaffPermission {
+    let reviewer = staff.has(StaffPermission::ReviewsBots) && !staff.has(StaffPermission::ReportsResolve);
+    if reviewer { StaffPermission::ReviewsBots } else { StaffPermission::ReportsResolve }
+}
+
 async fn switch(db: &Database, staff: &StaffContext, id: &str, why: &str, stop: bool) -> Result<Json<ActivityEntry>> {
-    staff.require(db, StaffPermission::ReportsResolve).await?;
+    let needs = if stop { stops_with(staff) } else { StaffPermission::ReportsResolve };
+    staff.require(db, needs).await?;
+    on().await?;
     let why = reason(why)?;
     let mut bot = db.fetch_bot(id).await?;
     if bot.owner == staff.user.id && !stop {
@@ -357,7 +386,7 @@ async fn switch(db: &Database, staff: &StaffContext, id: &str, why: &str, stop: 
     change(bot.room_app.as_ref())?;
     let mut record = staff.record(
         if stop { "staff.room_app.stop" } else { "staff.room_app.resume" },
-        Some(StaffPermission::ReportsResolve),
+        Some(needs),
     );
     record.target_kind = Some("bot".to_string());
     record.target_id = Some(bot.id.clone());

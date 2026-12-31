@@ -2,7 +2,7 @@ use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomA
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
-use crate::{room_app_ad_state, Bot, ReferenceDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount, RoomAppPrint};
+use crate::{room_app_ad_state, room_app_waits, Bot, ReferenceDb, RoomAppAdCount, RoomAppConsent, RoomAppDayCount, RoomAppPrint};
 
 #[async_trait]
 impl AbstractRoomApps for ReferenceDb {
@@ -30,7 +30,7 @@ impl AbstractRoomApps for ReferenceDb {
         let mut found: Vec<Bot> = bots
             .values()
             .filter(|b| b.id.as_str() > after.unwrap_or_default())
-            .filter(|b| b.room_app.as_ref().is_some_and(|a| state.is_none_or(|state| a.state == state || state == RoomAppState::Review && a.state == RoomAppState::Published && a.new_look.is_some())))
+            .filter(|b| b.room_app.as_ref().is_some_and(|a| state.is_none_or(|state| a.state == state || state == RoomAppState::Review && room_app_waits(a).is_some())))
             .cloned()
             .collect();
         found.sort_by(|a, b| a.id.cmp(&b.id));

@@ -146,8 +146,8 @@ const PENDING_LINKED_ROLE_INDEXES: i32 = 124;
 /// Own stickers (owner, 2026-12-12): the index of a person's stickers.
 const PENDING_USER_STICKER_INDEX: i32 = 125;
 /// Activities of bots (proposal 0067): published ones, a tester's ones, and
-/// what people allowed. 126 to 129 belong to another branch: merge that one
-/// first or give it higher numbers, or its steps are passed over.
+/// what people allowed. Follows the last one of main; a branch that is merged
+/// after this one takes the next numbers, or its steps are passed over.
 const PENDING_ROOM_APP_INDEXES: i32 = 126;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).

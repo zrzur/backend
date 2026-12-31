@@ -16,6 +16,7 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::{audited::audited, reason, room_apps::ticked, StaffContext};
 use crate::routes::{
     bots::room_app::{fits, own_hosts},
@@ -24,6 +25,11 @@ use crate::routes::{
 
 const PAGE: i64 = 50;
 const NEEDS: StaffPermission = StaffPermission::AdsManage;
+
+async fn allowed(db: &Database, staff: &StaffContext) -> Result<()> {
+    staff.require(db, NEEDS).await?;
+    super::room_apps::on().await
+}
 
 fn now() -> i64 {
     room_clock() as i64
@@ -62,7 +68,7 @@ async fn activity_of(db: &Database, id: &str) -> Result<Option<RoomAppCard>> {
 /// before.
 #[get("/room-app-ads?<state>&<after>")]
 pub async fn list(db: &State<Database>, staff: StaffContext, state: Option<&str>, after: Option<&str>) -> Result<Json<Vec<RoomAppAd>>> {
-    staff.require(db, NEEDS).await?;
+    allowed(db, &staff).await?;
     let state: Option<RoomAppAdState> = match state {
         None | Some("all") => None,
         Some(name) => Some(serde_json::from_value(name.into()).map_err(|_| create_error!(InvalidOperation))?),
@@ -83,7 +89,7 @@ pub struct AdDetail {
 /// # One ad, and how it looks
 #[get("/room-app-ads/<id>?<lang>")]
 pub async fn detail(db: &State<Database>, staff: StaffContext, id: &str, lang: Option<&str>) -> Result<Json<AdDetail>> {
-    staff.require(db, NEEDS).await?;
+    allowed(db, &staff).await?;
     let ad = db.fetch_room_app_ad(id).await?;
     let app = match &ad.app_id {
         Some(app) => activity_of(db, app).await?,
@@ -160,8 +166,8 @@ async fn save(db: &Database, staff: &StaffContext, old: Option<RoomAppAd>, data:
 
 /// # Make an ad
 #[post("/room-app-ads", data = "<data>")]
-pub async fn create(db: &State<Database>, staff: StaffContext, data: Json<DataRoomAppAd>) -> Result<Json<RoomAppAd>> {
-    staff.require(db, NEEDS).await?;
+pub async fn create(db: &State<Database>, staff: StaffContext, data: Form<DataRoomAppAd, may::Ads>) -> Result<Json<RoomAppAd>> {
+    allowed(db, &staff).await?;
     save(db, &staff, None, data.into_inner()).await
 }
 
@@ -176,8 +182,8 @@ async fn at(db: &Database, id: &str, revision: Option<i64>) -> Result<RoomAppAd>
 /// All of it, with the `revision` that was read. It is a draft again, also
 /// if it was running.
 #[put("/room-app-ads/<id>", data = "<data>")]
-pub async fn change(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataRoomAppAd>) -> Result<Json<RoomAppAd>> {
-    staff.require(db, NEEDS).await?;
+pub async fn change(db: &State<Database>, staff: StaffContext, id: &str, data: Form<DataRoomAppAd, may::Ads>) -> Result<Json<RoomAppAd>> {
+    allowed(db, &staff).await?;
     let old = at(db, id, data.revision).await?;
     save(db, &staff, Some(old), data.into_inner()).await
 }
@@ -205,8 +211,8 @@ pub struct DataPlan {
 ///
 /// From then on it runs by itself, 90 days at the longest.
 #[post("/room-app-ads/<id>/plan", data = "<data>")]
-pub async fn plan(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataPlan>) -> Result<Json<RoomAppAd>> {
-    staff.require(db, NEEDS).await?;
+pub async fn plan(db: &State<Database>, staff: StaffContext, id: &str, data: Form<DataPlan, may::Ads>) -> Result<Json<RoomAppAd>> {
+    allowed(db, &staff).await?;
     let ticks = ticked(&ROOM_APP_AD_CHECKS, &data.checks, true)?;
     let old = at(db, id, Some(data.revision)).await?;
     if let Some(app) = &old.app_id {
@@ -228,8 +234,8 @@ pub struct DataStop {
 ///
 /// Out of every shelf at once.
 #[post("/room-app-ads/<id>/stop", data = "<data>")]
-pub async fn stop(db: &State<Database>, staff: StaffContext, id: &str, data: Json<DataStop>) -> Result<Json<RoomAppAd>> {
-    staff.require(db, NEEDS).await?;
+pub async fn stop(db: &State<Database>, staff: StaffContext, id: &str, data: Form<DataStop, may::Ads>) -> Result<Json<RoomAppAd>> {
+    allowed(db, &staff).await?;
     let why = reason(&data.reason)?;
     let old = db.fetch_room_app_ad(id).await?;
     let new = stop_room_app_ad(&old, &why)?;
@@ -243,7 +249,7 @@ pub async fn stop(db: &State<Database>, staff: StaffContext, id: &str, data: Jso
 /// Per day (UTC), only days with a number; at most 400 days back.
 #[get("/room-app-ads/<id>/numbers?<days>")]
 pub async fn numbers(db: &State<Database>, staff: StaffContext, id: &str, days: Option<i64>) -> Result<Json<Vec<RoomAppAdDay>>> {
-    staff.require(db, NEEDS).await?;
+    allowed(db, &staff).await?;
     let from = room_app_ad_day_before(now(), days.unwrap_or(30).clamp(1, 400));
     let counts = db.fetch_room_app_ad_days(id, &from).await?;
     let day = |count: revolt_database::RoomAppAdCount| RoomAppAdDay {

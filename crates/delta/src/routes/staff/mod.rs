@@ -22,6 +22,7 @@ pub(crate) mod desk;
 mod detail;
 mod discover;
 mod emails;
+mod form;
 mod guard;
 mod health;
 mod metrics;
@@ -56,6 +57,7 @@ pub(crate) use desk::{
     CODE_FIELD as DESK_CODE_FIELD, answers_privately as desk_answers_privately,
     hides_field_from_bot as desk_hides_field_from_bot, keeps_options as desk_keeps_options,
 };
+use form::{may, Form};
 pub use guard::StaffContext;
 pub use metrics::Metrics;
 
@@ -722,7 +724,7 @@ async fn set_member(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSetMember>,
+    data: Form<DataSetMember, may::Staff>,
 ) -> Result<Json<StaffMember>> {
     set_member_core(db, &staff, id, data.into_inner())
         .await
@@ -858,7 +860,7 @@ async fn disable_member(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::Staff>,
 ) -> Result<()> {
     disable_member_core(db, &staff, id, data.into_inner()).await
 }
@@ -918,7 +920,7 @@ async fn revoke_member_sessions(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::Staff>,
 ) -> Result<Json<usize>> {
     revoke_member_sessions_core(db, &staff, id, data.into_inner())
         .await

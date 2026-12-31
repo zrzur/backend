@@ -39,6 +39,7 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::StaffContext;
 use crate::routes::badges::programs::{channel_view, check_view, ownership_view, target_name};
 
@@ -576,7 +577,7 @@ pub async fn decide(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDecision>,
+    data: Form<DataDecision, may::Badges>,
 ) -> Result<Json<ApplicationDetail>> {
     staff.require(db, StaffPermission::BadgesManage).await?;
     let application = reviewable(db, &staff, id, "decide").await?;
@@ -705,7 +706,7 @@ pub async fn decide_appeal(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataAppealDecision>,
+    data: Form<DataAppealDecision, may::Badges>,
 ) -> Result<Json<ApplicationDetail>> {
     staff.require(db, StaffPermission::BadgesManage).await?;
     let mut application = reviewable(db, &staff, id, "appeal").await?;
@@ -776,7 +777,7 @@ pub async fn recheck(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataRecheck>,
+    data: Form<DataRecheck, may::Badges>,
 ) -> Result<Json<ApplicationDetail>> {
     staff.require(db, StaffPermission::BadgesManage).await?;
     let mut application = reviewable(db, &staff, id, "recheck").await?;
@@ -859,7 +860,7 @@ pub async fn creator_ownership(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataCreatorOwnership>,
+    data: Form<DataCreatorOwnership, may::Badges>,
 ) -> Result<Json<ApplicationDetail>> {
     let application = creator_application(db, &staff, id, "ownership").await?;
     let application = reviewer_confirm_profile(
@@ -903,7 +904,7 @@ pub async fn creator_figures(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataCreatorFigures>,
+    data: Form<DataCreatorFigures, may::Badges>,
 ) -> Result<Json<ApplicationDetail>> {
     let application = creator_application(db, &staff, id, "figures").await?;
     let data = data.into_inner();

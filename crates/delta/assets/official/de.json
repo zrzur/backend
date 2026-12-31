@@ -87,6 +87,10 @@
     "title": "🎮 Deine Aktivität ist veröffentlicht",
     "body": "„{name}“ können jetzt alle öffnen, auf Servern, die Aktivitäten erlauben."
   },
+  "bot.activity_approved_off": {
+    "title": "🎮 Deine Aktivität ist freigegeben",
+    "body": "„{name}“ hat die Prüfung bestanden. Du hast sie ausgeschaltet, deshalb kann sie noch niemand öffnen. Schalte sie im Entwicklerportal → dein Bot → Aktivität ein, wenn du so weit bist."
+  },
   "bot.activity_returned": {
     "title": "✏️ Deine Aktivität braucht Änderungen",
     "body": "Das Team hat „{name}“ ausprobiert und bittet um Änderungen, bevor sie veröffentlicht werden kann:\n{note}\n\nÖffne das Entwicklerportal → deinen Bot → Aktivität, nimm die Änderungen vor und sende sie erneut ein. Es gibt keine Wartezeit."

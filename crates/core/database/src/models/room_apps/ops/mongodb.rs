@@ -64,9 +64,12 @@ impl AbstractRoomApps for MongoDb {
 
     async fn fetch_room_apps(&self, state: Option<RoomAppState>, after: Option<&str>, limit: i64) -> Result<Vec<Bot>> {
         let mut filter = match state {
+            // as `room_app_waits` has it
             Some(RoomAppState::Review) => doc! { "$or": [
                 { "room_app.state": "review" },
                 { "room_app.state": "published", "room_app.new_look": { "$exists": true } },
+                { "room_app.state": "paused", "room_app.stopped": { "$ne": true }, "room_app.paused_from": "review" },
+                { "room_app.state": "paused", "room_app.stopped": { "$ne": true }, "room_app.paused_from": "published", "room_app.new_look": { "$exists": true } },
             ] },
             Some(state) => doc! { "room_app.state": to_bson(&state).map_err(|_| create_error!(InternalError))? },
             None => doc! { "room_app.state": { "$exists": true } },

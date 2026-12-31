@@ -51,7 +51,7 @@ async fn first_today() -> bool {
 pub async fn run_once(db: &Database, now: i64) -> Result<()> {
     let settings = config().await;
     let key = &settings.features.room_activities.key;
-    if !settings.features.room_activities.apps || key.is_empty() {
+    if !settings.features.room_activities.apps_on() {
         return Ok(());
     }
     let bots = db.fetch_published_room_apps(APPS).await?;

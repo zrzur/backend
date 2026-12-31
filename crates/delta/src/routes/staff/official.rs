@@ -16,6 +16,7 @@ use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+use super::form::{may, Form};
 use super::audited::{audited, audited_noting};
 use super::{StaffContext, reason};
 
@@ -181,7 +182,7 @@ pub async fn propose(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataOfficialProposal>,
+    data: Form<DataOfficialProposal, may::Official>,
 ) -> Result<Json<OfficialRequestView>> {
     propose_core(db, &staff, id, data.into_inner())
         .await
@@ -389,7 +390,7 @@ pub async fn refuse(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataOfficialRefusal>,
+    data: Form<DataOfficialRefusal, may::Official>,
 ) -> Result<Json<OfficialRequestView>> {
     refuse_core(db, &staff, id, data.into_inner())
         .await
@@ -451,7 +452,7 @@ pub struct DataCreateOfficial {
 pub async fn create(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataCreateOfficial>,
+    data: Form<DataCreateOfficial, may::Own>,
 ) -> Result<Json<OfficialAccountRow>> {
     staff.require_owner_step_up(db).await?;
     let data = data.into_inner();
@@ -525,7 +526,7 @@ pub async fn send(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataOfficialSend>,
+    data: Form<DataOfficialSend, may::Own>,
 ) -> Result<Json<OfficialSent>> {
     staff.require_owner_step_up(db).await?;
     let data = data.into_inner();

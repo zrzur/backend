@@ -549,14 +549,25 @@ fn back_on(app: &RoomApp) -> RoomApp {
     RoomApp { paused_from: None, ..moved(app, state) }
 }
 
+/// Whether the team has something to decide about: all of it (`Review`), or
+/// only the new name and picture of one that is published (`Published`). A
+/// pause of the owner takes nothing out of the queue; one that the platform
+/// stopped waits for nothing but that.
+pub fn room_app_waits(app: &RoomApp) -> Option<RoomAppState> {
+    let state = match app.state {
+        RoomAppState::Paused if app.stopped => return None,
+        RoomAppState::Paused => app.paused_from?,
+        state => state,
+    };
+    (state == RoomAppState::Review || state == RoomAppState::Published && app.new_look.is_some()).then_some(state)
+}
+
 /// A reviewer's word: published with the name and the picture they saw, or
 /// back to the owner with a note and the points it is about. One that is
 /// published already stays so either way: only its new look was asked about.
+/// One that its owner paused stays paused, and is that when it is on again.
 pub fn decide_room_app(app: &RoomApp, approve: bool, note: Option<String>, points: Vec<String>, local: bool) -> Result<RoomApp> {
-    let live = app.state == RoomAppState::Published && app.new_look.is_some();
-    if app.state != RoomAppState::Review && !live {
-        return Err(wrong("state"));
-    }
+    let live = room_app_waits(app).ok_or_else(|| wrong("state"))? == RoomAppState::Published;
     if approve && app.new_look.is_none() {
         return Err(wrong("new_look"));
     }
@@ -565,7 +576,11 @@ pub fn decide_room_app(app: &RoomApp, approve: bool, note: Option<String>, point
     }
     let state = if approve || live { RoomAppState::Published } else { RoomAppState::Testing };
     let look = if approve { app.new_look.clone() } else { app.look.clone() };
-    Ok(RoomApp { note, returned_for: points, look, new_look: None, ..moved(app, state) })
+    let (state, paused_from) = match app.state {
+        RoomAppState::Paused => (RoomAppState::Paused, Some(state)),
+        _ => (state, app.paused_from),
+    };
+    Ok(RoomApp { note, returned_for: points, look, new_look: None, paused_from, ..moved(app, state) })
 }
 
 /// The platform stops it (its owner cannot start it again), or lifts that
@@ -845,6 +860,17 @@ mod tests {
         let bare = RoomApp { new_look: None, ..sent.clone() };
         assert_eq!(error(decide_room_app(&bare, true, None, vec![], false)), "new_look");
         assert!(decide_room_app(&bare, false, Some("send it again".into()), vec![], false).is_ok());
+
+        // paused while it waits: it still does, and stays off after the word
+        let waits = pause_room_app(&sent, true).unwrap();
+        assert_eq!(room_app_waits(&waits), Some(RoomAppState::Review));
+        for (approve, then) in [(true, RoomAppState::Published), (false, RoomAppState::Testing)] {
+            let decided = decide_room_app(&waits, approve, None, vec![], false).unwrap();
+            assert_eq!((decided.state, room_app_waits(&decided)), (RoomAppState::Paused, None));
+            assert_eq!(pause_room_app(&decided, false).unwrap().state, then);
+        }
+        let stopped = stop_room_app(&waits, true, Some("asks for passwords".into())).unwrap();
+        assert_eq!((room_app_waits(&stopped), error(decide_room_app(&stopped, true, None, vec![], false))), (None, "state".into()));
 
         // the owner's pause keeps where it was
         let off = pause_room_app(&live, true).unwrap();

@@ -18,6 +18,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::{StaffContext, reason, totp_secret};
 
 /// Whether this person holds the Leadership rank (full authority, no
@@ -433,7 +434,7 @@ pub async fn set_rank(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataRank>,
+    data: Form<DataRank, may::GiveRanks>,
 ) -> Result<Json<RankDone>> {
     Ok(Json(set_rank_core(db, &staff, id, data.into_inner()).await?))
 }
@@ -455,7 +456,7 @@ pub async fn identity_check(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataIdentityCheck>,
+    data: Form<DataIdentityCheck, may::Lead>,
 ) -> Result<Json<Option<StaffIdentityCheck>>> {
     let data = data.into_inner();
     let mut record = staff.record(

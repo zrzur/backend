@@ -17,6 +17,7 @@ use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::{audited::audited, guard, StaffContext};
 
 /// One rank, as the app shows it
@@ -205,7 +206,7 @@ pub(crate) fn check_gate_change(data: &DataPanelGate) -> Result<Vec<String>> {
 pub async fn set_gate(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataPanelGate>,
+    data: Form<DataPanelGate, may::Own>,
 ) -> Result<Json<PanelGateView>> {
     require_owner(db, &staff).await?;
     staff.require_step_up(db, StaffPermission::SettingsManage).await?;

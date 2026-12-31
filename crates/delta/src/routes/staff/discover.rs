@@ -19,6 +19,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::Serialize;
 
+use super::form::{may, Form};
 use super::StaffContext;
 use super::bots::{BotDetail, bot_detail};
 use super::platform::{ChannelSummary, ordered_channels};
@@ -284,7 +285,7 @@ pub async fn decide(
     staff: StaffContext,
     kind: &str,
     id: &str,
-    data: Json<DataDiscoverDecision>,
+    data: Form<DataDiscoverDecision, may::ReviewDiscover>,
 ) -> Result<()> {
     decide_core(db, &staff, kind, id, data.into_inner()).await
 }

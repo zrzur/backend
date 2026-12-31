@@ -8,7 +8,9 @@ use crate::{
 };
 use revolt_database::{events::client::EventV1, ensure_entry_command, Bot, Channel, Member, PartialServer, Server, User};
 use revolt_models::v0;
-use rocket::http::{ContentType, Header, Status};
+use revolt_activity_ticket::{seal_ask, Ask};
+use revolt_database::voice::room_clock;
+use rocket::http::{ContentType, Header, Method, Status};
 use serde_json::{json, Value};
 
 struct Setup {
@@ -1283,6 +1285,58 @@ async fn a_bot_answers_a_press_with_its_activity() {
         assert_silent(others, |e| matches!(e, EventV1::InteractionLaunchActivity { .. })).await;
     }
     assert_ne!(s.callback(&accepted.id, &token, launch).await, Status::NoContent, "once");
+}
+
+/// In the private chat with the bot, its own activity opens where the button is
+#[rocket::async_test]
+async fn a_bot_answers_a_press_in_a_private_chat() {
+    let mut s = setup().await;
+    s.with_activity(v0::RoomAppState::Published).await;
+    let (channel, message) = dm_message(&s).await;
+    let mut bot_events = PubSubTestHelper::new(&format!("{}!", s.bot.id)).await;
+    let mut user_events = PubSubTestHelper::new(&format!("{}!", s.user.id)).await;
+    let press = json!({ "type": "Component", "channel_id": channel, "message_id": message.id, "custom_id": "ticket:open", "nonce": TestHarness::rand_string() });
+    let accepted = s.interact(&s.session, press).await.1.unwrap();
+    let token = next_interaction(&mut bot_events).await.token.unwrap();
+    let launch = json!({ "type": "LaunchActivity" });
+
+    // made for voice rooms only: there is none here
+    assert_eq!(s.callback(&accepted.id, &token, launch.clone()).await, Status::NotFound);
+    let mut app = s.harness.db.fetch_bot(&s.bot.id).await.unwrap().room_app.unwrap();
+    app.places = vec![v0::RoomAppPlace::Private];
+    app.revision = 2;
+    assert!(s.harness.db.save_room_app(&s.bot.id, Some(1), Some(&app)).await.unwrap());
+    assert_eq!(s.callback(&accepted.id, &token, launch).await, Status::NoContent);
+    let event = user_events.wait_for_event(|e| matches!(e, EventV1::InteractionLaunchActivity { .. })).await;
+    assert!(matches!(event, EventV1::InteractionLaunchActivity { channel_id, app_id, .. } if channel_id == channel && app_id == s.bot.id));
+
+    // the card opens it there, and what others made has no place in this chat
+    let call = async |method: Method, path: String, body: Option<Value>| {
+        let mut request = s.harness.client.req(method, path).header(Header::new("x-session-token", s.session.clone()));
+        if let Some(body) = body {
+            request = request.header(ContentType::JSON).body(body.to_string());
+        }
+        let response = request.dispatch().await;
+        (response.status(), response.into_json::<Value>().await.unwrap_or_default())
+    };
+    let (_, _, owner) = s.harness.new_user().await;
+    let (other, _) = s.harness.new_bot(&owner).await;
+    assert!(s.harness.db.save_room_app(&other.id, None, Some(&app)).await.unwrap());
+    let (status, list) = call(Method::Get, format!("/channels/{channel}/room_apps"), None).await;
+    assert_eq!((status, list["apps"].as_array().map(Vec::len), &list["apps"][0]["app_id"]), (Status::Ok, Some(1), &json!(s.bot.id)), "{list}");
+    let (_, info) = call(Method::Get, format!("/channels/{channel}/activity"), None).await;
+    assert_eq!(info["available"], json!(["app"]), "{info}");
+    let open = json!({ "consents": [] });
+    assert_eq!(call(Method::Post, format!("/channels/{channel}/room_apps/{}", other.id), Some(open.clone())).await.0, Status::NotFound);
+    let (status, body) = call(Method::Post, format!("/channels/{channel}/room_apps/{}", s.bot.id), Some(open)).await;
+    assert_eq!((status, &body["session"]["people"]), (Status::Ok, &json!([s.user.id])), "{body}");
+    // and it goes on: the pages ask every few seconds who is still there
+    let session = body["session"]["_id"].as_str().unwrap().to_string();
+    let ask = Ask { app: s.bot.id.clone(), sessions: vec![(channel.clone(), session)], expires: room_clock() / 1000 + 30 };
+    let key = &revolt_config::config().await.features.room_activities.key;
+    let answer = s.harness.client.post("/activities/still_there").body(seal_ask(key, &ask)).dispatch().await;
+    let answer: Value = answer.into_json().await.unwrap();
+    assert_eq!(answer["sessions"][0][1].as_array().map(Vec::len), Some(1), "{answer}");
 }
 
 /// The bot must not find out by it who is a tester or how old somebody is

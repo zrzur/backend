@@ -14,7 +14,7 @@ use revolt_activity_ticket::{
 };
 use revolt_config::{config, FeaturesRoomActivities};
 use revolt_database::{
-    bot_may_act, bot_may_receive, room_app_ad_day_before, room_app_age_ok, room_app_open_to, room_app_test_open_to, seen_look,
+    bot_may_act, bot_may_receive, room_app_ad_day_before, room_app_age_ok, room_app_open_to, room_app_test_open_to, room_app_waits, seen_look,
     util::{age, permissions::perms, reference::Reference},
     voice::{
         change_room_activity, find_session, get_room_activity, get_test_activities, join_app, leave_all, leave_slot, reviewing,
@@ -31,14 +31,14 @@ use revolt_result::{create_error, ErrorType, Result};
 use rocket::{http::ContentType, serde::json::Json, State};
 use ulid::Ulid;
 
-use super::room_activity::{a_few, came_in, chat_of_people, goes_on, may_start, place_of, require_in_room, right_in, room_of, shown, Room};
+use super::room_activity::{a_few, came_in, company_in, goes_on, may_start, place_of, require_in_room, right_in, room_of, shown, Company, Room};
 use crate::routes::bots::room_app::apps_on;
 
-/// Whether a bot has an activity that somebody may open in this server. Says
-/// nothing about any person.
-async fn runs_here(db: &Database, server: &Server, bot: &Bot) -> Result<bool> {
+/// Whether a bot has an activity that somebody may open in this server, or in
+/// a private chat. Says nothing about any person.
+async fn runs_here(db: &Database, server: Option<&Server>, bot: &Bot) -> Result<bool> {
     let open = bot.room_app.as_ref().is_some_and(|app| matches!(app.state, RoomAppState::Testing | RoomAppState::Review | RoomAppState::Published));
-    Ok(open && !blocked(Some(server), &bot.id) && bot_may_act(db, bot).await?)
+    Ok(open && !blocked(server, &bot.id) && bot_may_act(db, bot).await?)
 }
 
 /// Whether this person may open it as far as its state goes, and whether not
@@ -48,7 +48,7 @@ pub(super) async fn open_to(bot: &Bot, user_id: &str) -> Result<Option<bool>> {
     if let Some(test) = room_app_open_to(bot, user_id) {
         return Ok(Some(test));
     }
-    let Some(app) = bot.room_app.as_ref().filter(|app| app.state == RoomAppState::Review) else { return Ok(None) };
+    let Some(app) = bot.room_app.as_ref().filter(|app| room_app_waits(app) == Some(RoomAppState::Review)) else { return Ok(None) };
     Ok((reviewing(user_id).await?.get(&bot.id) == Some(&app.revision)).then_some(true))
 }
 
@@ -85,7 +85,7 @@ pub(super) async fn tests_for(db: &Database, room: &Room, user: &User) -> Result
 /// Opening it looks at all of it again, and at their room.
 async fn offered(db: &Database, user: &User, server: &Server, bot: &Bot) -> Result<bool> {
     let Some(app) = bot.room_app.as_ref() else { return Ok(false) };
-    if !runs_here(db, server, bot).await? || open_to(bot, &user.id).await?.is_none() {
+    if !runs_here(db, Some(server), bot).await? || open_to(bot, &user.id).await?.is_none() {
         return Ok(false);
     }
     // the room is not known yet: as if it were one for the person's age
@@ -96,14 +96,20 @@ async fn offered(db: &Database, user: &User, server: &Server, bot: &Bot) -> Resu
 /// A bot wants to answer a press with its activity. It never learns here
 /// whether the person is old enough or a tester: their own app opens it and
 /// hears the reason.
-pub async fn may_launch(db: &Database, app_id: &str, server_id: Option<&str>) -> Result<()> {
+pub async fn may_launch(db: &Database, app_id: &str, server_id: Option<&str>, channel_id: &str) -> Result<()> {
     apps_on(&config().await)?;
-    // there is no voice room in a DM with a bot
-    let server = db.fetch_server(server_id.ok_or_else(|| create_error!(InvalidOperation))?).await?;
-    if !runs_here(db, &server, &db.fetch_bot(app_id).await?).await? {
-        return Err(create_error!(NotFound));
-    }
-    Ok(())
+    let bot = db.fetch_bot(app_id).await?;
+    let runs = match server_id {
+        Some(server) => runs_here(db, Some(&db.fetch_server(server).await?), &bot).await?,
+        None => {
+            // there is no voice room in a private chat: it has to run in the chat itself
+            let channel = db.fetch_channel(channel_id).await?;
+            on_in(db, Some(RoomAppPlace::Private), &channel, app_id).await?
+                && bot.room_app.as_ref().is_some_and(|app| app.places.contains(&RoomAppPlace::Private))
+                && runs_here(db, None, &bot).await?
+        }
+    };
+    runs.then_some(()).ok_or_else(|| create_error!(NotFound))
 }
 
 /// The entry commands of the activities this person may open here
@@ -242,13 +248,20 @@ pub(crate) fn card(bot: &Bot, app: &RoomApp, user: &User, test: bool, installed:
 
 /// The activities of bots this person may open in this room of the server;
 /// those whose bot is on the server first, then by name
-pub(super) async fn listed(db: &Database, user: &User, server: Option<&Server>, channel: &Channel) -> Result<Vec<RoomAppCard>> {
+pub(super) async fn listed(db: &Database, user: &User, server: Option<&Server>, room: &Room) -> Result<Vec<RoomAppCard>> {
+    let channel = &room.channel;
     let ages = Ages::of(db, user, channel).await?;
     let place = place_of(channel);
 
-    let mut bots = db.fetch_room_apps_in_testing(&user.id).await?;
-    bots.extend(db.fetch_published_room_apps(LISTED).await?);
-    for app_id in reviewing(&user.id).await?.keys() {
+    let mut bots = match &room.with_bot {
+        Some(bot) => there(db.fetch_bot(bot).await)?.into_iter().collect(),
+        None => {
+            let mut bots = db.fetch_room_apps_in_testing(&user.id).await?;
+            bots.extend(db.fetch_published_room_apps(LISTED).await?);
+            bots
+        }
+    };
+    for app_id in reviewing(&user.id).await?.keys().filter(|_| room.with_bot.is_none()) {
         if !bots.iter().any(|bot| bot.id == *app_id) {
             bots.extend(there(db.fetch_bot(app_id).await)?);
         }
@@ -292,7 +305,7 @@ pub async fn fetch_room_apps(db: &State<Database>, user: User, target: Reference
     let Some(server) = place.on() else {
         return Ok(Json(RoomAppList { enabled: false, apps: vec![], activity: None, tests: vec![] }));
     };
-    let apps = listed(db, &user, server, &room.channel).await?;
+    let apps = listed(db, &user, server, &room).await?;
     Ok(Json(RoomAppList {
         enabled: true,
         apps,
@@ -355,7 +368,7 @@ pub(super) fn own_here<T>(member: Result<Member>, what: impl Fn(Member) -> Optio
 }
 
 /// Whether a chat may have activities at all; a voice room may
-async fn on_in(db: &Database, place: Option<RoomAppPlace>, channel: &Channel) -> Result<bool> {
+async fn on_in(db: &Database, place: Option<RoomAppPlace>, channel: &Channel, app_id: &str) -> Result<bool> {
     // a text channel may have become a voice room meanwhile
     if place.unwrap_or(RoomAppPlace::Voice) != place_of(channel) {
         return Ok(false);
@@ -363,7 +376,13 @@ async fn on_in(db: &Database, place: Option<RoomAppPlace>, channel: &Channel) ->
     let chats = config().await.features.room_activities.chats_on();
     Ok(match place {
         None => true,
-        Some(RoomAppPlace::Private) => chats && chat_of_people(db, channel).await?,
+        Some(RoomAppPlace::Private) => {
+            chats && match company_in(db, channel).await? {
+                Company::People => true,
+                Company::Bot(id) => id == app_id,
+                Company::Nobody => false,
+            }
+        }
         Some(_) => chats,
     })
 }
@@ -552,7 +571,7 @@ pub async fn open_room_app(
     };
     let test = test.ok_or_else(none)?;
     let app = bot.room_app.clone().ok_or_else(none)?;
-    if blocked(server, &bot.id) || !app.places.contains(&place_of(&room.channel)) || !bot_may_receive(db, &bot).await {
+    if room.with_bot.as_ref().is_some_and(|id| *id != bot.id) || blocked(server, &bot.id) || !app.places.contains(&place_of(&room.channel)) || !bot_may_receive(db, &bot).await {
         return Err(none());
     }
     if !Ages::of(db, &user, &room.channel).await?.enough(app.age) {
@@ -682,7 +701,7 @@ pub(super) async fn still_in(db: &Database, app_id: &str, channel_id: &str, sess
         (Some(bot), Some(channel), server)
             // the server is there, or it is a private chat
             if server.is_some() == channel.server().is_some()
-                && on_in(db, activity.place, channel).await?
+                && on_in(db, activity.place, channel, app_id).await?
                 && !blocked(server.as_ref(), app_id)
                 && bot.room_app.as_ref().is_some_and(|app| app.places.contains(&place_of(channel)))
                 && bot_may_act(db, bot).await? =>

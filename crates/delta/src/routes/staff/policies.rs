@@ -20,6 +20,7 @@ use rocket::{State, serde::json::Json};
 use serde::Deserialize;
 use ulid::Ulid;
 
+use super::form::{may, Form};
 use super::StaffContext;
 
 const LANGUAGES: [&str; 3] = ["ar", "en", "de"];
@@ -95,7 +96,7 @@ pub struct DataPolicyChange {
 pub async fn publish(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataPolicyChange>,
+    data: Form<DataPolicyChange, may::Settings>,
 ) -> Result<Json<PolicyChange>> {
     publish_core(db, &staff, data.into_inner()).await.map(Json)
 }
@@ -190,7 +191,7 @@ pub async fn withdraw(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataWithdrawPolicy>,
+    data: Form<DataWithdrawPolicy, may::Settings>,
 ) -> Result<()> {
     withdraw_core(db, &staff, id, data.into_inner()).await
 }

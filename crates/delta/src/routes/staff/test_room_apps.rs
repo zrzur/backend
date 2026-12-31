@@ -382,8 +382,7 @@ async fn a_reviewer_of_bots_reaches_these_only() {
         } else {
             send(&h, &reviewer, &token, route.method, &format!("/staff{asked}"), any.clone()).await
         };
-        // 422: the body was not read, so nobody was asked for a permission yet
-        if ![403, 422].contains(&status.code) {
+        if status != Status::Forbidden {
             open.push(format!("{} {path}", route.method));
         }
     }
@@ -398,8 +397,109 @@ async fn a_reviewer_of_bots_reaches_these_only() {
         // these look for the thing before they ask who it is
         "POST /badges/requests/<id>/refuse", "POST /notices/<id>/withdraw",
         "POST /bot-verifications/<id>",
-        "GET /room-apps", "GET /room-apps/changes", "GET /room-apps/<id>", "POST /room-apps/<id>", "POST /room-apps/<id>/take-up",
+        "GET /room-apps", "GET /room-apps/changes", "GET /room-apps/<id>", "POST /room-apps/<id>", "POST /room-apps/<id>/take-up", "POST /room-apps/<id>/stop",
     ];
     open.retain(|name| !known.contains(&name.as_str()));
     assert!(open.is_empty(), "a reviewer of bots reaches more than before: {open:?}");
+}
+
+/// Switched off by its owner while it waits: it still waits, a reviewer may
+/// look at it, and their word counts without switching it on
+#[rocket::async_test]
+async fn a_pause_takes_nothing_out_of_the_queue() {
+    let h = TestHarness::new().await;
+    let ts = member(&h, vec![StaffRole::BotReviewer]).await;
+    let token = sign_in(&h, &ts, 0).await;
+    let (_, session, owner) = h.new_user().await;
+    let link = || Some("https://birds.org/page".to_string());
+    let links = PartialBot { terms_of_service_url: link(), privacy_policy_url: link(), support_url: link(), ..Default::default() };
+    for (approve, then, said) in [(true, "published", "passed the review"), (false, "testing", "There is no sound")] {
+        let (bot, _) = h.new_bot(&owner).await;
+        h.db.update_bot(&bot.id, &links, vec![]).await.unwrap();
+        assert!(h.db.save_room_app(&bot.id, None, Some(&sent_in())).await.unwrap());
+        TEST_LOOKS.lock().unwrap().insert(bot.id.clone(), Look::NotAsked);
+        let (one, own) = (format!("/staff/room-apps/{}", bot.id), format!("/bots/{}/room_app/pause", bot.id));
+        let waits = async || get(&h, &ts, &token, "/staff/room-apps").await.1.to_string().contains(&bot.id);
+
+        let (status, body) = as_user(&h, &session, Post, &own, json!({ "paused": true })).await;
+        assert_eq!((status, &body["app"]["state"]), (Status::Ok, &json!("paused")), "{body}");
+        let revision = body["app"]["revision"].clone();
+        assert!(waits().await, "it still waits");
+        assert_eq!(send(&h, &ts, &token, Post, &format!("{one}/take-up"), json!({ "revision": revision })).await.0, Status::Ok);
+
+        let checks = if approve { CHECKS.to_vec() } else { vec![] };
+        let word = json!({ "approve": approve, "checks": checks, "revision": revision, "note": "There is no sound" });
+        let (status, body) = send(&h, &ts, &token, Post, &one, word).await;
+        assert_eq!((status, &body["activity"]["state"]), (Status::Ok, &json!("paused")), "its owner has it off: {body}");
+        assert!(!waits().await);
+        assert!(told(&h, &owner.id).await.contains(said));
+        let (status, body) = as_user(&h, &session, Post, &own, json!({ "paused": false })).await;
+        assert_eq!((status, &body["app"]["state"]), (Status::Ok, &json!(then)), "{body}");
+    }
+
+    // one the platform stopped waits for nobody's review
+    let (bot, _) = h.new_bot(&owner).await;
+    let stopped = RoomApp { state: RoomAppState::Paused, paused_from: Some(RoomAppState::Review), stopped: true, ..sent_in() };
+    assert!(h.db.save_room_app(&bot.id, None, Some(&stopped)).await.unwrap());
+    assert!(!get(&h, &ts, &token, "/staff/room-apps").await.1.to_string().contains(&bot.id));
+    let word = json!({ "approve": true, "checks": CHECKS, "revision": stopped.revision });
+    assert_ne!(send(&h, &ts, &token, Post, &format!("/staff/room-apps/{}", bot.id), word).await.0, Status::Ok);
+}
+
+/// Who sees that something is wrong may stop it, and that is all: nothing else
+/// that goes with closing reports, and not lifting it again
+#[rocket::async_test]
+async fn a_reviewer_stops_a_bad_one() {
+    let h = TestHarness::new().await;
+    let reviewer = member(&h, vec![StaffRole::BotReviewer]).await;
+    let moderator = member(&h, vec![StaffRole::Moderator]).await;
+    let designs = member(&h, vec![StaffRole::DesignReviewer]).await;
+    let (rt, mt, dt) = (sign_in(&h, &reviewer, 0).await, sign_in(&h, &moderator, 0).await, sign_in(&h, &designs, 0).await);
+    let id = waiting(&h).await;
+    let (stop, resume) = (format!("/staff/room-apps/{id}/stop"), format!("/staff/room-apps/{id}/resume"));
+    let why = json!({ "reason": "Asks for passwords" });
+
+    assert_eq!(send(&h, &designs, &dt, Post, &stop, why.clone()).await.0, Status::Forbidden);
+    let (status, body) = send(&h, &reviewer, &rt, Post, &stop, why.clone()).await;
+    assert_eq!((status, &body["activity"]["stopped"]), (Status::Ok, &json!(true)), "{body}");
+    let log = h.db.fetch_platform_audit(revolt_database::PlatformAuditQuery { actor_id: Some(reviewer.user.id.clone()), limit: 50, ..Default::default() }).await.unwrap();
+    let entry = log.iter().find(|entry| entry.action == "staff.room_app.stop").expect("written down");
+    assert_eq!(entry.permission, Some(StaffPermission::ReviewsBots));
+
+    assert_eq!(send(&h, &reviewer, &rt, Post, &resume, why.clone()).await.0, Status::Forbidden);
+    let (_, body) = get(&h, &reviewer, &rt, &format!("/staff/room-apps/{id}")).await;
+    assert_eq!(body["activity"]["stopped"], json!(true), "{body}");
+    // the ones who close reports stop and lift as before
+    assert_eq!(send(&h, &moderator, &mt, Post, &resume, why.clone()).await.0, Status::Ok);
+    assert_eq!(send(&h, &moderator, &mt, Post, &stop, why).await.0, Status::Ok);
+}
+
+/// Shipped switched off: the team has no pages of activities either
+#[rocket::async_test]
+async fn no_staff_page_while_activities_are_off() {
+    let h = TestHarness::new().await;
+    let owner = member(&h, vec![StaffRole::Owner]).await;
+    let analyst = member(&h, vec![StaffRole::Analyst]).await;
+    let (ot, at) = (sign_in(&h, &owner, 0).await, sign_in(&h, &analyst, 0).await);
+    let id = waiting(&h).await;
+    revolt_config::overwrite_config(|config| config.features.room_activities.enabled = false).await;
+    let any = json!({ "approve": false, "revision": 3, "reason": "no reason", "note": "no reason", "checks": [] });
+    let mut seen = 0;
+    for route in routes() {
+        let path = route.uri.path();
+        if !path.starts_with("/room-app") {
+            continue;
+        }
+        let asked = format!("/staff{}", path.replace("<id>", &id));
+        let ask = async |who: &Member, token: &str| match route.method {
+            Get => get(&h, who, token, &asked).await,
+            method => send(&h, who, token, method, &asked, any.clone()).await,
+        };
+        let (status, body) = ask(&owner, &ot).await;
+        // the form of an ad is a long one: it is not even read
+        assert!(body["type"] == "FeatureDisabled" || status == Status::UnprocessableEntity && path.contains("ads"), "{} {path}: {status} {body}", route.method);
+        assert_eq!(ask(&analyst, &at).await.1["type"], "MissingPlatformPermission", "{path}");
+        seen += 1;
+    }
+    assert_eq!(seen, 14);
 }

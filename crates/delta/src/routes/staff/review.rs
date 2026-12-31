@@ -30,6 +30,7 @@ use rocket::{
 };
 use serde::Deserialize;
 
+use super::form::{may, Form};
 use super::{StaffContext, reason};
 use crate::routes::badges::bugs::{is_security, queue_of, report_for, review_as};
 use crate::routes::plugins::{
@@ -217,7 +218,7 @@ pub async fn design_decide(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataStaffDesignDecision>,
+    data: Form<DataStaffDesignDecision, may::ReviewDesigns>,
 ) -> Result<Json<v0::CommunityItem>> {
     design_decide_core(db, &staff, id, data.into_inner())
         .await
@@ -327,7 +328,7 @@ pub async fn plugin_decide(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataStaffPluginDecision>,
+    data: Form<DataStaffPluginDecision, may::Reports>,
 ) -> Result<Json<serde_json::Value>> {
     plugin_decide_core(db, &staff, id, data.into_inner())
         .await
@@ -546,7 +547,7 @@ pub async fn bug_review(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataBugReview>,
+    data: Form<DataBugReview, may::Bugs>,
 ) -> Result<Json<BugReportReview>> {
     bug_review_core(db, &staff, id, data.into_inner())
         .await

@@ -26,6 +26,7 @@ use revolt_result::Result;
 use rocket::{serde::json::Json, State};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::StaffContext;
 use crate::routes::badges::{admin_grant_view, catalogue_view, now_ms, user_record};
 
@@ -259,7 +260,7 @@ pub async fn grant(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataBadgeChange>,
+    data: Form<DataBadgeChange, may::Badges>,
 ) -> Result<Json<StaffBadgeChange>> {
     change(db, &staff, BadgePath::StaffConsole, id, data.into_inner(), BadgeChange::Grant)
         .await
@@ -277,7 +278,7 @@ pub async fn give_directly(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<super::owner_grant::DataOwnerGrantProposal>,
+    data: Form<super::owner_grant::DataOwnerGrantProposal, may::Badges>,
 ) -> Result<Json<super::owner_grant::OwnerGrantView>> {
     super::owner_grant::give_directly(db, &staff, id, data.into_inner())
         .await
@@ -290,7 +291,7 @@ pub async fn revoke(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataBadgeChange>,
+    data: Form<DataBadgeChange, may::Badges>,
 ) -> Result<Json<StaffBadgeChange>> {
     change(db, &staff, BadgePath::StaffConsole, id, data.into_inner(), BadgeChange::Revoke)
         .await
@@ -447,7 +448,7 @@ pub async fn community_release(
     db: &State<Database>,
     staff: StaffContext,
     server: &str,
-    data: Json<DataCommunityDecision>,
+    data: Form<DataCommunityDecision, may::LookAtUsers>,
 ) -> Result<Json<CommunityCheckView>> {
     staff.require(db, StaffPermission::UsersRead).await?;
     decide_community(db, &staff, server, true, &data.reason).await
@@ -462,7 +463,7 @@ pub async fn community_refuse(
     db: &State<Database>,
     staff: StaffContext,
     server: &str,
-    data: Json<DataCommunityDecision>,
+    data: Form<DataCommunityDecision, may::LookAtUsers>,
 ) -> Result<Json<CommunityCheckView>> {
     staff.require(db, StaffPermission::UsersRead).await?;
     decide_community(db, &staff, server, false, &data.reason).await

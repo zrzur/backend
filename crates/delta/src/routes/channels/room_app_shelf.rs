@@ -118,7 +118,7 @@ pub async fn fetch_shelf(
             Err(error) => return Err(error),
         };
         if let Some(server) = server_of(db, &room).await?.on().filter(|_| apps_on(&settings).is_ok()) {
-            let mut apps = listed(db, &user, server, &room.channel).await?;
+            let mut apps = listed(db, &user, server, &room).await?;
             apps.retain(|app| platform.is_none_or(|p| app.platforms.contains(&p)));
             (shelf.testing, shelf.apps) = apps.into_iter().partition(|app| app.test);
         }

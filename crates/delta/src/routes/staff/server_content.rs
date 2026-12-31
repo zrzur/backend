@@ -14,6 +14,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{StaffContext, reason};
 
@@ -173,7 +174,7 @@ pub async fn edit_role(
     staff: StaffContext,
     id: &str,
     role_id: &str,
-    data: Json<DataEditRole>,
+    data: Form<DataEditRole, may::RestrictServers>,
 ) -> Result<Json<ServerRoleRow>> {
     staff
         .require_step_up(db, StaffPermission::ServersRestrict)
@@ -282,7 +283,7 @@ pub async fn edit_channel(
     staff: StaffContext,
     id: &str,
     channel_id: &str,
-    data: Json<DataEditChannel>,
+    data: Form<DataEditChannel, may::RestrictServers>,
 ) -> Result<Json<ServerChannelRow>> {
     staff
         .require_step_up(db, StaffPermission::ServersRestrict)
@@ -358,7 +359,7 @@ pub async fn delete_channel(
     staff: StaffContext,
     id: &str,
     channel_id: &str,
-    data: Json<super::DataReason>,
+    data: Form<super::DataReason, may::Own>,
 ) -> Result<()> {
     staff.require_owner_step_up(db).await?;
     let why = reason(&data.reason)?;
