@@ -4,9 +4,11 @@
 //! (`voice::activity`).
 
 mod ads;
+mod links;
 mod model;
 mod ops;
 
 pub use ads::*;
+pub use links::*;
 pub use model::*;
 pub use ops::*;

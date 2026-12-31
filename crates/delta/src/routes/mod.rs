@@ -7,7 +7,7 @@ use rocket::{Build, Rocket};
 mod applications;
 mod badges;
 mod billing;
-mod bots;
+pub(crate) mod bots;
 mod connections;
 pub(crate) mod channels;
 mod customisation;

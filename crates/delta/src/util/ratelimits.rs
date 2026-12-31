@@ -83,6 +83,8 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                     ("bot_endpoints", Some(id))
                 }
                 ("bots", Some(id), Method::Post) if extra == Some("room_app") => ("bot_endpoints", Some(id)),
+                // a running game makes them for its players
+                ("bots", Some(id), Method::Post) if extra == Some("room_app_links") => ("room_app_links", Some(id)),
                 // a bot's commands (Discover, profiles): read often, by anyone,
                 // and cached; the invite page counts servers and keeps "bots"
                 ("bots", Some(_), Method::Get) if extra == Some("commands") => {
@@ -270,6 +272,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "bots" => 10,
             "bot_public" => 40,
             "bot_endpoints" => 3,
+            "room_app_links" => 20,
             "interactions" => 15,
             "interactions_autocomplete" => 30,
             "interaction_callbacks" => 10,

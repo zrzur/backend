@@ -13,6 +13,9 @@ mod interactions_endpoint;
 mod invite;
 pub(crate) mod official_server;
 pub(crate) mod room_app;
+pub(crate) mod room_app_links;
+#[cfg(test)]
+mod room_app_links_tests;
 #[cfg(test)]
 mod room_app_tests;
 mod token_reset;
@@ -49,6 +52,9 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         room_app::verify_host,
         room_app::submit_room_app_route,
         room_app::pause_room_app_route,
+        room_app_links::fetch_links,
+        room_app_links::create_link,
+        room_app_links::delete_link,
     ]
 }
 

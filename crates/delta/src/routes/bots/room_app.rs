@@ -21,15 +21,21 @@ use crate::{routes::channels::room_apps::there, util::ownership_probe};
 
 /// Smallest cover, in pixels: it fills the start card on a big screen
 const COVER: (isize, isize) = (1280, 720);
+/// And of the picture of a link, on a card in a chat
+const LINK_PICTURE: (isize, isize) = (640, 360);
 
-fn wrong(what: &str) -> revolt_result::Error {
+pub(super) fn wrong(what: &str) -> revolt_result::Error {
     room_app_refused(&[(what.to_owned(), None)])
 }
 
 /// Whether an uploaded file is their own and big enough for its place;
 /// `what` is said if it is too small
 pub(crate) async fn fits(db: &Database, by: &str, tag: &str, id: &str, what: &str) -> Result<()> {
-    let least = if tag == "icons" { (1, 1) } else { COVER };
+    let least = match what {
+        "link_picture" => LINK_PICTURE,
+        _ if tag == "icons" => (1, 1),
+        _ => COVER,
+    };
     let gone = || wrong(match tag {
         "previews" => "preview_gone",
         "icons" => "icon_gone",
@@ -363,6 +369,7 @@ pub async fn delete_room_app(db: &State<Database>, user: User, target: Reference
     }
     db.delete_room_app_consents(&bot.id).await?;
     db.delete_room_app_days(&bot.id).await?;
+    super::room_app_links::forget(db, Some(&bot.id), 0).await?;
     for entry in db.fetch_entry_commands(std::slice::from_ref(&bot.id)).await? {
         db.delete_application_command(&entry.id).await?;
         told(crate::routes::applications::commands::notify(db, &bot.id, None)).await;

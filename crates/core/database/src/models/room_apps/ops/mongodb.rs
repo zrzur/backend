@@ -3,7 +3,7 @@ use mongodb::{
     bson::{to_bson, Document},
     options::ReplaceOptions,
 };
-use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppState};
+use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppLink, RoomAppState};
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
@@ -15,6 +15,7 @@ static ADS: &str = "room_app_ads";
 static AD_DAYS: &str = "room_app_ad_days";
 static DAYS: &str = "room_app_days";
 static PRINTS: &str = "room_app_prints";
+static LINKS: &str = "room_app_links";
 /// Bots one person tests at most
 const TESTING: i64 = 100;
 
@@ -260,6 +261,66 @@ impl AbstractRoomApps for MongoDb {
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("delete_many", DAYS))
+    }
+
+    async fn insert_room_app_link(&self, link: &RoomAppLink) -> Result<()> {
+        self.col::<RoomAppLink>(LINKS).insert_one(link).await.map(|_| ()).map_err(|_| create_database_error!("insert_one", LINKS))
+    }
+
+    async fn fetch_room_app_link(&self, app: &str, id: &str, now: i64) -> Result<Option<RoomAppLink>> {
+        self.col::<RoomAppLink>(LINKS)
+            // `null` finds a missing field too
+            .find_one(doc! { "_id": id, "app": app, "$or": [{ "until": null }, { "until": { "$gt": now } }] })
+            .await
+            .map_err(|_| create_database_error!("find_one", LINKS))
+    }
+
+    async fn fetch_room_app_links(&self, app: &str) -> Result<Vec<RoomAppLink>> {
+        self.col::<RoomAppLink>(LINKS)
+            .find(doc! { "app": app, "until": null })
+            .sort(doc! { "_id": 1_i32 })
+            .await
+            .map_err(|_| create_database_error!("find", LINKS))?
+            .try_collect()
+            .await
+            .map_err(|_| create_database_error!("find", LINKS))
+    }
+
+    async fn count_room_app_links(&self, app: &str, stay: bool) -> Result<u64> {
+        let until = if stay { doc! { "$eq": null } } else { doc! { "$gt": 0_i64 } };
+        self.col::<Document>(LINKS)
+            .count_documents(doc! { "app": app, "until": until })
+            .await
+            .map_err(|_| create_database_error!("count_documents", LINKS))
+    }
+
+    async fn delete_room_app_link(&self, app: &str, id: &str) -> Result<Option<RoomAppLink>> {
+        self.col::<RoomAppLink>(LINKS)
+            .find_one_and_delete(doc! { "_id": id, "app": app })
+            .await
+            .map_err(|_| create_database_error!("find_one_and_delete", LINKS))
+    }
+
+    async fn delete_room_app_links(&self, app: Option<&str>, now: i64) -> Result<Vec<RoomAppLink>> {
+        let (filter, limit) = match app {
+            Some(app) => (doc! { "app": app }, 0),
+            None => (doc! { "until": { "$lte": now } }, 1000),
+        };
+        let found: Vec<RoomAppLink> = self
+            .col::<RoomAppLink>(LINKS)
+            .find(filter)
+            .limit(limit)
+            .await
+            .map_err(|_| create_database_error!("find", LINKS))?
+            .try_collect()
+            .await
+            .map_err(|_| create_database_error!("find", LINKS))?;
+        let ids: Vec<&str> = found.iter().map(|l| l.id.as_str()).collect();
+        self.col::<Document>(LINKS)
+            .delete_many(doc! { "_id": { "$in": ids } })
+            .await
+            .map_err(|_| create_database_error!("delete_many", LINKS))?;
+        Ok(found)
     }
 
     async fn fetch_room_app_ad_days(&self, ad: &str, from: &str) -> Result<Vec<RoomAppAdCount>> {

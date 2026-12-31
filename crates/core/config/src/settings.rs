@@ -3507,11 +3507,18 @@ impl Settings {
             return Vec::new();
         }
         let mut missing = Vec::new();
-        if self.api.security.captcha.turnstile_secret.is_empty() {
-            missing.push("api.security.captcha.turnstile_secret");
-        }
-        if self.api.security.captcha.turnstile_sitekey.is_empty() {
-            missing.push("api.security.captcha.turnstile_sitekey");
+        // where every account needs an invitation, nobody can sign up in
+        // masses: a small server of friends needs no captcha. Half of one is
+        // a mistake there, too.
+        let captcha = &self.api.security.captcha;
+        let (secret, sitekey) = (captcha.turnstile_secret.is_empty(), captcha.turnstile_sitekey.is_empty());
+        if !(self.api.registration.invite_only && secret && sitekey) {
+            if secret {
+                missing.push("api.security.captcha.turnstile_secret");
+            }
+            if sitekey {
+                missing.push("api.security.captcha.turnstile_sitekey");
+            }
         }
         if self.january.embed_key.is_empty() {
             missing.push("january.embed_key");
@@ -3531,7 +3538,8 @@ impl Settings {
             panic!(
                 "refusing to start: {} must be set to your own value. \
                  Captcha: create a Cloudflare Turnstile widget and set its secret and site key \
-                 (api.security.captcha.turnstile_secret and turnstile_sitekey). \
+                 (api.security.captcha.turnstile_secret and turnstile_sitekey), \
+                 or let people in by invitation only (api.registration.invite_only = true). \
                  Embed key: `openssl rand -hex 32` for january.embed_key. \
                  Set them in Revolt.overrides.toml or as environment variables.",
                 missing.join(" and ")
@@ -3656,6 +3664,8 @@ pub async fn overwrite_config(f: impl FnOnce(&mut Settings)) {
     CONFIG_OVERWRITES.set(config).expect(
         "Cannot overwrite config multiple times, make sure you are running tests through nextest.",
     );
+    // what was read a moment ago counts no longer
+    config_prime_cache().await;
 }
 
 #[cfg(feature = "test")]
@@ -5180,6 +5190,22 @@ mod release_integrity_tests {
         s.crypto.index_key = "own-index".into();
         s.crypto.pepper = "own-pepper".into();
         s
+    }
+
+    #[test]
+    fn a_server_by_invitation_needs_no_captcha() {
+        let mut s = own_secrets();
+        s.api.security.captcha.turnstile_secret.clear();
+        s.api.security.captcha.turnstile_sitekey.clear();
+        assert_eq!(
+            s.missing_for_release(true, false),
+            vec!["api.security.captcha.turnstile_secret", "api.security.captcha.turnstile_sitekey"]
+        );
+        s.api.registration.invite_only = true;
+        assert!(s.missing_for_release(true, false).is_empty());
+        // half a captcha is a mistake
+        s.api.security.captcha.turnstile_sitekey = "own-turnstile-site".into();
+        assert_eq!(s.missing_for_release(true, false), vec!["api.security.captcha.turnstile_secret"]);
     }
 
     #[test]

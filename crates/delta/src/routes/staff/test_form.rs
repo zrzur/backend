@@ -48,7 +48,7 @@ async fn a_wrong_form_never_comes_before_the_permission() {
 
     // refused attempts are written down, with the right that was missing
     let log = h.db.fetch_platform_audit(revolt_database::PlatformAuditQuery { actor_id: Some(analyst.user.id.clone()), limit: 500, ..Default::default() }).await.unwrap();
-    let denied = log.iter().filter(|entry| entry.action == "staff.access.denied" && entry.outcome == AuditOutcome::Denied).count();
+    let denied = log.iter().filter(|entry| entry.action == "staff.access.denied" && entry.outcome == revolt_database::AuditOutcome::Denied).count();
     assert!(denied >= forms, "{denied} of {forms}");
 
     // whoever may do it hears what is wrong with the form
