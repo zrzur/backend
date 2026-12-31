@@ -59,7 +59,7 @@ pub async fn remove_member(
         return Err(create_error!(InvalidOperation));
     };
 
-    // a join token issued before stays valid for hours: it must not let
+    // a join token issued before stays valid for a while: it must not let
     // the removed member into the call again
     revoke_voice_reentry(channel.id(), member_id.id).await?;
 

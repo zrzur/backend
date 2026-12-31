@@ -62,7 +62,7 @@ pub async fn delete(
                 )
                 .await?;
 
-            // a join token issued before stays valid for hours: it must not
+            // a join token issued before stays valid for a while: it must not
             // let someone who left start or join the call again
             revoke_voice_reentry(channel.id(), &user.id).await?;
 

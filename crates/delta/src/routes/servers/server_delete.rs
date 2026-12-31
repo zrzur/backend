@@ -1,9 +1,6 @@
 use revolt_database::{
     util::reference::Reference,
-    voice::{
-        get_user_voice_channel_in_server, remove_user_from_voice_channel,
-        UserVoiceChannel, VoiceClient,
-    },
+    voice::{remove_user_from_server_voice, VoiceClient},
     Database, RemovalIntention, User, ValidatedTicket,
 };
 use revolt_models::v0;
@@ -39,17 +36,7 @@ pub async fn delete(
 
         remove_server(db, voice_client, server).await
     } else {
-        if let Some(channel_id) = get_user_voice_channel_in_server(&user.id, &server.id).await? {
-            remove_user_from_voice_channel(
-                voice_client,
-                &UserVoiceChannel {
-                    id: channel_id,
-                    server_id: Some(server.id.clone()),
-                },
-                &user.id,
-            )
-            .await?;
-        };
+        remove_user_from_server_voice(voice_client, &server.id, &user.id).await?;
 
         member
             .remove(

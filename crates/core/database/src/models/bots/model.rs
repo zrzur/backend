@@ -295,6 +295,14 @@ impl Bot {
             EventV1::Logout.p(self.id.clone()).await;
         }
 
+        // a bot that is stopped leaves its calls
+        #[cfg(feature = "voice")]
+        if partial.flags.is_some_and(|flags| flags & crate::BOT_FLAG_SUSPENDED != 0) {
+            if let Err(error) = Box::pin(crate::voice::leave_all_voice(&self.id)).await {
+                log::warn!("could not end the calls of the bot {}: {error:?}", self.id);
+            }
+        }
+
         self.apply_options(partial);
         Ok(())
     }

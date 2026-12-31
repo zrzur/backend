@@ -1,9 +1,6 @@
 use revolt_database::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    voice::{
-        get_user_voice_channel_in_server, remove_user_from_voice_channel, revoke_voice_reentry,
-        UserVoiceChannel, VoiceClient,
-    },
+    voice::{remove_user_from_server_voice, VoiceClient},
     AuditLogEntryAction, Database, Message, RemovalIntention, ServerBan, User,
 };
 use revolt_models::v0;
@@ -61,22 +58,9 @@ pub async fn ban(
         member
             .remove(db, &server, RemovalIntention::Ban, false)
             .await?;
-
-        // If the member is in a voice channel while banned kick them from the voice channel
-        if let Some(channel_id) = get_user_voice_channel_in_server(target.id, &server.id).await? {
-            // the LiveKit token they hold must not let them back in
-            revoke_voice_reentry(&channel_id, target.id).await?;
-            remove_user_from_voice_channel(
-                voice_client,
-                &UserVoiceChannel {
-                    id: channel_id,
-                    server_id: Some(server.id.clone()),
-                },
-                target.id,
-            )
-            .await?;
-        }
     }
+    // Out of every call of the server, also someone who left it and is in one still
+    remove_user_from_server_voice(voice_client, &server.id, target.id).await?;
     // We do this outside the member check so we can sweep hit-and-run spammers who already left.
     if let Some(seconds) = data.delete_message_seconds {
         if seconds > 0 {

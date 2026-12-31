@@ -25,6 +25,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Fixed
 
 - Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
+- Calls: a bot in several voice rooms of one server has its own state (camera, microphone, time) in each; leaving one no longer takes it off the list of the other.
 - Calls: after a hard stop of LiveKit (power cut, killed container) the people of a call, and the activity in it, no longer stay listed for ever. LiveKit goes on listing such rooms, so the clean-up now asks the room itself; three looks in a row, a minute apart, must find nobody behind it. A voice server that does not answer still empties nothing.
 
 ### Changed
@@ -41,6 +42,11 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.
 - JPEG XL images have a memory limit when they are read, like the other formats: a small file can no longer claim a picture that fills the memory of the media services.
 - AutoMod reads the address of a link the way browsers do, so a link written in an unusual way is still recognised.
+- Calls: whoever is kicked, banned, disconnected or leaves a server is taken out of every room of it, also a bot that sits in several. When LiveKit does not answer, voice-ingress asks again until it is done; the kick or ban itself never waits for that. A removal is about the session of then: somebody let in again keeps the new one.
+- Calls: a join token lives ten minutes instead of six hours, and what `join_call` checks is checked again when it is used (Connect, a timeout, the room's limit, age, verification level). A moderator's move of somebody else gets into a full room, and past nothing else; a move asks for the target's age and verification level as a join does.
+- Calls: suspending, banning, disabling or scheduling the deletion of an account ends its calls and those of its bots, and such accounts cannot join.
+- Calls: the clean-up in voice-ingress now also takes out who is in a LiveKit room without a seat, or without the right to be there any more.
+- voice-ingress writes the contents of LiveKit's webhooks to its log only at the `trace` level.
 - Stricter checks for staff actions: account changes asked for by support, edits of a bot's profile (now with a confirmation card) and decisions about something of one's own. The older staff routes for billing and Discover write the staff audit log.
 - Staff sign-in counts each code before it checks it.
 - Server settings: a new log or announcement channel must be one the person choosing it can see and write in, and naming default reviewers for application forms that give roles needs Assign Roles.
