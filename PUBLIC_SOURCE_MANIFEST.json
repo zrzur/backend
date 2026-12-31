@@ -70,8 +70,8 @@
     },
     {
       "path": ".gitleaksignore",
-      "sha256": "218e8f4dcd1b08da9c0f771ed7903cc95ec2c700f4188b269c92b97f7867514f",
-      "bytes": 279,
+      "sha256": "a5bc21390acdd3d7dd79e46a0a91c75c8d0c55664d0805b4b000135e1ac2230c",
+      "bytes": 665,
       "category": "product-source-or-build-manifest"
     },
     {
