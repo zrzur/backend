@@ -88,8 +88,10 @@ pub async fn create_thread(
 
     let tags = match forum {
         Some(forum) => {
-            // a forum post has a first message, no starter message
-            if data.content.as_deref().is_none_or(|c| c.trim().is_empty()) || data.message.is_some() {
+            // a forum post has a first message (words or files), no starter message
+            let words = data.content.as_deref().is_some_and(|c| !c.trim().is_empty());
+            let files = data.attachments.as_ref().is_some_and(|files| !files.is_empty());
+            if !(words || files) || data.message.is_some() {
                 return Err(create_error!(InvalidOperation));
             }
             let mut tags = data.tags.clone();

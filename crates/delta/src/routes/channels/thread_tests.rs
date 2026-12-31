@@ -389,6 +389,12 @@ async fn a_forum_shows_its_posts() {
     assert_eq!(ids, of(&[1, 0]));
     assert_eq!(page(&format!("?limit=1&before={}", one["next"].as_str().unwrap())).await.0, of(&[2]));
 
+    // a file that nobody uploaded starts nothing, and leaves no empty post
+    let (status, _) = s.thread(&s.member, &forum, json!({ "name": "Look", "attachments": ["nothing"] })).await;
+    assert_ne!(status, Status::Ok);
+    assert_eq!(s.thread(&s.member, &forum, json!({ "name": "Look", "attachments": [] })).await.0, Status::BadRequest);
+    assert_eq!(page("?query=look").await.0, of(&[]));
+
     // archived ones apart
     let (status, _) = s.call(&s.owner, Patch, format!("/channels/{}/thread", posts[2]), Some(json!({ "archived": true }))).await;
     assert_eq!(status, Status::Ok);
