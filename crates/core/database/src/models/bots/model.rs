@@ -345,6 +345,11 @@ impl Bot {
         }
         db.delete_room_app_consents(&self.id).await?;
         db.delete_room_app_days(&self.id).await?;
+        for link in db.delete_room_app_links(Some(&self.id), 0).await? {
+            if let Some(picture) = link.picture {
+                db.mark_attachment_as_deleted(&picture.id).await?;
+            }
+        }
         db.delete_bot(&self.id).await?;
         // its Verified Bot application ends, and the owner's Verified Bot
         // Developer badge follows (through the badge gate)

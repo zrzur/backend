@@ -23,7 +23,7 @@ async fn nothing_of_activities_is_there_while_they_are_off() {
     revolt_config::overwrite_config(|config| config.features.room_activities.enabled = false).await;
 
     let any = json!({
-        "enabled": true, "paused": true, "session": "x", "host": "draw.birds.org", "method": "dns", "consents": [], "action": { "type": "Next" },
+        "enabled": true, "title": "x", "paused": true, "session": "x", "host": "draw.birds.org", "method": "dns", "consents": [], "action": { "type": "Next" },
         "type": "Next", "developer": "x", "max_people": 2, "mappings": [], "platforms": [], "places": [], "age": "all", "what": "shown", "scopes": [],
         "client_id": "x", "scope": ["identify"], "response_type": "code", "access_token": "x", "state": "x", "code_challenge": "x",
     });

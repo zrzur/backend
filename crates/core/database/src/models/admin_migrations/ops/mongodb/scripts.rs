@@ -6409,6 +6409,15 @@ pub async fn create_room_app_indexes(db: &crate::mongodb::Database) {
     })
     .await
     .expect("Failed to create the index of ads in the shelf");
+    db.run_command(doc! {
+        "createIndexes": "room_app_links",
+        "indexes": [
+            { "key": { "app": 1_i32, "until": 1_i32 }, "name": "app_until" },
+            { "key": { "until": 1_i32 }, "name": "until", "sparse": true },
+        ]
+    })
+    .await
+    .expect("Failed to create the indexes of links to activities");
 }
 
 /// The index of a person's own stickers, oldest first. Safe to run twice.

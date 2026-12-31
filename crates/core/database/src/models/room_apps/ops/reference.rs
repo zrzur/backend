@@ -1,4 +1,4 @@
-use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppState};
+use revolt_models::v0::{RoomApp, RoomAppAd, RoomAppAdSeen, RoomAppAdState, RoomAppLink, RoomAppState};
 use revolt_result::Result;
 
 use super::AbstractRoomApps;
@@ -188,6 +188,42 @@ impl AbstractRoomApps for ReferenceDb {
         self.room_app_prints.lock().await.remove(app);
         self.room_app_days.lock().await.retain(|_, d| d.app != app);
         Ok(())
+    }
+
+    async fn insert_room_app_link(&self, link: &RoomAppLink) -> Result<()> {
+        self.room_app_links.lock().await.insert(link.id.clone(), link.clone());
+        Ok(())
+    }
+
+    async fn fetch_room_app_link(&self, app: &str, id: &str, now: i64) -> Result<Option<RoomAppLink>> {
+        Ok(self.room_app_links.lock().await.get(id).filter(|l| l.app == app && l.until.is_none_or(|until| until > now)).cloned())
+    }
+
+    async fn fetch_room_app_links(&self, app: &str) -> Result<Vec<RoomAppLink>> {
+        let links = self.room_app_links.lock().await;
+        let mut found: Vec<RoomAppLink> = links.values().filter(|l| l.app == app && l.until.is_none()).cloned().collect();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(found)
+    }
+
+    async fn count_room_app_links(&self, app: &str, stay: bool) -> Result<u64> {
+        Ok(self.room_app_links.lock().await.values().filter(|l| l.app == app && l.until.is_none() == stay).count() as u64)
+    }
+
+    async fn delete_room_app_link(&self, app: &str, id: &str) -> Result<Option<RoomAppLink>> {
+        let mut links = self.room_app_links.lock().await;
+        if links.get(id).is_none_or(|l| l.app != app) {
+            return Ok(None);
+        }
+        Ok(links.remove(id))
+    }
+
+    async fn delete_room_app_links(&self, app: Option<&str>, now: i64) -> Result<Vec<RoomAppLink>> {
+        let mut links = self.room_app_links.lock().await;
+        let gone = |l: &RoomAppLink| app.map_or(l.until.is_some_and(|until| until <= now), |app| l.app == app);
+        let found: Vec<RoomAppLink> = links.values().filter(|l| gone(l)).cloned().collect();
+        links.retain(|_, l| !gone(l));
+        Ok(found)
     }
 
     async fn fetch_room_app_ad_days(&self, ad: &str, from: &str) -> Result<Vec<RoomAppAdCount>> {

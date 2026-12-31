@@ -3656,6 +3656,8 @@ pub async fn overwrite_config(f: impl FnOnce(&mut Settings)) {
     CONFIG_OVERWRITES.set(config).expect(
         "Cannot overwrite config multiple times, make sure you are running tests through nextest.",
     );
+    // what was read a moment ago counts no longer
+    config_prime_cache().await;
 }
 
 #[cfg(feature = "test")]
