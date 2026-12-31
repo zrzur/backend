@@ -1957,22 +1957,13 @@ async fn reviewers_do_not_decide_their_own_case() {
         serde_json::json!({ "statement": "It was a joke between friends" })).await;
     assert_eq!(code, Status::Ok, "{body}");
     let appeal: SafetyAppeal = serde_json::from_str(&body).unwrap();
-    harness
-        .db
-        .save_platform_role(&revolt_database::PlatformRole {
-            id: s.author.id.clone(),
-            permissions: rights(),
-            creator: None,
-            show_public_name: false,
-            updated_at: 0,
-            updated_by: "test".to_string(),
-        })
-        .await
-        .unwrap();
+    role(&harness, &s.author, rights()).await;
     let (code, body) = post(&harness, &s.author_session, &format!("/safety/admin/appeals/{}", appeal.id),
         serde_json::json!({ "overturn": true, "note": "Context shows it was a joke." })).await;
     assert_eq!(code, Status::Forbidden, "{body}");
+    assert!(body.contains("NotPrivileged"), "{body}");
     let (code, body) = post(&harness, &s.author_session, &format!("/safety/admin/actions/{}/revoke", action.id),
         serde_json::json!({ "reason": "We made a mistake" })).await;
     assert_eq!(code, Status::Forbidden, "{body}");
+    assert!(body.contains("NotPrivileged"), "{body}");
 }

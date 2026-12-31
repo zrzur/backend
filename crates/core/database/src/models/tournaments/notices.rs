@@ -202,12 +202,11 @@ const INVITE_PUSH_WINDOW: usize = 90 * 24 * 60 * 60;
 /// Whether this is the first invitation push for this person in this
 /// tournament (it counts as sent). When Redis is unreachable: yes.
 pub async fn first_invite_push(tournament: &str, user: &str) -> bool {
-    use redis_kiss::redis::{ExistenceCheck, SetExpiry, SetOptions};
+    use redis_kiss::{redis::{ExistenceCheck, SetExpiry, SetOptions}, AsyncCommands};
     let Ok(mut redis) = redis_kiss::get_connection().await else {
         return true;
     };
-    let first: std::result::Result<Option<String>, _> = redis_kiss::AsyncCommands::set_options(
-        &mut redis,
+    let first: std::result::Result<Option<String>, _> = redis.set_options(
         format!("tournament:invite_push:{tournament}:{user}"),
         1,
         SetOptions::default()

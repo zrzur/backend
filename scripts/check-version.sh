@@ -7,7 +7,7 @@ root="${1:-$(dirname "$0")/..}"
 product="$(grep -v '^[[:space:]]*#' "$root/ZRZUR_VERSION" | grep -v '^[[:space:]]*$' | head -1 | tr -d '[:space:]')"
 release="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$root/RELEASE.json" | head -1)"
 target="$(sed -n 's/^ *"targetVersion": *"\([^"]*\)".*/\1/p' "$root/RELEASE.json" | head -1)"
-if ! printf '%s' "$product" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
+if ! printf '%s' "$product" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-dev|-(alpha|beta|rc)\.[0-9]+)?$'; then
   echo "ZRZUR_VERSION '$product' is not a version"; exit 1
 fi
 if [ "$product" != "$release" ] || [ "$release" != "$target" ]; then

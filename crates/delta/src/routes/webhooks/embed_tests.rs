@@ -430,7 +430,7 @@ async fn an_upload_is_used_only_by_its_uploader() {
     for uploader in [&user.id, &webhook] {
         let file = upload(&harness, uploader).await;
         let (status, answer) = send(&harness, Post, &hook, None, json!({ "content": "x", "attachments": [file] })).await;
-        assert_eq!(status, Status::Ok, "{answer}");
+        assert_eq!(status, Status::NoContent, "{answer}");
     }
 
     // a bot's picture, uploaded by its owner

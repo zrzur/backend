@@ -9,11 +9,14 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Threads and forum posts archive themselves after a quiet time: an hour, a day, three days (the default) or a week, for each thread (`auto_archive_minutes`) and as a channel's default for new ones (`default_auto_archive_minutes`). A new message opens them again. Threads from before start their time with the next message in them, so nothing is archived all at once.
 - Private threads (`private` when a thread is made): only the people added see it, and those who may manage messages in the channel. New routes `PUT/DELETE /channels/<id>/thread/members/<user>` to add someone, take someone out or leave.
 - Following announcement channels: a text channel of another server gets a copy of every message published there, with the name and picture of the server it comes from. Edits and deletions reach the copies, nobody is mentioned from outside, and a channel that is made private loses its followers. New routes `POST/GET /channels/<id>/followers`, `GET /channels/<id>/follows`, `DELETE /channels/<id>/follows/<follow>` and `POST /channels/<id>/messages/<message>/publish`; limits in `[features.channel_follows]`. crond makes the copies, so update it together with the API.
+- Images for ARM (64-bit) servers beside the x86-64 ones, under the same names.
+- A server that lets people in by invitation only (`invite_only = true`) starts without a captcha.
 - Activities in voice rooms of servers (proposal 0067), off by default: a host switches them on with `[features.room_activities]`, then each server with `activities_enabled` (Manage Server). "Watch together" keeps one list and one moment for everyone in it (YouTube links and videos sent in a message the person can read); "Draw and guess" is our own drawing game, served by the new service `activities` (port 14710) on an address of its own. New routes `GET/DELETE /channels/<id>/activity`, `PUT /channels/<id>/activity/<watch|draw>`, `POST /channels/<id>/activity/watch`, and the event `RoomActivityUpdate`. The game's page gets a ticket that works once, for 30 seconds, with a display name and an id that is different in every session; never an account, a session token or a picture's address.
 - Activities of bots (proposals 0067 and 0072), off by default (`apps`, `chats` and `ads` in `[features.room_activities]`): a bot's owner names a web page, proves its address and sends it in; the team reviews it; people open it together in voice rooms, and in chats where the host allows it, once each server switched it on (`PATCH /servers/{id}/room_apps`). The page knows people by numbers that differ in every activity.
 - Voice rooms: a status line, one short text for what a room is doing (`PUT /channels/{id}/voice_status`, up to 100 characters). People in the call who may speak, and those with Manage Channel, can set it; the word filter and the server's AutoMod check it; it goes when the last person leaves.
 - Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
+- Links to an activity with a title, a line and a picture of their own (`/bots/{id}/room_app_links`): 50 that stay for its owner, and for its bot, while people play, ones that are good for 30 days (`GET /room_apps/{app}/links/{link}` for the card). Whoever opens an activity by a link is told whose it was (`referrer_id`).
 - A bot can answer a button press in its private chat with its activity (`LaunchActivity`), where the activity names private chats as a place. In a chat with a bot only that bot's own activity can be opened.
 
 ### Changed
@@ -53,6 +56,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
 - A short outage of Redis no longer makes a request fail whose change is already saved.
 - The words of an AutoMod rule can be separated with the Arabic comma.
+- The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
 - Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
 
 ## [27.0.2] - 2026-12-24

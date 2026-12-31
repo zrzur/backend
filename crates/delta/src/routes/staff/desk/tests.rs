@@ -1490,7 +1490,7 @@ async fn the_bot_edit_form_keeps_to_the_reviewers_bots() {
         .update(
             &s.harness.db,
             revolt_database::PartialBot {
-                flags: Some(revolt_database::BotFlags::Official as i32),
+                flags: Some(revolt_models::v0::BotFlags::Official as i32),
                 ..Default::default()
             },
             vec![],
