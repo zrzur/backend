@@ -40,12 +40,13 @@ pub struct StaffWaiting {
     pub team_applications: u64,
 }
 
-/// The upper end of a prefix range: the prefix with its last character one
-/// higher (`None` when there is no such character)
+/// The upper end of a prefix range on an index with a collation: the prefix
+/// and U+FFFF, which sorts after every other character there (`None` for an
+/// empty prefix). Not the next character of the last one: after `z` comes
+/// `{` and after `9` comes `:`, and both sort before letters and digits, so
+/// such a search found nothing.
 pub fn staff_prefix_upper(prefix: &str) -> Option<String> {
-    let last = prefix.chars().last()?;
-    let next = char::from_u32(last as u32 + 1)?;
-    Some(format!("{}{next}", &prefix[..prefix.len() - last.len_utf8()]))
+    (!prefix.is_empty()).then(|| format!("{prefix}\u{ffff}"))
 }
 
 /// A 26-character ULID in Crockford base 32 (any capitals)
@@ -142,8 +143,8 @@ mod tests {
 
     #[test]
     fn prefix_ranges_and_ids() {
-        assert_eq!(staff_prefix_upper("abc").as_deref(), Some("abd"));
-        assert_eq!(staff_prefix_upper("زر").as_deref(), Some("زز"));
+        assert_eq!(staff_prefix_upper("abc").as_deref(), Some("abc\u{ffff}"));
+        assert_eq!(staff_prefix_upper("زر").as_deref(), Some("زر\u{ffff}"));
         assert_eq!(staff_prefix_upper(""), None);
         assert!(is_ulid("01ARZ3NDEKTSV4RRFFQ69G5FAV"));
         assert!(is_ulid("01arz3ndektsv4rrffq69g5fav"));
