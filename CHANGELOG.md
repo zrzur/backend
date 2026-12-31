@@ -20,6 +20,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 - Activities, for the team: one that its owner paused while it waits stays in the queue and can be decided; it stays off until the owner switches it on. Whoever reviews bots (`platform.reviews.bots`) may stop an activity; lifting the stop still needs `platform.reports.resolve`.
 - While `[features.room_activities]` is off, the team's pages of activities and ads are off too, and a server cannot switch `activities_enabled` on.
+- The example settings hold no keys that look real: what you leave out comes from the built-in test values, which a release run refuses. The example voice secret is plainly named as one; the old one is still refused.
 
 ### Fixed
 

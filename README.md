@@ -141,7 +141,7 @@ Defaults are in [`crates/core/config/Revolt.toml`](crates/core/config/Revolt.tom
 
 ### The default values are examples
 
-`crates/core/config/Revolt.toml`, `Revolt.docker.toml.example`, `livekit.example.yml` and `compose.yml` hold public example values so a local stack starts with no setup. They are published with the upstream project: **never use them outside your own machine.**
+`crates/core/config/Revolt.toml`, `Revolt.docker.toml.example`, `livekit.example.yml` and `compose.yml` hold public example values so a local stack starts with no setup. None of them belongs to a real server; the keys are published with the upstream project: **never use them outside your own machine.**
 
 | Setting | Generate with |
 | --- | --- |

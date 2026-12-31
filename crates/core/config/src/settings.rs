@@ -3365,7 +3365,12 @@ const ALLOW_EXAMPLE_SECRETS: &str = "ZRZUR_ALLOW_EXAMPLE_SECRETS";
 
 /// LiveKit secrets from `Revolt.docker.toml.example`, `livekit.example.yml`
 /// and the test config. `api.livekit.nodes` has no shipped default to compare.
-const EXAMPLE_LIVEKIT_SECRETS: [&str; 2] = ["ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0", "secret"];
+/// The second one stood there up to 27.0.2.
+const EXAMPLE_LIVEKIT_SECRETS: [&str; 3] = [
+    "example-only-never-in-production-livekit",
+    "ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0",
+    "secret",
+];
 
 /// The mail login of `Revolt.docker.toml.example` (the local mail catcher)
 const EXAMPLE_SMTP_LOGIN: &str = "smtp";
@@ -5134,19 +5139,27 @@ mod release_integrity_tests {
 
     #[test]
     fn example_livekit_secrets_are_refused() {
-        let mut s = own_secrets();
-        s.api.livekit.nodes.insert(
-            "worldwide".to_string(),
-            super::LiveKitNode {
-                url: "wss://voice.example.org".into(),
-                lat: 0.0,
-                lon: 0.0,
-                key: "worldwide".into(),
-                secret: super::EXAMPLE_LIVEKIT_SECRETS[0].into(),
-                private: false,
-            },
-        );
-        assert_eq!(s.example_secrets_for(true, true), vec!["api.livekit.nodes.<node>.secret"]);
+        for secret in super::EXAMPLE_LIVEKIT_SECRETS {
+            let mut s = own_secrets();
+            s.api.livekit.nodes.insert(
+                "worldwide".to_string(),
+                super::LiveKitNode {
+                    url: "wss://voice.example.org".into(),
+                    lat: 0.0,
+                    lon: 0.0,
+                    key: "worldwide".into(),
+                    secret: secret.into(),
+                    private: false,
+                },
+            );
+            assert_eq!(s.example_secrets_for(true, true), vec!["api.livekit.nodes.<node>.secret"]);
+        }
+        // the two example files say the same, and it is one of those
+        let [secret, ..] = super::EXAMPLE_LIVEKIT_SECRETS;
+        let app = include_str!("../../../../Revolt.docker.toml.example");
+        let voice = include_str!("../../../../livekit.example.yml");
+        assert!(app.contains(&format!("secret = \"{secret}\"")));
+        assert!(voice.contains(&format!("worldwide: {secret}")));
     }
 
     #[test]
