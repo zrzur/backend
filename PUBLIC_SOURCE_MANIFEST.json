@@ -2206,8 +2206,8 @@
     },
     {
       "path": "crates/core/database/src/models/emojis/model.rs",
-      "sha256": "32e1531799e32af3a56e6fd25384e66c9e04d67e4774942ad4101de0e18f4bbc",
-      "bytes": 8120,
+      "sha256": "72717538a616efc57333d495471c0e126b9b6f8858688f9bac0c5a9c4df12ebe",
+      "bytes": 8037,
       "category": "product-source-or-build-manifest"
     },
     {
