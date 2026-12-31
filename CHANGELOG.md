@@ -10,6 +10,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
 
+### Changed
+
+- The repository's front page is shorter and its README says what is where: documents are in `docs/`, how to contribute and the security policy in `.github/`, the Nix shell in `scripts/nix` (`nix develop ./scripts/nix`). Unused files of the original project are gone (`git-town.toml`, `renovate.json`, `Dockerfile.useCurrentArch`, `.vscode`, the old release tasks).
+
 ### Fixed
 
 - The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.

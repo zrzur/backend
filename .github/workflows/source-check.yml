@@ -22,7 +22,7 @@ jobs:
           assert release['component'] == 'backend'
           assert release['releaseReady'] is True
           assert pathlib.Path('LICENSE').exists()
-          assert pathlib.Path('ZRZUR_RELEASE.md').exists()
+          assert pathlib.Path('docs/ZRZUR_RELEASE.md').exists()
           print('Release manifest verified; functional release checks remain separate.')
           PY
       - name: Verify reviewed public source files
