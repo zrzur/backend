@@ -6,6 +6,8 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Added
 
+- Images for ARM (64-bit) servers beside the x86-64 ones, under the same names.
+- A server that lets people in by invitation only (`invite_only = true`) starts without a captcha.
 - Activities in voice rooms of servers (proposal 0067), off by default: a host switches them on with `[features.room_activities]`, then each server with `activities_enabled` (Manage Server). "Watch together" keeps one list and one moment for everyone in it (YouTube links and videos sent in a message the person can read); "Draw and guess" is our own drawing game, served by the new service `activities` (port 14710) on an address of its own. New routes `GET/DELETE /channels/<id>/activity`, `PUT /channels/<id>/activity/<watch|draw>`, `POST /channels/<id>/activity/watch`, and the event `RoomActivityUpdate`. The game's page gets a ticket that works once, for 30 seconds, with a display name and an id that is different in every session; never an account, a session token or a picture's address.
 - Activities of bots (proposals 0067 and 0072), off by default (`apps`, `chats` and `ads` in `[features.room_activities]`): a bot's owner names a web page, proves its address and sends it in; the team reviews it; people open it together in voice rooms, and in chats where the host allows it, once each server switched it on (`PATCH /servers/{id}/room_apps`). The page knows people by numbers that differ in every activity.
 - Voice rooms: a status line, one short text for what a room is doing (`PUT /channels/{id}/voice_status`, up to 100 characters). People in the call who may speak, and those with Manage Channel, can set it; the word filter and the server's AutoMod check it; it goes when the last person leaves.
@@ -21,6 +23,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Fixed
 
+- Activities: when the API was away for more than 20 seconds (a new version, a power cut), everybody was thrown out of the activities for good; their pages tried again for ever. Nothing passes in that time as before, but the seats wait up to ten minutes, and the pages go on by themselves once the API says who may be there.
 - Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
 - Calls: after a hard stop of LiveKit (power cut, killed container) the people of a call, and the activity in it, no longer stay listed for ever. LiveKit goes on listing such rooms, so the clean-up now asks the room itself; three looks in a row, a minute apart, must find nobody behind it. A voice server that does not answer still empties nothing.
 

@@ -60,6 +60,11 @@ impl Emoji {
         }
     }
 
+    /// Create an emoji
+    pub async fn create(&self, db: &Database) -> Result<()> {
+        self.create_within(db, usize::MAX).await.map(|_| ())
+    }
+
     /// Create an emoji of a server that may have `max` of them. The limit is
     /// checked after the insert, so of several uploads at once none gets
     /// past it (at worst all of them step back). Returns false when the
@@ -189,6 +194,7 @@ mod tests {
 
 #[cfg(test)]
 mod create_tests {
+
     use crate::{Emoji, EmojiParent, File, Metadata};
     use lapin::{ExchangeKind, options::ExchangeDeclareOptions, types::FieldTable};
 
