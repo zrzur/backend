@@ -2,15 +2,37 @@ use std::collections::HashSet;
 
 use revolt_database::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    AuditLogEntryAction, Database, FieldsServer, File, PartialServer, User, ValidatedTicket,
+    AuditLogEntryAction, Database, FieldsServer, File, PartialServer, Server, User, ValidatedTicket,
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_server_permissions, ChannelPermission, PermissionQuery};
+use revolt_permissions::{
+    calculate_channel_permissions, calculate_server_permissions, ChannelPermission, PermissionQuery,
+};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use validator::Validate;
 
 use crate::util::audit_log_reason::AuditLogReason;
+
+/// A channel the server writes to on somebody's word (a log, announcements):
+/// whoever picks a new one sees it and may write there themselves. A channel
+/// of another server is refused by the settings' own checks.
+pub(super) async fn check_log_channel(
+    db: &Database,
+    user: &User,
+    server: &Server,
+    channel: Option<&str>,
+    stored: Option<&str>,
+) -> Result<()> {
+    let Some(id) = channel.filter(|id| Some(*id) != stored && server.channels.iter().any(|c| c == id)) else {
+        return Ok(());
+    };
+    let channel = db.fetch_channel(id).await?;
+    let mut query = DatabasePermissionQuery::new(db, user).server(server).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::SendMessage)
+}
 
 /// # Edit Server
 ///
@@ -245,11 +267,42 @@ pub async fn edit(
         super::tickets::check_settings(tickets, &server)?;
         super::tickets::check_bot(db, tickets, &server).await?;
         super::tickets::check_level(tickets, server.tickets.as_ref(), &server).await?;
+        check_log_channel(
+            db,
+            &user,
+            &server,
+            tickets.log_channel.as_deref(),
+            server.tickets.as_ref().and_then(|stored| stored.log_channel.as_deref()),
+        )
+        .await?;
     }
 
     // applications: reviewer roles and the log channel of this server
     if let Some(applications) = &mut partial.applications {
         super::applications::check_settings(db, &server, applications).await?;
+        let stored = server.applications.clone().unwrap_or_default();
+        check_log_channel(
+            db,
+            &user,
+            &server,
+            applications.log_channel.as_deref(),
+            stored.log_channel.as_deref(),
+        )
+        .await?;
+        // reviewers give the roles on accept: naming one for the forms that
+        // use these default roles is giving roles too, as on the form itself
+        if applications
+            .reviewer_roles
+            .iter()
+            .any(|role| !stored.reviewer_roles.contains(role))
+            && db
+                .fetch_application_forms(&server.id)
+                .await?
+                .iter()
+                .any(|form| form.reviewer_roles.is_empty() && !form.roles_on_accept.is_empty())
+        {
+            permissions.throw_if_lacking_channel_permission(ChannelPermission::AssignRoles)?;
+        }
     }
 
     // each counter once, in the order given
@@ -399,6 +452,14 @@ pub async fn edit(
     let tournaments_were_on = revolt_database::tournaments_on(&server);
     if let Some(settings) = &partial.tournaments {
         super::tournaments::check_server_settings(db, &server, settings).await?;
+        check_log_channel(
+            db,
+            &user,
+            &server,
+            settings.announce_channel.as_deref(),
+            server.tournaments.as_ref().and_then(|stored| stored.announce_channel.as_deref()),
+        )
+        .await?;
     }
 
     // the server tag (proposal 0025): any change takes it off every wearer

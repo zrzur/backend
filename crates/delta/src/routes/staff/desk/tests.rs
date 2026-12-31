@@ -1370,85 +1370,156 @@ pub(super) async fn register_served(
     out
 }
 
+/// The room's form that edits a bot, sent by `who`: the card it answers
+/// with (confirmed when `confirm`), or the refusal
+async fn edit_bot(
+    s: &Stage,
+    who: &Person,
+    bot_id: &str,
+    fields: &[(&str, &str)],
+    confirm: bool,
+) -> (Status, Value) {
+    let (mut interaction, token) = Interaction::new(
+        InteractionType::ModalSubmit,
+        s.bot.id.clone(),
+        who.user.id.clone(),
+        Some(s.server_id.clone()),
+        s.place.id().to_string(),
+        ulid::Ulid::new().to_string(),
+    );
+    interaction.custom_id = Some(format!("zd:act:bot-edit:{bot_id}"));
+    interaction.session_id = Some(who.session.id.clone());
+    interaction.modal_fields = fields
+        .iter()
+        .map(|(id, value)| ModalFieldValue {
+            custom_id: id.to_string(),
+            value: Some(value.to_string()),
+            values: None,
+            checked: None,
+        })
+        .collect();
+    s.harness.db.insert_interaction(&interaction).await.unwrap();
+    let (status, view) = s.hand("act", &(interaction.id.clone(), token)).await;
+    if status != Status::Ok || !confirm {
+        return (status, view);
+    }
+    let card = super::moderation_tests::shown(s, interaction.id, view).await;
+    super::moderation_tests::confirm(s, who, &card).await
+}
+
 /// The room's form fixes a bot from its card: the name people see and its
 /// privacy and terms links too (owner, 2026-11-28); a field the form does
-/// not carry stays as it is, and links must be https
+/// not carry stays as it is, and links must be https. Like every change it
+/// is saved when its card is confirmed.
 #[rocket::async_test]
 async fn the_bot_edit_form_changes_name_privacy_and_terms() {
     let s = stage().await;
+    super::moderation_tests::all_areas(&s);
     let reviewer = s.person(vec![StaffRole::Reviewer]).await;
     s.sign_in(&reviewer, 0).await;
     let (_, _, owner) = s.harness.new_user().await;
     let (bot, _) = s.harness.new_bot(&owner).await;
-
-    let submit = |fields: Vec<(&'static str, &'static str)>| {
-        let s = &s;
-        let reviewer = &reviewer;
-        let bot_id = bot.id.clone();
-        async move {
-            let (mut interaction, token) = Interaction::new(
-                InteractionType::ModalSubmit,
-                s.bot.id.clone(),
-                reviewer.user.id.clone(),
-                Some(s.server_id.clone()),
-                s.place.id().to_string(),
-                ulid::Ulid::new().to_string(),
-            );
-            interaction.custom_id = Some(format!("zd:act:bot-edit:{bot_id}"));
-            interaction.session_id = Some(reviewer.session.id.clone());
-            interaction.modal_fields = fields
-                .into_iter()
-                .map(|(id, value)| ModalFieldValue {
-                    custom_id: id.to_string(),
-                    value: Some(value.to_string()),
-                    values: None,
-                    checked: None,
-                })
-                .collect();
-            s.harness.db.insert_interaction(&interaction).await.unwrap();
-            s.hand("act", &(interaction.id, token)).await
-        }
-    };
-
-    let (status, body) = submit(vec![
+    let first = [
         ("description", "A helper bot"),
         ("links", ""),
         ("name", "Helper Bot"),
         ("privacy", "https://example.org/privacy"),
         ("terms", "https://example.org/terms"),
-    ])
-    .await;
+    ];
+
+    // the form alone changes nothing
+    let (status, card) = edit_bot(&s, &reviewer, &bot.id, &first, false).await;
+    assert_eq!(status, Status::Ok, "{card}");
+    assert!(card["content"].as_str().unwrap().contains("Helper Bot"), "{card}");
+    let user = s.harness.db.fetch_user(&bot.id).await.unwrap();
+    assert_ne!(user.display_name.as_deref(), Some("Helper Bot"));
+
+    let (status, body) = edit_bot(&s, &reviewer, &bot.id, &first, true).await;
     assert_eq!(status, Status::Ok, "{body}");
     let saved = s.harness.db.fetch_bot(&bot.id).await.unwrap();
     assert_eq!(saved.privacy_policy_url, "https://example.org/privacy");
     assert_eq!(saved.terms_of_service_url, "https://example.org/terms");
     let user = s.harness.db.fetch_user(&bot.id).await.unwrap();
     assert_eq!(user.display_name.as_deref(), Some("Helper Bot"));
+    assert_eq!(user.profile.unwrap().content.as_deref(), Some("A helper bot"));
 
     // an older form without the new fields, or empty ones, leaves them alone
-    let (status, body) = submit(vec![("description", "Still a helper"), ("links", "")]).await;
+    let (status, body) = edit_bot(&s, &reviewer, &bot.id, &[("description", "Still a helper"), ("links", "")], true).await;
     assert_eq!(status, Status::Ok, "{body}");
-    let (status, body) = submit(vec![("description", "Still"), ("links", ""), ("privacy", ""), ("name", "")]).await;
+    let (status, body) = edit_bot(&s, &reviewer, &bot.id, &[("description", ""), ("links", ""), ("privacy", ""), ("name", "")], true).await;
     assert_eq!(status, Status::Ok, "{body}");
     let saved = s.harness.db.fetch_bot(&bot.id).await.unwrap();
     assert_eq!(saved.privacy_policy_url, "https://example.org/privacy");
     assert_eq!(saved.terms_of_service_url, "https://example.org/terms");
     let user = s.harness.db.fetch_user(&bot.id).await.unwrap();
     assert_eq!(user.display_name.as_deref(), Some("Helper Bot"));
+    // an empty description takes it away
+    assert_eq!(user.profile.unwrap_or_default().content, None);
 
     // "-" removes a link
-    let (status, body) = submit(vec![("description", "Still"), ("links", ""), ("terms", "-")]).await;
+    let (status, body) = edit_bot(&s, &reviewer, &bot.id, &[("description", "Still"), ("links", ""), ("terms", "-")], true).await;
     assert_eq!(status, Status::Ok, "{body}");
     assert_eq!(s.harness.db.fetch_bot(&bot.id).await.unwrap().terms_of_service_url, "");
 
     // only https links
-    let (status, body) = submit(vec![
+    let (status, body) = edit_bot(&s, &reviewer, &bot.id, &[
         ("description", "x"),
         ("links", ""),
         ("privacy", "http://example.org/privacy"),
-    ])
+    ], true)
     .await;
     assert_eq!(status, Status::BadRequest, "{body}");
     let saved = s.harness.db.fetch_bot(&bot.id).await.unwrap();
     assert_eq!(saved.privacy_policy_url, "https://example.org/privacy");
+}
+
+/// A reviewer edits neither an official bot nor one of a staff member, and
+/// gives no bot a name that passes for Zrzur; an Owner may edit those bots
+#[rocket::async_test]
+async fn the_bot_edit_form_keeps_to_the_reviewers_bots() {
+    let s = stage().await;
+    super::moderation_tests::all_areas(&s);
+    let reviewer = s.person(vec![StaffRole::Reviewer]).await;
+    let owner = s.person(vec![StaffRole::Owner]).await;
+    s.sign_in(&reviewer, 0).await;
+    s.sign_in(&owner, 0).await;
+    let (_, _, someone) = s.harness.new_user().await;
+    let (plain, _) = s.harness.new_bot(&someone).await;
+    let (mut official, _) = s.harness.new_bot(&someone).await;
+    official
+        .update(
+            &s.harness.db,
+            revolt_database::PartialBot {
+                flags: Some(revolt_database::BotFlags::Official as i32),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .await
+        .unwrap();
+    let colleague = s.person(vec![StaffRole::Support]).await;
+    let (theirs, _) = s.harness.new_bot(&colleague.user).await;
+    let (own, _) = s.harness.new_bot(&reviewer.user).await;
+
+    let name = [("description", "Changed"), ("links", ""), ("name", "Other Name")];
+    for bot in [&official, &theirs, &own] {
+        let (status, body) = edit_bot(&s, &reviewer, &bot.id, &name, true).await;
+        assert_eq!(status, Status::Forbidden, "{body}");
+        assert_eq!(error_type(&body), "NotPrivileged");
+        let user = s.harness.db.fetch_user(&bot.id).await.unwrap();
+        assert_ne!(user.display_name.as_deref(), Some("Other Name"));
+    }
+    let denied = s
+        .records(&reviewer)
+        .await
+        .into_iter()
+        .filter(|(action, outcome, _)| action == "staff.bot.profile.edit" && outcome == "Denied")
+        .count();
+    assert_eq!(denied, 3);
+    let (status, body) = edit_bot(&s, &owner, &theirs.id, &name, true).await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    let (status, body) = edit_bot(&s, &reviewer, &plain.id, &[("description", ""), ("links", ""), ("name", "Zrzur Support")], true).await;
+    assert_eq!(status, Status::BadRequest, "{body}");
+    assert_eq!(error_type(&body), "InvalidUsername");
 }

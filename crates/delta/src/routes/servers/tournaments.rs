@@ -41,6 +41,8 @@ use rocket_empty::EmptyResponse;
 use ulid::Ulid;
 use validator::Validate;
 
+use crate::routes::teams::requests::refuse_blocked;
+
 /// Start times may be this far in the past (clocks differ a little)
 const GRACE_MINUTES: i64 = 5;
 /// A tournament starts at most this far ahead
@@ -744,6 +746,14 @@ pub async fn create(
         }
     }
     check_settings(db, &server, &tournament, &limits, None).await?;
+    super::server_edit::check_log_channel(
+        db,
+        &user,
+        &server,
+        tournament.announce_channel.as_deref(),
+        defaults.announce_channel.as_deref(),
+    )
+    .await?;
     may_give_role(&server, &user, &member, &tournament.participant_role)?;
     may_give_role(&server, &user, &member, &tournament.champion_role)?;
     if let Some(icon) = &data.game_icon {
@@ -987,6 +997,14 @@ pub async fn edit(
     }
     may_give_role(&a.server, &user, &a.member, &data.participant_role)?;
     may_give_role(&a.server, &user, &a.member, &data.champion_role)?;
+    super::server_edit::check_log_channel(
+        db,
+        &user,
+        &a.server,
+        data.announce_channel.as_deref(),
+        a.tournament.announce_channel.as_deref(),
+    )
+    .await?;
     let icon = match &data.game_icon {
         Some(icon) => Some(
             File::use_tournament_icon(db, icon, id, &user.id)
@@ -1505,6 +1523,7 @@ pub async fn invite(
     {
         return Err(invalid("user", "not_a_member"));
     }
+    refuse_blocked(&user, &invited)?;
     if taken(db, id, &invited).await? {
         return Err(conflict("already_registered"));
     }
@@ -1521,14 +1540,17 @@ pub async fn invite(
     save_participant(db, &mut team).await?;
     publish_participant(&team).await;
     // the invited person gets a push of their own (as a Zrzur team's
-    // invitation does); a click opens the tournament
-    revolt_database::push_to(
-        &target_user,
-        &a.tournament,
-        a.tournament.name.clone(),
-        revolt_database::invite_push_text(target_user.locale.as_deref(), &team.name),
-    )
-    .await;
+    // invitation does), one per tournament however often they are invited;
+    // a click opens the tournament
+    if revolt_database::first_invite_push(id, &target_user.id).await {
+        revolt_database::push_to(
+            &target_user,
+            &a.tournament,
+            a.tournament.name.clone(),
+            revolt_database::invite_push_text(target_user.locale.as_deref(), &team.name),
+        )
+        .await;
+    }
     Ok(Json(team))
 }
 
@@ -2287,6 +2309,7 @@ pub async fn add_substitute(
     if a.tournament.eligibility.members_only && db.fetch_member(&a.server.id, &sub).await.is_err() {
         return Err(invalid("user", "not_a_member"));
     }
+    refuse_blocked(&user, &sub)?;
     if taken(db, id, &sub).await? {
         return Err(conflict("already_registered"));
     }

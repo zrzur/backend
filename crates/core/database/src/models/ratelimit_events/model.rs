@@ -42,6 +42,8 @@ auto_derived!(
         MessageRequest,
         /// A friend request sent (`[features.dm_spam]`)
         FriendRequest,
+        /// A person invited somebody to a team (Zrzur messages them)
+        TeamInvite,
     }
 );
 

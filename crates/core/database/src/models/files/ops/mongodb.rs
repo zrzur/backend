@@ -162,12 +162,16 @@ impl AbstractAttachments for MongoDb {
                     "tag": tag,
                     "used_for": {
                         "$exists": false
+                    },
+                    // only by who uploaded it (null: no uploader is stored)
+                    "uploader_id": {
+                        "$in": [&uploader_id, null]
                     }
                 },
                 doc! {
                     "$set": {
                         "used_for": report_internal_error!(to_document(&used_for))?,
-                        "uploader_id": uploader_id
+                        "uploader_id": &uploader_id
                     }
                 },
             )

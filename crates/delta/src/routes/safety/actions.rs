@@ -1081,6 +1081,10 @@ pub(crate) async fn revoke_as(
     validate(&data)?;
     require(perms, PlatformPermission::SafetyAction)?;
     let action = db.fetch_safety_action(id).await?;
+    // nobody decides about themselves
+    if action.subject_user_id.as_deref() == Some(user.id.as_str()) {
+        return Err(create_error!(NotPrivileged));
+    }
     if action.kind == SafetyActionKind::BanAccount {
         require(perms, PlatformPermission::SafetyManage)?;
     }

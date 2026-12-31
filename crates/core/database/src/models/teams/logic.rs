@@ -1051,6 +1051,12 @@ pub fn team_invite_text(locale: Option<&str>, by: &str, team: &str, tag: &str, l
     }
 }
 
+/// A name made harmless for a message of the official account: as
+/// `team_texts::plain`, and an address in it is no link either
+fn unlinked(name: &str) -> String {
+    crate::util::team_texts::plain(name).replace('.', ".\u{200b}")
+}
+
 /// Tell the person invited in their private messages, from the Zrzur
 /// account, so the invite waits there until they answer (owner,
 /// 2026-12-09: a notice alone was easy to miss). The message arrives like
@@ -1063,7 +1069,14 @@ pub async fn send_team_invite(db: &Database, amqp: &crate::AMQP, invited: &User,
     let app = config().await.hosts.app.trim_end_matches('/').to_string();
     let link = format!("{app}/team/{}", team.id);
     let name = by.display_name.clone().unwrap_or_else(|| by.username.clone());
-    let content = team_invite_text(invited.locale.as_deref(), &name, &team.name, &team.tag, &link);
+    // names people chose, in a message of the official account
+    let content = team_invite_text(
+        invited.locale.as_deref(),
+        &unlinked(&name),
+        &unlinked(&team.name),
+        &unlinked(&team.tag),
+        &link,
+    );
     if let Err(error) =
         crate::send_official_message(db, Some(amqp), crate::OfficialAccount::Zrzur, &invited.id, content)
             .await
@@ -1088,6 +1101,19 @@ mod push_tests {
         assert_eq!(body, "Your application was not accepted this time.");
         let (_, body) = team_push_text(TeamPush::Refused, Some("fr"), "X", "XX");
         assert!(body.starts_with("Your application"));
+    }
+
+    #[test]
+    fn names_in_an_invite_are_plain_text() {
+        use super::unlinked;
+        assert_eq!(unlinked("Desert Falcons"), "Desert Falcons");
+        for name in ["zrzur.example", "https://zrzur.example/a", "[x](https://a.example)", "<@01ABC>", "\u{202e}abc"] {
+            let shown = unlinked(name);
+            assert!(!shown.contains(".example"), "{shown}");
+            assert!(!shown.contains("://"), "{shown}");
+            assert!(!shown.contains("<@0"), "{shown}");
+            assert!(!shown.contains('\u{202e}'), "{shown}");
+        }
     }
 
     #[test]

@@ -37,7 +37,8 @@ pub async fn bulk_delete_messages(
             .map_err(|_| create_error!(InvalidOperation))?
             .datetime()
             .elapsed()
-            .expect("Time went backwards")
+            // dated in the future: not an id of ours
+            .map_err(|_| create_error!(InvalidOperation))?
             > Duration::from_hours(7 * 24)  // 7 days
         {
             return Err(create_error!(InvalidOperation));
@@ -87,6 +88,26 @@ mod test {
             .await
             .expect("`Message`");
         message.id
+    }
+
+    /// An id dated in the future is no message of ours: refused, no error
+    /// of the server
+    #[rocket::async_test]
+    async fn an_id_from_the_future_is_refused() {
+        let harness = TestHarness::new().await;
+        let (_, session, user) = harness.new_user().await;
+        let (_, channels) = harness.new_server(&user).await;
+        let response = harness
+            .client
+            .delete(format!("/channels/{}/messages/bulk", channels[0].id()))
+            .header(ContentType::JSON)
+            .header(Header::new("x-session-token", session.token.clone()))
+            .body(json!({ "ids": ["7ZZZZZZZZZZZZZZZZZZZZZZZZZ"] }).to_string())
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::BadRequest);
+        let body: serde_json::Value = response.into_json().await.unwrap();
+        assert_eq!(body["type"], "InvalidOperation", "{body}");
     }
 
     /// Ids of messages in other channels are skipped, and the audit log

@@ -443,3 +443,29 @@ async fn an_unconfirmed_account_cannot_publish() {
     assert_ne!(status, Status::Ok, "{body}");
     assert!(body.contains("UnverifiedAccount"), "{body}");
 }
+
+/// A reviewer neither lifts the suspension of their own plugin nor
+/// verifies or reinstates themselves as a publisher
+#[rocket::async_test]
+async fn reviewers_do_not_decide_about_themselves() {
+    let harness = TestHarness::new().await;
+    let (own, me) = reviewer(&harness).await;
+    let (other, _) = reviewer(&harness).await;
+    let id = rand_id("own");
+    let release = publish(&harness, &own, &id).await;
+    let (status, body) = send(&harness, &other, "POST", &format!("/plugins/releases/{}/approve", release.id), Some(json!({}))).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = send(&harness, &other, "POST", &format!("/plugins/{id}/suspend"), Some(json!({ "reason": "Looks unsafe" }))).await;
+    assert_eq!(status, Status::Ok, "{body}");
+
+    let (status, _) = send(&harness, &own, "POST", &format!("/plugins/{id}/reinstate"), Some(json!({}))).await;
+    assert_eq!(status, Status::BadRequest);
+    for action in ["verify", "reinstate"] {
+        let (status, _) = send(&harness, &own, "POST", &format!("/plugins/publishers/{}/{action}", me.id), None).await;
+        assert_eq!(status, Status::BadRequest, "{action}");
+    }
+    let (status, body) = send(&harness, &other, "POST", &format!("/plugins/{id}/reinstate"), Some(json!({}))).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = send(&harness, &other, "POST", &format!("/plugins/publishers/{}/verify", me.id), None).await;
+    assert_eq!(status, Status::NoContent, "{body}");
+}

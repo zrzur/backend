@@ -1,8 +1,9 @@
 use iso8601_timestamp::Timestamp;
 use revolt_database::{
     announce_request, check_team_room, check_team_slots, join_team, push_team_request, send_team_invite,
-    team_leader_ids, teams_view, Database, RelationshipStatus, Team, TeamPush, TeamRequest, User,
-    AMQP,
+    team_leader_ids, teams_view, Database, RatelimitClaim, RatelimitEvent, RatelimitEventType,
+    RelationshipStatus, Team, TeamPush, TeamRequest, User,
+    AMQP, PACE_DAY,
 };
 use revolt_models::v0::{self, TeamRequestKind, TeamRequestStatus, TeamRole};
 use revolt_result::{create_error, Result};
@@ -12,6 +13,9 @@ use rocket_empty::EmptyResponse;
 use super::validate::{check_text, invalid};
 use super::{person, require_role, teams_on};
 
+/// Invites one person sends in a day, over all their teams
+const INVITES_A_DAY: usize = 50;
+
 fn conflict(reason: &str) -> revolt_result::Error {
     create_error!(TeamConflict {
         reason: reason.to_string()
@@ -19,7 +23,7 @@ fn conflict(reason: &str) -> revolt_result::Error {
 }
 
 /// Refuse when either person blocked the other
-fn refuse_blocked(user: &User, other: &str) -> Result<()> {
+pub(crate) fn refuse_blocked(user: &User, other: &str) -> Result<()> {
     match user.relationship_with(other) {
         RelationshipStatus::Blocked => Err(create_error!(Blocked)),
         RelationshipStatus::BlockedOther => Err(create_error!(BlockedByOther)),
@@ -148,7 +152,8 @@ async fn optional_text(
 ///
 /// Captain or co-captain: invite a person. Refused while an invite to them
 /// is open, for 7 days after they declined one, when either of you blocked
-/// the other, or when the team is full.
+/// the other, or when the team is full. At most 50 invites a day per person
+/// (`too_many_invites`).
 #[openapi(tag = "Teams")]
 #[post("/<target>/invites", data = "<data>")]
 pub async fn invite(
@@ -174,6 +179,19 @@ pub async fn invite(
     check_no_recent(db, &team.id, &invited.id, TeamRequestKind::Invite).await?;
     check_team_room(db, &team).await?;
     let message = optional_text(db, "message", &data.message, 300).await?;
+
+    // the invited person gets a message from Zrzur itself: one person sends
+    // only so many a day, over all their teams
+    let claim = RatelimitEvent::claim(
+        db,
+        &user.id,
+        RatelimitEventType::TeamInvite,
+        &[(PACE_DAY, INVITES_A_DAY)],
+    )
+    .await?;
+    if matches!(claim, RatelimitClaim::Over { .. }) {
+        return Err(conflict("too_many_invites"));
+    }
 
     let request = new_request(&team, &invited.id, TeamRequestKind::Invite, &user.id, message, vec![]);
     db.save_team_request(&request).await?;

@@ -6,8 +6,8 @@
 //! Every change and every refused attempt is written to the platform audit
 //! log. Not part of the public OpenAPI document or the SDK.
 
-mod account_support;
-mod audited;
+pub(crate) mod account_support;
+pub(crate) mod audited;
 mod badges;
 pub(crate) mod badge_applications;
 mod beta;
@@ -64,6 +64,7 @@ use revolt_database::{
     new_staff_token, record_platform_audit, staff_now, staff_token_hash, verify_audit_chain,
     verify_staff_totp,
 };
+use revolt_database::util::mfa_limit::{clear_mfa_failures, reserve_mfa_attempt};
 use revolt_result::{Result, create_error};
 use rocket::{Request, Route, State, serde::json::Json};
 use serde::{Deserialize, Serialize};
@@ -455,9 +456,16 @@ pub(crate) async fn check_code(db: &Database, grant: &StaffGrant, code: &str) ->
         return Err(create_error!(LockedOut));
     }
     let secret = totp_secret(db, &grant.id).await?;
+    // counted before the code is looked at: the audit log only knows the
+    // answers already given, so codes sent at the same time are counted here
+    let attempts = format!("staff:{}", grant.id);
+    if !reserve_mfa_attempt(&attempts).await {
+        return Err(create_error!(LockedOut));
+    }
     let step = verify_staff_totp(&secret, code, now_secs(), grant.last_totp_step)
         .ok_or_else(|| create_error!(InvalidCredentials))?;
     if db.claim_staff_totp_step(&grant.id, step).await? {
+        clear_mfa_failures(&attempts).await;
         Ok(())
     } else {
         Err(create_error!(InvalidCredentials))

@@ -60,15 +60,23 @@ impl Emoji {
         }
     }
 
-    /// Create an emoji
-    pub async fn create(&self, db: &Database) -> Result<()> {
+    /// Create an emoji of a server that may have `max` of them. The limit is
+    /// checked after the insert, so of several uploads at once none gets
+    /// past it (at worst all of them step back). Returns false when the
+    /// emoji was taken back; its file goes too.
+    pub async fn create_within(&self, db: &Database, max: usize) -> Result<bool> {
         db.insert_emoji(self).await?;
+        if db.fetch_emoji_by_parent_id(self.parent()).await?.len() > max {
+            db.detach_emoji(self).await?;
+            db.mark_attachment_as_deleted(&self.id).await?;
+            return Ok(false);
+        }
 
         EventV1::EmojiCreate(self.clone().into())
             .p(self.parent().to_string())
             .await;
 
-        Ok(())
+        Ok(true)
     }
 
     /// Delete an emoji
@@ -176,5 +184,60 @@ mod tests {
     fn custom_emoji_ids_are_ulids() {
         assert!(Ulid::from_str("01J00000000000000000000000").is_ok());
         assert!(Ulid::from_str("👍").is_err());
+    }
+}
+
+#[cfg(test)]
+mod create_tests {
+    use crate::{Emoji, EmojiParent, File, Metadata};
+
+    /// Two uploads that both saw a free place: the limit still holds
+    #[tokio::test]
+    async fn the_limit_holds_after_the_insert() {
+        database_test!(|db| async move {
+            let server = ulid::Ulid::new().to_string();
+            let mut kept = vec![];
+            for _ in 0..3 {
+                let id = ulid::Ulid::new().to_string();
+                db.insert_attachment(&File {
+                    id: id.clone(),
+                    tag: "emojis".to_string(),
+                    filename: "wave.png".to_string(),
+                    hash: None,
+                    uploaded_at: None,
+                    uploader_id: None,
+                    used_for: None,
+                    deleted: None,
+                    reported: None,
+                    purged: None,
+                    metadata: Metadata::File,
+                    content_type: "image/png".to_string(),
+                    size: 1,
+                    message_id: None,
+                    user_id: None,
+                    server_id: None,
+                    object_id: None,
+                    forwarded_from: None,
+                })
+                .await
+                .unwrap();
+                let emoji = Emoji {
+                    id: id.clone(),
+                    parent: EmojiParent::Server { id: server.clone() },
+                    creator_id: "01CREATOR".to_string(),
+                    name: "wave".to_string(),
+                    animated: false,
+                    nsfw: false,
+                };
+                if emoji.create_within(&db, 2).await.unwrap() {
+                    kept.push(id);
+                } else {
+                    let file = db.fetch_attachment("emojis", &id).await;
+                    assert!(file.map_or(true, |file| file.deleted == Some(true)));
+                }
+            }
+            assert_eq!(kept.len(), 2);
+            assert_eq!(db.fetch_emoji_by_parent_id(&server).await.unwrap().len(), 2);
+        });
     }
 }
