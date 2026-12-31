@@ -466,7 +466,62 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
             revolt_models::v0::EmojiParent::Server { id } => Scope::Server(id),
             _ => Scope::Always,
         },
-        _ => Scope::Always,
+        E2eeCommit { channel, .. } => Scope::Channel(channel),
+        // no `_`: a new event has to be placed here before it compiles.
+        // The session's own: its account, settings, acks, choices, the
+        // answers to what it did and, for a bot, what is asked of it
+        Bulk { .. }
+        | Error { .. }
+        | ActivityRefused { .. }
+        | GameJoinRequest(_)
+        | GameJoinAnswer { .. }
+        | PrivacyUpdate { .. }
+        | IgnoredUpdate { .. }
+        | Authenticated
+        | Logout
+        | Ready { .. }
+        | Resumed
+        | InvalidSession { .. }
+        | Pong { .. }
+        | Bees
+        | MessagePollChoice { .. }
+        | UserUpdate { .. }
+        | UserRelationship { .. }
+        | UserSettingsUpdate { .. }
+        | UserPlatformWipe { .. }
+        | ReportCreate(_)
+        | E2eeWelcome { .. }
+        | ChannelAck { .. }
+        | ServerEventRsvpUpdate { .. }
+        | CreateAccount { .. }
+        | CreateSession { .. }
+        | DeleteSession { .. }
+        | AccountAgeUpdate { .. }
+        | DeleteAllSessions { .. }
+        | RoomAppSessionStart { .. }
+        | RoomAppSessionUpdate { .. }
+        | RoomAppSessionEnd { .. }
+        | UserSlowmodes { .. }
+        | InteractionCreate { .. }
+        | InteractionAutocompleteResult { .. }
+        | MessageReminderDue(_)
+        | TeamRequestUpdate(_)
+        // what everybody may see
+        | CommunityItemCreate(_)
+        | CommunityItemUpdate(_)
+        | CommunityItemDelete { .. }
+        | CommunityItemPopularity { .. }
+        | TeamUpdate(_)
+        | TeamDelete { .. }
+        | TeamMemberUpdate { .. }
+        // takes something away and tells nothing but an id
+        | ServerDelete { .. }
+        | ServerMemberLeave { .. }
+        | EmojiDelete { .. }
+        | SoundboardSoundDelete { .. }
+        | ChannelDelete { .. }
+        | ChannelGroupLeave { .. }
+        | ServerEventDelete { .. } => Scope::Always,
     }
 }
 
