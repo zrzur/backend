@@ -10,7 +10,7 @@ use crate::{
 use super::AbstractBadgePrograms;
 
 /// In-memory badge program data of the reference database
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct ProgramStore {
     pub applications: HashMap<String, BadgeApplication>,
     pub evidence: Vec<BadgeEvidence>,

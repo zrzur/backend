@@ -18,7 +18,7 @@ use super::DelayedTask;
 use crate::Channel::TextChannel;
 
 /// Enumeration of possible events
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub enum AckEvent {
     /// Add mentions for a channel
     ProcessMessage {
@@ -31,6 +31,20 @@ pub enum AckEvent {
         /// Message ID
         id: String,
     },
+}
+
+/// Events are written to the log, so what they show is ids and numbers: never
+/// the text of a message, nor who it goes to.
+impl std::fmt::Debug for AckEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AckEvent::ProcessMessage { messages } => f
+                .debug_struct("ProcessMessage")
+                .field("messages", &messages.iter().map(|(_, message, ..)| &message.id).collect::<Vec<_>>())
+                .finish(),
+            AckEvent::AckMessage { id } => f.debug_struct("AckMessage").field("id", id).finish(),
+        }
+    }
 }
 
 /// Task information
@@ -340,5 +354,29 @@ pub async fn worker(db: Database, amqp: AMQP) {
 
         // Sleep for an arbitrary amount of time.
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_never_shows_what_a_message_says() {
+        let message = Message {
+            id: "01MESSAGE".to_string(),
+            channel: "01CHANNEL".to_string(),
+            author: "01AUTHOR".to_string(),
+            content: Some("a private sentence".to_string()),
+            ..Default::default()
+        };
+        let event = AckEvent::ProcessMessage {
+            messages: vec![(None, message, vec!["01RECIPIENT".to_string()], false)],
+        };
+        let shown = format!("{event:?} {event:#?}");
+        assert!(shown.contains("01MESSAGE"), "{shown}");
+        for hidden in ["private sentence", "01RECIPIENT", "01AUTHOR"] {
+            assert!(!shown.contains(hidden), "{shown}");
+        }
     }
 }

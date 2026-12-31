@@ -2484,3 +2484,127 @@ async fn a_bot_never_hears_who_is_who_in_an_activity() {
     bot.cache.is_bot = false;
     assert!(bot.handle_incoming_event_v1(&db, &mut event(true), CHANNEL).await);
 }
+
+// Two servers: nothing of one reaches a session that is not in it
+
+/// Server `id` with a channel, a thread's worth of names and one member
+async fn community(db: &Database, id: &str, member: &str) -> (Server, Channel) {
+    let mut home = server(false);
+    home.id = id.to_string();
+    home.name = format!("{id} name");
+    home.owner = format!("{id}-owner");
+    home.channels = vec![format!("{id}-channel")];
+    let room: Channel = serde_json::from_value(serde_json::json!({
+        "channel_type": "TextChannel",
+        "_id": format!("{id}-channel"),
+        "server": id,
+        "name": format!("{id} room"),
+    }))
+    .expect("a channel");
+    db.insert_server(&home).await.expect("server");
+    db.insert_channel(&room).await.expect("channel");
+    for user in [member, home.owner.as_str()] {
+        let user = User { id: user.to_string(), username: user.to_string(), ..Default::default() };
+        db.insert_user(&user).await.ok();
+        db.insert_or_merge_member(&Member {
+            id: MemberCompositeKey { server: id.to_string(), user: user.id },
+            ..Default::default()
+        })
+        .await
+        .expect("member");
+    }
+    (home, room)
+}
+
+/// A session as it is right after Ready, and Ready as it goes out
+async fn signed_in(db: &Database, user: &str) -> (State, String) {
+    let user = db.fetch_user(user).await.expect("user");
+    let mut state = State::from(user, "session".to_string(), NonZeroUsize::new(16).unwrap());
+    let ready = state
+        .generate_ready_payload(db, &revolt_database::events::client::ReadyPayloadFields::default())
+        .await
+        .expect("ready");
+    state.apply_state().await;
+    (state, serde_json::to_string(&ready).unwrap())
+}
+
+async fn topics_of(state: &State, id: &str) -> Vec<String> {
+    state.subscribed.read().await.iter().filter(|topic| topic.starts_with(id)).cloned().collect()
+}
+
+/// Events that tell something of server `alpha`
+fn telling() -> Vec<EventV1> {
+    let id = || "alpha".to_string();
+    let channel_id = || "alpha-channel".to_string();
+    let key = || v0::MemberCompositeKey { server: id(), user: "alpha-owner".to_string() };
+    vec![
+        message_in("alpha-channel"),
+        EventV1::MessageUpdate { id: "m".into(), channel: channel_id(), data: Default::default(), clear: vec![] },
+        EventV1::MessageAppend { id: "m".into(), channel: channel_id(), append: v0::AppendMessage { embeds: None } },
+        EventV1::MessageDelete { id: "m".into(), channel: channel_id() },
+        EventV1::BulkMessageDelete { ids: vec!["m".into()], channel: channel_id() },
+        EventV1::MessageReact { id: "m".into(), channel_id: channel_id(), user_id: "u".into(), emoji_id: "e".into() },
+        EventV1::ChannelUpdate { id: channel_id(), data: Default::default(), clear: vec![] },
+        EventV1::ChannelStartTyping { id: channel_id(), user: "u".into() },
+        EventV1::E2eeCommit { channel: channel_id(), epoch: 1, device: "d".into(), data: "x".into() },
+        EventV1::VoiceChannelLeave { id: channel_id(), user: "u".into() },
+        EventV1::VoiceStatusUpdate { id: channel_id(), status: Some("s".into()), user: "u".into() },
+        EventV1::ServerUpdate { id: id(), data: Default::default(), clear: vec![] },
+        EventV1::ServerMemberUpdate { id: key(), data: Default::default(), clear: vec![] },
+        EventV1::ServerRoleUpdate { id: id(), role_id: STAFF.into(), data: Default::default(), clear: vec![] },
+        EventV1::ServerRoleRanksUpdate { id: id(), ranks: vec![STAFF.into()] },
+        EventV1::ApplicationCommandsUpdate { application_id: "a".into(), server_id: id() },
+        webhook_event("alpha-channel"),
+    ]
+}
+
+#[tokio::test]
+async fn an_outsider_follows_nothing_of_a_server() {
+    let db = db().await;
+    community(&db, "alpha", "someone").await;
+    community(&db, "beta", "outsider").await;
+
+    for user in ["outsider", "beta-owner"] {
+        let (state, ready) = signed_in(&db, user).await;
+        assert!(ready.contains("beta-channel"), "{ready}");
+        assert!(!ready.contains("alpha"), "{ready}");
+        assert!(!topics_of(&state, "beta").await.is_empty());
+        assert_eq!(topics_of(&state, "alpha").await, Vec::<String>::new());
+        for event in telling() {
+            assert!(state.may_replay(&db, &event).await.is_none(), "{event:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_removed_member_follows_nothing_of_the_server_any_more() {
+    let db = db().await;
+    community(&db, "alpha", "both").await;
+    community(&db, "beta", "both").await;
+
+    for reason in [v0::RemovalIntention::Kick, v0::RemovalIntention::Ban, v0::RemovalIntention::Leave] {
+        let (mut state, ready) = signed_in(&db, "both").await;
+        assert!(ready.contains("alpha-channel"), "{ready}");
+        assert!(state.may_replay(&db, &message_in("alpha-channel")).await.is_some());
+
+        let mut leave = EventV1::ServerMemberLeave { id: "alpha".into(), user: "both".into(), reason };
+        assert!(state.handle_incoming_event_v1(&db, &mut leave, "alpha").await);
+        state.apply_state().await;
+
+        assert_eq!(topics_of(&state, "alpha").await, Vec::<String>::new());
+        assert!(!topics_of(&state, "beta").await.is_empty(), "the other server stays");
+        for event in telling() {
+            assert!(state.may_replay(&db, &event).await.is_none(), "{event:?}");
+        }
+    }
+
+    // removed while no event could be heard: the next look at the rights says so
+    let (state, _) = signed_in(&db, "both").await;
+    assert!(!state.rights_changed(&db, true).await);
+    let key = MemberCompositeKey { server: "alpha".into(), user: "both".into() };
+    db.force_delete_member(&key).await.expect("removed");
+    assert!(state.rights_changed(&db, false).await);
+    let (state, ready) = signed_in(&db, "both").await;
+    assert!(!ready.contains("alpha"), "{ready}");
+    assert_eq!(topics_of(&state, "alpha").await, Vec::<String>::new());
+}
