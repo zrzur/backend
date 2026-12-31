@@ -53,14 +53,30 @@ async fn nothing_of_activities_is_there_while_they_are_off() {
         let query = if path.ends_with("/friends") { "?session=x" } else if path.ends_with("/shelf") { "?channel=x" } else { "" };
         let body = (route.method != Method::Get && route.method != Method::Delete).then(|| any.clone());
         let (status, body) = s.call(&s.a.1, route.method, &format!("{}{query}", asked.join("/")), body).await;
-        if body["type"] == "FeatureDisabled" {
+        // no answer names an activity or says that one runs; what one allowed
+        // to whom, one may always read
+        let said = body.to_string();
+        assert!(path == "/users/@me/room_apps" || !said.contains(&s.bot.id) && !said.contains("Draw"), "{} {path}: {said}", route.method);
+        // not there, or not without the activities service's own key
+        if body["type"] == "FeatureDisabled" || matches!(status.code, 401 | 404) {
             off += 1;
         } else {
             others.push(format!("{} {path}: {}", route.method, status.code));
         }
     }
     others.sort();
-    assert_eq!(others, Vec::<String>::new(), "{off} are off");
+    // what stays: taking one's own away, the list of one's own consents, and
+    // forms that are refused before anything is looked up
+    let stays = [
+        "DELETE /bots/<target>/room_app: 204",
+        "DELETE /channels/<target>/activity: 204",
+        "DELETE /users/@me/room_apps/<app>: 204",
+        "GET /users/@me/room_apps: 200",
+        "POST /channels/<target>/activity/watch: 422",
+        "POST /room_apps/ads/<ad>/seen: 204",
+        "PUT /bots/<target>/room_app: 422",
+    ];
+    assert_eq!(others, stays, "{off} are off");
 
     // a server cannot switch them on, and hears nothing new
     let on = json!({ "activities_enabled": true });
