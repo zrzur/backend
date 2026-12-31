@@ -81,16 +81,24 @@ async fn proxy(Query(ProxyQuery { url, t }): Query<ProxyQuery>) -> Result<impl I
         return Err(create_error!(NotAuthenticated));
     }
 
-    Request::proxy_file(&url).await.map(|(content_type, data)| {
+    Request::proxy_file(&url)
+        .await
+        .map(|(content_type, data)| (media_headers(content_type), data))
+}
+
+/// Headers of somebody else's bytes: never anything but the media they were
+/// sent as, and nothing in them runs when the address is opened as a page
+fn media_headers(content_type: String) -> [(header::HeaderName, String); 5] {
+    [
+        (header::CONTENT_TYPE, content_type),
+        (header::CONTENT_DISPOSITION, "inline".to_owned()),
+        (header::CACHE_CONTROL, CACHE_CONTROL.to_owned()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         (
-            [
-                (header::CONTENT_TYPE, content_type),
-                (header::CONTENT_DISPOSITION, "inline".to_owned()),
-                (header::CACHE_CONTROL, CACHE_CONTROL.to_owned()),
-            ],
-            data,
-        )
-    })
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; img-src 'self'; sandbox".to_owned(),
+        ),
+    ]
 }
 
 /// Generate embed for a given URL
@@ -116,4 +124,20 @@ async fn embed(
         result => result,
     }
     .map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_of_others_never_runs_as_a_page() {
+        let response = (media_headers("image/svg+xml".to_owned()), Vec::<u8>::new()).into_response();
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "image/svg+xml");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(policy.starts_with("default-src 'none'") && policy.ends_with("; sandbox"), "{policy}");
+        assert!(!policy.contains("script"), "{policy}");
+    }
 }
