@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "adf2f49c2bde153d87bd6d77c54a54930d5f36a8f7d23717dd6ca03c1bf89b2e",
-      "bytes": 244215,
+      "sha256": "f8019078e0132ce600017d69f9a9aa91352c4b00a743b483dc1fa0ea772b065f",
+      "bytes": 244432,
       "category": "public-documentation"
     },
     {
@@ -214,8 +214,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "cc14d5786cf0c8afc0ae731aaec2c399f5223af3583ad6f1382708642ce89915",
-      "bytes": 11756,
+      "sha256": "e97a7b72e74f779870a1175d8dbb1fc23308861c20b47d171f8256e6607f5139",
+      "bytes": 11799,
       "category": "public-documentation"
     },
     {
@@ -226,8 +226,8 @@
     },
     {
       "path": "Revolt.docker.toml.example",
-      "sha256": "e87f5c55ca6c5deb8667d2768652dd33520698ad043922bf732a9c05f5254fde",
-      "bytes": 13137,
+      "sha256": "85f906a8305501f855ff3c090737ad8bed9b95a3341dc8dc8a7f4b53dc368981",
+      "bytes": 12649,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -550,8 +550,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "4739eb6885cb8ca8da2d9aa2fb920ee83376517af77b2647c418c6da0aa0943c",
-      "bytes": 204577,
+      "sha256": "5e564391e739db8a61877ec58e5dc0d4c1b708af453e1706246390d1e2e69ef9",
+      "bytes": 205175,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9364,8 +9364,8 @@
     },
     {
       "path": "livekit.example.yml",
-      "sha256": "b347d9c3909cee5f72a0acf3ace84059dbc785f5b2f6e3e01d3a7c2d976ee9a9",
-      "bytes": 471,
+      "sha256": "b4c270fd0832a22284d45467e2c9467f553c96b70dee451bc24120b23cc1ca1d",
+      "bytes": 479,
       "category": "product-source-or-build-manifest"
     },
     {
