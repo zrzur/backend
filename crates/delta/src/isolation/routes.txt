@@ -192,6 +192,7 @@ scoped POST /channels/<target>/messages/<msg>/polls/end | p: msg=poll | member
 scoped DELETE /channels/<target>/messages/<msg>/reactions | member
 scoped PUT /channels/<target>/messages/<msg>/reactions/<emoji> | p: emoji==%F0%9F%91%8D
 scoped PUT /channels/<target>/messages/<msg>/reactions/<emoji> | p: target=private msg=private_message emoji==%F0%9F%91%8D | member
+scoped GET /channels/<target>/posts?<options..> | p: target=forum
 scoped DELETE /channels/<target>/messages/<msg>/reactions/<emoji>?<options..> | p: emoji==%F0%9F%91%8D
 scoped DELETE /channels/<target>/messages/bulk | b: {"ids":["{message}","{member_message}"]} | member
 scoped POST /channels/<target>/messages/forward | b: {"channel":"{channel}","message":"{message}"}
