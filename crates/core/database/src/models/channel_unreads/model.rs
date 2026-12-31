@@ -88,6 +88,28 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::disallowed_methods)]
+    async fn a_deleted_message_takes_its_mentions_with_it() {
+        database_test!(|db| async move {
+            let (channel, other, first, second) = (next_id(), next_id(), next_id(), next_id());
+            let readers = [next_id(), next_id()];
+            for place in [&channel, &other] {
+                db.add_mention_to_many_unreads(place, &readers, &[first.clone(), second.clone()])
+                    .await
+                    .unwrap();
+            }
+            db.remove_mentions_of_messages(&channel, &[first.clone()]).await.unwrap();
+            db.remove_mentions_of_messages(&channel, &[]).await.unwrap();
+            for reader in &readers {
+                let here = db.fetch_unread(reader, &channel).await.unwrap().unwrap();
+                assert_eq!(here.mentions, Some(vec![second.clone()]));
+                let there = db.fetch_unread(reader, &other).await.unwrap().unwrap();
+                assert_eq!(there.mentions, Some(vec![first.clone(), second.clone()]));
+            }
+        });
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
     async fn reading_the_first_of_two_mentions_leaves_the_second() {
         database_test!(|db| async move {
             let (channel, user) = (next_id(), next_id());

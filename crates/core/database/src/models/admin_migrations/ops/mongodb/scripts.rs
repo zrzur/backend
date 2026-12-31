@@ -2984,6 +2984,7 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_thread_state_indexes(&db.db()).await;
         place_threads_without_messages(&db.db()).await;
         create_channel_follow_indexes(&db.db()).await;
+        drop_mentions_of_deleted_messages(&db.db()).await;
     }
 
     // Reminder to update LATEST_REVISION when adding new migrations.
@@ -4670,6 +4671,56 @@ pub async fn create_thread_state_indexes(db: &crate::mongodb::Database) {
     })
     .await
     .expect("Failed to create the thread state indexes");
+}
+
+/// Mentions stayed counted when their message was deleted: a channel kept a
+/// badge that led to nothing. Takes back every mention whose message is gone.
+/// Safe to run twice.
+async fn drop_mentions_of_deleted_messages(db: &crate::mongodb::Database) {
+    async fn clean(db: &crate::mongodb::Database, ids: &mut HashSet<String>) {
+        let asked: Vec<String> = ids.drain().collect();
+        let mut found = db
+            .collection::<Document>("messages")
+            .find(doc! { "_id": { "$in": &asked } })
+            .projection(doc! { "_id": 1_i32 })
+            .await
+            .expect("Failed to look up mentioned messages");
+        let mut here = HashSet::new();
+        while let Some(message) = found.next().await {
+            let message = message.expect("Failed to read a mentioned message");
+            here.insert(message.get_str("_id").unwrap_or_default().to_owned());
+        }
+        let gone: Vec<String> = asked.into_iter().filter(|id| !here.contains(id)).collect();
+        if !gone.is_empty() {
+            db.collection::<Document>("channel_unreads")
+                .update_many(
+                    doc! { "mentions": { "$in": &gone } },
+                    doc! { "$pull": { "mentions": { "$in": &gone } } },
+                )
+                .await
+                .expect("Failed to take back mentions of deleted messages");
+        }
+    }
+
+    let mut unreads = db
+        .collection::<Document>("channel_unreads")
+        .find(doc! { "mentions.0": { "$exists": true } })
+        .projection(doc! { "mentions": 1_i32 })
+        .await
+        .expect("Failed to read mentions");
+    let mut ids = HashSet::new();
+    while let Some(unread) = unreads.next().await {
+        let unread = unread.expect("Failed to read a mention");
+        for id in unread.get_array("mentions").into_iter().flatten().filter_map(|id| id.as_str()) {
+            ids.insert(id.to_owned());
+        }
+        if ids.len() >= 5000 {
+            clean(db, &mut ids).await;
+        }
+    }
+    if !ids.is_empty() {
+        clean(db, &mut ids).await;
+    }
 }
 
 /// Threads whose messages are all gone go by the time they were made: the

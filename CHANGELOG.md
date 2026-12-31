@@ -6,6 +6,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Added
 
+- An invitation says how many people are online, which keywords the server has (when it is listed in Discover) and the tag it wears.
 - Forums: `GET /channels/{id}/posts` gives the posts with their first messages and who wrote them, by last activity or by when they were made, in pages, filtered by tags and by words of the title. Moderators pin up to five posts to the top (`pinned` in `PATCH /channels/{id}/thread`), and a post can start with files (`attachments`).
 - Threads and forum posts archive themselves after a quiet time: an hour, a day, three days (the default) or a week, for each thread (`auto_archive_minutes`) and as a channel's default for new ones (`default_auto_archive_minutes`). A new message opens them again. Threads from before start their time with the next message in them, so nothing is archived all at once.
 - Private threads (`private` when a thread is made): only the people added see it, and those who may manage messages in the channel. New routes `PUT/DELETE /channels/<id>/thread/members/<user>` to add someone, take someone out or leave.
@@ -29,6 +30,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Fixed
 
+- Deleting a message, or many at once, takes its mention out of the unread state. Before, a red number stayed that led to nothing. A migration removes the ones already left behind.
 - Activities: when the API was away for more than 20 seconds (a new version, a power cut), everybody was thrown out of the activities for good; their pages tried again for ever. Nothing passes in that time as before, but the seats wait up to ten minutes, and the pages go on by themselves once the API says who may be there.
 - Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
 - Calls: a bot in several voice rooms of one server has its own state (camera, microphone, time) in each; leaving one no longer takes it off the list of the other.

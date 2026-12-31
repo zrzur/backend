@@ -1841,6 +1841,10 @@ impl Message {
         Message::remove_files(db, std::slice::from_ref(self)).await?;
 
         db.delete_message(&self.id).await?;
+        // the badge of a mention goes with the message
+        if self.mentions.is_some() || self.role_mentions.is_some() || self.flags.is_some() {
+            db.remove_mentions_of_messages(&self.channel, std::slice::from_ref(&self.id)).await?;
+        }
         if self.e2ee.is_some() {
             // nobody's history archive keeps a deleted message
             db.delete_e2ee_archive_of_messages(std::slice::from_ref(&self.id)).await?;
@@ -1913,6 +1917,7 @@ impl Message {
         let encrypted: Vec<String> = valid.iter().filter(|msg| msg.e2ee.is_some()).map(|msg| msg.id.clone()).collect();
         let valid_ids = valid.into_iter().map(|msg| msg.id).collect::<Vec<String>>();
         db.delete_messages(channel, &valid_ids).await?;
+        db.remove_mentions_of_messages(channel, &valid_ids).await?;
         db.delete_e2ee_archive_of_messages(&encrypted).await?;
         let count = valid_ids.len();
         EventV1::BulkMessageDelete {
@@ -1947,6 +1952,7 @@ impl Message {
 
         for (channel_id, message_ids) in deleted_groups {
             if !message_ids.is_empty() {
+                db.remove_mentions_of_messages(&channel_id, &message_ids).await?;
                 EventV1::BulkMessageDelete {
                     channel: channel_id.clone(),
                     ids: message_ids,

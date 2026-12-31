@@ -94,6 +94,19 @@ impl AbstractChannelUnreads for ReferenceDb {
         Ok(())
     }
 
+    /// Take the mentions of deleted messages back from everybody.
+    async fn remove_mentions_of_messages(&self, channel_id: &str, message_ids: &[String]) -> Result<()> {
+        let mut unreads = self.channel_unreads.lock().await;
+        for (key, unread) in unreads.iter_mut() {
+            if key.channel == channel_id {
+                if let Some(mentions) = unread.mentions.as_mut() {
+                    mentions.retain(|id| !message_ids.contains(id));
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn fetch_unread_mentions(&self, user_id: &str) -> Result<Vec<ChannelUnread>> {
         let unreads = self.channel_unreads.lock().await;
         Ok(unreads

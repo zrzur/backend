@@ -171,6 +171,21 @@ impl AbstractChannelUnreads for MongoDb {
         )
     }
 
+    /// Take the mentions of deleted messages back from everybody.
+    async fn remove_mentions_of_messages(&self, channel_id: &str, message_ids: &[String]) -> Result<()> {
+        if message_ids.is_empty() {
+            return Ok(());
+        }
+        self.col::<Document>(COL)
+            .update_many(
+                doc! { "_id.channel": channel_id, "mentions": { "$in": message_ids } },
+                doc! { "$pull": { "mentions": { "$in": message_ids } } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
+    }
+
     async fn fetch_unread_mentions(&self, user_id: &str) -> Result<Vec<ChannelUnread>> {
         query! {
             self,
