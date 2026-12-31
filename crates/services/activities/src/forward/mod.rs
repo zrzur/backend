@@ -37,8 +37,11 @@ use rules::Way;
 
 /// How often the API is asked who is still there
 const ASK_EVERY: Duration = Duration::from_secs(4);
-/// Without an answer for this long everybody is out: no answer means no
+/// Without an answer for this long nothing passes: no answer means no. The
+/// seats rest until the API says again who may be here.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Without an answer for this long the seats are gone
+const FORGOTTEN: Duration = Duration::from_secs(10 * 60);
 /// After this the page has to be opened again
 const LONGEST: Duration = Duration::from_secs(4 * 60 * 60);
 /// Sessions in one question, so that one slow one holds up few
@@ -192,8 +195,9 @@ struct Seat {
     since: Instant,
     /// the last time the API said they may be here
     heard: Instant,
-    /// dropped with the seat: everything of this person that runs then ends
-    _there: watch::Sender<()>,
+    /// dropped with the seat: everything of this person that runs then ends.
+    /// None while the seat rests
+    there: Option<watch::Sender<()>>,
 }
 
 pub struct Gate {
@@ -479,12 +483,17 @@ impl Gate {
             return Err(plain(StatusCode::SERVICE_UNAVAILABLE, "too many people"));
         }
         let id = secret();
-        seats.insert(id.clone(), Seat { guest, since, heard: since, _there: there });
+        seats.insert(id.clone(), Seat { guest, since, heard: since, there: Some(there) });
         Ok(id)
     }
 
-    fn guest(&self, app: &str, headers: &HeaderMap) -> Option<Guest> {
-        self.seats.lock().unwrap().get(cookie(headers)?).map(|s| s.guest.clone()).filter(|g| g.ticket.app == app)
+    fn guest(&self, app: &str, headers: &HeaderMap) -> Result<Guest, Page> {
+        let seats = self.seats.lock().unwrap();
+        match cookie(headers).and_then(|id| seats.get(id)).filter(|seat| seat.guest.ticket.app == app) {
+            Some(seat) if seat.there.is_some() => Ok(seat.guest.clone()),
+            Some(_) => Err(plain(StatusCode::SERVICE_UNAVAILABLE, "nobody can say who is here: try again soon")),
+            None => Err(plain(StatusCode::FORBIDDEN, "no seat in this session")),
+        }
     }
 
     /// Takes the seats of those the API does not name any more in a session
@@ -500,8 +509,14 @@ impl Gate {
             if !concerned {
                 return true;
             }
+            let stays = answer.sessions.iter().any(|(id, people)| *id == ticket.session && people.contains(&ticket.person));
             seat.heard = asked;
-            answer.sessions.iter().any(|(id, people)| *id == ticket.session && people.contains(&ticket.person))
+            // an answer that took too long wakes nobody
+            if stays && seat.there.is_none() && asked.elapsed() < PATIENCE {
+                let (there, here) = watch::channel(());
+                (seat.there, seat.guest.here) = (Some(there), here);
+            }
+            stays
         });
     }
 
@@ -550,9 +565,15 @@ impl Gate {
         futures::future::join_all(questions).await;
     }
 
-    /// Seats nothing good was heard about for too long, and the oldest
+    /// Seats nothing good was heard about for too long rest, then go, and so
+    /// do the oldest
     fn sweep(&self) {
-        self.seats.lock().unwrap().retain(|_, seat| seat.heard.elapsed() < PATIENCE && seat.since.elapsed() < LONGEST);
+        self.seats.lock().unwrap().retain(|_, seat| {
+            if seat.heard.elapsed() >= PATIENCE {
+                seat.there = None;
+            }
+            seat.heard.elapsed() < FORGOTTEN && seat.since.elapsed() < LONGEST
+        });
         self.spent.lock().unwrap().retain(|_, spent| Arc::strong_count(spent) > 1 || !spent.old());
     }
 
@@ -722,7 +743,10 @@ impl Gate {
         if path == "/.zrzur/print" && method == Method::POST {
             return self.print(&app, body).await;
         }
-        let Some(guest) = self.guest(&app, &headers) else { return plain(StatusCode::FORBIDDEN, "no seat in this session") };
+        let guest = match self.guest(&app, &headers) {
+            Ok(guest) => guest,
+            Err(no) => return no,
+        };
         if path == "/.zrzur/frame" && method == Method::GET {
             return wrapper(&guest);
         }

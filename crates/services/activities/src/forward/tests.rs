@@ -594,7 +594,47 @@ async fn who_leaves_is_out_with_everything() {
         seat.heard -= PATIENCE;
     }
     w.s.gate.sweep();
+    assert_eq!(w.get("/echo", &[("cookie", &b)]).await.status(), 503);
+}
+
+/// The API was away, for a new version of it for example: nothing passes in
+/// that time, and then the same page goes on with the seat it has
+#[tokio::test]
+async fn the_api_comes_back_and_the_page_goes_on() {
+    let w = World::new().await;
+    let (a, b) = (w.sit("1", "7").await, w.sit("2", "8").await);
+    let mut ws = w.socket(&a, "", "/live").await.unwrap();
+    let away = |by: Duration| {
+        for seat in w.s.gate.seats.lock().unwrap().values_mut() {
+            seat.heard -= by;
+        }
+        w.s.gate.sweep();
+    };
+    w.api.up.store(false, Relaxed);
+    away(PATIENCE);
+    assert_eq!(closed(&mut ws, 3).await, 1008);
+    w.s.gate.look().await;
+    assert_eq!(w.get("/echo", &[("cookie", &a)]).await.status(), 503, "no answer means no");
+    assert_eq!(w.socket(&a, "", "/live").await.err(), Some(503));
+
+    // 7 may still be here, 8 has left meanwhile
+    *w.api.people.lock().unwrap() = vec!["7".into()];
+    w.api.up.store(true, Relaxed);
+    w.s.gate.look().await;
+    assert_eq!(w.get("/echo", &[("cookie", &a)]).await.status(), 200);
     assert_eq!(w.get("/echo", &[("cookie", &b)]).await.status(), 403);
+    let mut ws = w.socket(&a, "", "/live").await.expect("the same seat");
+
+    // and whoever leaves later is out as always
+    *w.api.people.lock().unwrap() = vec![];
+    w.s.gate.look().await;
+    assert_eq!(closed(&mut ws, 3).await, 1008);
+    assert_eq!(w.get("/echo", &[("cookie", &a)]).await.status(), 403);
+
+    // not for ever
+    let c = w.sit("3", "9").await;
+    away(FORGOTTEN);
+    assert_eq!(w.get("/echo", &[("cookie", &c)]).await.status(), 403);
 }
 
 #[tokio::test]
@@ -648,7 +688,7 @@ async fn a_fault_is_not_a_no() {
     }
     w.s.gate.look().await;
     w.s.gate.sweep();
-    assert_eq!(status(&a).await, 403);
+    assert_eq!(status(&a).await, 503);
 }
 
 #[tokio::test]
