@@ -93,3 +93,25 @@ mod cors_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod description_tests {
+    use std::collections::BTreeSet;
+
+    use utoipa::OpenApi;
+
+    /// The description at `/scalar` names the routes that exist, no other
+    #[test]
+    fn described_paths_are_the_routes() {
+        let described: BTreeSet<String> =
+            crate::ApiDoc::openapi().paths.paths.keys().cloned().collect();
+        let routes: BTreeSet<String> = include_str!("mod.rs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(".route(\""))
+            // the CORS test above has a route of its own: "/" as well
+            .filter_map(|rest| rest.split('"').next())
+            .map(str::to_string)
+            .collect();
+        assert_eq!(described, routes);
+    }
+}

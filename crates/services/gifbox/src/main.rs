@@ -48,38 +48,38 @@ impl Modify for SecurityAddon {
     }
 }
 
+/// The description shown at `/scalar`
+#[derive(OpenApi)]
+#[openapi(
+    modifiers(&SecurityAddon),
+    paths(
+        routes::categories::categories,
+        routes::root::root,
+        routes::search::search,
+        routes::trending::trending,
+        routes::klipy::categories,
+        routes::klipy::gifs,
+        routes::klipy::media,
+    ),
+    tags(
+        (name = "Misc", description = "Misc routes for microservice."),
+        (name = "GIFs", description = "All routes for requesting GIFs from tenor.")
+    ),
+    components(
+        schemas(
+            revolt_result::Error,
+            revolt_result::ErrorType,
+            types::MediaResult,
+            types::MediaObject,
+        )
+    ),
+)]
+struct ApiDoc;
+
 #[tokio::main]
 async fn main() -> Result<(), std::io::Error> {
     // Configure logging and environment
     revolt_config::configure!(gifbox);
-
-    // Configure API schema
-    #[derive(OpenApi)]
-    #[openapi(
-        modifiers(&SecurityAddon),
-        paths(
-            routes::categories::categories,
-            routes::root::root,
-            routes::search::search,
-            routes::trending::trending,
-            routes::klipy::categories,
-            routes::klipy::gifs,
-            routes::klipy::media,
-        ),
-        tags(
-            (name = "Misc", description = "Misc routes for microservice."),
-            (name = "GIFs", description = "All routes for requesting GIFs from tenor.")
-        ),
-        components(
-            schemas(
-                revolt_result::Error,
-                revolt_result::ErrorType,
-                types::MediaResult,
-                types::MediaObject,
-            )
-        ),
-    )]
-    struct ApiDoc;
 
     let config = config().await;
 

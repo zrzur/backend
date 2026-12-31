@@ -35,7 +35,8 @@ voso_legacy = ""
 voso_legacy_ws = ""
 
 [hosts.livekit]
-worldwide = "ws://127.0.0.1:14706"
+# the port of livekit.example.yml
+worldwide = "ws://127.0.0.1:7880"
 
 [rabbit]
 host = "rabbit"

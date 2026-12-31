@@ -5160,6 +5160,9 @@ mod release_integrity_tests {
         let voice = include_str!("../../../../livekit.example.yml");
         assert!(app.contains(&format!("secret = \"{secret}\"")));
         assert!(voice.contains(&format!("worldwide: {secret}")));
+        // and the app is sent to the port the voice server listens on
+        assert!(voice.starts_with("port: 7880"));
+        assert!(app.contains("worldwide = \"ws://127.0.0.1:7880\""));
     }
 
     #[test]
