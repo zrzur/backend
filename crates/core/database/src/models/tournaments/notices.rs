@@ -207,7 +207,7 @@ pub async fn first_invite_push(tournament: &str, user: &str) -> bool {
         return true;
     };
     let first: std::result::Result<Option<String>, _> = redis_kiss::AsyncCommands::set_options(
-        &mut redis,
+        &mut *redis,
         format!("tournament:invite_push:{tournament}:{user}"),
         1,
         SetOptions::default()
