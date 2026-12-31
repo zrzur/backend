@@ -12,6 +12,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Fixed
 
+- The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
 - Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
 
 ## [27.0.2] - 2026-12-24
