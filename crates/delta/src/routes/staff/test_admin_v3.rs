@@ -362,6 +362,16 @@ async fn a_servers_members_roles_and_channels() {
     let prefix: String = server_owner.username.chars().take(4).collect();
     let (_, found) = get(&harness, &support, &support_token, &format!("{members}?q={}", prefix.to_uppercase())).await;
     assert!(found.as_array().unwrap().iter().any(|m| m["user_id"] == json!(server_owner.id)), "{found}");
+    // the last letter and the last digit: a character "one higher" sorts before them
+    for end in ["z", "Z", "9"] {
+        let start = format!("n{}{end}", &ulid::Ulid::new().to_string()[16..].to_lowercase());
+        let person = revolt_database::User::create(&harness.db, format!("{start}a1"), None, None).await.unwrap();
+        revolt_database::Member::create(&harness.db, &server, &person, None).await.unwrap();
+        for path in [format!("{members}?q={start}"), format!("/staff/users?q={start}")] {
+            let (_, found) = get(&harness, &support, &support_token, &path).await;
+            assert_eq!(found.as_array().unwrap().len(), 1, "{path}: {found}");
+        }
+    }
     let (_, found) = get(&harness, &support, &support_token, &format!("{members}?q={}", server_owner.id)).await;
     assert_eq!(found.as_array().unwrap().len(), 1);
     let (_, found) = get(&harness, &support, &support_token, &format!("{members}?q={}", newcomer.id)).await;

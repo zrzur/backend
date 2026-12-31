@@ -14,6 +14,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 - The repository's front page is shorter and its README says what is where: documents are in `docs/`, how to contribute and the security policy in `.github/`, the Nix shell in `scripts/nix` (`nix develop ./scripts/nix`). Unused files of the original project are gone (`git-town.toml`, `renovate.json`, `Dockerfile.useCurrentArch`, `.vscode`, the old release tasks).
 
+### Fixed
+
+- Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
+
 ## [27.0.2] - 2026-12-24
 
 ### Added
