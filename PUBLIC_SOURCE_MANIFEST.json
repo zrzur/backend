@@ -2566,8 +2566,8 @@
     },
     {
       "path": "crates/core/database/src/models/messages/ops/reference.rs",
-      "sha256": "c3902b807b652de09a8c48b320b77cd195aad14fcb9e6b8d1e939c845e862c53",
-      "bytes": 18583,
+      "sha256": "7713e7fa314944b2683d2e896a183b630a0208b5931b1bb9975f2ce08bcac5a9",
+      "bytes": 18664,
       "category": "product-source-or-build-manifest"
     },
     {
