@@ -190,6 +190,7 @@ mod tests {
 #[cfg(test)]
 mod create_tests {
     use crate::{Emoji, EmojiParent, File, Metadata};
+    use lapin::{ExchangeKind, options::ExchangeDeclareOptions, types::FieldTable};
 
     /// Two uploads that both saw a free place: the limit still holds
     #[tokio::test]
