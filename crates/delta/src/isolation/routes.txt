@@ -93,6 +93,8 @@ owner GET /users/{member}/dm > dm=_id
 owner POST /channels/{dm}/messages {"content":"{mark} dm message"} > dm_message=_id
 
 # What belongs to the owner alone
+owner PATCH /servers/{server}/room_apps {"enabled":true}
+owner POST /bots/{bot}/room_app_links {"title":"{mark} link","custom_id":"game"} > app_link=_id
 owner POST /applications/{bot}/commands {"name":"{mark}cmd","description":"{mark} command"} > command=id
 owner POST /applications/{bot}/servers/{server}/commands {"name":"{mark}local","description":"{mark} command"} > server_command=id
 owner POST /teams {"name":"{mark} team","tag":"{mark}","server":"{server}"} > team=_id
@@ -574,13 +576,16 @@ scoped PUT /bots/<target>/interactions/endpoint | b: {"url":"https://endpoint.in
 scoped POST /bots/<target>/interactions/secret | member
 scoped GET /bots/<target>/invite | open: friend member | member
 scoped POST /bots/<target>/invite | b: {"server":"{server}"} | member | c: owner 409
-scoped DELETE /bots/<target>/room_app | member | c: owner 404
-scoped GET /bots/<target>/room_app | member | c: owner 404
-scoped PUT /bots/<target>/room_app | b: {"developer":"me","max_people":4,"mappings":[],"platforms":["Desktop"],"places":["Room"]} | member | c: owner 400
-scoped GET /bots/<target>/room_app/days | member | c: owner 404
-scoped POST /bots/<target>/room_app/pause | member | c: owner 404
-scoped POST /bots/<target>/room_app/submit | member | c: owner 404
-scoped POST /bots/<target>/room_app/verify_host | b: {"host":"host.invalid","method":"Dns"} | member | c: owner 404
+scoped DELETE /bots/<target>/room_app | member
+scoped GET /bots/<target>/room_app | member
+scoped PUT /bots/<target>/room_app | b: {"developer":"me","description":"new","max_people":4,"mappings":[{"prefix":"/","target":"https://host.invalid"}],"platforms":["desktop"],"places":["voice"]} | member
+scoped GET /bots/<target>/room_app/days | member
+scoped POST /bots/<target>/room_app/pause | member
+scoped POST /bots/<target>/room_app/submit | member
+scoped POST /bots/<target>/room_app/verify_host | b: {"host":"host.invalid","method":"dns"} | member | c: owner 400
+scoped GET /bots/<target>/room_app_links | member
+scoped POST /bots/<target>/room_app_links | b: {"title":"new"} | member
+scoped DELETE /bots/<target>/room_app_links/<link> | p: link=app_link | member
 scoped DELETE /bots/<target>/verification | member | c: owner 404
 scoped GET /bots/<target>/verification | member
 scoped PATCH /bots/<target>/verification | b: {} | member | c: owner 404
@@ -710,7 +715,8 @@ public GET /soundboard/library | c: none | why: Zrzur's own sounds
 public GET /soundboard/library/<id>/audio | p: id==airhorn | c: none | why: Zrzur's own sounds
 
 # Activities
-own GET /room_apps/<app> | p: app=bot
+scoped GET /room_apps/<app> | p: app=bot | member
+scoped GET /room_apps/<app>/links/<link> | p: app=bot link=app_link | member
 own POST /room_apps/ads/<ad>/seen | p: ad=new | b: {"channel":"{voice}"}
 scoped GET /room_apps/shelf | q: channel={voice}
 scoped GET /room_apps/shelf | q: channel={private} | member

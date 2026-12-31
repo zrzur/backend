@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use revolt_database::{AccountAge, CreatorStanding, File, MFATicket, PlatformPermission, PlatformRole};
+use revolt_models::v0;
 use rocket::http::{ContentType, Header, Method};
 use serde_json::Value;
 
@@ -67,6 +68,23 @@ fn common(name: &str) -> Option<String> {
     })
 }
 
+/// The activity of a bot while its owner tries it out: nobody else may know
+fn activity(mark: &str) -> v0::RoomApp {
+    let host = format!("{mark}.birds.org");
+    v0::RoomApp {
+        state: v0::RoomAppState::Testing,
+        developer: format!("{mark} games"),
+        description: format!("{mark} draws"),
+        max_people: 8,
+        mappings: vec![v0::RoomAppMapping { prefix: "/".into(), target: format!("https://{host}") }],
+        platforms: vec![v0::RoomAppPlatform::Desktop],
+        places: vec![v0::RoomAppPlace::Voice],
+        verified_hosts: vec![v0::RoomAppVerifiedHost { host, method: v0::RoomAppProof::Dns, at: 1, lost_at: None }],
+        revision: 1,
+        ..Default::default()
+    }
+}
+
 /// A server with everything switched on: a route that answers "switched off"
 /// says nothing about who may use it
 pub async fn harness() -> TestHarness {
@@ -108,6 +126,8 @@ impl World {
             let name = format!("{}{}", TestHarness::rand_string(), side);
             let (bot, _) = revolt_database::Bot::create(&world.harness.db, name, &owner, None).await.expect("bot");
             world.harness.describe_bot(&bot.id).await;
+            let saved = world.harness.db.save_room_app(&bot.id, None, Some(&activity(mark))).await;
+            assert!(saved.expect("activity"), "the bot has an activity");
             world.set(side, "bot", &bot.id);
             world.passes.insert(format!("bot_{side}"), (Pass::Bot(bot.token.clone()), bot.id.clone()));
             for (number, line) in setup {

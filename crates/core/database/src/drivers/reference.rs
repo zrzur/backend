@@ -164,7 +164,7 @@ macro_rules! every_collection {
             team_applications, team_identities, team_members, team_activity_days, teams,
             team_memberships, team_requests, linked_accounts, saved_messages, e2ee_bundles,
             e2ee_devices, e2ee_key_packages, e2ee_groups, e2ee_commits, e2ee_welcomes,
-            e2ee_archive, message_reminders, scheduled_messages, room_app_ads, room_app_prints,
+            e2ee_archive, message_reminders, scheduled_messages, room_app_ads, room_app_prints, room_app_links,
             room_app_days, room_app_ad_days, room_app_consents, user_notes, price_regions,
             gift_codes, linked_roles, linked_role_claims, community_reviews,
             community_favourites, community_uses, platform_roles, creator_logs,
@@ -191,7 +191,7 @@ macro_rules! every_collection {
             team_applications, team_identities, team_members, team_activity_days, teams,
             team_memberships, team_requests, linked_accounts, saved_messages, e2ee_bundles,
             e2ee_devices, e2ee_key_packages, e2ee_groups, e2ee_commits, e2ee_welcomes,
-            e2ee_archive, message_reminders, scheduled_messages, room_app_ads, room_app_prints,
+            e2ee_archive, message_reminders, scheduled_messages, room_app_ads, room_app_prints, room_app_links,
             room_app_days, room_app_ad_days, room_app_consents, user_notes, price_regions,
             gift_codes, linked_roles, linked_role_claims, community_reviews,
             community_favourites, community_uses, platform_roles, creator_logs,
@@ -263,7 +263,7 @@ impl ReferenceDb {
             team_applications, team_identities, team_members, team_activity_days, teams,
             team_memberships, team_requests, linked_accounts, saved_messages, e2ee_bundles,
             e2ee_devices, e2ee_key_packages, e2ee_groups, e2ee_commits, e2ee_welcomes,
-            e2ee_archive, message_reminders, scheduled_messages, room_app_ads, room_app_prints,
+            e2ee_archive, message_reminders, scheduled_messages, room_app_ads, room_app_prints, room_app_links,
             room_app_days, room_app_ad_days, room_app_consents, user_notes, price_regions,
             gift_codes, linked_roles, linked_role_claims, community_reviews,
             community_favourites, community_uses, platform_roles, creator_logs,
@@ -336,6 +336,7 @@ impl ReferenceDb {
         *scheduled_messages.lock().await = other.scheduled_messages.lock().await.clone();
         *room_app_ads.lock().await = other.room_app_ads.lock().await.clone();
         *room_app_prints.lock().await = other.room_app_prints.lock().await.clone();
+        *room_app_links.lock().await = other.room_app_links.lock().await.clone();
         *room_app_days.lock().await = other.room_app_days.lock().await.clone();
         *room_app_ad_days.lock().await = other.room_app_ad_days.lock().await.clone();
         *room_app_consents.lock().await = other.room_app_consents.lock().await.clone();
