@@ -58,8 +58,8 @@
     },
     {
       "path": ".github/workflows/source-check.yml",
-      "sha256": "cc73ec1053bf897ac911e6675bfbd224a0d110f83878bac17959f0d23c6aa9ca",
-      "bytes": 1158,
+      "sha256": "b17ccd7264584c1132e0b16f8e4e3b1615e0664dcb9c6be4bcf66da9e57dd87c",
+      "bytes": 1100,
       "category": "reviewed-build-and-ci"
     },
     {
@@ -220,8 +220,8 @@
     },
     {
       "path": "RELEASE.json",
-      "sha256": "b1f5942490378e5dd0b2905457a9f847ac8c424ac0df1ff697eec3855075060c",
-      "bytes": 308,
+      "sha256": "dfd1b948d0c58772d16d9f9e77b80e89555cc53a902257ed08e54234b81a63ec",
+      "bytes": 312,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9394,8 +9394,8 @@
     },
     {
       "path": "scripts/check-version.sh",
-      "sha256": "3c43bb7448d3f0461d9608e3ef45c358e23981a6c4c2aee35cdf8dd784a469ec",
-      "bytes": 1203,
+      "sha256": "4cff17c42b6454f3873c38bd0a13136dcd6bf0ffd41c19b5c82e29d993d2c51c",
+      "bytes": 1208,
       "category": "reviewed-build-and-ci"
     },
     {
