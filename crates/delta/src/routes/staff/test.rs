@@ -3651,7 +3651,7 @@ async fn a_security_change_of_higher_staff_is_refused() {
     assert_eq!(denied(audit_actions(&harness).await), 1);
 
     // asked while they were an ordinary person, who became staff since
-    let raw = TestHarness::rand_string() + &"r".repeat(40);
+    let raw = format!("{}{}", TestHarness::rand_string(), "r".repeat(40));
     let target = member(&harness, vec![]).await;
     harness
         .db
