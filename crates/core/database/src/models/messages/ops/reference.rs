@@ -3,7 +3,6 @@ use crate::{
     Metadata, PartialMessage, ReferenceDb,
 };
 use revolt_models::v0::{MessageHas, MessageSort};
-use futures::future::try_join_all;
 use indexmap::IndexSet;
 use revolt_result::Result;
 use std::collections::HashMap;
@@ -172,7 +171,9 @@ impl AbstractMessages for ReferenceDb {
 
     /// Fetch multiple messages by given IDs
     async fn fetch_messages_by_id(&self, ids: &[String]) -> Result<Vec<Message>> {
-        try_join_all(ids.iter().map(|id| self.fetch_message(id))).await
+        // like MongoDB: ids that are not there are left out
+        let messages = self.messages.lock().await;
+        Ok(ids.iter().filter_map(|id| messages.get(id).cloned()).collect())
     }
 
     /// Fetch messages that mention a user
