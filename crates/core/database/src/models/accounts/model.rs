@@ -1058,6 +1058,21 @@ impl Account {
         }
     }
 
+    /// The password again, asked of somebody who is signed in. Wrong ones are
+    /// counted per account (five in fifteen minutes, then a pause), so a
+    /// session in the wrong hands is no way to find the password out. Counted
+    /// apart from the two-factor answers: a right password must not clear those.
+    pub async fn confirm_password(&self, plaintext_password: &str) -> Result<()> {
+        use crate::util::mfa_limit::{clear_mfa_failures, reserve_mfa_attempt};
+        let counted = format!("password:{}", self.id);
+        if !reserve_mfa_attempt(&counted).await {
+            return Err(create_error!(LockedOut));
+        }
+        self.verify_password(plaintext_password).await?;
+        clear_mfa_failures(&counted).await;
+        Ok(())
+    }
+
     /// After a right password: a hash from before the pepper is made again
     /// with it (0024). Saved by the caller's next save, or here.
     pub async fn upgrade_password_hash(&mut self, db: &Database, plaintext_password: &str) -> Result<()> {
