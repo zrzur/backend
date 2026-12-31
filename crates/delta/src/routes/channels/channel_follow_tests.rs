@@ -169,7 +169,7 @@ async fn published_messages_are_copied_edited_and_deleted() {
 
     let quiet = s.send(json!({ "content": "not for outside" })).await;
     let id = s
-        .send(json!({ "content": format!("hello @everyone <@{}>", s.follower.1.id), "flags": 4 }))
+        .send(json!({ "content": format!("hello @everyone <@{}>", s.follower.1.id) }))
         .await;
     drain(&s.harness.db).await;
     assert!(s.copies(&id).await.is_empty(), "only publishing copies");
@@ -407,7 +407,8 @@ async fn follows_end_with_what_they_hang_on() {
 
     let s = setup().await;
     s.followed().await;
-    s.call(&s.publisher.0, Delete, format!("/servers/{}", s.origin_server.id), None).await;
+    // as the route does it once the owner has confirmed (a ticket)
+    s.harness.db.delete_server(&s.origin_server.id).await.unwrap();
     assert!(s.harness.db.fetch_channel_follows(&s.channel).await.unwrap().is_empty());
 }
 

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use revolt_database::{AccountAge, CreatorStanding, File, MFATicket, PlatformPermission, PlatformRole};
+use revolt_database::{AccountAge, CreatorStanding, File, MFATicket, Metadata, PlatformPermission, PlatformRole};
 use revolt_models::v0;
 use rocket::http::{ContentType, Header, Method};
 use serde_json::Value;
@@ -95,6 +95,7 @@ pub async fn harness() -> TestHarness {
         features.message_forwarding_enabled = true;
         features.polls_enabled = true;
         features.server_events_enabled = true;
+        features.server_event_public_links = true;
         features.join_by_link_enabled = true;
         features.bot_dms_enabled = true;
         features.voice_clips_enabled = true;
@@ -151,7 +152,9 @@ impl World {
     /// Ids and codes long enough that finding one in a record is no accident
     pub fn ids(&self, side: char) -> Vec<String> {
         let map = if side == 'a' { &self.a } else { &self.b };
-        map.iter().filter(|(name, id)| *name != "stranger" && id.len() >= 20).map(|(_, id)| id.clone()).collect()
+        // the banned and the removed one are outside: their own things are not A's
+        let outside = ["stranger", "banned", "removed"];
+        map.iter().filter(|(name, id)| !outside.contains(&name.as_str()) && id.len() >= 20).map(|(_, id)| id.clone()).collect()
     }
 
     async fn person(&mut self, name: &str) -> String {
@@ -197,12 +200,19 @@ impl World {
         if who == "file" {
             let uploader = self.value(side, third);
             let id = format!("{}{}", TestHarness::rand_string(), ulid::Ulid::new());
+            // a sound counts only with the length the file server measured
+            let picture = TestHarness::listing_picture(second);
+            let metadata = match second {
+                "sounds" => Metadata::Audio { duration_ms: Some(1000) },
+                _ => picture.metadata.clone(),
+            };
             let file = File {
+                metadata,
                 id: id.clone(),
                 uploader_id: Some(uploader),
                 filename: format!("{}.png", self.value(side, "mark")),
                 hash: Some(id.clone()),
-                ..TestHarness::listing_picture(second)
+                ..picture
             };
             self.harness.db.insert_attachment(&file).await.map_err(|error| format!("{error:?}"))?;
             self.set(side, wanted.trim(), &id);

@@ -117,7 +117,7 @@ mod tests {
             let status = ask(Patch, password, json!({ "password": new, "current_password": "wrong one" })).await;
             assert_eq!(status, Status::Unauthorized);
         }
-        let email = json!({ "email": "other@example.com", "current_password": "wrong one" });
+        let email = json!({ "email": "other@zrzur.cc", "current_password": "wrong one" });
         assert_eq!(ask(Patch, "/auth/account/change/email", email).await, Status::Unauthorized);
         let name = json!({ "username": "another", "password": "wrong one" });
         assert_eq!(ask(Patch, "/users/@me/username", name.clone()).await, Status::Unauthorized);

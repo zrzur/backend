@@ -437,6 +437,10 @@ impl State {
         let server_ids: Vec<String> = members.iter().map(|x| x.id.server.clone()).collect();
         let servers = db.fetch_servers(&server_ids).await?;
         self.cache.servers = servers.iter().cloned().map(|x| (x.id.clone(), x)).collect();
+        // before any right is worked out below: by the roles of now, not those
+        // this session knew when it was last told everything
+        self.cache.members =
+            members.iter().cloned().map(|x| (x.id.server.clone(), x)).collect();
 
         // Collect channel ids from servers.
         let mut channel_ids = vec![];

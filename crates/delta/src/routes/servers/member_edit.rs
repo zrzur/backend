@@ -954,8 +954,10 @@ mod test {
         let (_, _, owner) = harness.new_user().await;
         let (_, bot) = harness.new_bot(&owner).await;
         Member::create(&harness.db, &setup.server, &bot, None).await.unwrap();
-        set_channel_node(setup.to.id(), "voicetest").await.unwrap();
         for room in [&setup.from, &setup.to] {
+            // no such voice server: none can be asked, whether or not one
+            // runs beside the tests
+            set_channel_node(room.id(), "away").await.unwrap();
             create_voice_state(&UserVoiceChannel::from_channel(room), &bot.id, Timestamp::now_utc())
                 .await
                 .unwrap();
@@ -970,7 +972,7 @@ mod test {
         assert!(get_user_voice_channels(&setup.target.id).await.unwrap().is_empty());
         for room in [&setup.from, &setup.to] {
             assert!(is_voice_reentry_revoked(room.id(), &setup.target.id).await.unwrap());
-            // no voice server answers in this test: it is asked again later
+            // the voice server is away in this test: it is asked again later
             assert!(is_voice_removal_waiting(room.id(), &setup.target.id).await.unwrap());
         }
     }

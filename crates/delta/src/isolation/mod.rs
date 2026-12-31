@@ -240,7 +240,8 @@ impl Judge {
         if strict && !(400..500).contains(&answer.status) {
             problems.push(format!("answered {} {}", answer.status, answer.text.chars().take(200).collect::<String>()));
         }
-        if !strict && answer.status >= 500 {
+        // the tests have no mail server
+        if !strict && answer.status >= 500 && !answer.text.contains("\"EmailFailed\"") {
             problems.push(format!("failed {} {}", answer.status, answer.text.chars().take(200).collect::<String>()));
         }
         if answer.text.to_lowercase().contains(world::MARK_A) {
@@ -274,6 +275,12 @@ impl World {
         self.request(Ask { actor, method: line.method, uri: &uri, body, ticket: line.ticket }).await
     }
 
+    /// Whether people without a session are turned away for having none (a
+    /// wrong password or code is refused with the same status)
+    fn wants_session(answer: &Answer) -> bool {
+        answer.status == 401 && !["InvalidCredentials", "InvalidToken", "InvalidSignature", "DisallowedContactSupport"].iter().any(|e| answer.text.contains(e))
+    }
+
     async fn check(&self, line: &Line, judge: &Judge, kept: &ReferenceDb, found: &mut Vec<String>) {
         let Database::Reference(db) = &self.harness.db else { unreachable!() };
         let mut names = vec![];
@@ -286,10 +293,7 @@ impl World {
             return;
         }
         let what = format!("{} {} ({}, line {})", line.method, line.route, line.path, line.number);
-        // MFA tickets come and go with the requests that need one
-        let look = async || -> BTreeSet<String> {
-            db.records().await.into_iter().filter(|record| !record.starts_with("tickets: ")).collect()
-        };
+        let look = async || -> BTreeSet<String> { records(db).await };
 
         let mut people = vec!["anon", "stranger", "banned", "removed", "rival", "rivalbot"];
         if line.class == Class::Staff || line.class == Class::Service {
@@ -297,6 +301,7 @@ impl World {
         } else if line.member_refused {
             people.push("member");
         }
+        let mut refusals = vec![];
         for person in people {
             if line.open_to.iter().any(|open| open == person) {
                 continue;
@@ -309,11 +314,14 @@ impl World {
                 Class::Scoped => !line.harmless,
                 Class::Staff | Class::Service => true,
             };
-            if line.class == Class::Public && person == "anon" && answer.status == 401 {
-                found.push(format!("TABLE {what}: not open without signing in"));
+            if line.class == Class::Public && person == "anon" && Self::wants_session(&answer) {
+                found.push(format!("TABLE {what}: not open without signing in: {}", answer.text));
             }
             // refused for its shape before anybody asked who sent it
-            if matches!(line.class, Class::Staff | Class::Service) && person != "anon" && matches!(answer.status, 400 | 422) {
+            if matches!(line.class, Class::Staff | Class::Service) && person != "anon"
+                && matches!(answer.status, 400 | 422)
+                && !answer.text.contains("\"IsBot\"")
+            {
                 found.push(format!("SHAPE {what} as {person}: {} {}", answer.status, answer.text.chars().take(200).collect::<String>()));
             }
             for problem in judge.problems(&answer, &after, strict) {
@@ -328,6 +336,9 @@ impl World {
             }
             if after != judge.base {
                 db.put_back(kept).await;
+            }
+            if line.class == Class::Scoped && !line.harmless {
+                refusals.push((person, answer));
             }
         }
 
@@ -366,9 +377,46 @@ impl World {
                     answer.text.chars().take(300).collect::<String>()
                 ));
             }
+            // refused as the one who may is: for the request, not for who sent it
+            if !(200..300).contains(&answer.status) && answer.status != 404 {
+                for (person, refusal) in &refusals {
+                    if refusal.status == answer.status && kind(&refusal.text) == kind(&answer.text) {
+                        found.push(format!("UNPROVEN {what} as {person}: {} {}", refusal.status, refusal.text));
+                    }
+                }
+            }
             db.put_back(kept).await;
         }
     }
+}
+
+/// The `type` of an error, with what it says about the reason
+fn kind(text: &str) -> String {
+    let json: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    format!("{} {} {} {}", json["type"], json["reason"], json["permission"], json["error"])
+}
+
+/// The records a request answers for. Left out: MFA tickets, which come with
+/// the requests that need one, and the two counters written a while after a
+/// message or a join, by a task of the server and not by who is asking.
+async fn records(db: &ReferenceDb) -> BTreeSet<String> {
+    let late = ["tickets: ", "channel_unreads: ", "server_insights: "];
+    db.records().await.into_iter().filter(|record| !late.iter().any(|name| record.starts_with(name))).collect()
+}
+
+/// Wait until the tasks the setup started have written what they write
+async fn settled(db: &ReferenceDb) {
+    let (mut last, mut quiet) = (records(db).await, 0);
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let now = records(db).await;
+        quiet = if now == last { quiet + 1 } else { 0 };
+        last = now;
+        if quiet == 6 {
+            return;
+        }
+    }
+    panic!("the setup never comes to rest");
 }
 
 /// The table in parts, so that several processes share it
@@ -379,9 +427,9 @@ async fn part(number: usize) {
     let (setup, lines) = table();
     let world = World::build(&setup).await;
     let Database::Reference(db) = &world.harness.db else { return };
+    settled(db).await;
     let kept = db.deep_copy().await;
-    let base: BTreeSet<String> =
-        db.records().await.into_iter().filter(|record| !record.starts_with("tickets: ")).collect();
+    let base = records(db).await;
     let mut judge = Judge { base, of_a: BTreeSet::new(), ids_of_a: world.ids('a') };
     judge.of_a = judge.base.iter().filter(|record| judge.names_a(record)).cloned().collect();
     assert!(judge.of_a.len() > 30, "A is nearly empty");

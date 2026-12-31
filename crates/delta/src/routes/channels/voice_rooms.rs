@@ -62,14 +62,14 @@ pub async fn make_room(
     else {
         return Err(create_error!(NotAVoiceChannel));
     };
-    if !maker_voice.maker {
-        return Err(create_error!(InvalidOperation));
-    }
-
+    // first who is asking: an outsider learns nothing about the channel
     let mut query = perms(db, &user).channel(&maker);
     calculate_channel_permissions(&mut query)
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::Connect)?;
+    if !maker_voice.maker {
+        return Err(create_error!(InvalidOperation));
+    }
     revolt_database::util::age::assert_can_view_channel(db, &user, &maker).await?;
     revolt_database::util::verification::assert_can_talk(db, &user, &maker).await?;
 
@@ -242,6 +242,10 @@ async fn room_of(db: &Database, user: &User, target: Reference<'_>) -> Result<Ro
     else {
         return Err(create_error!(NotAVoiceChannel));
     };
+    let mut query = perms(db, user).channel(&channel);
+    calculate_channel_permissions(&mut query)
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
     let Some(owner) = &voice.temporary else {
         return Err(create_error!(InvalidOperation));
     };

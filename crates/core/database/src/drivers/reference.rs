@@ -228,6 +228,10 @@ impl ReferenceDb {
             // a record starts at one level of indentation and ends before the next one
             let mut record = String::new();
             for line in text.lines().skip(1) {
+                // the end of the collection, not of its last record
+                if matches!(line, "}" | "]") {
+                    continue;
+                }
                 let inside = line.strip_prefix("    ").unwrap_or("");
                 let closes = inside.starts_with(['}', ')', ']']);
                 if !inside.is_empty() && !inside.starts_with(' ') && !closes && !record.is_empty() {

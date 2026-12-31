@@ -167,9 +167,6 @@ pub async fn authorize(
             .as_deref()
             .ok_or_else(|| invalid("choose a server to add the bot to"))?;
         let server = db.fetch_server(server_id).await?;
-        if db.fetch_member(&server.id, &request.bot.id).await.is_ok() {
-            return Err(create_error!(AlreadyInServer));
-        }
         install_bot(
             db,
             &user,
