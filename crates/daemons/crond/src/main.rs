@@ -72,6 +72,8 @@ async fn main() {
         cron_task_wrapper(server_events::task, db.clone(), amqp.clone()),
         cron_task_wrapper(tournaments::task, db.clone(), amqp.clone()),
         cron_task_wrapper(message_reminders::task, db.clone(), amqp.clone()),
+        cron_task_wrapper(archive_threads::task, db.clone(), amqp.clone()),
+        cron_task_wrapper(channel_follows::task, db.clone(), amqp.clone()),
         cron_task_wrapper(expire_statuses::task, db.clone(), amqp.clone()),
         cron_task_wrapper(server_insights::task, db.clone(), amqp.clone()),
         cron_task_wrapper(support_retention::task, db.clone(), amqp.clone()),

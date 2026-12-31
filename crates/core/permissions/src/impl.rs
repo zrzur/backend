@@ -249,6 +249,14 @@ async fn granted_in_channel<P: PermissionQuery>(query: &mut P) -> PermissionValu
         permissions.apply(member_override);
     }
 
+    // a private thread: nothing for whoever was not added to it, except the
+    // people who keep order in its channel
+    if !permissions.has(ChannelPermission::ManageMessages as u64)
+        && query.is_thread_closed_to_us().await
+    {
+        permissions.revoke_all();
+    }
+
     permissions
 }
 

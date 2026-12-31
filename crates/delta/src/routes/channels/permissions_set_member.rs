@@ -43,6 +43,10 @@ pub async fn set_member_permissions(
     let Some(server) = query.server_ref() else {
         return Err(create_error!(InvalidOperation));
     };
+    // these are the people of a private thread, added and removed there
+    if channel.is_private_thread() {
+        return Err(create_error!(InvalidOperation));
+    }
 
     // only members of this server; others only below one's own rank. One's own
     // entry is allowed (a bot keeps itself in a room it hides from everyone);

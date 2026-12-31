@@ -9,6 +9,7 @@ mod automod_embed_tests;
 #[cfg(test)]
 mod channel_default_permissions_tests;
 mod channel_fetch;
+mod channel_follows;
 mod group_add_member;
 mod group_create;
 mod group_remove_member;
@@ -179,6 +180,8 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         threads::create_thread,
         threads::list_threads,
         threads::edit_thread,
+        threads::add_thread_member,
+        threads::remove_thread_member,
         message_react::react_message,
         message_unreact::unreact_message,
         message_clear_reactions::clear_reactions,
@@ -186,6 +189,11 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         message_polls::unvote,
         message_polls::voters,
         message_polls::end,
+        channel_follows::follow_channel,
+        channel_follows::fetch_followers,
+        channel_follows::fetch_follows,
+        channel_follows::unfollow_channel,
+        channel_follows::publish_message,
         webhook_create::create_webhook,
         webhook_fetch_all::fetch_webhooks,
     ]
@@ -193,5 +201,9 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
 
 #[cfg(test)]
 mod thread_tests;
+#[cfg(test)]
+mod channel_follow_tests;
+#[cfg(test)]
+mod private_thread_tests;
 #[cfg(test)]
 mod thread_permission_tests;

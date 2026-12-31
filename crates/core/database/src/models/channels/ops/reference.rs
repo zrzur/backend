@@ -3,7 +3,7 @@ use std::collections::hash_map::Entry;
 use super::AbstractChannels;
 use crate::util::ChunkedDatabaseGenerator;
 use crate::ReferenceDb;
-use crate::{Channel, FieldsChannel, Invite, PartialChannel};
+use crate::{Channel, FieldsChannel, Invite, PartialChannel, ThreadInformation};
 use revolt_permissions::OverrideField;
 use revolt_result::Result;
 
@@ -66,6 +66,7 @@ impl AbstractChannels for ReferenceDb {
         archived: bool,
         before: Option<&str>,
         limit: i64,
+        viewer: Option<&str>,
     ) -> Result<Vec<Channel>> {
         let channels = self.channels.lock().await;
         let mut threads: Vec<Channel> = channels
@@ -80,6 +81,7 @@ impl AbstractChannels for ReferenceDb {
                     of == parent
                         && thread.as_ref().is_some_and(|t| t.archived) == archived
                         && before.is_none_or(|before| id.as_str() < before)
+                        && viewer.is_none_or(|viewer| !channel.private_thread_excludes(viewer))
                 }
                 _ => false,
             })
@@ -91,7 +93,13 @@ impl AbstractChannels for ReferenceDb {
     }
 
     /// Active threads of these channels, newest first
-    async fn fetch_active_threads(&self, parents: &[String], limit: i64) -> Result<Vec<Channel>> {
+    async fn fetch_active_threads(
+        &self,
+        parents: &[String],
+        limit: i64,
+        viewer: &str,
+        moderated: &[String],
+    ) -> Result<Vec<Channel>> {
         let channels = self.channels.lock().await;
         let mut threads: Vec<Channel> = channels
             .values()
@@ -100,7 +108,11 @@ impl AbstractChannels for ReferenceDb {
                     parent: Some(of),
                     thread,
                     ..
-                } => parents.contains(of) && !thread.as_ref().is_some_and(|t| t.archived),
+                } => {
+                    parents.contains(of)
+                        && !thread.as_ref().is_some_and(|t| t.archived)
+                        && (moderated.contains(of) || !channel.private_thread_excludes(viewer))
+                }
                 _ => false,
             })
             .cloned()
@@ -108,6 +120,81 @@ impl AbstractChannels for ReferenceDb {
         threads.sort_by(|a, b| b.id().cmp(a.id()));
         threads.truncate(limit.max(0) as usize);
         Ok(threads)
+    }
+
+    async fn fetch_private_threads_of_member(
+        &self,
+        server_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<Channel>> {
+        let channels = self.channels.lock().await;
+        Ok(channels
+            .values()
+            .filter(|channel| {
+                channel.is_private_thread()
+                    && matches!(channel, Channel::TextChannel { server, member_permissions, .. }
+                        if server == server_id && member_permissions.contains_key(user_id))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn count_thread_message(
+        &self,
+        channel_id: &str,
+        archive_at: i64,
+    ) -> Result<Option<ThreadInformation>> {
+        let mut channels = self.channels.lock().await;
+        let Some(Channel::TextChannel {
+            thread: Some(thread),
+            ..
+        }) = channels.get_mut(channel_id)
+        else {
+            return Ok(None);
+        };
+        let before = thread.clone();
+        thread.message_count += 1;
+        thread.archived = false;
+        thread.archive_at = Some(archive_at);
+        Ok(Some(before))
+    }
+
+    async fn fetch_threads_to_archive(&self, now: i64, limit: i64) -> Result<Vec<Channel>> {
+        let channels = self.channels.lock().await;
+        let mut due: Vec<(i64, Channel)> = channels
+            .values()
+            .filter_map(|channel| match channel {
+                Channel::TextChannel {
+                    thread: Some(thread),
+                    ..
+                } => thread
+                    .archive_at
+                    .filter(|at| *at <= now)
+                    .map(|at| (at, channel.clone())),
+                _ => None,
+            })
+            .collect();
+        due.sort_by_key(|(at, _)| *at);
+        due.truncate(limit.max(0) as usize);
+        Ok(due.into_iter().map(|(_, channel)| channel).collect())
+    }
+
+    async fn archive_quiet_thread(&self, channel_id: &str, now: i64) -> Result<Option<Channel>> {
+        let mut channels = self.channels.lock().await;
+        let Some(channel) = channels.get_mut(channel_id) else {
+            return Ok(None);
+        };
+        match channel {
+            Channel::TextChannel {
+                thread: Some(thread),
+                ..
+            } if thread.archive_at.is_some_and(|at| at <= now) => {
+                thread.archived = true;
+                thread.archive_at = None;
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(channel.clone()))
     }
 
     /// Fetch all direct messages for a user
@@ -223,6 +310,32 @@ impl AbstractChannels for ReferenceDb {
         }
     }
 
+    async fn set_channel_member_permission(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        permissions: Option<OverrideField>,
+    ) -> Result<Channel> {
+        let mut channels = self.channels.lock().await;
+        let channel = channels
+            .get_mut(channel_id)
+            .ok_or_else(|| create_error!(NotFound))?;
+        if let Channel::TextChannel {
+            member_permissions, ..
+        } = channel
+        {
+            match permissions {
+                Some(permissions) => {
+                    member_permissions.insert(user_id.to_string(), permissions);
+                }
+                None => {
+                    member_permissions.remove(user_id);
+                }
+            }
+        }
+        Ok(channel.clone())
+    }
+
     // Update channel
     async fn update_channel(
         &self,
@@ -284,6 +397,11 @@ impl AbstractChannels for ReferenceDb {
                 Invite::Server { channel: id, .. } | Invite::Group { channel: id, .. } => {
                     id != channel.id()
                 }
+            });
+
+            // ...who follows it and what it follows
+            self.channel_follows.lock().await.retain(|_, follow| {
+                follow.origin != channel.id() && follow.channel != channel.id()
             });
 
             // ...and its webhooks

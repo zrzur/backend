@@ -364,11 +364,13 @@ impl Member {
         server: &Server,
         user_id: &str,
     ) -> Result<()> {
-        // only the channels that hold an entry for them are read
-        for mut channel in db
+        // only the channels that hold an entry for them are read, and the
+        // private threads they were in (coming back does not bring them back)
+        let mut channels = db
             .fetch_channels_with_member_override(&server.channels, user_id)
-            .await?
-        {
+            .await?;
+        channels.extend(db.fetch_private_threads_of_member(&server.id, user_id).await?);
+        for mut channel in channels {
             channel
                 .set_member_permission(db, user_id, revolt_permissions::OverrideField { a: 0, d: 0 })
                 .await?;
@@ -384,6 +386,13 @@ impl Member {
         intention: RemovalIntention,
         silent: bool,
     ) -> Result<()> {
+        // Put out of the server: the follows of its announcement channels they
+        // set up elsewhere end. Who leaves by themselves keeps them: a follow
+        // belongs to the channel it arrives in and carries only what everyone
+        // here sees; a ban later still ends it.
+        if !matches!(intention, RemovalIntention::Leave) {
+            db.delete_channel_follows_by(Some(&server.id), &self.id.user).await?;
+        }
         db.soft_delete_member(&self.id).await?;
         #[cfg(feature = "voice")]
         if let Err(error) = crate::voice::leave_activity_in(&server.channels, &self.id.user).await {

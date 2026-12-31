@@ -200,6 +200,11 @@ async fn calculate_members_permissions<'a>(
         } => query.database.fetch_channel(parent).await.ok(),
         _ => None,
     };
+    // a private thread is open to the people added to it only, and a thread
+    // without its parent to nobody (moderators excepted, below)
+    let thread = channel.clone();
+    let orphan =
+        parent.is_none() && matches!(thread, Channel::TextChannel { parent: Some(_), .. });
     let channel = parent.as_ref().unwrap_or(channel);
     let Channel::TextChannel {
         member_permissions, ..
@@ -336,6 +341,13 @@ async fn calculate_members_permissions<'a>(
         // the member's own override wins over every role
         if let Some(member_override) = channel_member_permissions.get(&user.id) {
             permission.apply((*member_override).into());
+        }
+
+        if (orphan || thread.private_thread_excludes(&user.id))
+            && !permission.has(ChannelPermission::ManageMessages as u64)
+            && !permission.has(ChannelPermission::Administrator as u64)
+        {
+            permission.revoke_all();
         }
 
         if member.in_timeout() {

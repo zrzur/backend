@@ -9,7 +9,8 @@ use rocket::{serde::json::Json, State};
 
 /// # Fetch Group Members
 ///
-/// Retrieves all users who are part of this group.
+/// Retrieves all users who are part of this group, or who were added to this
+/// private thread.
 ///
 /// This may not return full user information if users are not friends but have mutual connections.
 #[openapi(tag = "Groups")]
@@ -25,7 +26,12 @@ pub async fn fetch_members(
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
 
-    if let Channel::Group { recipients, .. } = channel {
+    let recipients = match channel {
+        Channel::Group { recipients, .. } => Some(recipients),
+        channel if channel.is_private_thread() => Some(channel.private_thread_members()),
+        _ => None,
+    };
+    if let Some(recipients) = recipients {
         let mut users = User::fetch_many_ids_as_mutuals(db, &user, &recipients).await?;
         revolt_database::hide_presence(db, &user, &mut users).await;
         Ok(Json(users))

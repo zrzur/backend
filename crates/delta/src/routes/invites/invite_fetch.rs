@@ -33,11 +33,20 @@ pub async fn fetch(db: &State<Database>, target: Reference<'_>) -> Result<Json<v
                     let server = db.fetch_server(&server).await?;
                     // an invite can point at a channel hidden from everyone
                     // (a staff room): the preview must not name it
-                    let shown = db
-                        .fetch_channel(&id)
-                        .await
-                        .map(|channel| everyone_sees(&channel, &server))
-                        .unwrap_or(false);
+                    let shown = match db.fetch_channel(&id).await {
+                        Ok(channel) if channel.is_private_thread() => false,
+                        // a thread is seen by who sees its channel
+                        Ok(channel) => {
+                            match revolt_database::util::threads::thread_parent(db, &channel).await {
+                                Ok(parent) => {
+                                    !channel.is_nsfw()
+                                        && everyone_sees(parent.as_ref().unwrap_or(&channel), &server)
+                                }
+                                Err(_) => false,
+                            }
+                        }
+                        Err(_) => false,
+                    };
                     let (name, description) = if shown {
                         (name, description)
                     } else {

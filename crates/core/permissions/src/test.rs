@@ -108,6 +108,10 @@ async fn validate_user_permissions() {
             0
         }
 
+        async fn is_thread_closed_to_us(&mut self) -> bool {
+            false
+        }
+
         async fn do_we_own_the_channel(&mut self) -> bool {
             unreachable!()
         }
@@ -230,6 +234,10 @@ async fn validate_group_permissions() {
 
         async fn get_channel_closed_permissions(&mut self) -> u64 {
             0
+        }
+
+        async fn is_thread_closed_to_us(&mut self) -> bool {
+            false
         }
 
         async fn do_we_own_the_channel(&mut self) -> bool {
@@ -368,6 +376,10 @@ async fn validate_server_permissions() {
             0
         }
 
+        async fn is_thread_closed_to_us(&mut self) -> bool {
+            false
+        }
+
         async fn do_we_own_the_channel(&mut self) -> bool {
             unreachable!()
         }
@@ -484,6 +496,10 @@ async fn validate_timed_out_member() {
 
         async fn get_channel_closed_permissions(&mut self) -> u64 {
             0
+        }
+
+        async fn is_thread_closed_to_us(&mut self) -> bool {
+            false
         }
 
         async fn do_we_own_the_channel(&mut self) -> bool {
@@ -620,6 +636,10 @@ async fn validate_channel_default_below_server_roles() {
             0
         }
 
+        async fn is_thread_closed_to_us(&mut self) -> bool {
+            false
+        }
+
         async fn do_we_own_the_channel(&mut self) -> bool {
             unreachable!()
         }
@@ -750,6 +770,10 @@ async fn privileged_accounts_do_not_read_private_conversations() {
 
         async fn get_channel_closed_permissions(&mut self) -> u64 {
             0
+        }
+
+        async fn is_thread_closed_to_us(&mut self) -> bool {
+            false
         }
 
         async fn do_we_own_the_channel(&mut self) -> bool {

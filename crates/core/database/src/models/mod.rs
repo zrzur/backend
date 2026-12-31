@@ -7,6 +7,7 @@ mod badges;
 mod bots;
 mod channel_invites;
 mod channel_unreads;
+mod channel_follows;
 mod channel_webhooks;
 mod billing;
 mod channels;
@@ -77,6 +78,7 @@ pub use badges::*;
 pub use bots::*;
 pub use channel_invites::*;
 pub use channel_unreads::*;
+pub use channel_follows::*;
 pub use channel_webhooks::*;
 pub use billing::*;
 pub use channels::*;
@@ -157,6 +159,7 @@ pub trait AbstractDatabase:
     + channels::AbstractChannels
     + channel_invites::AbstractChannelInvites
     + channel_unreads::AbstractChannelUnreads
+    + channel_follows::AbstractChannelFollows
     + channel_webhooks::AbstractWebhooks
     + emojis::AbstractEmojis
     + soundboard::AbstractSoundboard

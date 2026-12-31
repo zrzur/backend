@@ -162,6 +162,7 @@ pub async fn make_room(
             thread: None,
             forum: None,
             ticket: None,
+            default_auto_archive_minutes: None,
         };
         db.insert_channel(&room).await?;
 

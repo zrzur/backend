@@ -6,6 +6,9 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Added
 
+- Threads and forum posts archive themselves after a quiet time: an hour, a day, three days (the default) or a week, for each thread (`auto_archive_minutes`) and as a channel's default for new ones (`default_auto_archive_minutes`). A new message opens them again. Threads from before start their time with the next message in them, so nothing is archived all at once.
+- Private threads (`private` when a thread is made): only the people added see it, and those who may manage messages in the channel. New routes `PUT/DELETE /channels/<id>/thread/members/<user>` to add someone, take someone out or leave.
+- Following announcement channels: a text channel of another server gets a copy of every message published there, with the name and picture of the server it comes from. Edits and deletions reach the copies, nobody is mentioned from outside, and a channel that is made private loses its followers. New routes `POST/GET /channels/<id>/followers`, `GET /channels/<id>/follows`, `DELETE /channels/<id>/follows/<follow>` and `POST /channels/<id>/messages/<message>/publish`; limits in `[features.channel_follows]`. crond makes the copies, so update it together with the API.
 - Images for ARM (64-bit) servers beside the x86-64 ones, under the same names.
 - A server that lets people in by invitation only (`invite_only = true`) starts without a captcha.
 - Activities in voice rooms of servers (proposal 0067), off by default: a host switches them on with `[features.room_activities]`, then each server with `activities_enabled` (Manage Server). "Watch together" keeps one list and one moment for everyone in it (YouTube links and videos sent in a message the person can read); "Draw and guess" is our own drawing game, served by the new service `activities` (port 14710) on an address of its own. New routes `GET/DELETE /channels/<id>/activity`, `PUT /channels/<id>/activity/<watch|draw>`, `POST /channels/<id>/activity/watch`, and the event `RoomActivityUpdate`. The game's page gets a ticket that works once, for 30 seconds, with a display name and an id that is different in every session; never an account, a session token or a picture's address.
@@ -39,6 +42,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Security
 
+- A thread whose channel is gone can no longer be read by the members of its server, and an invite link to a thread is judged by the channel the thread is in.
 - Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.
 - JPEG XL images have a memory limit when they are read, like the other formats: a small file can no longer claim a picture that fills the memory of the media services.
 - AutoMod reads the address of a link the way browsers do, so a link written in an unusual way is still recognised.

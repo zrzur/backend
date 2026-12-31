@@ -244,6 +244,7 @@ pub async fn send_public_message(
         .as_ref()
         .map(|member| member.clone().into_owned().into());
 
+    let sent_in = channel.clone();
     let message = Message::create_from_api(
         db,
         Some(amqp),
@@ -267,6 +268,7 @@ pub async fn send_public_message(
         true,
     )
     .await?;
+    revolt_database::util::threads::message_sent(db, &sent_in, &message.id).await?;
 
     Ok(message.into_model(Some(model_user), model_member))
 }

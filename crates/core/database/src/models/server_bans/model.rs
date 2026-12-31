@@ -31,6 +31,9 @@ impl ServerBan {
         };
 
         db.insert_ban(&ban).await?;
+        // nothing published here goes on to channels they set up elsewhere,
+        // a member or not
+        db.delete_channel_follows_by(Some(&server.id), user_id).await?;
         Ok(ban)
     }
 }

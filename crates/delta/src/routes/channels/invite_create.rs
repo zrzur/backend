@@ -64,6 +64,10 @@ pub async fn create_invite(
     calculate_channel_permissions(&mut query)
         .await
         .throw_if_lacking_channel_permission(ChannelPermission::InviteOthers)?;
+    // an invite would name the thread to whoever opens it
+    if channel.is_private_thread() {
+        return Err(create_error!(InvalidOperation));
+    }
     // nobody joins a team chat by invite: it follows the team's roster
     revolt_database::refuse_team_chat(db, &channel).await?;
 

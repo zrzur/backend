@@ -2433,6 +2433,8 @@ pub struct Features {
     #[serde(default)]
     pub saved_reminders: FeaturesSavedReminders,
     #[serde(default)]
+    pub channel_follows: FeaturesChannelFollows,
+    #[serde(default)]
     pub scheduled_messages: FeaturesScheduledMessages,
     /// Rich presence: what someone is doing right now ("Playing ..."),
     /// set by the desktop app, local apps over its RPC, and Steam. Boxed
@@ -2992,6 +2994,45 @@ impl FeaturesStaffDesk {
         self.enabled
             && !self.bot.trim().is_empty()
             && (self.allow_dms || self.places.iter().any(|p| !p.trim().is_empty()))
+    }
+}
+
+/// Following announcement channels of other servers (crond makes the copies)
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesChannelFollows {
+    /// Whether channels can be followed and messages published. Unset means
+    /// off.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Channels that may follow one announcement channel
+    #[serde(default = "channel_follows_max_followers")]
+    pub max_followers: usize,
+    /// Announcement channels one channel may follow
+    #[serde(default = "channel_follows_max_follows")]
+    pub max_follows: usize,
+    /// Messages published in one channel in an hour
+    #[serde(default = "channel_follows_publishes_per_hour")]
+    pub publishes_per_hour: usize,
+}
+
+fn channel_follows_max_followers() -> usize {
+    5000
+}
+fn channel_follows_max_follows() -> usize {
+    10
+}
+fn channel_follows_publishes_per_hour() -> usize {
+    10
+}
+
+impl Default for FeaturesChannelFollows {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_followers: channel_follows_max_followers(),
+            max_follows: channel_follows_max_follows(),
+            publishes_per_hour: channel_follows_publishes_per_hour(),
+        }
     }
 }
 
