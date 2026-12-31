@@ -1398,6 +1398,7 @@ pub async fn open(
                 permissions_synced: false,
                 parent: None,
                 thread: None,
+                default_auto_archive_minutes: None,
                 forum: None,
                 ticket: Some(TicketInformation {
                     opener: user.id.clone(),

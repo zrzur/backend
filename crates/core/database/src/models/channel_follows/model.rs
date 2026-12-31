@@ -259,10 +259,7 @@ pub async fn published_message_edited(db: &Database, message: &Message) -> Resul
 }
 
 /// Published messages are about to be deleted: so are their copies
-pub async fn published_messages_deleted<'a>(
-    db: &Database,
-    messages: impl IntoIterator<Item = &'a String>,
-) -> Result<()> {
+pub async fn published_messages_deleted(db: &Database, messages: &[String]) -> Result<()> {
     for message in messages {
         db.queue_follow_job(&ChannelFollowJob::new(
             ChannelFollowWork::Delete,
@@ -364,7 +361,7 @@ async fn origin_of(db: &Database, job: &ChannelFollowJob) -> Result<Option<(Chan
 async fn copy_batch(db: &Database, job: &ChannelFollowJob) -> Result<Batch> {
     let Some(mut message) = found(db.fetch_message(&job.message).await)? else {
         // deleted while it was being published: whatever was copied goes
-        published_messages_deleted(db, [&job.message]).await?;
+        published_messages_deleted(db, std::slice::from_ref(&job.message)).await?;
         return Ok(Batch::Done);
     };
     if !message.is_published() {
@@ -408,7 +405,7 @@ async fn copy_batch(db: &Database, job: &ChannelFollowJob) -> Result<Batch> {
         _ => {
             // deleted by somebody who had read it before it was published
             if found(db.fetch_message(&message.id).await)?.is_none() {
-                published_messages_deleted(db, [&message.id]).await?;
+                published_messages_deleted(db, std::slice::from_ref(&message.id)).await?;
             }
             Ok(Batch::Done)
         }

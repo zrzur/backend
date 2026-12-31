@@ -1833,7 +1833,7 @@ impl Message {
     pub async fn delete(&self, db: &Database) -> Result<()> {
         // the copies of a published announcement go too
         if self.is_published() {
-            crate::published_messages_deleted(db, [&self.id]).await?;
+            crate::published_messages_deleted(db, std::slice::from_ref(&self.id)).await?;
         }
 
         // attachments and the files embeds show, and their forwarded copies:
@@ -1901,11 +1901,9 @@ impl Message {
             .filter(|msg| msg.channel == channel)
             .collect::<Vec<Message>>();
 
-        crate::published_messages_deleted(
-            db,
-            valid.iter().filter(|msg| msg.is_published()).map(|msg| &msg.id),
-        )
-        .await?;
+        let published: Vec<String> =
+            valid.iter().filter(|msg| msg.is_published()).map(|msg| msg.id.clone()).collect();
+        crate::published_messages_deleted(db, &published).await?;
 
         // their files go as with a single delete, forwarded copies included
         Message::remove_files(db, &valid).await?;

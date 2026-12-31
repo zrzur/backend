@@ -1289,7 +1289,7 @@ impl State {
                 };
 
                 if let Some(channel) = self.cache.channels.get_mut(id) {
-                    for field in clear {
+                    for field in clear.iter() {
                         channel.remove_field(&field.clone().into());
                     }
 

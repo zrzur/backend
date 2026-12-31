@@ -363,7 +363,7 @@ async fn the_audit_log_does_not_name_a_private_thread() {
         let entries = s
             .harness
             .db
-            .get_server_audit_logs(&s.server.id, AuditLogQuery::default())
+            .get_server_audit_logs(&s.server.id, AuditLogQuery { user: None, target: None, r#type: None, before: None, after: None, limit: 50 })
             .await
             .unwrap();
         let gone = entries.iter().any(|entry| {

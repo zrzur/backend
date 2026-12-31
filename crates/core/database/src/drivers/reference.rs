@@ -179,7 +179,7 @@ macro_rules! every_collection {
             tournament_air_time, server_event_interests, server_event_rosters, server_insights,
             server_insights_cursor, server_insights_attempts, server_members,
             pending_member_deletions, servers, safety_reports, safety_snapshots, accounts,
-            account_invites, sessions, tickets, data_exports, data_export_bytes,
+            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs,
         } = $self;
         every_collection!(@ $name, $lock, $each;
             audit_logs, badge_store, badge_programs, plugin_store, bots, channels,
@@ -206,7 +206,7 @@ macro_rules! every_collection {
             tournament_air_time, server_event_interests, server_event_rosters, server_insights,
             server_insights_cursor, server_insights_attempts, server_members,
             pending_member_deletions, servers, safety_reports, safety_snapshots, accounts,
-            account_invites, sessions, tickets, data_exports, data_export_bytes,
+            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs,
         )
     }};
     (@ $name:ident, $lock:ident, $each:expr; $($field:ident,)*) => {{
@@ -278,7 +278,7 @@ impl ReferenceDb {
             tournament_air_time, server_event_interests, server_event_rosters, server_insights,
             server_insights_cursor, server_insights_attempts, server_members,
             pending_member_deletions, servers, safety_reports, safety_snapshots, accounts,
-            account_invites, sessions, tickets, data_exports, data_export_bytes,
+            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs,
         } = self;
         *audit_logs.lock().await = other.audit_logs.lock().await.clone();
         *badge_store.lock().await = other.badge_store.lock().await.clone();
@@ -397,5 +397,7 @@ impl ReferenceDb {
         *tickets.lock().await = other.tickets.lock().await.clone();
         *data_exports.lock().await = other.data_exports.lock().await.clone();
         *data_export_bytes.lock().await = other.data_export_bytes.lock().await.clone();
+        *channel_follows.lock().await = other.channel_follows.lock().await.clone();
+        *channel_follow_jobs.lock().await = other.channel_follow_jobs.lock().await.clone();
     }
 }
