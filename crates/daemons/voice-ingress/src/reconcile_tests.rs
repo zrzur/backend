@@ -135,6 +135,8 @@ fn settings(url: String, key: &str, secret: &str) -> LiveKitNode {
 }
 
 async fn seated(server: Arc<Mutex<Server>>, node: String, settings: LiveKitNode, room: String) -> Setup {
+    // first: taking a seat tells others, over this connection
+    let amqp = AMQP::new_auto().await;
     let room = UserVoiceChannel { id: room, server_id: Some(Ulid::new().to_string()) };
     let people = ["anna", "ben"].map(|name| format!("{name}-{}", room.id));
     set_channel_node(&room.id, &node).await.unwrap();
@@ -153,7 +155,7 @@ async fn seated(server: Arc<Mutex<Server>>, node: String, settings: LiveKitNode,
         server,
         client: VoiceClient::new(HashMap::from([(node, settings)])),
         db: DatabaseInfo::Test("voice_reconcile".into()).connect().await.unwrap(),
-        amqp: AMQP::new_auto().await,
+        amqp,
         reconciler: Reconciler::default(),
         room,
         people,
