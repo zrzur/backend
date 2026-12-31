@@ -4,6 +4,8 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [27.1.0] - 2027-01-01
+
 ### Added
 
 - An invitation says how many people are online, which keywords the server has (when it is listed in Discover) and the tag it wears.
@@ -1402,7 +1404,8 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v27.0.2...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v27.1.0...HEAD
+[27.1.0]: https://github.com/zrzur/backend/releases/tag/v27.1.0
 [27.0.2]: https://github.com/zrzur/backend/releases/tag/v27.0.2
 [27.0.0]: https://github.com/zrzur/backend/releases/tag/v27.0.0
 [26.5.0]: https://github.com/zrzur/backend/releases/tag/v26.5.0
