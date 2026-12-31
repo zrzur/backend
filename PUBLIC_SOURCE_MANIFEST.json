@@ -52,8 +52,8 @@
     },
     {
       "path": ".github/workflows/images.yml",
-      "sha256": "f35a9d59425ead8cfadf74805df4105771d8eef0e339733231ef1fedecb83fde",
-      "bytes": 5683,
+      "sha256": "39722cf928ab46ece1a7c65f863f53afdd425b89519860e4579149e9d9c82840",
+      "bytes": 7807,
       "category": "reviewed-build-and-ci"
     },
     {
@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "7253dd631190403cb9e50f93d90c4fc58e2e092118b82669a92a21fc6dd425fd",
-      "bytes": 244036,
+      "sha256": "adf2f49c2bde153d87bd6d77c54a54930d5f36a8f7d23717dd6ca03c1bf89b2e",
+      "bytes": 244215,
       "category": "public-documentation"
     },
     {
@@ -550,8 +550,8 @@
     },
     {
       "path": "crates/core/config/src/settings.rs",
-      "sha256": "3e6e06785f65873bd1646c0813ee538463f1413c6f1262fb7df27525d317c895",
-      "bytes": 203396,
+      "sha256": "4739eb6885cb8ca8da2d9aa2fb920ee83376517af77b2647c418c6da0aa0943c",
+      "bytes": 204577,
       "category": "product-source-or-build-manifest"
     },
     {
