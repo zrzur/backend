@@ -1208,7 +1208,12 @@ impl Account {
     pub async fn disable(&mut self, db: &Database) -> Result<()> {
         self.disabled = true;
         self.delete_all_sessions(db, None).await?;
-        self.save(db).await
+        self.save(db).await?;
+        // a call needs no session once it runs: it ends too, and those of
+        // their bots
+        #[cfg(feature = "voice")]
+        Box::pin(crate::voice::end_calls_of_account(db, &self.id)).await;
+        Ok(())
     }
 
     /// Schedule an account for deletion

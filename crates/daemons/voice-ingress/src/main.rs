@@ -21,7 +21,10 @@ async fn main() -> Result<(), rocket::Error> {
     if reconcile_client.is_enabled() {
         let reconcile_db = database.clone();
         let reconcile_amqp = amqp.clone();
-        rocket::tokio::spawn(async move {
+        // on a thread of its own: one of LiveKit's calls (`send_data`) cannot
+        // move between threads while it waits
+        let runtime = rocket::tokio::runtime::Handle::current();
+        std::thread::spawn(move || runtime.block_on(async move {
             let mut interval = rocket::tokio::time::interval(revolt_voice_ingress::reconcile::INTERVAL);
             // no quick passes to catch up: several looks in a row must be minutes apart
             interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
@@ -38,6 +41,22 @@ async fn main() -> Result<(), rocket::Error> {
                     revolt_voice_ingress::reconcile::sweep_rings(&reconcile_amqp).await
                 {
                     log::warn!("ring sweep failed: {error:?}");
+                }
+            }
+        }));
+    }
+
+    // Who has to leave a room and could not be taken out yet. Several of these
+    // daemons share the work.
+    let removal_client = VoiceClient::from_revolt_config().await;
+    if removal_client.is_enabled() {
+        rocket::tokio::spawn(async move {
+            let mut interval = rocket::tokio::time::interval(std::time::Duration::from_secs(1));
+            interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if let Err(error) = revolt_database::voice::run_voice_removals(&removal_client).await {
+                    log::warn!("voice removals: {error:?}");
                 }
             }
         });

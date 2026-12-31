@@ -6,6 +6,7 @@ use crate::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
     Database, Server,
 };
+use futures::StreamExt;
 use iso8601_timestamp::{Duration, Timestamp};
 use livekit_protocol::ParticipantPermission;
 use redis_kiss::{
@@ -18,9 +19,11 @@ use revolt_models::v0::{self, PartialUserVoiceState, UserVoiceState};
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result, ToRevoltError};
 
+mod access;
 mod activity;
 mod capture;
 mod preview;
+mod removals;
 mod ring;
 mod activity_seats;
 mod room_app;
@@ -28,16 +31,18 @@ mod rooms;
 mod stage;
 mod status;
 mod voice_client;
+pub use access::*;
 pub use activity::*;
 pub use activity_seats::*;
 pub use room_app::*;
 pub use capture::*;
 pub use preview::*;
+pub use removals::*;
 pub use ring::*;
 pub use rooms::*;
 pub use stage::*;
 pub use status::*;
-pub use voice_client::VoiceClient;
+pub use voice_client::{VoiceClient, JOIN_TOKEN_SECS};
 
 /// The most people one voice room holds, whatever its own limit says and
 /// whoever joins (owner, 2026-12-06). A room's limit can be lower.
@@ -192,15 +197,31 @@ pub async fn is_in_voice_channel(user_id: &str, channel: &UserVoiceChannel) -> R
         .to_internal_error()
 }
 
+/// Every room of a server this person sits in. People sit in one, a bot may
+/// sit in several: whoever loses the server loses all of them.
+pub async fn get_user_voice_channels_in_server(
+    user_id: &str,
+    server_id: &str,
+) -> Result<Vec<UserVoiceChannel>> {
+    let mut seats = get_user_voice_channels(user_id).await?;
+    seats.retain(|seat| seat.server_id.as_deref() == Some(server_id));
+    Ok(seats)
+}
+
+/// The room of a server this person joined last, if they sit in one
 pub async fn get_user_voice_channel_in_server(
     user_id: &str,
     server_id: &str,
 ) -> Result<Option<String>> {
-    let mut conn = get_connection().await?;
-
-    let unique_key = format!("{user_id}:{server_id}");
-
-    conn.get(&unique_key).await.to_internal_error()
+    let mut last: Option<(Timestamp, String)> = None;
+    for seat in get_user_voice_channels_in_server(user_id, server_id).await? {
+        if let Some(state) = get_voice_state(&seat, user_id).await? {
+            if last.as_ref().is_none_or(|(at, _)| state.joined_at >= *at) {
+                last = Some((state.joined_at, seat.id));
+            }
+        }
+    }
+    Ok(last.map(|(_, id)| id))
 }
 
 pub fn get_allowed_sources(
@@ -264,15 +285,47 @@ fn voice_reentry_key(channel_id: &str, user_id: &str) -> String {
 
 /// Marks an existing join token for this channel as stale.
 /// A later `join_call` clears it. This is not a voice ban.
+/// Kept longer than any token lives, also one the voice server renewed.
 pub async fn revoke_voice_reentry(channel_id: &str, user_id: &str) -> Result<()> {
     get_connection()
         .await?
-        .set_ex(voice_reentry_key(channel_id, user_id), "1", 6 * 60 * 60)
+        .set_ex::<_, _, ()>(voice_reentry_key(channel_id, user_id), "1", 6 * 60 * 60)
+        .await
+        .to_internal_error()?;
+    get_connection()
+        .await?
+        .del(moved_in_key(channel_id, user_id))
         .await
         .to_internal_error()
 }
 
+fn moved_in_key(channel_id: &str, user_id: &str) -> String {
+    format!("vc_moved_in:{channel_id}:{user_id}")
+}
+
+/// A moderator brought this person into the room: for as long as their join
+/// token lives, a full room does not refuse them
+pub async fn note_moved_in(channel_id: &str, user_id: &str) -> Result<()> {
+    get_connection()
+        .await?
+        .set_ex(moved_in_key(channel_id, user_id), "1", JOIN_TOKEN_SECS as usize)
+        .await
+        .to_internal_error()
+}
+
+pub async fn was_moved_in(channel_id: &str, user_id: &str) -> Result<bool> {
+    get_connection()
+        .await?
+        .exists(moved_in_key(channel_id, user_id))
+        .await
+        .to_internal_error()
+}
+
+/// They may come back in: also ends a removal still being tried
+/// (removals.rs), or it would throw out the new session
 pub async fn clear_voice_reentry(channel_id: &str, user_id: &str) -> Result<()> {
+    forget_voice_removal(channel_id, user_id).await?;
+    forget_voice_removal(channel_id, "").await?;
     get_connection()
         .await?
         .del(voice_reentry_key(channel_id, user_id))
@@ -289,51 +342,64 @@ pub async fn is_voice_reentry_revoked(channel_id: &str, user_id: &str) -> Result
     Ok(value.is_some())
 }
 
+/// The state of a seat is kept per person and room. Before, a server's rooms
+/// shared one state per person, and a bot in two of them lost the state of
+/// one with the seat in the other.
+fn seat_key(channel: &UserVoiceChannel, user_id: &str) -> String {
+    format!("{user_id}:{}", channel.id)
+}
+
+/// The shared key of before. Still written, and read where a seat has nothing
+/// of its own, so that services of both versions can run beside each other
+/// during an update. It holds the id of the room it speaks of.
+fn shared_seat_key(channel: &UserVoiceChannel, user_id: &str) -> String {
+    format!("{user_id}:{}", channel.server_id.as_ref().unwrap_or(&channel.id))
+}
+
+/// What a seat's state is made of, after the key that names its room
+const SEAT_FIELDS: [&str; 6] = [
+    "joined_at",
+    "is_publishing",
+    "is_receiving",
+    "screensharing",
+    "camera",
+    "watching",
+];
+
+/// The names a seat's state is written under (one for a DM or group)
+fn seat_keys(channel: &UserVoiceChannel, user_id: &str) -> Vec<String> {
+    let mut keys = vec![seat_key(channel, user_id), shared_seat_key(channel, user_id)];
+    keys.dedup();
+    keys
+}
+
 pub async fn create_voice_state(
     channel: &UserVoiceChannel,
     user_id: &str,
     joined_at: Timestamp,
 ) -> Result<UserVoiceState> {
-    let unique_key = format!(
-        "{}:{}",
-        &user_id,
-        channel.server_id.as_ref().unwrap_or(&channel.id)
-    );
+    let voice_state = new_voice_state(user_id, joined_at);
 
-    let voice_state = UserVoiceState {
-        joined_at,
-        id: user_id.to_string(),
-        is_receiving: true,
-        is_publishing: false,
-        screensharing: false,
-        camera: false,
-        watching: vec![],
-    };
-
-    Pipeline::new()
+    let mut pipeline = Pipeline::new();
+    pipeline
         .sadd(format!("vc_members:{}", &channel.id), user_id)
-        .sadd(format!("vc:{user_id}"), channel)
-        .set(&unique_key, &channel.id)
-        .set(
-            format!("joined_at:{unique_key}"),
-            joined_at
-                .duration_since(Timestamp::UNIX_EPOCH)
-                .whole_milliseconds() as i64,
-        )
-        .set(
-            format!("is_publishing:{unique_key}"),
-            voice_state.is_publishing,
-        )
-        .set(
-            format!("is_receiving:{unique_key}"),
-            voice_state.is_receiving,
-        )
-        .set(
-            format!("screensharing:{unique_key}"),
-            voice_state.screensharing,
-        )
-        .set(format!("camera:{unique_key}"), voice_state.camera)
-        .del(format!("watching:{unique_key}"))
+        .sadd(format!("vc:{user_id}"), channel);
+    for key in seat_keys(channel, user_id) {
+        pipeline
+            .set(&key, &channel.id)
+            .set(
+                format!("joined_at:{key}"),
+                joined_at
+                    .duration_since(Timestamp::UNIX_EPOCH)
+                    .whole_milliseconds() as i64,
+            )
+            .set(format!("is_publishing:{key}"), voice_state.is_publishing)
+            .set(format!("is_receiving:{key}"), voice_state.is_receiving)
+            .set(format!("screensharing:{key}"), voice_state.screensharing)
+            .set(format!("camera:{key}"), voice_state.camera)
+            .del(format!("watching:{key}"));
+    }
+    pipeline
         .query_async::<_, ()>(&mut get_connection().await?.into_inner())
         .await
         .to_internal_error()?;
@@ -341,20 +407,33 @@ pub async fn create_voice_state(
     Ok(voice_state)
 }
 
-/// The per-server keys (`user:server`) are shared by every voice channel of
-/// that server, so they are only cleared while they still point at this
-/// channel: a late leave of the previous channel must not wipe the state of
-/// the channel the user is in now.
+/// Somebody who just sat down: hears, and sends nothing yet
+fn new_voice_state(user_id: &str, joined_at: Timestamp) -> UserVoiceState {
+    UserVoiceState {
+        joined_at,
+        id: user_id.to_string(),
+        is_receiving: true,
+        is_publishing: false,
+        screensharing: false,
+        camera: false,
+        watching: vec![],
+    }
+}
+
+/// The seat's own keys go with it. The shared ones (`user:server`) are only
+/// cleared while they still point at this channel: a late leave of the
+/// previous channel must not wipe the state of the channel the user is in now.
 const DELETE_VOICE_STATE_SCRIPT: &str = r"
 redis.call('SREM', KEYS[1], ARGV[1])
 redis.call('SREM', KEYS[2], ARGV[2])
 redis.call('DEL', KEYS[3])
-local speaker = redis.call('SREM', KEYS[10], ARGV[1])
-local hand = redis.call('ZREM', KEYS[11], ARGV[1])
-redis.call('DEL', KEYS[12], KEYS[13])
-if redis.call('SCARD', KEYS[1]) == 0 then redis.call('DEL', KEYS[15]) end
-if redis.call('GET', KEYS[4]) == ARGV[3] then
-    redis.call('DEL', KEYS[4], KEYS[5], KEYS[6], KEYS[7], KEYS[8], KEYS[9], KEYS[14])
+local speaker = redis.call('SREM', KEYS[4], ARGV[1])
+local hand = redis.call('ZREM', KEYS[5], ARGV[1])
+redis.call('DEL', KEYS[6], KEYS[7])
+if redis.call('SCARD', KEYS[1]) == 0 then redis.call('DEL', KEYS[8]) end
+redis.call('DEL', unpack(KEYS, 9, 15))
+if redis.call('GET', KEYS[16]) == ARGV[3] then
+    redis.call('DEL', unpack(KEYS, 16, 22))
 end
 return speaker * 2 + hand
 ";
@@ -362,12 +441,15 @@ return speaker * 2 + hand
 /// Takes a seat's `joined_at` (read and deleted in one step, so two leaves
 /// count once) and adds its time to the server's pending voice time, split
 /// over the hours it covered (field "hour:user") and at most `ARGV[4]`
-/// seconds; crond moves it into the server's insights. Only while the
-/// per-server key points at this channel, as the delete below.
+/// seconds; crond moves it into the server's insights. The shared time counts
+/// for a seat without its own, only while it speaks of this channel.
 /// ARGV: channel id, now (ms), server id, cap (s), user id
 const NOTE_VOICE_SECONDS_SCRIPT: &str = r"
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-local joined = redis.call('GETDEL', KEYS[2])
+local joined = redis.call('GETDEL', KEYS[5])
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    local shared = redis.call('GETDEL', KEYS[2])
+    joined = joined or shared
+end
 if not joined then return 0 end
 local now = math.floor(tonumber(ARGV[2]) / 1000)
 local from = math.max(math.floor(tonumber(joined) / 1000), now - tonumber(ARGV[4]))
@@ -396,17 +478,18 @@ pub async fn note_voice_seconds(channel: &UserVoiceChannel, user_id: &str) {
     let Ok(connection) = get_connection().await else {
         return;
     };
-    let unique_key = format!("{user_id}:{server}");
+    let shared = shared_seat_key(channel, user_id);
     let now = Timestamp::now_utc()
         .duration_since(Timestamp::UNIX_EPOCH)
         .whole_milliseconds() as i64;
     let _ = cmd("EVAL")
         .arg(NOTE_VOICE_SECONDS_SCRIPT)
-        .arg(4)
-        .arg(&unique_key)
-        .arg(format!("joined_at:{unique_key}"))
+        .arg(5)
+        .arg(&shared)
+        .arg(format!("joined_at:{shared}"))
         .arg(crate::voice_pending_key(server))
         .arg(crate::VOICE_PENDING_SERVERS)
+        .arg(format!("joined_at:{}", seat_key(channel, user_id)))
         .arg(&channel.id)
         .arg(now)
         .arg(server)
@@ -439,33 +522,28 @@ pub async fn delete_voice_state(channel: &UserVoiceChannel, user_id: &str) -> Re
 
 /// Drop the seat; bit 2: was a stage speaker, bit 1: had a hand raised
 async fn delete_voice_seat(channel: &UserVoiceChannel, user_id: &str) -> Result<i64> {
-    let unique_key = format!(
-        "{}:{}",
-        &user_id,
-        channel.server_id.as_ref().unwrap_or(&channel.id)
-    );
-
-    cmd("EVAL")
+    let mut script = cmd("EVAL");
+    script
         .arg(DELETE_VOICE_STATE_SCRIPT)
-        .arg(15)
+        .arg(22)
         .arg(format!("vc_members:{}", &channel.id))
         .arg(format!("vc:{user_id}"))
         .arg(voice_session_key(&channel.id, user_id))
-        .arg(&unique_key)
-        .arg(format!("joined_at:{unique_key}"))
-        .arg(format!("is_publishing:{unique_key}"))
-        .arg(format!("is_receiving:{unique_key}"))
-        .arg(format!("screensharing:{unique_key}"))
-        .arg(format!("camera:{unique_key}"))
         // a stage seat (speaker or raised hand) goes with the voice seat
         .arg(stage::speakers_key(&channel.id))
         .arg(stage::hands_key(&channel.id))
         // and so does the preview of their screen share
         .arg(preview::preview_key(&channel.id, user_id))
         .arg(preview::cooldown_key(&channel.id, user_id))
-        .arg(format!("watching:{unique_key}"))
         // the last one out takes the room's status line along
-        .arg(status::status_key(&channel.id))
+        .arg(status::status_key(&channel.id));
+    for key in [seat_key(channel, user_id), shared_seat_key(channel, user_id)] {
+        script.arg(&key);
+        for field in SEAT_FIELDS {
+            script.arg(format!("{field}:{key}"));
+        }
+    }
+    script
         .arg(user_id)
         .arg(channel)
         .arg(&channel.id)
@@ -525,11 +603,10 @@ pub async fn delete_channel_voice_state(
     channel: &UserVoiceChannel,
     user_ids: &[String],
 ) -> Result<()> {
-    let parent_id = channel.server_id.as_ref().unwrap_or(&channel.id);
-
     // the room is gone (finished, channel deleted): its seats' time counts
     for user_id in user_ids {
         note_voice_seconds(channel, user_id).await;
+        delete_voice_seat(channel, user_id).await?;
     }
 
     let mut pipeline = Pipeline::new();
@@ -546,24 +623,6 @@ pub async fn delete_channel_voice_state(
     pipeline.del(capture::ever_key(&channel.id));
     pipeline.del(capture::yes_key(&channel.id));
     pipeline.del(capture::no_key(&channel.id));
-
-    for user_id in user_ids {
-        let unique_key = format!("{user_id}:{parent_id}");
-
-        pipeline.del(&[
-            preview::preview_key(&channel.id, user_id),
-            preview::cooldown_key(&channel.id, user_id),
-        ]);
-        pipeline.srem(format!("vc:{user_id}"), channel).del(&[
-            format!("joined_at:{unique_key}"),
-            format!("is_publishing:{unique_key}"),
-            format!("is_receiving:{unique_key}"),
-            format!("screensharing:{unique_key}"),
-            format!("camera:{unique_key}"),
-            format!("watching:{unique_key}"),
-            unique_key.clone(),
-        ]);
-    }
 
     let () = pipeline
         .query_async(&mut get_connection().await?.into_inner())
@@ -626,45 +685,42 @@ pub async fn update_voice_state(
     user_id: &str,
     partial: &PartialUserVoiceState,
 ) -> Result<()> {
-    let unique_key = format!(
-        "{}:{}",
-        &user_id,
-        channel.server_id.as_ref().unwrap_or(&channel.id)
-    );
-
     let mut pipeline = Pipeline::new();
 
-    if let Some(camera) = &partial.camera {
-        pipeline.set(format!("camera:{unique_key}"), camera);
-    };
+    for key in seat_keys(channel, user_id) {
+        if let Some(camera) = &partial.camera {
+            pipeline.set(format!("camera:{key}"), camera);
+        };
 
-    if let Some(is_publishing) = &partial.is_publishing {
-        pipeline.set(format!("is_publishing:{unique_key}"), is_publishing);
-    }
+        if let Some(is_publishing) = &partial.is_publishing {
+            pipeline.set(format!("is_publishing:{key}"), is_publishing);
+        }
 
-    if let Some(is_receiving) = &partial.is_receiving {
-        pipeline.set(format!("is_receiving:{unique_key}"), is_receiving);
-    }
+        if let Some(is_receiving) = &partial.is_receiving {
+            pipeline.set(format!("is_receiving:{key}"), is_receiving);
+        }
 
-    if let Some(watching) = &partial.watching {
-        let key = format!("watching:{unique_key}");
-        // user ids hold no comma
-        if watching.is_empty() {
-            pipeline.del(key);
-        } else {
-            pipeline.set(key, watching.join(","));
+        if let Some(watching) = &partial.watching {
+            // user ids hold no comma; the seat's own list is written empty
+            // too, or the shared one would be read instead
+            if watching.is_empty() && key != seat_key(channel, user_id) {
+                pipeline.del(format!("watching:{key}"));
+            } else {
+                pipeline.set(format!("watching:{key}"), watching.join(","));
+            }
+        }
+
+        if let Some(screensharing) = &partial.screensharing {
+            pipeline.set(format!("screensharing:{key}"), screensharing);
         }
     }
 
-    if let Some(screensharing) = &partial.screensharing {
-        pipeline.set(format!("screensharing:{unique_key}"), screensharing);
-        // a share that stopped has no preview
-        if !screensharing {
-            pipeline.del(&[
-                preview::preview_key(&channel.id, user_id),
-                preview::cooldown_key(&channel.id, user_id),
-            ]);
-        }
+    // a share that stopped has no preview
+    if partial.screensharing == Some(false) {
+        pipeline.del(&[
+            preview::preview_key(&channel.id, user_id),
+            preview::cooldown_key(&channel.id, user_id),
+        ]);
     }
 
     pipeline
@@ -800,65 +856,76 @@ pub async fn get_commentary_viewers(channel: &UserVoiceChannel) -> Result<Vec<St
     Ok(given.into_iter().filter(|id| present.contains(id)).collect())
 }
 
+/// A seat without a time of its own gets one, while it is still a seat
+const HEAL_SEAT_SCRIPT: &str = r"
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then return false end
+redis.call('SET', KEYS[2], ARGV[2], 'NX')
+return redis.call('GET', KEYS[2])
+";
+
+/// The state of someone's seat; None: they do not sit there
 pub async fn get_voice_state(
     channel: &UserVoiceChannel,
     user_id: &str,
 ) -> Result<Option<UserVoiceState>> {
-    let unique_key = format!(
-        "{}:{}",
-        &user_id,
-        channel.server_id.as_ref().unwrap_or(&channel.id)
-    );
-
-    let (joined_at, is_publishing, is_receiving, screensharing, camera, watching): (
-        _,
-        _,
-        _,
-        _,
-        _,
-        Option<String>,
-    ) = get_connection()
+    let (own, shared) = (seat_key(channel, user_id), shared_seat_key(channel, user_id));
+    let mut keys = vec![shared.clone()];
+    for key in [&own, &shared] {
+        keys.extend(SEAT_FIELDS.iter().map(|field| format!("{field}:{key}")));
+    }
+    let mut found: Vec<Option<String>> = get_connection()
         .await?
-        .mget(&[
-            format!("joined_at:{unique_key}"),
-            format!("is_publishing:{unique_key}"),
-            format!("is_receiving:{unique_key}"),
-            format!("screensharing:{unique_key}"),
-            format!("camera:{unique_key}"),
-            format!("watching:{unique_key}"),
-        ])
+        .mget(&keys)
         .await
         .to_internal_error()?;
 
-    match (
-        joined_at,
-        is_publishing,
-        is_receiving,
-        screensharing,
-        camera,
-    ) {
-        (
-            Some(joined_at),
-            Some(is_publishing),
-            Some(is_receiving),
-            Some(screensharing),
-            Some(camera),
-        ) => Ok(Some(v0::UserVoiceState {
-            joined_at: Timestamp::UNIX_EPOCH
-                .checked_add(Duration::milliseconds(joined_at))
-                .unwrap(),
-            id: user_id.to_string(),
-            is_receiving,
-            is_publishing,
-            screensharing,
-            camera,
-            // absent: watching nobody (or a seat from before this was kept)
-            watching: watching
-                .map(|ids| ids.split(',').map(str::to_string).collect())
-                .unwrap_or_default(),
-        })),
-        _ => Ok(None),
+    // what the seat has not itself comes from the shared state, if that one
+    // speaks of this room
+    let shared = found.split_off(1 + SEAT_FIELDS.len());
+    let speaks_of_it = found.remove(0).as_deref() == Some(channel.id.as_str());
+    if speaks_of_it {
+        for (own, shared) in found.iter_mut().zip(shared) {
+            if own.is_none() {
+                *own = shared;
+            }
+        }
     }
+
+    // a seat whose state was lost is still a seat: somebody sits there, and
+    // must stay listed and within reach
+    if found[0].is_none() {
+        found[0] = cmd("EVAL")
+            .arg(HEAL_SEAT_SCRIPT)
+            .arg(2)
+            .arg(format!("vc_members:{}", &channel.id))
+            .arg(format!("joined_at:{own}"))
+            .arg(user_id)
+            .arg(now_ms())
+            .query_async(&mut get_connection().await?.into_inner())
+            .await
+            .to_internal_error()?;
+    }
+    let Some(joined_at) = found[0].as_deref().and_then(|at| at.parse().ok()) else {
+        return Ok(None);
+    };
+
+    let is = |field: usize, unset: bool| found[field].as_deref().map_or(unset, |value| value == "1");
+    Ok(Some(v0::UserVoiceState {
+        joined_at: Timestamp::UNIX_EPOCH
+            .checked_add(Duration::milliseconds(joined_at))
+            .unwrap_or(Timestamp::UNIX_EPOCH),
+        id: user_id.to_string(),
+        is_publishing: is(1, false),
+        is_receiving: is(2, true),
+        screensharing: is(3, false),
+        camera: is(4, false),
+        // absent: watching nobody (or a seat from before this was kept)
+        watching: found[5]
+            .as_deref()
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| ids.split(',').map(str::to_string).collect())
+            .unwrap_or_default(),
+    }))
 }
 
 /// The most shared screens one person is shown to watch at once
@@ -896,12 +963,9 @@ pub async fn get_channel_voice_state(
         let mut participants = Vec::with_capacity(members.len());
 
         for user_id in members {
+            // none: left in this moment
             if let Some(voice_state) = get_voice_state(channel, &user_id).await? {
                 participants.push(voice_state);
-            } else {
-                log::info!("Voice state not found but member in voice channel members, removing.");
-
-                delete_voice_state(channel, &user_id).await?;
             }
         }
 
@@ -1019,7 +1083,8 @@ pub async fn sync_user_voice_permissions(
         // that hides it): out of the call, not only muted. The join checks
         // this; a call already running must too.
         if !permissions.has_channel_permission(ChannelPermission::ViewChannel) {
-            let _ = voice_client.remove_user(node, &user.id, channel_id).await;
+            revoke_voice_reentry(channel_id, &user.id).await?;
+            take_out_of_room(voice_client, Some(node), channel_id, &user.id).await?;
             return Ok(());
         }
 
@@ -1151,25 +1216,52 @@ pub async fn get_call_notification_recipients(
         .to_internal_error()
 }
 
+/// Out of every call, and no token they hold lets them back in
 pub async fn remove_user_from_voice_channels(
     voice_client: &VoiceClient,
     user_id: &str,
 ) -> Result<()> {
-    for channel in get_user_voice_channels(user_id).await? {
-        remove_user_from_voice_channel(voice_client, &channel, user_id).await?;
-    }
-
-    Ok(())
+    remove_user_from_rooms(voice_client, get_user_voice_channels(user_id).await?, user_id).await
 }
 
+/// Out of every call of a server (kicked, banned, left), and no token they
+/// hold lets them back in
+pub async fn remove_user_from_server_voice(
+    voice_client: &VoiceClient,
+    server_id: &str,
+    user_id: &str,
+) -> Result<()> {
+    let seats = get_user_voice_channels_in_server(user_id, server_id).await?;
+    remove_user_from_rooms(voice_client, seats, user_id).await
+}
+
+async fn remove_user_from_rooms(
+    voice_client: &VoiceClient,
+    seats: Vec<UserVoiceChannel>,
+    user_id: &str,
+) -> Result<()> {
+    // beside each other: a voice server that is away takes seconds to say so.
+    // One that fails must not keep the others from being left.
+    let results: Vec<Result<()>> = futures::stream::iter(seats)
+        .map(|seat| async move {
+            revoke_voice_reentry(&seat.id, user_id).await?;
+            remove_user_from_voice_channel(voice_client, &seat, user_id).await
+        })
+        .buffer_unordered(16)
+        .collect()
+        .await;
+    results.into_iter().collect()
+}
+
+/// Out of one room. The seat goes at once; when the voice server does not
+/// answer, taking the person out is tried again until it is done.
 pub async fn remove_user_from_voice_channel(
     voice_client: &VoiceClient,
     channel: &UserVoiceChannel,
     user_id: &str,
 ) -> Result<()> {
-    if let Some(node) = get_channel_node(&channel.id).await? {
-        let _ = voice_client.remove_user(&node, user_id, &channel.id).await;
-    }
+    let node = get_channel_node(&channel.id).await?;
+    take_out_of_room(voice_client, node.as_deref(), &channel.id, user_id).await?;
 
     delete_voice_state(channel, user_id).await?;
 
@@ -1212,18 +1304,20 @@ pub async fn leave_other_voice_channels(
     Ok(removed)
 }
 
+/// Close a room for everybody, also for somebody who is in it without a seat.
+/// When the voice server does not answer, that is tried again until done.
 pub async fn delete_voice_channel(
     voice_client: &VoiceClient,
     channel: &UserVoiceChannel,
 ) -> Result<()> {
-    if let Some(users) = get_voice_channel_members(channel).await? {
-        let node = get_channel_node(&channel.id).await?.unwrap();
-        voice_client.delete_room(&node, &channel.id).await?;
+    let users = get_voice_channel_members(channel).await?;
+    let node = get_channel_node(&channel.id).await?;
+    if users.is_none() && node.is_none() {
+        return Ok(());
+    }
 
-        delete_channel_voice_state(channel, &users).await?;
-    };
-
-    Ok(())
+    close_room(voice_client, node.as_deref(), &channel.id).await?;
+    delete_channel_voice_state(channel, &users.unwrap_or_default()).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

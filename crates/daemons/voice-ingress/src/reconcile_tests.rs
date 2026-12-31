@@ -8,102 +8,17 @@ use std::{
 use revolt_config::LiveKitNode;
 use revolt_database::{
     voice::{
-        change_room_activity, create_voice_state, get_room_activity, get_voice_channel_members, join, set_channel_node,
+        change_room_activity, create_voice_state, get_room_activity, get_voice_channel_members, is_voice_reentry_revoked, join,
+        set_channel_node,
         UserVoiceChannel, VoiceClient,
     },
     DatabaseInfo, AMQP,
 };
 use revolt_models::v0::RoomActivityKind;
-use rocket::tokio::{
-    self,
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-};
 use ulid::Ulid;
 
 use super::*;
-
-/// What the voice server has written down, and what it really runs
-#[derive(Default)]
-struct Server {
-    /// Listed: room, how many it counts, who is in it
-    listed: HashMap<String, (u8, Vec<String>)>,
-    /// Rooms and people somebody answers for
-    rooms: HashSet<String>,
-    people: HashSet<String>,
-    /// A proxy in front of it answers instead
-    away: bool,
-    /// It lists its rooms, but cannot answer for any of them just now
-    confused: bool,
-}
-
-fn field(tag: u8, bytes: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag << 3 | 2, bytes.len() as u8];
-    out.extend(bytes);
-    out
-}
-
-/// The first two texts of a message: the room, and the person
-fn texts(mut body: &[u8]) -> Vec<String> {
-    let mut found = vec![];
-    while found.len() < 2 && body.len() > 1 && body[0] & 7 == 2 {
-        let end = 2 + body[1] as usize;
-        found.push(String::from_utf8_lossy(&body[2..end]).into_owned());
-        body = &body[end..];
-    }
-    found
-}
-
-impl Server {
-    fn answer(&self, method: &str, body: &[u8]) -> (u16, Vec<u8>) {
-        let silent = (503, br#"{"code":"unavailable","msg":"no response from servers"}"#.to_vec());
-        if self.away {
-            return (502, b"<html>Bad Gateway</html>".to_vec());
-        }
-        let asked = texts(body);
-        match method {
-            "ListRooms" => {
-                let rooms = self.listed.iter().flat_map(|(name, (count, _))| {
-                    let mut room = field(2, name.as_bytes());
-                    room.extend([9 << 3, *count]);
-                    field(1, &room)
-                });
-                (200, rooms.collect())
-            }
-            _ if self.confused => (500, br#"{"code":"internal","msg":"redis: connection refused"}"#.to_vec()),
-            "ListParticipants" => {
-                let people = self.listed.get(&asked[0]).map(|(_, people)| people.clone()).unwrap_or_default();
-                (200, people.iter().flat_map(|id| field(1, &field(2, id.as_bytes()))).collect())
-            }
-            "SendData" if self.rooms.contains(&asked[0]) => (200, vec![]),
-            "UpdateParticipant" if self.people.contains(&asked[1]) => (200, vec![]),
-            _ => silent,
-        }
-    }
-}
-
-async fn serve(mut socket: TcpStream, server: Arc<Mutex<Server>>) {
-    let (mut seen, mut part) = (Vec::new(), [0; 4096]);
-    let (head, length) = loop {
-        let read = socket.read(&mut part).await.unwrap();
-        if read == 0 {
-            return;
-        }
-        seen.extend_from_slice(&part[..read]);
-        let Some(end) = seen.windows(4).position(|four| four == b"\r\n\r\n") else { continue };
-        let head = String::from_utf8_lossy(&seen[..end]).to_lowercase();
-        let length = head.lines().find_map(|line| line.strip_prefix("content-length:")).map_or(0, |n| n.trim().parse().unwrap());
-        if seen.len() >= end + 4 + length {
-            break (end, length);
-        }
-    };
-    let first = String::from_utf8_lossy(&seen[..head]).into_owned();
-    let method = first.split_whitespace().nth(1).unwrap().rsplit('/').next().unwrap().to_string();
-    let (status, body) = server.lock().unwrap().answer(&method, &seen[head + 4..head + 4 + length]);
-    let top = format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
-    socket.write_all(top.as_bytes()).await.unwrap();
-    socket.write_all(&body).await.unwrap();
-}
+use crate::test_support::{community, join as join_server, person, settings, voice_room, voice_server, Server};
 
 struct Setup {
     server: Arc<Mutex<Server>>,
@@ -111,32 +26,36 @@ struct Setup {
     db: Database,
     amqp: AMQP,
     reconciler: Reconciler,
+    community: revolt_database::Server,
     room: UserVoiceChannel,
     people: [String; 2],
 }
 
 /// A call of two people with an activity, a while old
 async fn call() -> Setup {
-    let server = Arc::new(Mutex::new(Server::default()));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let shared = server.clone();
-    tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            tokio::spawn(serve(socket, shared.clone()));
-        }
-    });
-    let node = format!("node-{}", Ulid::new());
-    seated(server, node, settings(url, "key", "secret"), Ulid::new().to_string()).await
+    let (server, node, client) = voice_server().await;
+    let settings = client.rooms[&node].node.clone();
+    seated(server, node, settings, None).await
 }
 
-fn settings(url: String, key: &str, secret: &str) -> LiveKitNode {
-    LiveKitNode { url, lat: 0.0, lon: 0.0, key: key.into(), secret: secret.into(), private: false }
-}
-
-async fn seated(server: Arc<Mutex<Server>>, node: String, settings: LiveKitNode, room: String) -> Setup {
-    let room = UserVoiceChannel { id: room, server_id: Some(Ulid::new().to_string()) };
+/// `room`: the id it has to have
+async fn seated(server: Arc<Mutex<Server>>, node: String, settings: LiveKitNode, room: Option<String>) -> Setup {
+    // before anything that says something to the clients
+    let amqp = AMQP::new_auto().await;
+    let db = DatabaseInfo::Test("voice_reconcile".into()).connect().await.unwrap();
+    let owner = person(&db, None).await;
+    let community = community(&db, &owner).await;
+    let mut channel = voice_room(&db, &community, None).await;
+    if let (Some(room), revolt_database::Channel::TextChannel { id, .. }) = (room, &mut channel) {
+        *id = room;
+        db.insert_channel(&channel).await.unwrap();
+    }
+    let room = UserVoiceChannel::from_channel(&channel);
     let people = ["anna", "ben"].map(|name| format!("{name}-{}", room.id));
+    for id in &people {
+        let user = person(&db, Some(id.clone())).await;
+        join_server(&db, &community, &user).await;
+    }
     set_channel_node(&room.id, &node).await.unwrap();
     let joined = Timestamp::now_utc() - Duration::minutes(10);
     for person in &people {
@@ -145,16 +64,17 @@ async fn seated(server: Arc<Mutex<Server>>, node: String, settings: LiveKitNode,
     }
     {
         let mut server = server.lock().unwrap();
-        server.listed.insert(room.id.clone(), (2, people.to_vec()));
-        server.rooms.insert(room.id.clone());
-        server.people.extend(people.clone());
+        for person in &people {
+            server.enter(&room.id, person);
+        }
     }
     Setup {
         server,
         client: VoiceClient::new(HashMap::from([(node, settings)])),
-        db: DatabaseInfo::Test("voice_reconcile".into()).connect().await.unwrap(),
-        amqp: AMQP::new_auto().await,
+        db,
+        amqp,
         reconciler: Reconciler::default(),
+        community,
         room,
         people,
     }
@@ -245,6 +165,64 @@ async fn a_server_out_of_reach_empties_nothing() {
     assert_eq!(s.there().await, 0);
 }
 
+#[rocket::async_test]
+async fn who_has_no_seat_is_taken_out_but_not_who_just_came() {
+    let mut s = call().await;
+    let room = s.room.id.clone();
+    s.server(|server| {
+        server.enter(&room, "listener");
+        server.enter(&room, "joining");
+        server.fresh.insert("joining".into());
+    });
+    s.passes(1).await;
+    assert!(s.server.lock().unwrap().inside(&room, "listener"), "the webhook may be on its way");
+    s.passes(3).await;
+    let server = s.server.lock().unwrap();
+    assert_eq!(server.removed, [(room.clone(), "listener".to_string())]);
+    assert!(server.inside(&room, "joining"));
+}
+
+#[rocket::async_test]
+async fn a_room_without_any_seat_is_looked_into_too() {
+    let mut s = call().await;
+    let (empty, foreign) = (Ulid::new().to_string(), Ulid::new().to_string());
+    s.server(|server| {
+        server.enter(&empty, "listener");
+        server.enter(&foreign, "stranger");
+        server.foreign.insert(foreign.clone());
+    });
+    s.passes(3).await;
+    let server = s.server.lock().unwrap();
+    assert_eq!(server.removed, [(empty, "listener".to_string())]);
+    assert!(server.inside(&foreign, "stranger"), "a room of another program");
+}
+
+#[rocket::async_test]
+async fn who_lost_the_right_is_taken_out() {
+    let mut s = call().await;
+    let anna = s.people[0].clone();
+    s.passes(2).await;
+    assert!(s.server.lock().unwrap().removed.is_empty(), "both may be there");
+
+    // the membership went and nobody told the voice server
+    let member = s.db.fetch_member(&s.community.id, &anna).await.unwrap();
+    s.db.soft_delete_member(&member.id).await.unwrap();
+    s.passes(2).await;
+    assert_eq!(s.server.lock().unwrap().removed, [(s.room.id.clone(), anna.clone())]);
+    assert!(is_voice_reentry_revoked(&s.room.id, &anna).await.unwrap());
+    assert_eq!(s.there().await, 1, "and the seat with them");
+}
+
+#[test]
+fn a_part_after_the_last_one_and_round_again() {
+    let all = [1, 2, 3, 4, 5];
+    assert_eq!(next_part(&all, &0, 2), [1, 2]);
+    assert_eq!(next_part(&all, &2, 2), [3, 4]);
+    assert_eq!(next_part(&all, &4, 2), [5, 1]);
+    assert_eq!(next_part(&all, &9, 20), all);
+    assert!(next_part(&[], &0, 2).is_empty());
+}
+
 /// Against a real one: `LIVEKIT_URL`, `LIVEKIT_KEY`, `LIVEKIT_SECRET`, and a
 /// `LIVEKIT_ROOM` that `anna-<room>` and `ben-<room>` were in when it was
 /// killed; it is running again.
@@ -253,7 +231,7 @@ async fn a_server_out_of_reach_empties_nothing() {
 async fn a_real_server_that_was_killed() {
     let of = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
     let settings = settings(of("LIVEKIT_URL"), &of("LIVEKIT_KEY"), &of("LIVEKIT_SECRET"));
-    let mut s = seated(Default::default(), format!("node-{}", Ulid::new()), settings, of("LIVEKIT_ROOM")).await;
+    let mut s = seated(Default::default(), format!("node-{}", Ulid::new()), settings, Some(of("LIVEKIT_ROOM"))).await;
     let listed = s.client.get_room_participants(s.client.rooms.keys().next().unwrap(), &s.room.id).await.unwrap();
     assert_eq!(listed.len(), 2, "it still lists them");
     s.passes(2).await;

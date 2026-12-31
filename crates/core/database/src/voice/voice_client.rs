@@ -5,15 +5,44 @@ use crate::{
 };
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
-    services::room::{CreateRoomOptions, RoomClient as InnerRoomClient, UpdateParticipantOptions},
+    services::{
+        room::{CreateRoomOptions, RoomClient as InnerRoomClient, UpdateParticipantOptions},
+        ServiceError, ServiceResult, TwirpError, TwirpErrorCode,
+    },
 };
 use livekit_protocol::{ParticipantInfo, ParticipantPermission, Room};
 use revolt_config::{config, LiveKitNode};
 use revolt_permissions::{ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result, ToRevoltError};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, future::Future, time::Duration};
 
 use super::get_allowed_sources;
+
+/// How long a join token opens its room. It is used at once: the clients ask
+/// for one per join, also after a drop, and the voice server hands connected
+/// people fresh ones itself (every five minutes, for ten). This leaves room
+/// for a slow phone, a permission prompt and a moderator's move.
+pub const JOIN_TOKEN_SECS: u64 = 10 * 60;
+
+/// How long the voice server may take to take somebody out or close a room.
+/// Whoever kicks or bans waits no longer; it is tried again (removals.rs).
+const REMOVAL_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether it was done; false: there was nothing to do, the voice server does
+/// not know the room or the person
+async fn removed(answer: impl Future<Output = ServiceResult<()>>) -> Result<bool> {
+    match tokio::time::timeout(REMOVAL_WAIT, answer).await {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(ServiceError::Twirp(TwirpError::Twirp(error)))) if error.code == TwirpErrorCode::NOT_FOUND => {
+            Ok(false)
+        }
+        Ok(Err(error)) => {
+            log::warn!("the voice server did not remove: {error:?}");
+            Err(create_error!(LiveKitUnavailable))
+        }
+        Err(_) => Err(create_error!(LiveKitUnavailable)),
+    }
+}
 
 #[derive(Debug)]
 pub struct RoomClient {
@@ -98,7 +127,7 @@ impl VoiceClient {
             )
             // Join tokens must outlive UI navigation / permission prompts / WebRTC setup.
             // A 10s TTL caused LiveKit "token is expired" before browsers could connect.
-            .with_ttl(Duration::from_secs(6 * 60 * 60))
+            .with_ttl(Duration::from_secs(JOIN_TOKEN_SECS))
             .with_grants(VideoGrants {
                 room_join: true,
                 can_publish,
@@ -163,22 +192,18 @@ impl VoiceClient {
             .to_internal_error()
     }
 
-    pub async fn remove_user(&self, node: &str, user_id: &str, channel_id: &str) -> Result<()> {
+    /// Take someone out of a room; false: they were not in it
+    pub async fn remove_user(&self, node: &str, user_id: &str, channel_id: &str) -> Result<bool> {
         let room = self.get_node(node)?;
 
-        room.client
-            .remove_participant(channel_id, user_id)
-            .await
-            .to_internal_error()
+        removed(room.client.remove_participant(channel_id, user_id)).await
     }
 
-    pub async fn delete_room(&self, node: &str, channel_id: &str) -> Result<()> {
+    /// Close a room; false: there was none
+    pub async fn delete_room(&self, node: &str, channel_id: &str) -> Result<bool> {
         let room = self.get_node(node)?;
 
-        room.client
-            .delete_room(channel_id)
-            .await
-            .to_internal_error()
+        removed(room.client.delete_room(channel_id)).await
     }
 
     pub async fn get_room_participants(

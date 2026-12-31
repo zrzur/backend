@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use iso8601_timestamp::{Duration, Timestamp};
 use revolt_config::config;
 use revolt_database::{
-    AuditLogEntryAction, Database, FieldsMember, File, PartialMember, User,
+    AuditLogEntryAction, Database, FieldsMember, File, PartialMember, Server, User,
     events::client::EventV1,
     util::{
         permissions::{DatabasePermissionQuery, perms},
@@ -11,16 +11,16 @@ use revolt_database::{
     },
     voice::{
         UserVoiceChannel, VoiceClient, clear_voice_reentry, delete_voice_state, get_channel_node,
-        get_user_voice_channel_in_server, get_voice_channel_members,
-        claim_channel_node, remove_user_from_voice_channel, revoke_voice_reentry,
+        get_user_voice_channel_in_server, get_user_voice_channels_in_server, get_voice_channel_members,
+        claim_channel_node, note_moved_in, remove_user_from_voice_channel, revoke_voice_reentry,
         set_user_moved_from_voice, set_user_moved_to_voice, sync_user_voice_permissions,
-        voice_room_limit, VOICE_ROOM_MAX_USERS,
+        take_out_of_room, voice_room_limit, VOICE_ROOM_MAX_USERS,
     },
 };
 use revolt_models::v0;
 
 use revolt_permissions::{
-    ChannelPermission, calculate_channel_permissions, calculate_server_permissions,
+    ChannelPermission, PermissionValue, calculate_channel_permissions, calculate_server_permissions,
 };
 use revolt_result::{Result, create_error};
 use rocket::{State, form::validate::Contains, serde::json::Json};
@@ -136,6 +136,9 @@ pub async fn edit(
 
     let current_voice_channel =
         get_user_voice_channel_in_server(&target_user.id, &server.id).await?;
+    // the rooms a disconnect takes them out of: all of the server (a bot may
+    // sit in several)
+    let mut leaving = get_user_voice_channels_in_server(&target_user.id, &server.id).await?;
 
     if data.voice_channel.is_some() || data.remove.contains(&v0::FieldsMember::VoiceChannel) {
         if !voice_client.is_enabled() {
@@ -146,19 +149,23 @@ pub async fn edit(
             // Moving or disconnecting someone needs Move Members in the channel
             // they are in, so a channel override can grant or deny it there.
             match &current_voice_channel {
-                Some(source_id) => {
-                    let source = Reference::from_unchecked(source_id).as_channel(db).await?;
-                    calculate_channel_permissions(&mut query.clone().channel(&source))
-                        .await
-                        .throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?;
-                    // out of a member's temporary room: only the server's
-                    // moderators. The room's owner removes people with the
-                    // room's own controls (older rooms still give their
-                    // owner Move Members there).
-                    if source.voice().is_some_and(|voice| voice.temporary.is_some()) {
-                        permissions
-                            .throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?;
+                Some(source_id) if data.voice_channel.is_some() => {
+                    assert_may_take_out(db, &query, permissions, source_id).await?;
+                }
+                Some(_) => {
+                    // out of the rooms where they may; refused if that is none
+                    let mut refusal = None;
+                    let mut allowed = Vec::new();
+                    for seat in leaving {
+                        match assert_may_take_out(db, &query, permissions, &seat.id).await {
+                            Ok(()) => allowed.push(seat),
+                            Err(error) => refusal = Some(error),
+                        }
                     }
+                    if let (true, Some(error)) = (allowed.is_empty(), refusal) {
+                        return Err(error);
+                    }
+                    leaving = allowed;
                 }
                 None => permissions
                     .throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?,
@@ -198,6 +205,10 @@ pub async fn edit(
         match &current_voice_channel {
             None => Err(create_error!(NotConnected))?,
             Some(current) if current == channel.id() => Err(create_error!(AlreadyConnected))?,
+            // a bot that sits there already, beside the room it is moved from
+            Some(_) if leaving.iter().any(|seat| seat.id == channel.id()) => {
+                Err(create_error!(AlreadyConnected))?
+            }
             Some(_) => {}
         };
 
@@ -288,9 +299,7 @@ pub async fn edit(
     }
 
     if data.remove.contains(&v0::FieldsMember::VoiceChannel)
-        && get_user_voice_channel_in_server(&target_user.id, &server.id)
-            .await?
-            .is_none()
+        && leaving.is_empty()
     {
         return Err(create_error!(NotConnected));
     }
@@ -354,10 +363,10 @@ pub async fn edit(
     }
 
     // out of the activity of their voice room at once, whatever LiveKit says
-    if timed_out
-        && let Some(channel) = get_user_voice_channel_in_server(&target_user.id, &server.id).await?
-    {
-        revolt_database::voice::leave_room_activity(&channel, &target_user.id).await?;
+    if timed_out {
+        for seat in get_user_voice_channels_in_server(&target_user.id, &server.id).await? {
+            revolt_database::voice::leave_room_activity(&seat.id, &target_user.id).await?;
+        }
     }
 
     AuditLogEntryAction::MemberEdit {
@@ -412,14 +421,12 @@ pub async fn edit(
 
             revoke_voice_reentry(&channel, &target_user.id).await?;
             clear_voice_reentry(new_voice_channel.id(), &target_user.id).await?;
+            note_moved_in(new_voice_channel.id(), &target_user.id).await?;
 
             // A seat LiveKit no longer knows is stale: drop it here, since no
-            // participant_left webhook will follow.
-            if voice_client
-                .remove_user(&old_node, &target_user.id, &channel)
-                .await
-                .is_err()
-            {
+            // participant_left webhook will follow. One it did not answer for
+            // is dropped too, and it is asked again until it does.
+            if !take_out_of_room(voice_client, Some(&old_node), &channel, &target_user.id).await? {
                 delete_voice_state(&old_user_voice_channel, &target_user.id).await?;
             }
 
@@ -437,61 +444,98 @@ pub async fn edit(
         || can_receive.is_some()
         || remove.contains(FieldsMember::CanPublish)
         || remove.contains(FieldsMember::CanReceive))
-        && let Some(channel) = get_user_voice_channel_in_server(&target_user.id, &server.id).await?
-        // no node (the call just ended): nothing live to update
-        && let Some(node) = get_channel_node(&channel).await?
     {
-        let channel = Reference::from_unchecked(&channel).as_channel(db).await?;
-
-        sync_user_voice_permissions(
-            db,
-            voice_client,
-            &node,
-            &target_user,
-            &channel,
-            Some(&server),
-            None,
-        )
-        .await?;
-
-        // A bot unmuted in a call: the voice server took its track down with
-        // the mute and lets it talk again, but a bot never puts its track
-        // back by itself (owner, 2026-12-01: Melzo stayed silent). The same
-        // room again with a fresh pass, as a move: the bot reconnects and
-        // publishes (see the bot docs of `UserMoveVoiceChannel`).
-        if bot_voice_back(target_user.bot.is_some(), could_publish, member.can_publish) {
-            let mut query = perms(db, &target_user).channel(&channel);
-            let permissions = calculate_channel_permissions(&mut query).await;
-            let token = voice_client
-                .create_token(&node, db, &target_user, permissions, &channel)
-                .await?;
-            EventV1::UserMoveVoiceChannel {
-                node: node.clone(),
-                from: channel.id().to_string(),
-                to: channel.id().to_string(),
-                token,
-            }
-            .p(target_user.id.clone())
+        // in every room they sit in: one that fails must not leave the others
+        // with the rights of before; the first failure is returned at the end
+        let mut result = Ok(());
+        for seat in get_user_voice_channels_in_server(&target_user.id, &server.id).await? {
+            let synced = apply_rights_in_call(
+                db,
+                voice_client,
+                &server,
+                &target_user,
+                &seat,
+                bot_voice_back(target_user.bot.is_some(), could_publish, member.can_publish),
+            )
             .await;
+            if result.is_ok() {
+                result = synced;
+            }
+        }
+        result?;
+    };
+
+    if remove.contains(&FieldsMember::VoiceChannel) {
+        for seat in &leaving {
+            revoke_voice_reentry(&seat.id, &target_user.id).await?;
+            remove_user_from_voice_channel(voice_client, seat, &target_user.id).await?;
         }
     };
 
-    if remove.contains(&FieldsMember::VoiceChannel)
-        && let Some(channel) = get_user_voice_channel_in_server(&target_user.id, &server.id).await?
-    {
-        revoke_voice_reentry(&channel, &target_user.id).await?;
-        remove_user_from_voice_channel(
-            voice_client,
-            &UserVoiceChannel {
-                id: channel,
-                server_id: Some(server.id.clone()),
-            },
-            &target_user.id,
-        )
-        .await?;
-    };
-
     Ok(Json(member.into()))
+}
+
+/// Whether the acting member may take someone out of this room of the server
+async fn assert_may_take_out(
+    db: &Database,
+    query: &DatabasePermissionQuery<'_>,
+    permissions: PermissionValue,
+    source_id: &str,
+) -> Result<()> {
+    let source = Reference::from_unchecked(source_id).as_channel(db).await?;
+    calculate_channel_permissions(&mut query.clone().channel(&source))
+        .await
+        .throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?;
+    // out of a member's temporary room: only the server's moderators. The
+    // room's owner removes people with the room's own controls (older rooms
+    // still give their owner Move Members there).
+    if source.voice().is_some_and(|voice| voice.temporary.is_some()) {
+        permissions.throw_if_lacking_channel_permission(ChannelPermission::MoveMembers)?;
+    }
+    Ok(())
+}
+
+/// What a member may do in a call they are in, after their roles, a timeout
+/// or the server's mute changed. `voice_back`: a bot that can talk again.
+async fn apply_rights_in_call(
+    db: &Database,
+    voice_client: &VoiceClient,
+    server: &Server,
+    target_user: &User,
+    seat: &UserVoiceChannel,
+    voice_back: bool,
+) -> Result<()> {
+    // no node (the call just ended): nothing live to update
+    let Some(node) = get_channel_node(&seat.id).await? else {
+        return Ok(());
+    };
+    let channel = Reference::from_unchecked(&seat.id).as_channel(db).await?;
+
+    sync_user_voice_permissions(db, voice_client, &node, target_user, &channel, Some(server), None)
+        .await?;
+
+    // A bot unmuted in a call: the voice server took its track down with
+    // the mute and lets it talk again, but a bot never puts its track
+    // back by itself (owner, 2026-12-01: Melzo stayed silent). The same
+    // room again with a fresh pass, as a move: the bot reconnects and
+    // publishes (see the bot docs of `UserMoveVoiceChannel`).
+    if voice_back {
+        let mut query = perms(db, target_user).channel(&channel);
+        let permissions = calculate_channel_permissions(&mut query).await;
+        let token = voice_client
+            .create_token(&node, db, target_user, permissions, &channel)
+            .await?;
+        note_moved_in(channel.id(), &target_user.id).await?;
+        EventV1::UserMoveVoiceChannel {
+            node,
+            from: channel.id().to_string(),
+            to: channel.id().to_string(),
+            token,
+        }
+        .p(target_user.id.clone())
+        .await;
+    }
+    Ok(())
 }
 
 /// A bot that couldn't talk and now can, while it sits in a call: it is sent
@@ -822,6 +866,82 @@ mod test {
         assert_eq!(from, setup.from.id());
         assert_eq!(to, setup.to.id());
         assert!(!token.is_empty());
+    }
+
+    /// A bot of its own in the target's place, sitting in both rooms
+    async fn bot_in_both(harness: &TestHarness, setup: &mut VoiceServer) {
+        let (_, _, owner) = harness.new_user().await;
+        let (_, bot) = harness.new_bot(&owner).await;
+        Member::create(&harness.db, &setup.server, &bot, None).await.unwrap();
+        set_channel_node(setup.to.id(), "voicetest").await.unwrap();
+        for room in [&setup.from, &setup.to] {
+            create_voice_state(&UserVoiceChannel::from_channel(room), &bot.id, Timestamp::now_utc())
+                .await
+                .unwrap();
+        }
+        setup.target = bot;
+    }
+
+    async fn assert_out_of_both(setup: &VoiceServer) {
+        use revolt_database::voice::{
+            get_user_voice_channels, is_voice_reentry_revoked, is_voice_removal_waiting,
+        };
+        assert!(get_user_voice_channels(&setup.target.id).await.unwrap().is_empty());
+        for room in [&setup.from, &setup.to] {
+            assert!(is_voice_reentry_revoked(room.id(), &setup.target.id).await.unwrap());
+            // no voice server answers in this test: it is asked again later
+            assert!(is_voice_removal_waiting(room.id(), &setup.target.id).await.unwrap());
+        }
+    }
+
+    #[rocket::async_test]
+    async fn a_disconnect_reaches_every_room_a_bot_sits_in() {
+        let harness = TestHarness::new().await;
+        let mut setup = setup(&harness, None).await;
+        bot_in_both(&harness, &mut setup).await;
+        let (status, body) =
+            edit_target(&harness, &setup.moderator, &setup, json!({ "remove": ["VoiceChannel"] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_out_of_both(&setup).await;
+    }
+
+    #[rocket::async_test]
+    async fn a_disconnect_leaves_the_room_the_moderator_has_no_say_in() {
+        let harness = TestHarness::new().await;
+        let mut setup = setup(&harness, None).await;
+        bot_in_both(&harness, &mut setup).await;
+        let role = setup.moderator_role.clone();
+        deny_move_members(&harness, &mut setup.to, &role).await;
+        let (status, body) =
+            edit_target(&harness, &setup.moderator, &setup, json!({ "remove": ["VoiceChannel"] })).await;
+        assert_eq!(status, Status::Ok, "{body}");
+        assert_eq!(
+            revolt_database::voice::get_user_voice_channels(&setup.target.id).await.unwrap(),
+            [UserVoiceChannel::from_channel(&setup.to)]
+        );
+    }
+
+    #[rocket::async_test]
+    async fn a_ban_and_a_kick_reach_every_room_while_the_voice_server_is_away() {
+        let harness = TestHarness::new().await;
+        for path in ["bans", "members"] {
+            let mut setup = setup(&harness, None).await;
+            bot_in_both(&harness, &mut setup).await;
+            let owner = harness.db.fetch_user(&setup.server.owner).await.unwrap();
+            let (_, session) = harness.account_from_user(owner.id.clone()).await;
+            let path = format!("/servers/{}/{path}/{}", setup.server.id, setup.target.id);
+            let request = if path.contains("/bans/") {
+                harness.client.put(path).header(ContentType::JSON).body("{}")
+            } else {
+                harness.client.delete(path)
+            };
+            let response = request
+                .header(Header::new("x-session-token", session.token.to_string()))
+                .dispatch()
+                .await;
+            assert!(response.status().class().is_success(), "{:?}", response.status());
+            assert_out_of_both(&setup).await;
+        }
     }
 }
 

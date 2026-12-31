@@ -1417,6 +1417,13 @@ impl User {
         self.apply_options(partial.clone());
         db.update_user(&self.id, &partial, remove.clone()).await?;
 
+        // suspended, banned, removed as spam or deleted, whoever did it: their
+        // calls end, and those of their bots
+        #[cfg(feature = "voice")]
+        if partial.flags.is_some_and(|flags| flags & crate::voice::CLOSED_ACCOUNT != 0) {
+            Box::pin(crate::voice::end_calls_of_account(db, &self.id)).await;
+        }
+
         let appearance = Self::changes_appearance(&partial, &remove);
 
         // a private account: everything but the picture and names goes to

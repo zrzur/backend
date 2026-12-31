@@ -9,10 +9,7 @@
 use revolt_database::{
     AuditLogQuery, Channel, Database, EmojiParent, FieldsMember, File, Invite, PartialMember,
     PlatformAuditQuery, RemovalIntention, ServerBan, StaffPermission,
-    voice::{
-        UserVoiceChannel, VoiceClient, get_user_voice_channel_in_server, remove_user_from_voice_channel,
-        revoke_voice_reentry,
-    },
+    voice::{VoiceClient, remove_user_from_server_voice},
 };
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
@@ -288,24 +285,6 @@ fn record_for(staff: &StaffContext, action: &str, server: &str, why: String, sum
     record
 }
 
-/// Take a person out of the server's voice call, if they are in one: the
-/// token they hold must not let them back in
-async fn leave_voice(voice_client: &VoiceClient, server_id: &str, user_id: &str) -> Result<()> {
-    if let Some(channel_id) = get_user_voice_channel_in_server(user_id, server_id).await? {
-        revoke_voice_reentry(&channel_id, user_id).await?;
-        remove_user_from_voice_channel(
-            voice_client,
-            &UserVoiceChannel {
-                id: channel_id,
-                server_id: Some(server_id.to_string()),
-            },
-            user_id,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
 /// # Remove a member from a server
 ///
 /// As a kick by the server's moderators. Never the server's owner.
@@ -334,7 +313,7 @@ pub async fn remove_member(
         Ok(())
     })
     .await?;
-    if let Err(error) = leave_voice(voice_client, &server.id, user_id).await {
+    if let Err(error) = remove_user_from_server_voice(voice_client, &server.id, user_id).await {
         log::warn!("voice call of a removed member: {:?}", error.error_type);
     }
     Ok(())
@@ -388,10 +367,8 @@ pub async fn ban(
         Ok(ban)
     })
     .await?;
-    if member.is_some() {
-        if let Err(error) = leave_voice(voice_client, &server.id, &user.id).await {
-            log::warn!("voice call of a banned member: {:?}", error.error_type);
-        }
+    if let Err(error) = remove_user_from_server_voice(voice_client, &server.id, &user.id).await {
+        log::warn!("voice call of a banned member: {:?}", error.error_type);
     }
     Ok(Json(BanDone {
         server: ban.id.server,
