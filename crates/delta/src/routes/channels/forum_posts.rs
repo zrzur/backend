@@ -96,7 +96,7 @@ pub async fn forum_posts(
     query.limit = limit;
     let page = db.fetch_forum_posts(&query).await?;
     let next = page.last().filter(|_| page.len() as i64 == limit).and_then(|post| match post {
-        Channel::TextChannel { last_message_id, .. } if by_activity => last_message_id.clone(),
+        Channel::TextChannel { last_message_id, .. } if by_activity && last_message_id.is_some() => last_message_id.clone(),
         post => Some(post.id().to_string()),
     });
     posts.extend(page);

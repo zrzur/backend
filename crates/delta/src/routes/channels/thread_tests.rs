@@ -379,9 +379,10 @@ async fn a_forum_shows_its_posts() {
     assert_eq!(page("?query=(mode").await.0, of(&[1]));
 
     // pinned by moderators only, then at the top and only on the first page
+    let s = &s;
     let pin = |token: &str, on: bool| {
         let (token, path) = (token.to_string(), format!("/channels/{}/thread", posts[1]));
-        async { s.call(&token.clone(), Patch, path, Some(json!({ "pinned": on }))).await.0 }
+        async move { s.call(&token, Patch, path, Some(json!({ "pinned": on }))).await.0 }
     };
     assert_eq!(pin(&s.member, true).await, Status::Forbidden);
     assert_eq!(pin(&s.owner, true).await, Status::Ok);
