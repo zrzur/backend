@@ -385,6 +385,10 @@ impl Member {
         silent: bool,
     ) -> Result<()> {
         db.soft_delete_member(&self.id).await?;
+        #[cfg(feature = "voice")]
+        if let Err(error) = crate::voice::leave_activity_in(&server.channels, &self.id.user).await {
+            log::warn!("still in an activity of a server they left: {error:?}");
+        }
         // nor may a cached "member" keep showing it
         crate::util::status_emoji::forget_membership(&self.id.server, &self.id.user);
         Server::forget_cached_member_count(&server.id).await;

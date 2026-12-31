@@ -21,6 +21,7 @@ use rocket::{State, serde::json::Json};
 use serde::Serialize;
 use ulid::Ulid;
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{DataReason, StaffContext, reason};
 
@@ -717,7 +718,7 @@ pub async fn revoke_user_sessions(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::SignOut>,
 ) -> Result<Json<usize>> {
     revoke_user_sessions_core(db, &staff, id, data.into_inner())
         .await
@@ -1423,7 +1424,7 @@ pub async fn edit_server(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataEditServer>,
+    data: Form<DataEditServer, may::Own>,
 ) -> Result<Json<ServerDetail>> {
     edit_server_core(db, &staff, id, data.into_inner())
         .await
@@ -1561,7 +1562,7 @@ pub async fn edit_user(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataEditUser>,
+    data: Form<DataEditUser, may::Own>,
 ) -> Result<Json<UserDetail>> {
     edit_user_core(db, &staff, id, data.into_inner())
         .await

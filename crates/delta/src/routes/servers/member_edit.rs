@@ -314,6 +314,8 @@ pub async fn edit(
         || remove.contains(&v0::FieldsMember::Roles)
         || remove.contains(&v0::FieldsMember::Timeout);
 
+    let timed_out = timeout.is_some();
+
     let mut partial = PartialMember {
         nickname,
         pronouns,
@@ -346,6 +348,17 @@ pub async fn edit(
     let before = member.generate_diff(&partial, &remove);
 
     member.update(db, partial.clone(), remove.clone()).await?;
+
+    if timed_out {
+        revolt_database::voice::leave_activity_in(&server.channels, &target_user.id).await?;
+    }
+
+    // out of the activity of their voice room at once, whatever LiveKit says
+    if timed_out
+        && let Some(channel) = get_user_voice_channel_in_server(&target_user.id, &server.id).await?
+    {
+        revolt_database::voice::leave_room_activity(&channel, &target_user.id).await?;
+    }
 
     AuditLogEntryAction::MemberEdit {
         user: member.id.user.clone(),

@@ -1,16 +1,11 @@
 use std::{collections::HashSet, net::SocketAddr, num::NonZeroUsize, sync::Arc};
 
 use async_tungstenite::WebSocketStream;
-use fred::{
-    error::RedisErrorKind,
-    interfaces::{ClientLike, EventInterface, PubsubInterface},
-    types::{ReconnectPolicy, RedisConfig},
-};
 use futures::{
     channel::oneshot, join, pin_mut, select, stream::SplitStream, FutureExt, SinkExt, StreamExt,
     TryStreamExt,
 };
-use redis_kiss::{get_connection, AsyncCommands, PayloadType, REDIS_PAYLOAD_TYPE, REDIS_URI};
+use redis_kiss::{get_connection, AsyncCommands};
 use revolt_config::report_internal_error;
 use revolt_database::{
     events::{client::EventV1, server::ClientMessage},
@@ -32,6 +27,7 @@ use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 use crate::config::{ProtocolConfiguration, WebsocketHandshakeCallback};
 use crate::limits::{login_slots, PreAuthPermit};
 use crate::events::state::{State, SubscriptionStateChange};
+use crate::hub::{Listener, Received};
 use crate::resume::{
     self, Attach, Control, ReplayBuffer, ResumeLimits, Sequenced, SessionHandle, WsWriter,
 };
@@ -58,20 +54,14 @@ const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// WebSocket after about 100 s without traffic) must not cut quiet ones
 const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Events the Redis subscriber may hold for a session before it reads them.
-/// An update about someone is published once to each server they are in, so
-/// a person in many servers gets it many times over (the copies are dropped
-/// by event id). With fred's default of 32 the queue overflowed while the
-/// session was still following its topics, and the session ended without a
-/// word (found by the rich presence e2e run, 2026-11-23). 512 held for a
-/// person in 221 servers (about 220 copies of one update). fred makes each
-/// of its 9 notification channels this size, so the size is paid nine times
-/// per session: measured with that person and 60 sessions, 3,930 KiB per
-/// session at 512 against 7,216 KiB at 2048 (2026-11-23).
-const SUBSCRIBER_QUEUE: usize = 512;
 /// Longest the reader waits for the session's first subscribe before it
 /// reads the socket anyway
 const LISTEN_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// Past this between reading what a person may see and listening, servers
+/// and channels are read again too, not only their memberships
+const RIGHTS_READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(3);
+/// `Ready` payloads built at the same time; the others wait their turn
+static READY_AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
 /// Longest the missed events of a resume may take to send
 const REPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Refused resumes one socket may try before it is closed
@@ -462,8 +452,7 @@ async fn client_session(
 
     let backend_config = revolt_config::config().await;
 
-    // One login (or one bot) holds only so many sockets: each is a Redis
-    // subscriber of its own
+    // One login (or one bot) holds only so many sockets
     let (slot_key, slot_max) = if user.bot.is_some() {
         (
             format!("bot:{}", user.id),
@@ -502,18 +491,20 @@ async fn client_session(
         .then(|| ulid::Ulid::new().to_string());
 
     // Notify socket we have authenticated.
-    if report_internal_error!(write.lock().await.send(config.encode(&EventV1::Authenticated)).await)
-        .is_err()
-    {
+    if !send_in_time(&write, config.encode(&EventV1::Authenticated), addr).await {
         return;
     }
 
     // Download required data to local cache and send Ready payload.
-    let mut ready_payload = match report_internal_error!(
-        state
-            .generate_ready_payload(db, config.get_ready_payload_fields())
-            .await
-    ) {
+    // so many at a time: after a restart everybody comes back at once, and
+    // each needs a dozen questions to the database
+    let turn = READY_AT_ONCE.acquire().await;
+    state.rights_read_at = std::time::Instant::now();
+    let ready_payload = state
+        .generate_ready_payload(db, config.get_ready_payload_fields())
+        .await;
+    drop(turn);
+    let mut ready_payload = match report_internal_error!(ready_payload) {
         Ok(ready_payload) => ready_payload,
         Err(_) => return,
     };
@@ -523,14 +514,14 @@ async fn client_session(
 
     // serialised (and compressed) before the socket is locked
     let ready_frame = config.encode(&ready_payload);
-    if report_internal_error!(write.lock().await.send(ready_frame).await).is_err() {
+    if !send_in_time(&write, ready_frame, addr).await {
         return;
     }
 
     let slowmodes = fetch_user_slowmodes(&user_id).await.unwrap_or_default();
     if !slowmodes.is_empty() {
         let event = EventV1::UserSlowmodes { slowmodes };
-        if report_internal_error!(write.lock().await.send(config.encode(&event)).await).is_err() {
+        if !send_in_time(&write, config.encode(&event), addr).await {
             return;
         }
     }
@@ -1000,62 +991,19 @@ async fn listen(
     // dropped (and so closed) once every topic is followed, or when this
     // ends first: the reader waits on it before it acts on anything
     let mut listening = Some(listening);
-    let stoat_config = revolt_config::config().await;
-    let url = stoat_config
-        .database
-        .redis_pubsub
-        .unwrap_or(REDIS_URI.to_string());
-
-    let redis_config = RedisConfig::from_url(&url).unwrap();
-    let mut builder = fred::types::Builder::from_config(redis_config);
-    builder.set_policy(ReconnectPolicy::new_exponential(8, 100, 30_000, 2));
-    builder.with_performance_config(|performance| {
-        performance.broadcast_channel_capacity = SUBSCRIBER_QUEUE;
-    });
-    let subscriber = match report_internal_error!(builder.build_subscriber_client()) {
-        Ok(subscriber) => subscriber,
-        Err(_) => return,
+    let Ok(mut events) = report_internal_error!(Listener::new().await) else {
+        return;
     };
 
-    if report_internal_error!(subscriber.init().await).is_err() {
-        return;
-    }
-
-    // Let Fred automatically re-subscribe to tracked channels on reconnect.
-    subscriber.manage_subscriptions();
-
-    // Handle Redis connection dropping
-    let (clean_up_s, clean_up_r) = async_channel::bounded(1);
-    let clean_up_s = Arc::new(Mutex::new(clean_up_s));
-    subscriber.on_error(move |err| {
-        warn!("Redis subscriber error: {:?}", err);
-        if let RedisErrorKind::Canceled = err.kind() {
-            let clean_up_s = clean_up_s.clone();
-            spawn(async move {
-                clean_up_s.lock().await.send(()).await.ok();
-            });
-        }
-        // Transient errors (IO, timeout) are handled by the reconnect policy.
-
-        Ok(())
-    });
-
-    let mut message_rx = subscriber.message_rx();
     let mut session_rechecked = false;
     'out: loop {
         // Check for state changes for subscriptions.
         match state.apply_state().await {
             SubscriptionStateChange::Reset => {
-                if report_internal_error!(subscriber.unsubscribe_all().await).is_err() {
-                    break 'out;
-                }
-
                 // one command for all topics: following them one by one took
                 // a round trip each, while events for the first were coming
-                let topics: Vec<String> = state.subscribed.read().await.iter().cloned().collect();
-                if !topics.is_empty()
-                    && report_internal_error!(subscriber.subscribe(topics).await).is_err()
-                {
+                let topics = state.subscribed.read().await.clone();
+                if report_internal_error!(events.follow_only(topics).await).is_err() {
                     break 'out;
                 }
 
@@ -1063,13 +1011,11 @@ async fn listen(
                 info!("{addr:?} has reset their subscriptions");
             }
             SubscriptionStateChange::Change { add, remove } => {
-                // one command each way; never an empty one: an UNSUBSCRIBE
-                // without topics leaves every topic
                 if !remove.is_empty() {
                     #[cfg(debug_assertions)]
                     info!("{addr:?} unsubscribing from {remove:?}");
 
-                    if report_internal_error!(subscriber.unsubscribe(remove).await).is_err() {
+                    if report_internal_error!(events.leave(remove).await).is_err() {
                         break 'out;
                     }
                 }
@@ -1078,7 +1024,7 @@ async fn listen(
                     #[cfg(debug_assertions)]
                     info!("{addr:?} subscribing to {add:?}");
 
-                    if report_internal_error!(subscriber.subscribe(add).await).is_err() {
+                    if report_internal_error!(events.follow(add).await).is_err() {
                         break 'out;
                     }
                 }
@@ -1093,6 +1039,16 @@ async fn listen(
             if !socket_still_allowed(db, &state.cache.user_id, &state.session_id, false, Timestamp::now_utc()).await {
                 if let Some(outlet) = &delivery.outlet {
                     end_session_socket(addr, &outlet.config, &outlet.write).await;
+                }
+                break 'out;
+            }
+
+            // the same for what the person may see: they left a server or
+            // lost a role meanwhile. They start again with a fresh Ready.
+            if state.rights_changed(db, state.rights_read_at.elapsed() > RIGHTS_READ_AGAIN).await {
+                info!("{addr:?}: rights changed before the session listened, it starts again");
+                if let Some(outlet) = &delivery.outlet {
+                    send_in_time(&outlet.write, lagged_close(), addr).await;
                 }
                 break 'out;
             }
@@ -1118,10 +1074,9 @@ async fn listen(
             .detached_at
             .map(|at| at + delivery.limits.window);
 
-        let t1 = message_rx.recv().fuse();
+        let t1 = events.next().fuse();
         let t2 = topic_signal_r.recv().fuse();
         let t3 = control_r.recv().fuse();
-        let t4 = clean_up_r.recv().fuse();
         let t5 = async move {
             match resume_until {
                 Some(until) => tokio::time::sleep_until(until).await,
@@ -1130,13 +1085,9 @@ async fn listen(
         }
         .fuse();
 
-        pin_mut!(t1, t2, t3, t4, t5);
+        pin_mut!(t1, t2, t3, t5);
 
         select! {
-            _ = t4 => {
-                info!("{addr:?}: the session ends: its Redis subscriber was cancelled");
-                break 'out;
-            },
             _ = t5 => {
                 info!("{addr:?}: nobody resumed the session in time");
                 break 'out;
@@ -1170,8 +1121,8 @@ async fn listen(
             },
             message = t1 => {
                 // Handle incoming events.
-                let message = match received(message) {
-                    Received::Message(message) => message,
+                let heard = match message {
+                    Received::Message(heard) => heard,
                     // events were lost: the session ends (a resume would miss
                     // them too) and the client is told to reconnect at once,
                     // for a fresh Ready. Before, it ended without a word.
@@ -1182,39 +1133,14 @@ async fn listen(
                         }
                         break 'out;
                     }
-                    Received::Closed(error) => {
-                        report_internal_error!(Err::<(), _>(error)).ok();
+                    Received::Closed => {
+                        info!("{addr:?}: the session ends: the connection to Redis is gone");
                         break 'out;
                     }
                 };
 
-                let event = match *REDIS_PAYLOAD_TYPE {
-                    PayloadType::Json => message
-                        .value
-                        .as_str()
-                        .and_then(|s| report_internal_error!(serde_json::from_str::<EventV1>(s.as_ref())).ok()),
-                    PayloadType::Msgpack => message
-                        .value
-                        .as_bytes()
-                        .and_then(|b| report_internal_error!(rmp_serde::from_slice::<EventV1>(b)).ok()),
-                    PayloadType::Bincode => message
-                        .value
-                        .as_bytes()
-                        .and_then(|b| report_internal_error!(bincode::deserialize::<EventV1>(b)).ok()),
-                };
-
-                let Some(mut event) = event else {
-                    let err = format!(
-                        "Failed to deserialise event for {}: `{:?}`",
-                        message.channel,
-                        message
-                            .value
-                    );
-
-                    error!("{}", err);
-                    sentry::capture_message(&err, Level::Error);
-                    break 'out;
-                };
+                // (a copy: what is sent depends on who gets it)
+                let mut event = EventV1::clone(&heard.event);
 
                 if let EventV1::DeleteSession { session_id, .. } = &event {
                     if &state.session_id == session_id {
@@ -1233,7 +1159,7 @@ async fn listen(
                     }
                 } else {
                     let should_send = state
-                        .handle_incoming_event_v1(db, &mut event, &message.channel)
+                        .handle_incoming_event_v1(db, &mut event, &heard.topic)
                         .await;
                     if !should_send {
                         continue;
@@ -1260,8 +1186,6 @@ async fn listen(
             }
         }
     }
-
-    report_internal_error!(subscriber.quit().await).ok();
 }
 
 /// Why a socket's reader stopped
@@ -1320,6 +1244,7 @@ async fn worker(
     let mut pinged = false;
     let mut typing = crate::typing::TypingRights::default();
     let mut typing_pace = crate::typing::TypingPace::default();
+    let mut here_pace = crate::typing::TypingPace::default();
 
     loop {
         let t1 = read.try_next().fuse();
@@ -1419,6 +1344,21 @@ async fn worker(
                         .p(channel.clone())
                         .await;
                     }
+                    ClientMessage::ActivityHere { channel, session } => {
+                        // the same bounds as for typing: a chat this socket
+                        // sees, only so often, and where they may write
+                        if !subscribed.read().await.contains(&channel)
+                            || !here_pace.admit(&channel, std::time::Instant::now())
+                            || !typing.allowed(db, &user_id, &channel).await
+                        {
+                            continue;
+                        }
+                        if let Err(error) =
+                            revolt_database::voice::still_here(&channel, &session, &user_id).await
+                        {
+                            log::debug!("sign of life not taken: {error:?}");
+                        }
+                    }
                     ClientMessage::Subscribe { server_id } => {
                         if db.fetch_member(&server_id, &user_id).await.is_ok() {
                             let mut servers = active_servers.lock().await;
@@ -1517,22 +1457,6 @@ async fn bot_may_still_act(db: &Database, bot_id: &str) -> bool {
     }
 }
 
-/// What the subscriber's queue gave
-enum Received<T> {
-    Message(T),
-    /// The queue was full: this many events were lost
-    Lagged(u64),
-    Closed(tokio::sync::broadcast::error::RecvError),
-}
-
-fn received<T>(result: Result<T, tokio::sync::broadcast::error::RecvError>) -> Received<T> {
-    match result {
-        Ok(message) => Received::Message(message),
-        Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => Received::Lagged(missed),
-        Err(error) => Received::Closed(error),
-    }
-}
-
 /// The close frame after lost events: "try again", which clients answer by
 /// connecting again (no Logout: the login session is fine)
 fn lagged_close() -> async_tungstenite::tungstenite::Message {
@@ -1550,12 +1474,10 @@ async fn end_session_socket(
     write: &Mutex<WsWriter>,
 ) {
     info!("Session of {addr:?} is closed or expired, ending the socket");
-    let mut write = write.lock().await;
-    write.send(config.encode(&EventV1::Logout)).await.ok();
-    write
-        .send(async_tungstenite::tungstenite::Message::Close(None))
-        .await
-        .ok();
+    if send_in_time(write, config.encode(&EventV1::Logout), addr).await {
+        let close = async_tungstenite::tungstenite::Message::Close(None);
+        send_in_time(write, close, addr).await;
+    }
 }
 
 async fn fetch_user_slowmodes(user_id: &str) -> Option<Vec<v0::ChannelSlowmode>> {
@@ -1627,22 +1549,11 @@ mod disconnect_tests {
 mod queue_tests {
     use async_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
 
-    use super::{lagged_close, received, Received};
+    use super::lagged_close;
 
-    /// A full queue is told apart from a closed one, and is answered with
-    /// "try again", not a Logout
-    #[tokio::test]
-    async fn a_full_queue_takes_the_warn_close_and_end_path() {
-        let (send, mut queue) = tokio::sync::broadcast::channel::<u32>(2);
-        for n in 0..5 {
-            send.send(n).unwrap();
-        }
-        assert!(matches!(received(queue.recv().await), Received::Lagged(3)));
-        assert!(matches!(received(queue.recv().await), Received::Message(3)));
-        drop(send);
-        queue.recv().await.unwrap();
-        assert!(matches!(received(queue.recv().await), Received::Closed(_)));
-
+    /// A session that missed events is told "try again", not a Logout
+    #[test]
+    fn missed_events_are_answered_with_try_again() {
         let Message::Close(Some(frame)) = lagged_close() else {
             panic!("not a close frame");
         };
@@ -1852,6 +1763,68 @@ mod socket_tests {
     async fn expect_logout_and_close(socket: &mut Socket) {
         wait_for(socket, "Logout").await;
         assert!(next_event(socket).await.is_none(), "the socket stayed open");
+    }
+
+    /// What one connected person costs, and how long an event takes when many
+    /// are connected. Run by hand, in a process of its own:
+    /// `SESSIONS=1000 <test binary> --ignored --nocapture what_a_person_costs`
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn what_a_person_costs() {
+        use futures::{stream, TryFutureExt};
+        fn kib() -> usize {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|line| line.starts_with("VmRSS")).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse().unwrap()
+        }
+        let count: usize = std::env::var("SESSIONS").map_or(1000, |n| n.parse().unwrap());
+        let db = database().await;
+        let people: Vec<Session> = stream::iter(0..count)
+            .map(|_| async { tokio::spawn(person(db)).await.unwrap() })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+
+        let (before, started) = (kib(), std::time::Instant::now());
+        let mut sockets: Vec<(String, Socket)> = stream::iter(people)
+            .map(|person| async move {
+                let mut socket = connect(db, &person.token, NEVER).await;
+                wait_for(&mut socket, "Ready").await;
+                (person.user_id, socket)
+            })
+            .buffer_unordered(32)
+            .collect()
+            .await;
+        tokio::time::sleep(StdDuration::from_secs(3)).await;
+        println!(
+            "{count} people in {:?}, {} KiB each (both ends of the socket)",
+            started.elapsed() - StdDuration::from_secs(3),
+            (kib() - before) / count
+        );
+        let clients: String = redis_kiss::redis::cmd("INFO")
+            .arg("clients")
+            .query_async(&mut redis_kiss::get_connection().await.unwrap().into_inner())
+            .map_ok(|info: String| info.lines().find(|l| l.starts_with("connected_clients")).unwrap().to_owned())
+            .await
+            .unwrap();
+        println!("Redis: {clients}");
+
+        // one event for each of them, all at once
+        let started = std::time::Instant::now();
+        let sending = stream::iter(sockets.iter().map(|(user, _)| user.clone()).collect::<Vec<_>>())
+            .for_each_concurrent(8, |user| async move {
+                super::EventV1::ChannelAck {
+                    id: "load".to_owned(),
+                    user: user.clone(),
+                    message_id: "load".to_owned(),
+                }
+                .private(user)
+                .await;
+            });
+        let hearing = stream::iter(sockets.iter_mut())
+            .for_each_concurrent(None, |(_, socket)| wait_for(socket, "ChannelAck"));
+        futures::join!(sending, hearing);
+        println!("an event to each of them: {:?} until the last had it", started.elapsed());
     }
 
     #[tokio::test]

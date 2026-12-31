@@ -2453,3 +2453,34 @@ async fn a_message_does_not_show_an_author_who_blocked_the_viewer_as_online() {
     assert!(state.handle_incoming_event_v1(&db, &mut event, CHANNEL).await);
     assert_eq!(online(&event), Some(true));
 }
+
+// Activities of bots (proposal 0067)
+
+/// The room's activity names user ids next to the numbers a developer sees:
+/// people get it, no bot does, whatever its intents
+#[tokio::test]
+async fn a_bot_never_hears_who_is_who_in_an_activity() {
+    let db = db().await;
+    let event = |app: bool| {
+        let mut activity = serde_json::json!({
+            "_id": "session", "kind": if app { "app" } else { "watch" }, "host": "member",
+            "people": ["member"], "revision": 1,
+        });
+        if app {
+            activity["app"] = serde_json::json!({
+                "app_id": "bot", "name": "Draw", "developer": "Birds", "server": SERVER, "max_people": 4,
+                "known_as": { "member": { "id": "42", "name": "Member" } },
+            });
+        }
+        EventV1::RoomActivityUpdate {
+            id: CHANNEL.to_string(),
+            activity: Some(serde_json::from_value(activity).expect("activity")),
+            now: 1,
+        }
+    };
+    let mut bot = bot_state(I::DEFAULT | I::VOICE_STATES).await;
+    assert!(bot.handle_incoming_event_v1(&db, &mut event(false), CHANNEL).await);
+    assert!(!bot.handle_incoming_event_v1(&db, &mut event(true), CHANNEL).await);
+    bot.cache.is_bot = false;
+    assert!(bot.handle_incoming_event_v1(&db, &mut event(true), CHANNEL).await);
+}

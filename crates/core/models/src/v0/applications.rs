@@ -36,6 +36,9 @@ command_derived!(
         User,
         /// Shown in a message's context menu
         Message,
+        /// Opens the bot's activity; made with the activity, one per bot.
+        /// Only in lists asked for with `room_apps=true`
+        EntryPoint,
     }
 
     /// Kind of command option
@@ -210,6 +213,7 @@ impl ApplicationCommandType {
             ApplicationCommandType::ChatInput => command_limits::MAX_CHAT_INPUT,
             ApplicationCommandType::User => command_limits::MAX_USER,
             ApplicationCommandType::Message => command_limits::MAX_MESSAGE,
+            ApplicationCommandType::EntryPoint => 1,
         }
     }
 }
@@ -552,6 +556,22 @@ impl DataApplicationCommand {
                     check_description,
                 )?;
                 validate_option_list(&self.options, 0, &mut total)?;
+            }
+            ApplicationCommandType::EntryPoint => {
+                check_menu_name("command name", &self.name)?;
+                check_localizations("command name", &self.name_localizations, &mut total, check_menu_name)?;
+                if !self.description.is_empty() {
+                    check_description("command description", &self.description)?;
+                }
+                check_localizations(
+                    "command description",
+                    &self.description_localizations,
+                    &mut total,
+                    check_description,
+                )?;
+                if !self.options.is_empty() {
+                    return Err("the entry command has no options".to_string());
+                }
             }
             ApplicationCommandType::User | ApplicationCommandType::Message => {
                 check_menu_name("command name", &self.name)?;

@@ -140,6 +140,14 @@ auto_derived_partial!(
         /// (missing = off; events made before stay stored)
         #[serde(skip_serializing_if = "crate::if_false", default)]
         pub events_enabled: bool,
+        /// Activities (games and watching together) may be opened in the
+        /// voice rooms of this server (proposal 0067; missing = off)
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub activities_enabled: bool,
+        /// Activities of bots: the switch and those not wanted here
+        /// (proposal 0067; missing = off)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub room_apps: Option<v0::ServerRoomApps>,
         /// Members' apps blur pictures their on-device check flags, also
         /// for members who chose to see them (proposal 0026; missing = off)
         #[serde(skip_serializing_if = "crate::if_false", default)]
@@ -369,6 +377,8 @@ impl Server {
             role_name_styles_disabled: false,
             forums_disabled: false,
             events_enabled: false,
+            activities_enabled: false,
+            room_apps: None,
             media_filter: false,
             tournaments: None,
             supercharge: None,
@@ -772,11 +782,9 @@ impl Server {
 
     /// Delete a server
     pub async fn delete(self, db: &Database) -> Result<()> {
-        EventV1::ServerDelete {
-            id: self.id.clone(),
-        }
-        .p(self.id.clone())
-        .await;
+        // an event that cannot be sent must not keep the server
+        let gone = EventV1::ServerDelete { id: self.id.clone() };
+        crate::events::client::told(gone.p(self.id.clone())).await;
 
         // free its custom link (zrzur.cc/<name>) at once, so another server
         // can claim the name; not only through its landing channel's invites.
@@ -809,6 +817,11 @@ impl Server {
         // match and commentary rooms are its channels and go below)
         crate::delete_tournaments_of_server(db, &self.id).await?;
         db.delete_server(&self.id).await?;
+        // activities in its voice rooms; a room without one costs one look
+        #[cfg(feature = "voice")]
+        if let Err(error) = crate::voice::end_all_in(&self.channels).await {
+            log::error!("ending the activities of server {}: {error:?}", self.id);
+        }
         // its Partner and Verified Server programs end (no owner badge
         // follows: Verified Server Owner was cancelled, holders keep it)
         crate::server_programs_gone(db, &self.id).await;
@@ -860,12 +873,16 @@ impl Server {
                 role_name_styles_disabled,
                 forums_disabled,
                 events_enabled,
+                activities_enabled,
                 media_filter,
             )
         );
 
         if partial.tournaments.is_some() {
             before.tournaments = self.tournaments.clone();
+        }
+        if partial.room_apps.is_some() {
+            before.room_apps = Some(self.room_apps.clone().unwrap_or_default());
         }
 
         // optional without a remove field, so outside the macro

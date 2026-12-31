@@ -41,6 +41,7 @@ pub fn small_bounds(tag: &str) -> [u32; 2] {
         "attachments" => [480, 480],
         "avatars" | "icons" => [96, 96],
         "banners" => [640, 640],
+        "previews" => [640, 360],
         "backgrounds" => [640, 360],
         "emojis" => [64, 64],
         "decorations" => [192, 192],

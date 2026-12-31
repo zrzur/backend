@@ -1015,6 +1015,7 @@ dependencies = [
  "async-trait",
  "axum-core",
  "axum-macros",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "http 1.4.2",
@@ -1034,8 +1035,10 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
+ "sha1 0.10.7",
  "sync_wrapper 1.0.2",
  "tokio",
+ "tokio-tungstenite 0.24.0",
  "tower",
  "tower-layer",
  "tower-service",
@@ -4762,7 +4765,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio-rustls 0.26.4",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.29.0",
  "url",
 ]
 
@@ -7145,6 +7148,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "revolt-activities"
+version = "0.16.2"
+dependencies = [
+ "axum",
+ "futures",
+ "http-body 1.0.1",
+ "hyper 1.10.1",
+ "hyper-util",
+ "rand 0.8.8",
+ "reqwest 0.13.5",
+ "revolt-activity-ticket",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.24.0",
+ "tower",
+]
+
+[[package]]
+name = "revolt-activity-ticket"
+version = "0.16.2"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "url",
+]
+
+[[package]]
 name = "revolt-autumn"
 version = "0.16.2"
 dependencies = [
@@ -7304,6 +7340,7 @@ dependencies = [
  "redis-kiss",
  "regex",
  "reqwest 0.13.5",
+ "revolt-activity-ticket",
  "revolt-coalesced",
  "revolt-config",
  "revolt-models",
@@ -7358,6 +7395,7 @@ dependencies = [
  "redis-kiss",
  "regex",
  "reqwest 0.13.5",
+ "revolt-activity-ticket",
  "revolt-config",
  "revolt-database",
  "revolt-models",
@@ -7379,6 +7417,7 @@ dependencies = [
  "totp-lite",
  "ulid",
  "url",
+ "url-escape",
  "validator",
 ]
 
@@ -9523,6 +9562,18 @@ dependencies = [
 
 [[package]]
 name = "tokio-tungstenite"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edc5f74e248dc973e0dbb7b74c7e0d6fcc301c694ff50049504004ef4d0cdcd9"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite 0.24.0",
+]
+
+[[package]]
+name = "tokio-tungstenite"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
@@ -9848,6 +9899,24 @@ dependencies = [
  "sha1 0.10.7",
  "thiserror 1.0.69",
  "url",
+ "utf-8",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18e5b8366ee7a95b16d32197d0b2604b43a0be89dc5fac9f8e96ccafbaedda8a"
+dependencies = [
+ "byteorder",
+ "bytes",
+ "data-encoding",
+ "http 1.4.2",
+ "httparse",
+ "log",
+ "rand 0.8.8",
+ "sha1 0.10.7",
+ "thiserror 1.0.69",
  "utf-8",
 ]
 

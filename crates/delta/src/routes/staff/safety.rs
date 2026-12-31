@@ -26,6 +26,7 @@ use revolt_models::v0::{
 use revolt_result::{Error, ErrorType, Result, create_error};
 use rocket::{State, serde::json::Json};
 
+use super::form::{may, Form};
 use super::StaffContext;
 use crate::util::on_heap::on_heap;
 use crate::routes::safety::{
@@ -247,7 +248,7 @@ pub async fn set_status(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSafetyCaseStatus>,
+    data: Form<DataSafetyCaseStatus, may::Reports>,
 ) -> Result<Json<SafetyCase>> {
     set_status_core(db, &staff, id, data.into_inner())
         .await
@@ -289,7 +290,7 @@ pub async fn edit(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSafetyCaseEdit>,
+    data: Form<DataSafetyCaseEdit, may::Reports>,
 ) -> Result<Json<SafetyCase>> {
     edit_core(db, &staff, id, data.into_inner()).await.map(Json)
 }
@@ -367,7 +368,7 @@ pub async fn note(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSafetyNote>,
+    data: Form<DataSafetyNote, may::Reports>,
 ) -> Result<Json<SafetyCase>> {
     note_core(db, &staff, id, data.into_inner()).await.map(Json)
 }
@@ -415,7 +416,7 @@ pub async fn take(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSafetyAction>,
+    data: Form<DataSafetyAction, may::Reports>,
 ) -> Result<Json<SafetyAction>> {
     take_core(db, &staff, id, data.into_inner()).await.map(Json)
 }
@@ -472,7 +473,7 @@ pub async fn revoke(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSafetyRevoke>,
+    data: Form<DataSafetyRevoke, may::Reports>,
 ) -> Result<Json<SafetyAction>> {
     revoke_core(db, &staff, id, data.into_inner())
         .await
@@ -554,7 +555,7 @@ pub async fn decide(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSafetyAppealDecision>,
+    data: Form<DataSafetyAppealDecision, may::Reports>,
 ) -> Result<Json<SafetyAppeal>> {
     decide_core(db, &staff, id, data.into_inner())
         .await
@@ -634,7 +635,7 @@ pub async fn user_action(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataUserAction>,
+    data: Form<DataUserAction, may::Reports>,
 ) -> Result<Json<SafetyAction>> {
     user_action_core(db, &staff, id, data.into_inner())
         .await
@@ -750,7 +751,7 @@ pub async fn link_accounts(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataAccountLink>,
+    data: Form<DataAccountLink, may::Reports>,
 ) -> Result<Json<SafetyAccountLink>> {
     link_accounts_core(db, &staff, id, data.into_inner())
         .await

@@ -1107,3 +1107,88 @@ async fn application_files_are_for_the_applicant_and_reviewers_and_go_with_the_f
     let gone = t.harness.db.fetch_attachment("attachments", &shot).await.unwrap();
     assert_eq!(gone.deleted, Some(true));
 }
+
+/// A member with only Manage Server, by a role
+async fn manager(t: &T) -> Person {
+    let person = t.person().await;
+    let role = t
+        .harness
+        .new_role(
+            &t.server,
+            2,
+            Some(revolt_permissions::OverrideField {
+                a: revolt_permissions::ChannelPermission::ManageServer as i64,
+                d: 0,
+            }),
+        )
+        .await;
+    t.give(&person, &role.id).await;
+    person
+}
+
+/// Reviewers give the roles on accept: naming default reviewers for a form
+/// that gives roles needs Assign Roles, as on the form itself
+#[rocket::async_test]
+async fn default_reviewers_of_a_form_with_roles_need_assign_roles() {
+    let t = T::new().await;
+    t.level_three().await;
+    let manager = manager(&t).await;
+    let (given, first, second) = (t.role(9).await, t.role(8).await, t.role(7).await);
+    let path = format!("/servers/{}", t.server.id);
+    let settings = |roles: Vec<&String>| Some(json!({ "applications": { "enabled": true, "reviewer_roles": roles } }));
+
+    // no form gives a role yet
+    let (status, body) = t.call(Method::Patch, &path, &manager.session, settings(vec![&first])).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    t.form(json!({ "roles_on_accept": [given] })).await;
+    let (status, body) = t.call(Method::Patch, &path, &manager.session, settings(vec![&first, &second])).await;
+    assert_error(status, &body, Status::Forbidden, "MissingPermission");
+    assert_eq!(body["permission"], "AssignRoles", "{body}");
+    // nothing new, or fewer: still theirs to change
+    let (status, body) = t.call(Method::Patch, &path, &manager.session, settings(vec![])).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = t.call(Method::Patch, &path, &t.owner.session, settings(vec![&second])).await;
+    assert_eq!(status, Status::Ok, "{body}");
+}
+
+/// Logs and announcements go only to a channel whoever picks it can see
+/// and write in; one picked before stays
+#[rocket::async_test]
+async fn a_log_channel_is_one_the_manager_can_write_in() {
+    let t = T::new().await;
+    let manager = manager(&t).await;
+    let hidden = t.harness.new_channel(&t.harness.db.fetch_server(&t.server.id).await.unwrap()).await;
+    let hidden = hidden.id().to_string();
+    let response = t
+        .harness
+        .client
+        .put(format!("/channels/{hidden}/permissions/default"))
+        .header(Header::new("x-session-token", t.owner.session.token.clone()))
+        .header(ContentType::JSON)
+        .body(json!({ "permissions": { "allow": 0, "deny": revolt_permissions::ChannelPermission::ViewChannel as u64 } }).to_string())
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Ok);
+    drop(response);
+    let path = format!("/servers/{}", t.server.id);
+
+    let picks = [
+        json!({ "applications": { "enabled": true, "log_channel": hidden } }),
+        json!({ "tickets": { "enabled": true, "log_channel": hidden } }),
+        json!({ "tournaments": { "enabled": true, "announce_channel": hidden } }),
+    ];
+    for pick in &picks {
+        let (status, body) = t.call(Method::Patch, &path, &manager.session, Some(pick.clone())).await;
+        assert_error(status, &body, Status::Forbidden, "MissingPermission");
+        assert_eq!(body["permission"], "ViewChannel", "{pick}: {body}");
+    }
+    let (status, body) = t.call(Method::Patch, &path, &t.owner.session, Some(picks[0].clone())).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let (status, body) = t.call(Method::Patch, &path, &manager.session, Some(picks[0].clone())).await;
+    assert_eq!(status, Status::Ok, "{body}");
+    let open = t.server.channels[0].clone();
+    let (status, body) = t
+        .call(Method::Patch, &path, &manager.session, Some(json!({ "applications": { "enabled": true, "log_channel": open } })))
+        .await;
+    assert_eq!(status, Status::Ok, "{body}");
+}

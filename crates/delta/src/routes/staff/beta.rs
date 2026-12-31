@@ -14,6 +14,7 @@ use revolt_models::v0::{BetaFeature, BetaMemberRecord, DataBetaFeature, DataBeta
 use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 
+use super::form::{may, Form};
 use super::StaffContext;
 use crate::routes::badges::beta::{features_list, member_change, members_list, save_feature};
 
@@ -51,7 +52,7 @@ pub async fn features(db: &State<Database>, staff: StaffContext) -> Result<Json<
 pub async fn save(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataBetaFeature>,
+    data: Form<DataBetaFeature, may::Settings>,
 ) -> Result<Json<BetaFeature>> {
     save_core(db, &staff, data.into_inner()).await.map(Json)
 }
@@ -99,7 +100,7 @@ pub async fn members(
 pub async fn member(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataBetaMember>,
+    data: Form<DataBetaMember, may::Settings>,
 ) -> Result<Json<BetaMemberRecord>> {
     member_core(db, &staff, data.into_inner()).await.map(Json)
 }

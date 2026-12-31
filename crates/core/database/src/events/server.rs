@@ -29,6 +29,10 @@ pub enum ClientMessage {
     EndTyping { channel: String },
     Subscribe { server_id: String },
     Ping { data: Ping, responded: Option<()> },
+    /// Every 25 s while you are in an activity of a text channel or a private
+    /// chat: 75 s without it and you are out. No answer. Not needed in voice
+    /// rooms.
+    ActivityHere { channel: String, session: String },
     /// Set what you are doing right now, or clear it with `activity: null`.
     /// People only, from their own session; `source` is `Rpc` (an app over
     /// the desktop's local RPC) or `Desktop` (a program the desktop saw

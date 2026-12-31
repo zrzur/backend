@@ -11,6 +11,7 @@ pub mod config;
 pub mod events;
 
 mod database;
+mod hub;
 mod limits;
 mod resume;
 mod typing;

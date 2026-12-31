@@ -23,6 +23,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::guard::OWNER_ONLY;
 use super::{StaffContext, reason};
@@ -74,31 +75,45 @@ pub(super) async fn require_recover(db: &Database, staff: &StaffContext, step_up
 /// person (an Owner may recover any other staff account): refused and
 /// recorded under `action`
 pub(super) async fn protect_owner(db: &Database, staff: &StaffContext, id: &str, action: &str) -> Result<()> {
-    if id == staff.user.id {
-        return Ok(());
-    }
-    let founder = config().await.api.users.founder() == Some(id);
-    let grant = db.fetch_staff_grant(id).await?;
-    let owner = grant.as_ref().is_some_and(|grant| grant.is_owner(staff.now));
-    // a recovery changes who controls the account, so nobody may recover an
-    // account that can do more than they can themselves
-    let beyond = !staff.is_owner().await
-        && grant
-            .as_ref()
-            .is_some_and(|grant| !grant.effective(staff.now).is_subset(&staff.permissions));
-    if founder || owner || beyond {
+    if let Some(why) = recovery_refusal(db, &staff.user.id, id, staff.now).await? {
         let mut record = staff.record(action, Some(StaffPermission::UsersRecover));
         record.target_kind = Some("user".to_string());
         record.target_id = Some(id.to_string());
-        record.summary = Some(if beyond && !founder && !owner {
-            "a staff account with more access than the caller".to_string()
-        } else {
-            "an owner's account".to_string()
-        });
+        record.summary = Some(why.to_string());
         record_platform_audit(db, record, AuditOutcome::Denied).await?;
         return Err(create_error!(NotPrivileged));
     }
     Ok(())
+}
+
+/// Why the staff member `by` may not change who controls the account `id`
+/// (see [`protect_owner`]); `None`: they may
+pub(crate) async fn recovery_refusal(
+    db: &Database,
+    by: &str,
+    id: &str,
+    now: i64,
+) -> Result<Option<&'static str>> {
+    if id == by {
+        return Ok(None);
+    }
+    let config = config().await;
+    let founder = config.api.users.founder();
+    let grant = db.fetch_staff_grant(id).await?;
+    if founder == Some(id) || grant.as_ref().is_some_and(|grant| grant.is_owner(now)) {
+        return Ok(Some("an owner's account"));
+    }
+    // a recovery changes who controls the account, so nobody may recover an
+    // account that can do more than they can themselves
+    let held = grant.map(|grant| grant.effective(now)).unwrap_or_default();
+    if held.is_empty() || founder == Some(by) {
+        return Ok(None);
+    }
+    let beyond = db
+        .fetch_staff_grant(by)
+        .await?
+        .is_none_or(|by| !by.is_owner(now) && !held.is_subset(&by.effective(now)));
+    Ok(beyond.then_some("a staff account with more access than the caller"))
 }
 
 /// The account of a person (no bot)
@@ -164,7 +179,7 @@ pub async fn remove_2fa(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataRecovery>,
+    data: Form<DataRecovery, may::Recover>,
 ) -> Result<Json<RecoveryDone>> {
     require_recover(db, &staff, true).await?;
     let why = length("reason", &data.reason, REASON_MIN, REASON_MAX)?;
@@ -219,7 +234,7 @@ pub async fn set_email(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSetEmail>,
+    data: Form<DataSetEmail, may::Recover>,
 ) -> Result<Json<RecoveryDone>> {
     require_recover(db, &staff, true).await?;
     let why = length("reason", &data.reason, REASON_MIN, REASON_MAX)?;
@@ -362,7 +377,7 @@ pub async fn revoke_session(
     staff: StaffContext,
     id: &str,
     session_id: &str,
-    data: Json<super::DataReason>,
+    data: Form<super::DataReason, may::SignOutOrRecover>,
 ) -> Result<()> {
     if staff.has(StaffPermission::UsersSessionsRevoke) {
         staff.require_step_up(db, StaffPermission::UsersSessionsRevoke).await?;

@@ -195,6 +195,28 @@ pub async fn push_to(user: &User, t: &Tournament, title: String, body: String) {
     }
 }
 
+/// Seconds a person is not pushed again about invitations to teams of the
+/// same tournament (90 days)
+const INVITE_PUSH_WINDOW: usize = 90 * 24 * 60 * 60;
+
+/// Whether this is the first invitation push for this person in this
+/// tournament (it counts as sent). When Redis is unreachable: yes.
+pub async fn first_invite_push(tournament: &str, user: &str) -> bool {
+    use redis_kiss::{redis::{ExistenceCheck, SetExpiry, SetOptions}, AsyncCommands};
+    let Ok(mut redis) = redis_kiss::get_connection().await else {
+        return true;
+    };
+    let first: std::result::Result<Option<String>, _> = redis.set_options(
+        format!("tournament:invite_push:{tournament}:{user}"),
+        1,
+        SetOptions::default()
+            .conditional_set(ExistenceCheck::NX)
+            .with_expiration(SetExpiry::EX(INVITE_PUSH_WINDOW)),
+    )
+    .await;
+    !matches!(first, Ok(None))
+}
+
 /// The push a person invited to a tournament team gets, in their language
 pub fn invite_push_text(locale: Option<&str>, team: &str) -> String {
     let lang = locale

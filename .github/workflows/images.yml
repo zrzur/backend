@@ -38,16 +38,29 @@ jobs:
             sleep 60
           done
           echo "::error::Full CI still running after 85 minutes."; exit 1
+  # Each kind of processor on a machine of its own (nothing is emulated); the
+  # `publish` job below joins the two under one name.
   backend:
     needs: ci-passed
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # a problem on ARM never holds back the images the servers run on
+    continue-on-error: ${{ matrix.arch == 'arm64' }}
     timeout-minutes: 300
     permissions:
       contents: read
       packages: write
     env:
       REGISTRY: ghcr.io/zrzur
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,6 +82,63 @@ jobs:
           df -h /
       - name: Build backend base from reviewed source
         run: docker build --build-arg CARGO_BUILD_JOBS=2 --build-arg CARGO_PROFILE_RELEASE_LTO=thin --build-arg "ZRZUR_GIT_COMMIT=${GITHUB_SHA}" -t zrzur/base:local -f Dockerfile .
+      - name: Version
+        run: echo "ZRZUR_IMAGE_VERSION=$(tail -n 1 ZRZUR_VERSION)" >> "$GITHUB_ENV"
+      - name: Build runtime images
+        run: |
+          set -eu
+          while read -r name recipe; do
+            docker build \
+              --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              --label "org.opencontainers.image.version=${ZRZUR_IMAGE_VERSION}" \
+              -t "${REGISTRY}/${name}:sha-${GITHUB_SHA}-${ARCH}" \
+              -f "${recipe}" .
+          done <<'EOF'
+          api crates/delta/Dockerfile
+          events crates/bonfire/Dockerfile
+          autumn crates/services/autumn/Dockerfile
+          january crates/services/january/Dockerfile
+          gifbox crates/services/gifbox/Dockerfile
+          activities crates/services/activities/Dockerfile
+          crond crates/daemons/crond/Dockerfile
+          pushd crates/daemons/pushd/Dockerfile
+          voice-ingress crates/daemons/voice-ingress/Dockerfile
+          EOF
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push runtime images
+        run: |
+          set -eu
+          # GHCR intermittently answers "denied" to the first push into a just-created package.
+          push() {
+            for attempt in 1 2 3 4 5; do
+              docker push "$1" && return 0
+              echo "push of $1 failed (attempt ${attempt}); retrying"
+              sleep $((attempt * 15))
+            done
+            return 1
+          }
+          for name in api events autumn january gifbox activities crond pushd voice-ingress; do
+            push "${REGISTRY}/${name}:sha-${GITHUB_SHA}-${ARCH}"
+          done
+  publish:
+    needs: backend
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io/zrzur
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Image tags from ZRZUR_VERSION
         # 26.0.0 -> 26.0.0, 26, stable; 26.1.0-beta.1 -> 26.1.0-beta.1, beta;
         # anything else (26.0.0-dev) -> only its version
@@ -82,51 +152,37 @@ jobs:
             *) tags="${tags} ${version%%.*} stable" ;;
           esac
           echo "ZRZUR_TAGS=${tags}" >> "$GITHUB_ENV"
-          echo "ZRZUR_IMAGE_VERSION=${version}" >> "$GITHUB_ENV"
-      - name: Build runtime images
-        run: |
-          set -eu
-          while read -r name recipe; do
-            tag_args="-t ${REGISTRY}/${name}:sha-${GITHUB_SHA}"
-            for tag in ${ZRZUR_TAGS}; do tag_args="${tag_args} -t ${REGISTRY}/${name}:${tag}"; done
-            docker build \
-              --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-              --label "org.opencontainers.image.version=${ZRZUR_IMAGE_VERSION}" \
-              ${tag_args} \
-              -f "${recipe}" .
-          done <<'EOF'
-          api crates/delta/Dockerfile
-          events crates/bonfire/Dockerfile
-          autumn crates/services/autumn/Dockerfile
-          january crates/services/january/Dockerfile
-          gifbox crates/services/gifbox/Dockerfile
-          crond crates/daemons/crond/Dockerfile
-          pushd crates/daemons/pushd/Dockerfile
-          voice-ingress crates/daemons/voice-ingress/Dockerfile
-          EOF
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push runtime images
+      - name: One name for both processors
         run: |
           set -eu
-          echo '| Image | Digest |' >> "$GITHUB_STEP_SUMMARY"
-          echo '|---|---|' >> "$GITHUB_STEP_SUMMARY"
-          # GHCR intermittently answers "denied" to the first push into a just-created package.
-          push() {
+          names="api events autumn january gifbox activities crond pushd voice-ingress"
+          retry() {
             for attempt in 1 2 3 4 5; do
-              docker push "$1" && return 0
-              echo "push of $1 failed (attempt ${attempt}); retrying"
+              "$@" && return 0
+              echo "attempt ${attempt} failed; retrying"
               sleep $((attempt * 15))
             done
             return 1
           }
-          for name in api events autumn january gifbox crond pushd voice-ingress; do
-            push "${REGISTRY}/${name}:sha-${GITHUB_SHA}"
-            for tag in ${ZRZUR_TAGS}; do push "${REGISTRY}/${name}:${tag}"; done
-            digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "${REGISTRY}/${name}:sha-${GITHUB_SHA}")
-            echo "| ${name} | \`${digest}\` |" >> "$GITHUB_STEP_SUMMARY"
+          # ARM only when every service has it: a server is one kind or the other
+          kinds="amd64 arm64"
+          for name in ${names}; do
+            docker buildx imagetools inspect "${REGISTRY}/${name}:sha-${GITHUB_SHA}-arm64" > /dev/null || kinds="amd64"
+          done
+          [ "${kinds}" = "amd64 arm64" ] || echo "::warning::No ARM images for this commit."
+          echo '| Image | Digest |' >> "$GITHUB_STEP_SUMMARY"
+          echo '|---|---|' >> "$GITHUB_STEP_SUMMARY"
+          for name in ${names}; do
+            sources=""
+            for kind in ${kinds}; do sources="${sources} ${REGISTRY}/${name}:sha-${GITHUB_SHA}-${kind}"; done
+            tag_args="-t ${REGISTRY}/${name}:sha-${GITHUB_SHA}"
+            for tag in ${ZRZUR_TAGS}; do tag_args="${tag_args} -t ${REGISTRY}/${name}:${tag}"; done
+            retry docker buildx imagetools create ${tag_args} ${sources}
+            digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${REGISTRY}/${name}:sha-${GITHUB_SHA}")
+            echo "| ${name} | \`${REGISTRY}/${name}@${digest}\` |" >> "$GITHUB_STEP_SUMMARY"
           done

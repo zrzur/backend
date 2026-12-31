@@ -2,7 +2,7 @@ use revolt_database::{
     create_application_command, events::client::EventV1, edit_application_command, sync_application_commands, Database,
     User,
 };
-use revolt_models::v0::{ApplicationCommand, DataApplicationCommand, DataEditApplicationCommand};
+use revolt_models::v0::{ApplicationCommand, ApplicationCommandType, DataApplicationCommand, DataEditApplicationCommand};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 use rocket_empty::EmptyResponse;
@@ -35,7 +35,7 @@ pub(crate) fn changed(before: &[ApplicationCommand], after: &[ApplicationCommand
 }
 
 /// Tell the servers where these commands show up to refetch them
-async fn notify(db: &Database, application_id: &str, server_id: Option<&str>) {
+pub(crate) async fn notify(db: &Database, application_id: &str, server_id: Option<&str>) {
     if server_id.is_none() {
         // the bot's page and profile list its global commands from a cache
         crate::util::public_commands::forget(application_id);
@@ -76,14 +76,19 @@ async fn scoped_command(
 ///
 /// Commands of this application available in every server it is installed in.
 #[openapi(tag = "Application Commands")]
-#[get("/<application_id>/commands")]
+#[get("/<application_id>/commands?<room_apps>")]
 pub async fn list_global_commands(
     db: &State<Database>,
     user: User,
     application_id: &str,
+    room_apps: Option<bool>,
 ) -> Result<Json<Vec<ApplicationCommand>>> {
     scope(db, &user, application_id, None).await?;
-    Ok(Json(db.fetch_application_commands(application_id, None).await?))
+    let mut commands = db.fetch_application_commands(application_id, None).await?;
+    if room_apps == Some(true) {
+        commands.extend(db.fetch_entry_commands(&[application_id.to_string()]).await?);
+    }
+    Ok(Json(commands))
 }
 
 /// # Create Global Command
@@ -116,7 +121,10 @@ pub async fn sync_global_commands(
     data: Json<Vec<DataApplicationCommand>>,
 ) -> Result<Json<Vec<ApplicationCommand>>> {
     scope(db, &user, application_id, None).await?;
-    let before = db.fetch_application_commands(application_id, None).await?;
+    let mut before = db.fetch_application_commands(application_id, None).await?;
+    if data.iter().any(|command| command.kind == ApplicationCommandType::EntryPoint) {
+        before.extend(db.fetch_entry_commands(&[application_id.to_string()]).await?);
+    }
     let result = sync_application_commands(db, application_id, None, data.into_inner()).await?;
     // bots often sync on every start: an unchanged list tells nobody
     if changed(&before, &result) {
@@ -175,6 +183,10 @@ pub async fn delete_global_command(
 ) -> Result<EmptyResponse> {
     scope(db, &user, application_id, None).await?;
     let command = scoped_command(db, application_id, None, command_id).await?;
+    // it goes with the activity
+    if command.kind == ApplicationCommandType::EntryPoint {
+        return Err(create_error!(InvalidOperation));
+    }
     db.delete_application_command(&command.id).await?;
     notify(db, application_id, command.server_id.as_deref()).await;
     Ok(EmptyResponse)

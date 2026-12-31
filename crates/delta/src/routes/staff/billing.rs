@@ -25,6 +25,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use validator::Validate;
 
+use super::form::{may, Form};
 use super::StaffContext;
 
 fn limit(limit: Option<i64>) -> i64 {
@@ -219,7 +220,7 @@ pub async fn refund(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<v0::DataRefundOrder>,
+    data: Form<v0::DataRefundOrder, may::Billing>,
 ) -> Result<Json<v0::AdminOrder>> {
     refund_core(db, &staff, id, data.into_inner())
         .await
@@ -393,7 +394,7 @@ pub(super) async fn reconcile_now_core(
 pub async fn grant(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<v0::DataGrantPlus>,
+    data: Form<v0::DataGrantPlus, may::Billing>,
 ) -> Result<Json<v0::BillingOverview>> {
     grant_core(db, &staff, data.into_inner()).await.map(Json)
 }
@@ -444,7 +445,7 @@ pub(super) async fn grant_core(
 pub async fn grant_feathers_route(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<v0::DataGrantFeathers>,
+    data: Form<v0::DataGrantFeathers, may::Billing>,
 ) -> Result<Json<v0::BillingOverview>> {
     grant_feathers_core(db, &staff, data.into_inner()).await.map(Json)
 }
@@ -527,7 +528,7 @@ pub(super) async fn grant_feathers_core(
 pub async fn end_grant_route(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<v0::DataEndGrant>,
+    data: Form<v0::DataEndGrant, may::Billing>,
 ) -> Result<Json<v0::BillingOverview>> {
     end_grant_core(db, &staff, data.into_inner()).await.map(Json)
 }
@@ -616,7 +617,7 @@ pub async fn set_price_region(
     db: &State<Database>,
     staff: StaffContext,
     country: &str,
-    data: Json<v0::DataPriceRegion>,
+    data: Form<v0::DataPriceRegion, may::Billing>,
 ) -> Result<Json<v0::PriceRegionView>> {
     staff
         .require_step_up(db, StaffPermission::BillingManage)

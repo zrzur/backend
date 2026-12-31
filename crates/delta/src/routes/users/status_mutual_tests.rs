@@ -223,9 +223,9 @@ async fn a_custom_emoji_must_come_from_a_server_you_are_in() {
         nsfw: false,
     };
     let usable = make(mine.id.clone(), user.id.clone());
-    usable.create(&harness.db).await.unwrap();
+    usable.create_within(&harness.db, 100).await.unwrap();
     let foreign = make(theirs.id.clone(), other.id.clone());
-    foreign.create(&harness.db).await.unwrap();
+    foreign.create_within(&harness.db, 100).await.unwrap();
 
     let (status, body) = set_status(
         &harness,
@@ -540,7 +540,7 @@ async fn a_custom_status_emoji_never_reveals_a_server_the_viewer_is_not_in() {
         animated: false,
         nsfw: false,
     };
-    emoji.create(&harness.db).await.unwrap();
+    emoji.create_within(&harness.db, 100).await.unwrap();
     let (status, body) = set_status(
         &harness,
         &owner_session,
@@ -622,7 +622,7 @@ async fn changing_your_username_keeps_your_own_custom_status_emoji() {
         animated: false,
         nsfw: false,
     };
-    emoji.create(&harness.db).await.unwrap();
+    emoji.create_within(&harness.db, 100).await.unwrap();
     set_status(&harness, &session, serde_json::json!({ "status": { "text": "Hi", "emoji": emoji.id } })).await;
 
     let (status, body) = call(
@@ -660,7 +660,7 @@ async fn a_member_list_never_shows_a_status_emoji_from_a_server_the_viewer_is_no
         animated: false,
         nsfw: false,
     };
-    emoji.create(&harness.db).await.unwrap();
+    emoji.create_within(&harness.db, 100).await.unwrap();
     set_status(&harness, &owner_session, serde_json::json!({ "status": { "text": "Hi", "emoji": emoji.id } })).await;
 
     let owner_status = |session: Session| {

@@ -617,13 +617,17 @@ pub(crate) fn link_hosts(content: &str) -> Vec<String> {
         let rest = &rest[rest.find("//").map(|i| i + 2).unwrap_or(0)..];
         hosts.push(host_of(rest));
     }
+    // a full address is a link even when its host has no dot
+    hosts.retain(|host| !host.is_empty());
     for (at, _) in lower.match_indices("www.") {
         // skip the www. inside a URL that was already counted
         if !lower[..at].ends_with("//") {
-            hosts.push(host_of(&lower[at..]));
+            let host = host_of(&lower[at..]);
+            if host.contains('.') {
+                hosts.push(host);
+            }
         }
     }
-    hosts.retain(|host| host.contains('.'));
     hosts
 }
 
@@ -654,11 +658,32 @@ fn words_to_judge(text: &str) -> String {
         .collect()
 }
 
+/// The host an address leads to, read the way browsers read it: a name
+/// before "@" is not the host, characters nobody sees do not count and the
+/// full stops of other scripts are dots. Marks after the address (an Arabic
+/// comma stands right behind the word) belong to the sentence.
 fn host_of(rest: &str) -> String {
     let end = rest
-        .find(|c: char| c.is_whitespace() || "/:?#>)'\"],;".contains(c))
+        .find(|c: char| c.is_whitespace() || "/\\?#>)'\"],;".contains(c))
         .unwrap_or(rest.len());
-    rest[..end].trim_end_matches('.').to_string()
+    let authority = &rest[..end];
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    host.chars()
+        .filter(|c| !unseen(*c))
+        .map(|c| if matches!(c, '\u{3002}' | '\u{ff0e}' | '\u{ff61}') { '.' } else { c })
+        .collect::<String>()
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .to_string()
+}
+
+/// Characters without a picture of their own, which an address loses
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+    )
 }
 
 fn domain_allowed(host: &str, allowed: &[String]) -> bool {
@@ -1026,6 +1051,13 @@ mod tests {
             vec!["a.b", "example.com", "www.spam.io"]
         );
         assert!(super::link_hosts("no links here.").is_empty());
+        assert!(super::link_hosts("https:// and www.").is_empty());
+        // Arabic punctuation right behind the address
+        assert_eq!(super::link_hosts("شوف https://app.zrzur.com، وwww.zrzur.com؟"), vec!["app.zrzur.com", "www.zrzur.com"]);
+        // the host a browser opens
+        assert_eq!(super::link_hosts("https://zrzur.com:pass@other.example/x"), vec!["other.example"]);
+        assert_eq!(super::link_hosts("https://zrzur.com\u{200b}.other.example"), vec!["zrzur.com.other.example"]);
+        assert_eq!(super::link_hosts("https://other\u{3002}example/x"), vec!["other.example"]);
         assert!(super::domain_allowed("cdn.zrzur.com", &["zrzur.com".to_string()]));
         assert!(!super::domain_allowed("zrzur.com.evil.io", &["zrzur.com".to_string()]));
     }

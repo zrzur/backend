@@ -98,12 +98,16 @@ fn rich() -> Value {
 }
 
 async fn upload(harness: &TestHarness, user_id: &str) -> String {
+    upload_to(harness, user_id, "attachments").await
+}
+
+async fn upload_to(harness: &TestHarness, user_id: &str, tag: &str) -> String {
     let id = TestHarness::rand_string();
     harness
         .db
         .insert_attachment(&File {
             id: id.clone(),
-            tag: "attachments".to_string(),
+            tag: tag.to_string(),
             filename: "shot.png".to_string(),
             hash: None,
             uploaded_at: None,
@@ -392,4 +396,85 @@ async fn webhooks_post_static_components_only() {
     let (status, cleared) = send_waiting(&harness, Patch, &format!("{path}/{id}"), json!({ "components": [] })).await;
     assert_eq!(status, Status::Ok);
     assert!(cleared["components"].as_array().is_none_or(|c| c.is_empty()), "{cleared}");
+}
+
+/// An upload is used only by who made it: not in somebody else's message,
+/// through a webhook of theirs, or as their picture. Webhooks, bots and
+/// their owners keep using their own.
+#[rocket::async_test]
+async fn an_upload_is_used_only_by_its_uploader() {
+    let harness = TestHarness::new().await;
+    let (session, user, channel, webhook, token) = setup(&harness).await;
+    let (_, _, stranger) = harness.new_user().await;
+    let messages = format!("/channels/{channel}/messages");
+    let hook = format!("/webhooks/{webhook}/{token}");
+
+    let theirs = upload(&harness, &stranger.id).await;
+    for (path, session) in [(&messages, Some(&session)), (&hook, None)] {
+        for body in [
+            json!({ "content": "x", "attachments": [theirs] }),
+            json!({ "content": "x", "embeds": [{ "title": "x", "media": theirs }] }),
+        ] {
+            let (status, answer) = send(&harness, Post, path, session, body).await;
+            assert_eq!(status, Status::NotFound, "{path}: {answer}");
+        }
+    }
+    let picture = upload_to(&harness, &stranger.id, "avatars").await;
+    let (status, _) = send(&harness, Patch, "/users/@me", Some(&session), json!({ "avatar": picture })).await;
+    assert_eq!(status, Status::NotFound);
+
+    // the person's own, and for a webhook its maker's and its own
+    let mine = upload(&harness, &user.id).await;
+    let (status, answer) = send(&harness, Post, &messages, Some(&session), json!({ "content": "x", "attachments": [mine] })).await;
+    assert_eq!(status, Status::Ok, "{answer}");
+    for uploader in [&user.id, &webhook] {
+        let file = upload(&harness, uploader).await;
+        let (status, answer) = send(&harness, Post, &hook, None, json!({ "content": "x", "attachments": [file] })).await;
+        assert_eq!(status, Status::NoContent, "{answer}");
+    }
+
+    // a bot's picture, uploaded by its owner
+    let (bot, _) = harness.new_bot(&user).await;
+    let picture = upload_to(&harness, &user.id, "avatars").await;
+    let (status, answer) = send(&harness, Patch, &format!("/users/{}", bot.id), Some(&session), json!({ "avatar": picture })).await;
+    assert_eq!(status, Status::Ok, "{answer}");
+    assert_eq!(answer["avatar"]["_id"], json!(picture), "{answer}");
+}
+
+/// A webhook's picture is uploaded by whoever edits it, not by its maker
+#[rocket::async_test]
+async fn another_manager_changes_a_webhooks_picture() {
+    let harness = TestHarness::new().await;
+    let (_, maker_session, maker) = harness.new_user().await;
+    let (_, owner_session, owner) = harness.new_user().await;
+    let (server, channels) = harness.new_server(&owner).await;
+    revolt_database::Member::create(&harness.db, &server, &maker, None).await.unwrap();
+    let (status, answer) = send(
+        &harness,
+        rocket::http::Method::Put,
+        &format!("/servers/{}/permissions/default", server.id),
+        Some(&owner_session),
+        json!({ "permissions": server.default_permissions as u64 | ChannelPermission::ManageWebhooks as u64 }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{answer}");
+    let (status, webhook) = send(
+        &harness,
+        Post,
+        &format!("/channels/{}/webhooks", channels[0].id()),
+        Some(&maker_session),
+        json!({ "name": "News" }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{webhook}");
+    let picture = upload_to(&harness, &owner.id, "avatars").await;
+    let (status, answer) = send(
+        &harness,
+        Patch,
+        &format!("/webhooks/{}", webhook["id"].as_str().unwrap()),
+        Some(&owner_session),
+        json!({ "avatar": picture }),
+    )
+    .await;
+    assert_eq!(status, Status::Ok, "{answer}");
 }

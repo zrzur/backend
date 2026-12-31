@@ -6,16 +6,52 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Added
 
+- Images for ARM (64-bit) servers beside the x86-64 ones, under the same names.
+- A server that lets people in by invitation only (`invite_only = true`) starts without a captcha.
+- Activities in voice rooms of servers (proposal 0067), off by default: a host switches them on with `[features.room_activities]`, then each server with `activities_enabled` (Manage Server). "Watch together" keeps one list and one moment for everyone in it (YouTube links and videos sent in a message the person can read); "Draw and guess" is our own drawing game, served by the new service `activities` (port 14710) on an address of its own. New routes `GET/DELETE /channels/<id>/activity`, `PUT /channels/<id>/activity/<watch|draw>`, `POST /channels/<id>/activity/watch`, and the event `RoomActivityUpdate`. The game's page gets a ticket that works once, for 30 seconds, with a display name and an id that is different in every session; never an account, a session token or a picture's address.
+- Activities of bots (proposals 0067 and 0072), off by default (`apps`, `chats` and `ads` in `[features.room_activities]`): a bot's owner names a web page, proves its address and sends it in; the team reviews it; people open it together in voice rooms, and in chats where the host allows it, once each server switched it on (`PATCH /servers/{id}/room_apps`). The page knows people by numbers that differ in every activity.
 - Voice rooms: a status line, one short text for what a room is doing (`PUT /channels/{id}/voice_status`, up to 100 characters). People in the call who may speak, and those with Manage Channel, can set it; the word filter and the server's AutoMod check it; it goes when the last person leaves.
 - Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
+- Links to an activity with a title, a line and a picture of their own (`/bots/{id}/room_app_links`): 50 that stay for its owner, and for its bot, while people play, ones that are good for 30 days (`GET /room_apps/{app}/links/{link}` for the card). Whoever opens an activity by a link is told whose it was (`referrer_id`).
+- A bot can answer a button press in its private chat with its activity (`LaunchActivity`), where the activity names private chats as a place. In a chat with a bot only that bot's own activity can be opened.
+
+### Changed
+
+- Activities, for the team: one that its owner paused while it waits stays in the queue and can be decided; it stays off until the owner switches it on. Whoever reviews bots (`platform.reviews.bots`) may stop an activity; lifting the stop still needs `platform.reports.resolve`.
+- While `[features.room_activities]` is off, the team's pages of activities and ads are off too, and a server cannot switch `activities_enabled` on.
+
+### Fixed
+
+- Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
+- Calls: after a hard stop of LiveKit (power cut, killed container) the people of a call, and the activity in it, no longer stay listed for ever. LiveKit goes on listing such rooms, so the clean-up now asks the room itself; three looks in a row, a minute apart, must find nobody behind it. A voice server that does not answer still empties nothing.
 
 ### Changed
 
 - The repository's front page is shorter and its README says what is where: documents are in `docs/`, how to contribute and the security policy in `.github/`, the Nix shell in `scripts/nix` (`nix develop ./scripts/nix`). Unused files of the original project are gone (`git-town.toml`, `renovate.json`, `Dockerfile.useCurrentArch`, `.vscode`, the old release tasks).
+- Gateway: one Redis connection for the whole service instead of one for every connected person, and each live event is read once instead of once for every reader. Far more people fit on one server, with less memory for each.
+- Gateway: after a break in the connection to Redis everybody starts again with fresh data, some at a time. Before, what was sent during the break was missing without a word.
+- Gateway: a server left or a role lost while a session is starting counts at once.
+- Live events are no longer also copied to RabbitMQ, where nothing of Zrzur reads them. If a consumer of your own does, set `copy_events = true` under `[rabbit]`.
+- Each service may hold up to 100 connections to MongoDB (before 10); `maxPoolSize` in its address still decides.
+
+### Security
+
+- Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.
+- JPEG XL images have a memory limit when they are read, like the other formats: a small file can no longer claim a picture that fills the memory of the media services.
+- AutoMod reads the address of a link the way browsers do, so a link written in an unusual way is still recognised.
+- Stricter checks for staff actions: account changes asked for by support, edits of a bot's profile (now with a confirmation card) and decisions about something of one's own. The older staff routes for billing and Discover write the staff audit log.
+- Staff sign-in counts each code before it checks it.
+- Server settings: a new log or announcement channel must be one the person choosing it can see and write in, and naming default reviewers for application forms that give roles needs Assign Roles.
+- An uploaded file is used only by the account that uploaded it.
+- Team invites: names are shown as plain text, and one person sends at most 50 a day (`TeamConflict`, `too_many_invites`). Tournament team invitations respect blocks and send one push per person and tournament.
+- The emoji limit of a server holds when several are added at once, and a bulk delete with an impossible message ID answers `InvalidOperation`.
 
 ### Fixed
 
+- Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
+- A short outage of Redis no longer makes a request fail whose change is already saved.
+- The words of an AutoMod rule can be separated with the Arabic comma.
 - The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
 - Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
 

@@ -15,14 +15,28 @@ use super::{bearer::Bearer, invalid, oauth_server};
 #[get("/@me")]
 pub async fn me(db: &State<Database>, bearer: Bearer) -> Result<Json<OAuthUser>> {
     bearer.require(oauth_scopes::IDENTIFY)?;
-    let user = db.fetch_user(&bearer.0.user_id).await?;
-    Ok(Json(OAuthUser {
+    let mut user = shown(db.fetch_user(&bearer.0.user_id).await?);
+    if bearer.0.session.is_some() {
+        user.activity_user_id = Some(number(&bearer.0.application_id, &user.id).await);
+    }
+    Ok(Json(user))
+}
+
+/// How an activity knows this person
+pub async fn number(app: &str, user: &str) -> String {
+    revolt_activity_ticket::person_number(&revolt_config::config().await.features.room_activities.key, app, user)
+}
+
+/// What `identify` gives
+pub fn shown(user: User) -> OAuthUser {
+    OAuthUser {
         id: user.id,
         username: user.username,
         discriminator: user.discriminator,
         display_name: user.display_name,
         avatar: user.avatar.map(Into::into),
-    }))
+        activity_user_id: None,
+    }
 }
 
 /// # Current User's Servers (OAuth2)

@@ -67,6 +67,11 @@ pub fn if_true_default() -> bool {
     true
 }
 
+/// The least number of people: one
+pub fn one() -> i32 {
+    1
+}
+
 /// Utility function to check if a boolean value is false
 pub fn if_false(t: &bool) -> bool {
     !t

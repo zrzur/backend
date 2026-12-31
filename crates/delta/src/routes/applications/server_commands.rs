@@ -4,6 +4,8 @@ use revolt_permissions::calculate_server_permissions;
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
 
+use crate::routes::channels::room_apps::entry_commands;
+
 use super::command_permissions::{rules_channel, ServerCommandRules};
 
 /// # Fetch Server Commands
@@ -13,14 +15,17 @@ use super::command_permissions::{rules_channel, ServerCommandRules};
 /// server permissions the member lacks, or that the server's command
 /// permission rules keep from them, are left out. With `channel`, the
 /// channel rules count too (a thread or forum post uses its channel's); the
-/// channel is checked again when a command is used.
+/// channel is checked again when a command is used. With `room_apps=true` the
+/// commands that open a bot's activity (type `EntryPoint`) are in it too: the
+/// app opens the start card itself, no interaction is made for them.
 #[openapi(tag = "Application Commands")]
-#[get("/<server_id>/commands?<channel>")]
+#[get("/<server_id>/commands?<channel>&<room_apps>")]
 pub async fn fetch_server_commands(
     db: &State<Database>,
     user: User,
     server_id: &str,
     channel: Option<&str>,
+    room_apps: Option<bool>,
 ) -> Result<Json<ServerCommands>> {
     let server = db.fetch_server(server_id).await?;
     let member = db
@@ -30,7 +35,7 @@ pub async fn fetch_server_commands(
 
     // Applications with commands, limited to the ones installed in this server
     let candidates = db.fetch_command_application_ids(server_id).await?;
-    let installed: Vec<String> = db
+    let mut installed: Vec<String> = db
         .fetch_members(server_id, &candidates)
         .await?
         .into_iter()
@@ -52,11 +57,21 @@ pub async fn fetch_server_commands(
         },
         None => None,
     };
+    let entries = match room_apps {
+        Some(true) => entry_commands(db, &user, &server).await?,
+        _ => vec![],
+    };
+    for entry in &entries {
+        if !installed.contains(&entry.application_id) {
+            installed.push(entry.application_id.clone());
+        }
+    }
     let rules = ServerCommandRules::load_for_apps(db, server_id, &installed).await?;
     let commands = db
         .fetch_server_application_commands(server_id, &installed)
         .await?
         .into_iter()
+        .chain(entries)
         .filter(|command| {
             rules
                 .access(

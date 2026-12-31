@@ -1081,6 +1081,10 @@ pub(crate) async fn revoke_as(
     validate(&data)?;
     require(perms, PlatformPermission::SafetyAction)?;
     let action = db.fetch_safety_action(id).await?;
+    // nobody decides about themselves
+    if action.subject_user_id.as_deref() == Some(user.id.as_str()) {
+        return Err(create_error!(NotPrivileged));
+    }
     if action.kind == SafetyActionKind::BanAccount {
         require(perms, PlatformPermission::SafetyManage)?;
     }
@@ -1187,6 +1191,10 @@ pub(crate) async fn capture_public_evidence(db: &Database, reviewer: &User, case
             };
             targets::bot_evidence(&bot, &bot_user, case.target.kind, now)
         }
+        SafetyTargetKind::RoomAppAd => match db.fetch_room_app_ad(&case.target.id).await {
+            Ok(ad) => targets::ad_evidence(&ad, now),
+            Err(_) => return Ok(()),
+        },
         SafetyTargetKind::CommunityItem => match db.fetch_community_item(&case.target.id).await {
             Ok(item) => targets::community_item_evidence(&item, now),
             Err(_) => return Ok(()),

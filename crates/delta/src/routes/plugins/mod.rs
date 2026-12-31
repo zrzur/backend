@@ -1229,6 +1229,10 @@ pub async fn reinstate(
 
 pub(crate) async fn reinstate_as(db: &Database, user: &User, id: &str, data: DataPluginReview) -> Result<PluginCard> {
     let plugin = db.fetch_plugin(id).await?;
+    // as with a release: not your own
+    if plugin.publisher_id == user.id && !user.privileged {
+        return Err(invalid("you can't review your own plugin"));
+    }
     if plugin.status != PluginStatus::Suspended {
         return Err(create_error!(InvalidOperation));
     }
@@ -1366,6 +1370,9 @@ async fn change_publisher(
     action: PluginReviewAction,
     reason: Option<String>,
 ) -> Result<()> {
+    if publisher_id == reviewer.id && !reviewer.privileged {
+        return Err(invalid("you can't review yourself as a publisher"));
+    }
     db.fetch_user(publisher_id).await?;
     let mut publisher = publisher_of(db, publisher_id).await?;
     change(&mut publisher);

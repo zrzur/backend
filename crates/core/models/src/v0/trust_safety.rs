@@ -53,6 +53,8 @@ auto_derived!(
         DiscoverServer,
         /// A bot's Discover listing
         DiscoverBot,
+        /// An ad in the shelf of activities
+        RoomAppAd,
         /// A team of players (proposal 0008): its name, tag, logo, banner
         /// and description
         Team,
@@ -897,6 +899,19 @@ pub fn safety_categories(kind: SafetyTargetKind) -> &'static [SafetyCategory] {
             IllegalContent,
             Other,
         ],
+        K::RoomAppAd => &[
+            MisleadingApplication,
+            ScamFraud,
+            MaliciousLinks,
+            Malware,
+            Impersonation,
+            HateOrThreats,
+            SexualContent,
+            IllegalContent,
+            UnauthorisedContent,
+            IntellectualProperty,
+            Other,
+        ],
         K::Webhook => &[Spam, ScamFraud, MaliciousLinks, Malware, Harassment, Other],
         K::CommunityItem => &[
             HateOrThreats,
@@ -925,7 +940,7 @@ pub fn safety_subcategories(category: SafetyCategory) -> &'static [&'static str]
         SelfHarm => &["self_harm", "suicide"],
         IllegalContent => &["drugs_goods", "extortion", "hacking", "violent_gore"],
         BotAbuse => &["spam_dms", "command_abuse", "excessive_permissions"],
-        MisleadingApplication => &["fake_features", "deceptive_oauth", "fraudulent_links"],
+        MisleadingApplication => &["asks_password", "fake_features", "deceptive_oauth", "fraudulent_links"],
         IntellectualProperty => &["copyright", "trademark"],
         Other => &["flashing"],
         _ => &[],
@@ -941,6 +956,8 @@ pub fn safety_priority(category: SafetyCategory, subcategory: Option<&str>) -> S
         (SexualContent, Some("minor_safety" | "non_consensual")) => SafetyPriority::Urgent,
         (SelfHarm, _) | (HateOrThreats, Some("violent_threat")) => SafetyPriority::Urgent,
         (PersonalInformation, Some("address_or_phone")) => SafetyPriority::Urgent,
+        // a page that wants a password or passes itself off as Zrzur
+        (MisleadingApplication, Some("asks_password")) => SafetyPriority::High,
         (IllegalContent | PersonalInformation | Underage | Malware, _) => SafetyPriority::High,
         (SexualContent | HateOrThreats | ScamFraud, _) => SafetyPriority::High,
         (Other, _) => SafetyPriority::Low,

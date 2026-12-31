@@ -119,6 +119,9 @@ auto_derived!(
         /// Propose and confirm the official mark (two different people)
         #[serde(rename = "platform.official.manage")]
         OfficialManage,
+        /// Ads in the shelf of activities: make, plan, stop, numbers
+        #[serde(rename = "platform.ads.manage")]
+        AdsManage,
         /// The volunteer team: list, notes, identity, confirm, away, remove
         #[serde(rename = "platform.team.manage")]
         TeamManage,

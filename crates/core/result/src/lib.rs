@@ -140,6 +140,9 @@ pub struct ValidationProblem {
     /// Largest value allowed
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
     pub max: Option<i64>,
+    /// What to do about it, one or two plain English lines for developers
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+    pub help: Option<String>,
 }
 
 impl ValidationProblem {
@@ -149,6 +152,7 @@ impl ValidationProblem {
             rule: rule.into(),
             min: None,
             max: None,
+            help: None,
         }
     }
 

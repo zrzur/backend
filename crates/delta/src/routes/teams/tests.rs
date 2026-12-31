@@ -1775,3 +1775,25 @@ async fn joining_closes_the_other_requests_and_a_failed_accept_is_not_accepted()
         v0::TeamRequestStatus::Withdrawn
     );
 }
+
+/// One person sends 50 invites a day at most: each is a message of the
+/// official account
+#[rocket::async_test]
+async fn team_invites_are_capped_a_day() {
+    let harness = TestHarness::new().await;
+    let (_, session, captain) = harness.new_user().await;
+    let (_, _, invited) = harness.new_user().await;
+    let team = new_team(&harness, &session, "Desert Falcons", "FAL").await;
+    for _ in 0..50 {
+        revolt_database::RatelimitEvent::create(
+            &harness.db,
+            captain.id.clone(),
+            revolt_database::RatelimitEventType::TeamInvite,
+        )
+        .await
+        .unwrap();
+    }
+    let (status, body) = post(&harness, &session, &format!("/teams/{team}/invites"), json!({ "user": invited.id })).await;
+    assert_eq!((status, error_type(&body)), (Status::Conflict, "TeamConflict"), "{body}");
+    assert_eq!(body["reason"], "too_many_invites", "{body}");
+}

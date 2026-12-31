@@ -27,7 +27,7 @@ pub async fn create_emoji(
     data.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
 
     // Validate we have permission to write into parent
-    match &data.parent {
+    let max = match &data.parent {
         v0::EmojiParent::Server { id } => {
             let server = db.fetch_server(id).await?;
 
@@ -46,6 +46,7 @@ pub async fn create_emoji(
             if emojis.len() >= max {
                 return Err(create_error!(TooManyEmoji { max }));
             }
+            max
         }
         v0::EmojiParent::Detached => return Err(create_error!(InvalidOperation)),
     };
@@ -63,8 +64,10 @@ pub async fn create_emoji(
         nsfw: data.nsfw,
     };
 
-    // Save emoji
-    emoji.create(db).await?;
+    // Save emoji (the limit again: another upload may have been faster)
+    if !emoji.create_within(db, max).await? {
+        return Err(create_error!(TooManyEmoji { max }));
+    }
 
     if let v0::EmojiParent::Server { id: server_id } = data.parent {
         AuditLogEntryAction::EmojiCreate { emoji: emoji.id.clone(), name: emoji.name.clone() }

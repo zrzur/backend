@@ -43,6 +43,7 @@ pub async fn origin_allowed(request: &Request<'_>) -> bool {
     }
 }
 
+#[derive(Clone)]
 pub struct StaffContext {
     pub user: User,
     pub session: StaffSession,
@@ -201,14 +202,19 @@ impl<'r> FromRequest<'r> for StaffContext {
         if now - staff.last_seen_at > TOUCH_EVERY_MS {
             let _ = db.touch_staff_session(&staff.id, now).await;
         }
-        Outcome::Success(StaffContext {
+        let staff = StaffContext {
             permissions: grant.effective(now),
             user,
             session: staff,
             grant,
             now,
             path,
-        })
+        };
+        // for the body, which is read after this
+        if !matches!(request.method(), Method::Get | Method::Head | Method::Options) {
+            request.local_cache(|| super::form::Asked(Some(staff.clone())));
+        }
+        Outcome::Success(staff)
     }
 }
 

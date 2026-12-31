@@ -13,7 +13,8 @@ pub trait AbstractApplicationCommands: Sync + Send {
     /// Fetch a command by its id
     async fn fetch_application_command(&self, id: &str) -> Result<ApplicationCommand>;
 
-    /// Fetch the commands of one scope: global when `server_id` is `None`, else that server's
+    /// Fetch the commands of one scope: global when `server_id` is `None`, else that server's.
+    /// Never the entry command: old apps can't read its type
     async fn fetch_application_commands(
         &self,
         application_id: &str,
@@ -21,15 +22,23 @@ pub trait AbstractApplicationCommands: Sync + Send {
     ) -> Result<Vec<ApplicationCommand>>;
 
     /// Fetch every command usable in a server from the given applications
-    /// (their global commands and the ones scoped to this server)
+    /// (their global commands and the ones scoped to this server), without
+    /// the entry commands
     async fn fetch_server_application_commands(
         &self,
         server_id: &str,
         application_ids: &[String],
     ) -> Result<Vec<ApplicationCommand>>;
 
-    /// Ids of the applications with commands usable in this server (global or scoped to it)
+    /// Ids of the applications with commands usable in this server (global or
+    /// scoped to it); entry commands don't count
     async fn fetch_command_application_ids(&self, server_id: &str) -> Result<Vec<String>>;
+
+    /// The entry commands (they open a bot's activity) of these applications
+    async fn fetch_entry_commands(&self, application_ids: &[String]) -> Result<Vec<ApplicationCommand>>;
+
+    /// The applications that have an entry command
+    async fn fetch_entry_application_ids(&self) -> Result<Vec<String>>;
 
     /// Replace a stored command with a new revision
     async fn replace_application_command(&self, command: &ApplicationCommand) -> Result<()>;

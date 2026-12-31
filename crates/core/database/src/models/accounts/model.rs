@@ -1260,6 +1260,8 @@ impl Account {
         db.delete_scheduled_messages_of(&self.id).await?;
         // their private notes about others, and others' notes about them
         db.delete_user_notes_of(&self.id).await?;
+        // what they allowed activities of bots, and their places as testers
+        db.forget_room_app_person(&self.id).await?;
         // badge program applications, their evidence and reviews (legal BV-09)
         crate::erase_applications_of(db, &self.id).await?;
         // clips and episodes they saved or whose voice is in them
@@ -1320,6 +1322,8 @@ impl Account {
         db.delete_reminders_of(&self.id).await?;
         db.delete_scheduled_messages_of(&self.id).await?;
         db.delete_user_notes_of(&self.id).await?;
+        // what they allowed activities of bots, and their places as testers
+        db.forget_room_app_person(&self.id).await?;
         crate::erase_voice_captures_of(db, &self.id).await?;
         db.remove_account(&self.id).await?;
         if let Err(error) = db.delete_staff_sessions_for_user(&self.id).await {

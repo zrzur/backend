@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use validator::Validate;
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{DataReason, StaffContext, reason};
 
@@ -51,7 +52,7 @@ pub struct DataWordCheck {
 pub async fn add(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataAddWord>,
+    data: Form<DataAddWord, may::Reports>,
 ) -> Result<Json<PlatformWord>> {
     add_core(db, &staff, data.into_inner()).await.map(Json)
 }
@@ -105,7 +106,7 @@ pub async fn remove(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::Reports>,
 ) -> Result<rocket_empty::EmptyResponse> {
     remove_core(db, &staff, id, data.into_inner()).await?;
     Ok(rocket_empty::EmptyResponse)
@@ -135,7 +136,7 @@ pub(super) async fn remove_core(
 pub async fn check(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataWordCheck>,
+    data: Form<DataWordCheck, may::CheckWords>,
 ) -> Result<Json<WordCheck>> {
     check_core(db, &staff, data.into_inner()).await.map(Json)
 }

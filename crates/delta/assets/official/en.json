@@ -83,6 +83,42 @@
     "title": "🤖 We disabled one of your bots",
     "body": "“{name}” can't sign in for now.\n{note}"
   },
+  "bot.activity_published": {
+    "title": "🎮 Your activity is published",
+    "body": "“{name}” can be opened by everybody now, on servers that allow activities."
+  },
+  "bot.activity_approved_off": {
+    "title": "🎮 Your activity is approved",
+    "body": "“{name}” passed the review. You have it switched off, so nobody can open it yet. When you are ready, switch it on in the Developer Portal → your bot → Activity."
+  },
+  "bot.activity_returned": {
+    "title": "✏️ Your activity needs changes",
+    "body": "The team tried “{name}” and asks for changes before it can be published:\n{note}\n\nOpen the Developer Portal → your bot → Activity, make the changes and send it in again. There is no waiting time."
+  },
+  "bot.activity_look_approved": {
+    "title": "✅ The new name of your activity is approved",
+    "body": "“{name}” now shows its new name and picture to everybody."
+  },
+  "bot.activity_look_returned": {
+    "title": "✏️ The new name of your activity needs changes",
+    "body": "The team looked at the new name and picture of “{name}” and asks for changes:\n{note}\n\nYour activity stays published with the approved ones. Change them and send it in again. There is no waiting time."
+  },
+  "bot.activity_proof_away": {
+    "title": "⚠️ A proof for your activity is missing",
+    "body": "We can no longer find the proof that {note} is yours. “{name}” goes on for seven days. Put the record or the file back; you find it in the Developer Portal → your bot → Activity. You don't have to tell us, we look again every day."
+  },
+  "bot.activity_proof_over": {
+    "title": "⏸️ Your activity is paused",
+    "body": "The proof that {note} is yours has been missing for seven days, so “{name}” is paused. Prove it again in the Developer Portal → your bot → Activity, then switch the activity on. It needs no new review."
+  },
+  "bot.activity_stopped": {
+    "title": "⛔ We stopped one of your activities",
+    "body": "“{name}” can't be opened for now, and it ended where it was running.\n{note}"
+  },
+  "bot.activity_resumed": {
+    "title": "🎮 Your activity may run again",
+    "body": "“{name}” is back where it was before we stopped it."
+  },
   "bot.deleted": {
     "title": "🗑️ We deleted one of your bots",
     "body": "“{name}” was deleted at the platform team's decision. It has left every server and can't sign in again.\n{note}"

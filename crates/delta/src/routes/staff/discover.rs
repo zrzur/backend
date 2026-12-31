@@ -19,10 +19,11 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::Serialize;
 
+use super::form::{may, Form};
 use super::StaffContext;
 use super::bots::{BotDetail, bot_detail};
 use super::platform::{ChannelSummary, ordered_channels};
-use crate::routes::discover::{decide::decide_request, queue::queue_entries};
+use crate::routes::discover::{decide::{decide_request, own_listing}, queue::queue_entries};
 
 /// # Discover queue
 ///
@@ -284,7 +285,7 @@ pub async fn decide(
     staff: StaffContext,
     kind: &str,
     id: &str,
-    data: Json<DataDiscoverDecision>,
+    data: Form<DataDiscoverDecision, may::ReviewDiscover>,
 ) -> Result<()> {
     decide_core(db, &staff, kind, id, data.into_inner()).await
 }
@@ -345,6 +346,10 @@ pub(super) async fn decide_core(
             .map(|f| format!(" featured={f}"))
             .unwrap_or_default()
     ));
+    if own_listing(db, &staff.user.id, kind, id).await {
+        record_platform_audit(db, record, AuditOutcome::Denied).await?;
+        return Err(create_error!(NotPrivileged));
+    }
     record_platform_audit(db, record.clone(), AuditOutcome::Success).await?;
     if let Err(error) = decide_request(db, kind, id, data).await {
         let mut failed = record;

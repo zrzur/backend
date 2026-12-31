@@ -94,6 +94,10 @@ pub struct Rabbit {
     pub username: String,
     pub password: String,
     pub default_exchange: String,
+    /// Also send every live event to the `events` queue, for a consumer of
+    /// your own; nothing of ours reads it
+    #[serde(default)]
+    pub copy_events: bool,
     pub queues: RabbitQueues,
 }
 
@@ -2435,6 +2439,10 @@ pub struct Features {
     /// for the same reason as `team_applications`.
     #[serde(default)]
     pub rich_presence: Box<FeaturesRichPresence>,
+    /// Activities in voice rooms: games and watching together. Boxed for the
+    /// same reason as `team_applications`.
+    #[serde(default)]
+    pub room_activities: Box<FeaturesRoomActivities>,
     /// The owner's `/badge` command (off unless both ids are set)
     #[serde(default)]
     pub badge_command: FeaturesBadgeCommand,
@@ -2688,6 +2696,198 @@ pub struct FeaturesBadgeCommand {
 impl FeaturesBadgeCommand {
     pub fn enabled(&self) -> bool {
         !self.owner.trim().is_empty() && !self.bot.trim().is_empty()
+    }
+}
+
+/// Activities people open together in a voice room (proposal 0067). A server
+/// owner has to switch them on too.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct FeaturesRoomActivities {
+    /// The whole feature. Off, nothing of it is offered or answered.
+    pub enabled: bool,
+    /// Watching a video together
+    pub watch: bool,
+    /// "Draw & Guess". Needs `address` and `key`.
+    pub draw: bool,
+    /// Address of the activities service, one host name per activity:
+    /// `{app}` is replaced by its name. Never below the web app's domain.
+    pub address: String,
+    /// Shared with the activities service; at least 32 characters
+    pub key: String,
+    /// Activities of bots: web pages of other people, opened through the
+    /// activities service. Needs `address`, `key` and `launch_key`.
+    pub apps: bool,
+    /// Signs what a developer's own server checks (32 random bytes in
+    /// Base64). Only the API needs it.
+    pub launch_key: String,
+    /// Development on one computer: an activity may point at `localhost`.
+    /// Counts only while `address` itself is a `.localhost` name.
+    pub allow_local_targets: bool,
+    /// Ads in the shelf of activities, made by the platform's team. Needs
+    /// `key`, so that who saw one is not kept.
+    #[serde(default)]
+    pub ads: bool,
+    /// Activities in text channels, direct messages and groups too
+    #[serde(default)]
+    pub chats: bool,
+}
+
+impl FeaturesRoomActivities {
+    /// Activities in text channels and private chats
+    pub fn chats_on(&self) -> bool {
+        self.enabled && self.chats
+    }
+
+    pub fn ads_on(&self) -> bool {
+        self.enabled && self.ads && self.key.len() >= 32
+    }
+
+    pub fn watch_on(&self) -> bool {
+        self.enabled && self.watch
+    }
+
+    /// `app`: the web app's address (`hosts.app`)
+    pub fn draw_on(&self, app: &str) -> bool {
+        self.enabled && self.draw && self.key.len() >= 32 && self.safe_address(app)
+    }
+
+    /// Pages of activities get a site of their own: https (http only on this
+    /// computer), and neither the web app's site nor one below or above it.
+    fn safe_address(&self, app: &str) -> bool {
+        fn host(address: &str) -> &str {
+            let host = address.split_once("://").map_or("", |(_, rest)| rest);
+            let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+            host.split(':').next().unwrap_or_default().trim_end_matches('.')
+        }
+        // the last two names; coarser than the real list of public endings,
+        // so it refuses rather too much
+        fn site(host: &str) -> String {
+            let mut names: Vec<_> = host.rsplit('.').take(2).collect();
+            names.reverse();
+            names.join(".").to_lowercase()
+        }
+        let (own, app) = (host(&self.address), host(app));
+        let local = own == "{app}.localhost";
+        let safe = local && self.address.starts_with("http://")
+            || self.address.starts_with("https://{app}.")
+                && !own.contains('@')
+                && own.split('.').count() >= 3
+                && (local || site(own) != site(app));
+        if !safe {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| log::warn!("features.room_activities.address is refused: it must be https://{{app}}.<a site that is not the web app's>"));
+        }
+        safe
+    }
+
+    pub fn apps_on(&self) -> bool {
+        self.enabled
+            && self.apps
+            && self.key.len() >= 32
+            && !self.launch_key.is_empty()
+            && self.apps_zone().is_some()
+    }
+
+    /// The name below which every activity of a bot has its own address, if
+    /// `address` is a safe one: `https://{app}.<zone>` and nothing after it.
+    /// Plain http only on this computer (`http://{app}.localhost:<port>`).
+    pub fn apps_zone(&self) -> Option<&str> {
+        let (scheme, rest) = self.address.trim_end_matches('/').split_once("://")?;
+        let rest = rest.strip_prefix("{app}.")?;
+        let (zone, port) = rest.split_once(':').map_or((rest, None), |(zone, port)| (zone, Some(port)));
+        let label = |l: &str| {
+            !l.is_empty()
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
+        if !zone.split('.').all(label) || port.is_some_and(|port| port.parse::<u16>().is_err()) {
+            return None;
+        }
+        let local = zone == "localhost" || zone.ends_with(".localhost");
+        let good = match scheme {
+            "http" => local,
+            // a name of its own, and no address made of numbers
+            "https" => local || (zone.contains('.') && zone.bytes().any(|b| b.is_ascii_lowercase())),
+            _ => false,
+        };
+        good.then_some(zone)
+    }
+
+    /// Whether browsers would take an activity's page and `other` (the app,
+    /// the API) for the same site, and share cookies between them
+    pub fn apps_share_site_with(&self, other: &str) -> bool {
+        fn site(host: &str) -> String {
+            let labels: Vec<&str> = host.rsplit('.').collect();
+            // `co.uk` and the like belong to nobody
+            let take = if labels.len() > 2 && labels[0].len() == 2 && labels[1].len() <= 3 { 3 } else { 2 };
+            labels.into_iter().take(take).collect::<Vec<_>>().join(".")
+        }
+        let host = other.split_once("://").map_or(other, |(_, rest)| rest);
+        let host = host.split(['/', ':']).next().unwrap_or("").to_ascii_lowercase();
+        self.apps_zone().is_none_or(|zone| {
+            // everything on one computer is one site anyway
+            zone != "localhost" && !zone.ends_with(".localhost") && site(zone) == site(&host)
+        })
+    }
+
+    /// `localhost` as a target: never on a host other people can reach
+    pub fn local_targets(&self) -> bool {
+        self.allow_local_targets
+            && self.apps_zone().is_some_and(|zone| zone == "localhost" || zone.ends_with(".localhost"))
+    }
+}
+
+#[cfg(test)]
+mod room_app_address_tests {
+    use super::FeaturesRoomActivities;
+
+    fn at(address: &str) -> FeaturesRoomActivities {
+        FeaturesRoomActivities {
+            enabled: true,
+            apps: true,
+            key: "k".repeat(32),
+            launch_key: "x".into(),
+            allow_local_targets: true,
+            address: address.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_safe_addresses() {
+        for good in ["https://{app}.birds-apps.com", "https://{app}.a.birds.org/", "http://{app}.localhost:14710"] {
+            assert!(at(good).apps_on(), "{good}");
+        }
+        for bad in [
+            "", "{app}.birds.org", "http://{app}.birds.org", "ftp://{app}.birds.org", "https://birds.org/{app}",
+            "https://{app}", "https://{app}.org", "https://{app}.1.2.3.4", "https://x{app}.birds.org",
+            "https://{app}.birds.org/x", "https://{app}.birds.org:x", "https://{app}.birds.org?x",
+            "https://{app}.me@birds.org", "http://{app}.localhost.birds.org", "https://{app}..org",
+        ] {
+            assert!(!at(bad).apps_on(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn never_the_site_of_the_app_itself() {
+        for (address, app, same) in [
+            ("https://{app}.zrzur.com", "https://zrzur.com", true),
+            ("https://{app}.apps.zrzur.com", "https://app.zrzur.com", true),
+            ("https://{app}.zrzur-apps.com", "https://app.zrzur.com:443/x", false),
+            ("https://{app}.one.co.uk", "https://two.co.uk", false),
+            ("https://{app}.x.one.co.uk", "https://one.co.uk", true),
+            ("http://{app}.localhost:1", "http://localhost:2", false),
+        ] {
+            assert_eq!(at(address).apps_share_site_with(app), same, "{address} {app}");
+        }
+    }
+
+    #[test]
+    fn local_targets_only_on_this_computer() {
+        assert!(at("http://{app}.localhost:14710").local_targets());
+        assert!(!at("https://{app}.birds-apps.com").local_targets());
     }
 }
 
@@ -3307,11 +3507,18 @@ impl Settings {
             return Vec::new();
         }
         let mut missing = Vec::new();
-        if self.api.security.captcha.turnstile_secret.is_empty() {
-            missing.push("api.security.captcha.turnstile_secret");
-        }
-        if self.api.security.captcha.turnstile_sitekey.is_empty() {
-            missing.push("api.security.captcha.turnstile_sitekey");
+        // where every account needs an invitation, nobody can sign up in
+        // masses: a small server of friends needs no captcha. Half of one is
+        // a mistake there, too.
+        let captcha = &self.api.security.captcha;
+        let (secret, sitekey) = (captcha.turnstile_secret.is_empty(), captcha.turnstile_sitekey.is_empty());
+        if !(self.api.registration.invite_only && secret && sitekey) {
+            if secret {
+                missing.push("api.security.captcha.turnstile_secret");
+            }
+            if sitekey {
+                missing.push("api.security.captcha.turnstile_sitekey");
+            }
         }
         if self.january.embed_key.is_empty() {
             missing.push("january.embed_key");
@@ -3331,7 +3538,8 @@ impl Settings {
             panic!(
                 "refusing to start: {} must be set to your own value. \
                  Captcha: create a Cloudflare Turnstile widget and set its secret and site key \
-                 (api.security.captcha.turnstile_secret and turnstile_sitekey). \
+                 (api.security.captcha.turnstile_secret and turnstile_sitekey), \
+                 or let people in by invitation only (api.registration.invite_only = true). \
                  Embed key: `openssl rand -hex 32` for january.embed_key. \
                  Set them in Revolt.overrides.toml or as environment variables.",
                 missing.join(" and ")
@@ -3456,6 +3664,8 @@ pub async fn overwrite_config(f: impl FnOnce(&mut Settings)) {
     CONFIG_OVERWRITES.set(config).expect(
         "Cannot overwrite config multiple times, make sure you are running tests through nextest.",
     );
+    // what was read a moment ago counts no longer
+    config_prime_cache().await;
 }
 
 #[cfg(feature = "test")]
@@ -3466,6 +3676,22 @@ mod tests {
     #[tokio::test]
     async fn it_works() {
         init().await;
+    }
+
+    /// Pages of activities never share the web app's site
+    #[test]
+    fn address_of_activities() {
+        let on = |address: &str| {
+            let of = super::FeaturesRoomActivities { enabled: true, watch: true, draw: true, address: address.into(), key: "k".repeat(32), ..Default::default() };
+            of.draw_on("https://chat.example.com")
+        };
+        assert!(on("https://{app}.activities.example") && on("https://{app}.pages.net:8443") && on("http://{app}.localhost:14710"));
+        for bad in [
+            "https://{app}.example.com", "https://{app}.EXAMPLE.com", "https://{app}.chat.example.com", "https://{app}.x.example.com.", "http://{app}.activities.example",
+            "https://activities.example", "https://activities.example/{app}", "https://{app}", "https://{app}.com", "https://{app}.a@b.example", "https://a@{app}.b.example", "",
+        ] {
+            assert!(!on(bad), "{bad}");
+        }
     }
 
     /// Ten files in one message for everyone, as on Discord (P7-18)
@@ -4964,6 +5190,22 @@ mod release_integrity_tests {
         s.crypto.index_key = "own-index".into();
         s.crypto.pepper = "own-pepper".into();
         s
+    }
+
+    #[test]
+    fn a_server_by_invitation_needs_no_captcha() {
+        let mut s = own_secrets();
+        s.api.security.captcha.turnstile_secret.clear();
+        s.api.security.captcha.turnstile_sitekey.clear();
+        assert_eq!(
+            s.missing_for_release(true, false),
+            vec!["api.security.captcha.turnstile_secret", "api.security.captcha.turnstile_sitekey"]
+        );
+        s.api.registration.invite_only = true;
+        assert!(s.missing_for_release(true, false).is_empty());
+        // half a captcha is a mistake
+        s.api.security.captcha.turnstile_sitekey = "own-turnstile-site".into();
+        assert_eq!(s.missing_for_release(true, false), vec!["api.security.captcha.turnstile_secret"]);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{StaffContext, reason};
 
@@ -63,7 +64,7 @@ pub async fn act(
     voice_client: &State<VoiceClient>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataServerAction>,
+    data: Form<DataServerAction, may::RestrictServers>,
 ) -> Result<Json<ServerActionResult>> {
     act_core(db, voice_client, &staff, id, data.into_inner())
         .await
@@ -317,7 +318,7 @@ pub struct StaffCreatedServer {
 pub async fn create(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataStaffCreateServer>,
+    data: Form<DataStaffCreateServer, may::Own>,
 ) -> Result<Json<StaffCreatedServer>> {
     staff.require_owner_step_up(db).await?;
     let data = data.into_inner();

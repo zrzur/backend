@@ -18,13 +18,19 @@ use revolt_models::v0::{self, PartialUserVoiceState, UserVoiceState};
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result, ToRevoltError};
 
+mod activity;
 mod capture;
 mod preview;
 mod ring;
+mod activity_seats;
+mod room_app;
 mod rooms;
 mod stage;
 mod status;
 mod voice_client;
+pub use activity::*;
+pub use activity_seats::*;
+pub use room_app::*;
 pub use capture::*;
 pub use preview::*;
 pub use ring::*;
@@ -413,6 +419,8 @@ pub async fn note_voice_seconds(channel: &UserVoiceChannel, user_id: &str) {
 pub async fn delete_voice_state(channel: &UserVoiceChannel, user_id: &str) -> Result<()> {
     note_voice_seconds(channel, user_id).await;
     let left = delete_voice_seat(channel, user_id).await?;
+    // whoever leaves the room leaves its activity
+    leave_voice_activity(&channel.id, user_id).await?;
     // the stage follows at once: no speaker who already left stays listed
     if left > 0 {
         EventV1::StageUpdate {
@@ -557,10 +565,21 @@ pub async fn delete_channel_voice_state(
         ]);
     }
 
-    pipeline
+    let () = pipeline
         .query_async(&mut get_connection().await?.into_inner())
         .await
-        .to_internal_error()
+        .to_internal_error()?;
+
+    // its activity is over, and everybody in it hears so; after the seats, so
+    // that somebody joining at this moment finds no seat any more
+    for slot in activity::all_slots(&channel.id).await? {
+        change_room_activity(&slot, |before| {
+            // one in a private chat has nothing to do with the call there
+            Ok(if before.is_some_and(|a| a.place.is_none()) { ActivityChange::To(None) } else { ActivityChange::Same })
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 pub async fn update_voice_state_tracks(
@@ -1002,6 +1021,11 @@ pub async fn sync_user_voice_permissions(
         if !permissions.has_channel_permission(ChannelPermission::ViewChannel) {
             let _ = voice_client.remove_user(node, &user.id, channel_id).await;
             return Ok(());
+        }
+
+        // may stay in the call but not join one (a timeout): no activity
+        if !permissions.has_channel_permission(ChannelPermission::Connect) {
+            leave_voice_activity(channel_id, &user.id).await?;
         }
 
         let limits = user.limits().await;

@@ -35,6 +35,7 @@ use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+use super::form::{may, Form};
 use super::StaffContext;
 use crate::routes::support::{save, status_name, text};
 
@@ -433,7 +434,7 @@ pub async fn reply(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataStaffReply>,
+    data: Form<DataStaffReply, may::Support>,
 ) -> Result<Json<StaffTicket>> {
     reply_core(db, &staff, id, data.into_inner())
         .await
@@ -561,7 +562,7 @@ pub async fn change(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataTicketChange>,
+    data: Form<DataTicketChange, may::Support>,
 ) -> Result<Json<StaffTicket>> {
     change_core(db, &staff, id, data.into_inner())
         .await
@@ -725,7 +726,7 @@ pub async fn replies(
 pub async fn create_reply(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataSavedReply>,
+    data: Form<DataSavedReply, may::Support>,
 ) -> Result<Json<StaffSavedReply>> {
     staff
         .require_step_up(db, StaffPermission::SupportManage)
@@ -754,7 +755,7 @@ pub async fn update_reply(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSavedReply>,
+    data: Form<DataSavedReply, may::Support>,
 ) -> Result<Json<StaffSavedReply>> {
     staff
         .require_step_up(db, StaffPermission::SupportManage)
@@ -872,7 +873,7 @@ fn languages(
 pub async fn send(
     db: &State<Database>,
     staff: StaffContext,
-    data: Json<DataNotice>,
+    data: Form<DataNotice, may::Notices>,
 ) -> Result<Json<StaffNotice>> {
     send_core(db, &staff, data.into_inner()).await.map(Json)
 }
@@ -1021,7 +1022,7 @@ pub async fn withdraw(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataWithdrawNotice>,
+    data: Form<DataWithdrawNotice, may::Notices>,
 ) -> Result<()> {
     withdraw_core(db, &staff, id, data.into_inner()).await
 }

@@ -350,6 +350,7 @@ async fn token_endpoint_checks_everything() {
     s.harness
         .db
         .insert_oauth_code(&OAuthCode {
+            session: None,
             code_hash: hash_secret("expired-code"),
             application_id: s.bot.id.clone(),
             user_id: s.owner.id.clone(),

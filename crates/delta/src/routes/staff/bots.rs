@@ -26,6 +26,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::{audited, audited_noting};
 use super::{StaffContext, reason};
 use crate::routes::{
@@ -395,7 +396,7 @@ pub async fn edit(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataEditBot>,
+    data: Form<DataEditBot, may::Own>,
 ) -> Result<Json<BotDetail>> {
     edit_core(db, &staff, id, data.into_inner()).await.map(Json)
 }
@@ -627,7 +628,7 @@ pub async fn disable(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDisableBot>,
+    data: Form<DataDisableBot, may::Reports>,
 ) -> Result<Json<SafetyAction>> {
     disable_core(db, &staff, id, data.into_inner())
         .await
@@ -880,7 +881,7 @@ pub async fn decide_verification(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataVerificationDecision>,
+    data: Form<DataVerificationDecision, may::ReviewBots>,
 ) -> Result<Json<VerificationView>> {
     decide_verification_core(db, &staff, id, data.into_inner())
         .await
@@ -1036,7 +1037,7 @@ pub async fn unverify(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataUnverify>,
+    data: Form<DataUnverify, may::RestrictServers>,
 ) -> Result<()> {
     unverify_core(db, &staff, id, data.into_inner()).await
 }
@@ -1108,7 +1109,7 @@ pub async fn delete(
     voice_client: &State<revolt_database::voice::VoiceClient>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDeleteBot>,
+    data: Form<DataDeleteBot, may::Own>,
 ) -> Result<Json<DeletedBot>> {
     delete_core(db, voice_client, &staff, id, data.into_inner())
         .await

@@ -82,6 +82,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("bots", Some(id), _) if extra == Some("interactions") => {
                     ("bot_endpoints", Some(id))
                 }
+                ("bots", Some(id), Method::Post) if extra == Some("room_app") => ("bot_endpoints", Some(id)),
+                // a running game makes them for its players
+                ("bots", Some(id), Method::Post) if extra == Some("room_app_links") => ("room_app_links", Some(id)),
                 // a bot's commands (Discover, profiles): read often, by anyone,
                 // and cached; the invite page counts servers and keeps "bots"
                 ("bots", Some(_), Method::Get) if extra == Some("commands") => {
@@ -106,6 +109,10 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("channels", Some(_), Method::Post) if extra == Some("soundboard") => {
                     ("soundboard_play", None)
                 }
+                // joining, leaving and steering an activity: a bucket per room
+                ("channels", Some(id), _) if matches!(extra, Some("activity" | "room_apps")) => ("room_activity", Some(id)),
+                ("room_apps", _, Method::Post) => ("room_app_ads", None),
+                ("room_apps", _, _) => ("room_app_shelf", None),
                 ("channels", Some(_), Method::Post) if extra == Some("call_reactions") => {
                     ("call_react", None)
                 }
@@ -244,6 +251,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                     ("team_requests", None)
                 }
                 ("teams", _, _) | ("team-requests", _, _) => ("teams", None),
+                // our own service asks for everybody at once; every question is
+                // sealed with its key, and a wrong one costs nothing
+                ("activities", Some("still_there" | "place" | "avatar"), Method::Post) => ("activities_service", None),
                 _ => ("any_dlta", None),
             }
         } else {
@@ -262,6 +272,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "bots" => 10,
             "bot_public" => 40,
             "bot_endpoints" => 3,
+            "room_app_links" => 20,
             "interactions" => 15,
             "interactions_autocomplete" => 30,
             "interaction_callbacks" => 10,
@@ -276,6 +287,9 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "call_react" => 10,
             "voice_status" => 3,
             "stage" => 20,
+            "room_activity" => 25,
+            "room_app_shelf" | "room_app_ads" => 20,
+            "activities_service" => 5000,
             "servers" => 5,
             "server_import" => 3,
             "server_import_preview" => 8,

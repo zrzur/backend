@@ -17,6 +17,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::{StaffContext, reason};
 
@@ -136,7 +137,7 @@ pub async fn lock(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataLock>,
+    data: Form<DataLock, may::Respond>,
 ) -> Result<Json<usize>> {
     lock_core(db, &staff, id, data.into_inner()).await.map(Json)
 }

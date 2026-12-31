@@ -16,6 +16,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::StaffContext;
 use super::account_support::{protect_owner, require_recover};
 use super::audited::audited;
@@ -522,7 +523,7 @@ pub async fn delete_messages(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataDeleteMessages>,
+    data: Form<DataDeleteMessages, may::Own>,
 ) -> Result<Json<DeletedMessages>> {
     staff.require_owner_step_up(db).await?;
     let id = valid_id("user", id)?;
@@ -599,7 +600,7 @@ pub async fn set_username(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataSetUsername>,
+    data: Form<DataSetUsername, may::Recover>,
 ) -> Result<Json<NewUsername>> {
     require_recover(db, &staff, true).await?;
     let id = valid_id("user", id)?;

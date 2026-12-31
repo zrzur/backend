@@ -283,6 +283,9 @@ interaction_derived!(
         Modal,
         /// Autocomplete only: suggestions
         AutocompleteResult,
+        /// Open the bot's activity for the person who pressed (not as an
+        /// answer to an autocomplete)
+        LaunchActivity,
     }
 
     /// Message content of a response

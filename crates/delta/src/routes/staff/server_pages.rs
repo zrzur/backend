@@ -18,6 +18,7 @@ use revolt_result::{Result, create_error};
 use rocket::{State, serde::json::Json};
 use serde::{Deserialize, Serialize};
 
+use super::form::{may, Form};
 use super::audited::audited;
 use super::paging::{Page, id_cursor, open_reading, page_limit, page_of, valid_id};
 use super::people::{MessageRow, message_rows};
@@ -315,7 +316,7 @@ pub async fn remove_member(
     staff: StaffContext,
     id: &str,
     user_id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::RestrictServers>,
 ) -> Result<()> {
     staff.require_step_up(db, StaffPermission::ServersRestrict).await?;
     let id = valid_id("server", id)?;
@@ -362,7 +363,7 @@ pub async fn ban(
     voice_client: &State<VoiceClient>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataBan>,
+    data: Form<DataBan, may::RestrictServers>,
 ) -> Result<Json<BanDone>> {
     staff.require_step_up(db, StaffPermission::ServersRestrict).await?;
     let id = valid_id("server", id)?;
@@ -406,7 +407,7 @@ pub async fn unban(
     staff: StaffContext,
     id: &str,
     user_id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::RestrictServers>,
 ) -> Result<()> {
     staff.require_step_up(db, StaffPermission::ServersRestrict).await?;
     let id = valid_id("server", id)?;
@@ -443,7 +444,7 @@ pub async fn member_roles(
     staff: StaffContext,
     id: &str,
     user_id: &str,
-    data: Json<DataMemberRoles>,
+    data: Form<DataMemberRoles, may::RestrictServers>,
 ) -> Result<Json<MemberRoles>> {
     staff.require_step_up(db, StaffPermission::ServersRestrict).await?;
     let id = valid_id("server", id)?;
@@ -508,7 +509,7 @@ pub async fn delete_invite(
     staff: StaffContext,
     id: &str,
     code: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::RestrictServers>,
 ) -> Result<()> {
     staff.require(db, StaffPermission::ServersRestrict).await?;
     let id = valid_id("server", id)?;
@@ -536,7 +537,7 @@ pub async fn delete_emoji(
     staff: StaffContext,
     id: &str,
     emoji_id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::RestrictServers>,
 ) -> Result<()> {
     staff.require_step_up(db, StaffPermission::ServersRestrict).await?;
     let id = valid_id("server", id)?;
@@ -564,7 +565,7 @@ pub async fn delete_webhook(
     staff: StaffContext,
     id: &str,
     webhook_id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::RestrictServers>,
 ) -> Result<()> {
     staff.require_step_up(db, StaffPermission::ServersRestrict).await?;
     let id = valid_id("server", id)?;
@@ -592,7 +593,7 @@ pub async fn delete_message(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::Reports>,
 ) -> Result<()> {
     staff.require_step_up(db, StaffPermission::ReportsResolve).await?;
     let id = valid_id("message", id)?;
@@ -618,7 +619,7 @@ pub async fn delete_file(
     db: &State<Database>,
     staff: StaffContext,
     id: &str,
-    data: Json<DataReason>,
+    data: Form<DataReason, may::Reports>,
 ) -> Result<()> {
     staff.require_step_up(db, StaffPermission::ReportsResolve).await?;
     let id = valid_id("file", id)?;

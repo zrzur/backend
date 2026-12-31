@@ -25,6 +25,7 @@ build_one events crates/bonfire/Dockerfile
 build_one autumn crates/services/autumn/Dockerfile
 build_one january crates/services/january/Dockerfile
 build_one gifbox crates/services/gifbox/Dockerfile
+build_one activities crates/services/activities/Dockerfile
 build_one crond crates/daemons/crond/Dockerfile
 build_one pushd crates/daemons/pushd/Dockerfile
 build_one voice-ingress crates/daemons/voice-ingress/Dockerfile
