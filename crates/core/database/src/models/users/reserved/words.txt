@@ -4,7 +4,7 @@
 # Source: The Big Username Blocklist, list.txt
 #   https://github.com/marteinn/The-Big-Username-Blocklist
 #   Copyright (c) 2015-2021 Martin Sandström, MIT License
-#   (the licence text is in THIRD-PARTY-LICENSES.md)
+#   (the licence text is in docs/THIRD-PARTY-LICENSES.md)
 # Copied unchanged below this header; one name a line.
 .git
 .htaccess

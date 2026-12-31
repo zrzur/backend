@@ -12,7 +12,7 @@ Zrzur is a volunteer project. It is built in free time, alongside work and schoo
 
 ## Before you open a pull request
 
-- Run the build and the tests listed in [README.md](./README.md).
+- Run the build and the tests listed in [README.md](../README.md).
 - New user-facing text comes in English, Arabic (Modern Standard Arabic) and German.
 - Keep every licence file and copyright notice as it is. Code that came from Stoat (formerly Revolt) keeps its notices.
 - Never commit passwords, keys, tokens, `.env` files, real configuration, logs, build output or user data.
@@ -39,7 +39,7 @@ change, or have the right to submit it under this repository's licence.
 git commit -s -m "Short description of the change"
 ```
 
-Your contribution is published under the licence in [LICENSE](./LICENSE).
+Your contribution is published under the licence in [LICENSE](../LICENSE).
 
 ## Issues
 
@@ -51,4 +51,4 @@ Please do not report Zrzur issues to the Stoat team.
 
 ## Conduct
 
-This project follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
+This project follows the [Code of Conduct](https://github.com/zrzur/.github/blob/main/CODE_OF_CONDUCT.md).

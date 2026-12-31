@@ -12,6 +12,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Changed
 
+- The repository's front page is shorter and its README says what is where: documents are in `docs/`, how to contribute and the security policy in `.github/`, the Nix shell in `scripts/nix` (`nix develop ./scripts/nix`). Unused files of the original project are gone (`git-town.toml`, `renovate.json`, `Dockerfile.useCurrentArch`, `.vscode`, the old release tasks).
 - Gateway: one Redis connection for the whole service instead of one for every connected person, and each live event is read once instead of once for every reader. Far more people fit on one server, with less memory for each.
 - Gateway: after a break in the connection to Redis everybody starts again with fresh data, some at a time. Before, what was sent during the break was missing without a word.
 - Gateway: a server left or a role lost while a session is starting counts at once.
@@ -29,6 +30,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
 - A short outage of Redis no longer makes a request fail whose change is already saved.
 - The words of an AutoMod rule can be separated with the Arabic comma.
+- Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
 
 ## [27.0.2] - 2026-12-24
 
