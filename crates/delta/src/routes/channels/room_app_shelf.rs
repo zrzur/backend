@@ -10,7 +10,7 @@ use revolt_database::{
     Channel, Database, User,
 };
 use revolt_models::v0::{
-    DataRoomAppAdSeen, RoomActivityKind, RoomAppAd, RoomAppAdCard, RoomAppAdKind, RoomAppAdState, RoomAppCard, RoomAppPlace,
+    DataRoomAppAdSeen, RoomActivityKind, RoomAppAd, RoomAppAdCard, RoomAppAdKind, RoomAppAdState, RoomAppCard, RoomAppLinkCard, RoomAppPlace,
     RoomAppPlatform, RoomAppShelf,
 };
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
@@ -145,19 +145,37 @@ pub async fn fetch_shelf(
 #[openapi(tag = "Bot Activities")]
 #[get("/<app>")]
 pub async fn fetch_card(db: &State<Database>, user: User, app: String) -> Result<Json<RoomAppCard>> {
+    card_for(db, &user, &app).await.map(Json)
+}
+
+/// # Fetch Activity Link
+///
+/// What a link with words of its own looks like in a message, and the card of
+/// its activity. `NotFound` once it ran out: then the activity's card is left.
+#[openapi(tag = "Bot Activities")]
+#[get("/<app>/links/<link>")]
+pub async fn fetch_link(db: &State<Database>, user: User, app: String, link: String) -> Result<Json<RoomAppLinkCard>> {
+    let card = card_for(db, &user, &app).await?;
+    let link = db.fetch_room_app_link(&app, &link, room_clock() as i64).await?.ok_or_else(|| create_error!(NotFound))?;
+    Ok(Json(RoomAppLinkCard { app: card, link }))
+}
+
+/// The card of an activity this person may open; whatever is in the way, they
+/// learn only that there is none
+async fn card_for(db: &Database, user: &User, app: &str) -> Result<RoomAppCard> {
     apps_on(&config().await)?;
     if user.bot.is_some() {
         return Err(create_error!(IsBot));
     }
     let none = || create_error!(NotFound);
-    let bot = there(db.fetch_bot(&app).await)?.ok_or_else(none)?;
+    let bot = there(db.fetch_bot(app).await)?.ok_or_else(none)?;
     let test = open_to(&bot, &user.id).await?.ok_or_else(none)?;
     let app = bot.room_app.as_ref().ok_or_else(none)?;
-    if !Ages::anywhere(db, &user).await?.enough(app.age) || !bot_may_receive(db, &bot).await {
+    if !Ages::anywhere(db, user).await?.enough(app.age) || !bot_may_receive(db, &bot).await {
         return Err(none());
     }
     let card = card(&bot, app, &db.fetch_user(&bot.id).await?, test, false);
-    Ok(Json(RoomAppCard { can_test: room_app_test_open_to(&bot, &user.id), ..card }))
+    Ok(RoomAppCard { can_test: room_app_test_open_to(&bot, &user.id), ..card })
 }
 
 /// # Count Ad

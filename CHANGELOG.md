@@ -11,6 +11,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Voice rooms: a status line, one short text for what a room is doing (`PUT /channels/{id}/voice_status`, up to 100 characters). People in the call who may speak, and those with Manage Channel, can set it; the word filter and the server's AutoMod check it; it goes when the last person leaves.
 - Voice rooms: quick reactions, an emoji shown for a moment to everyone in the call (`POST /channels/{id}/call_reactions/{emoji}`). Nothing is stored.
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
+- Links to an activity with a title, a line and a picture of their own (`/bots/{id}/room_app_links`): 50 that stay for its owner, and for its bot, while people play, ones that are good for 30 days (`GET /room_apps/{app}/links/{link}` for the card). Whoever opens an activity by a link is told whose it was (`referrer_id`).
 - A bot can answer a button press in its private chat with its activity (`LaunchActivity`), where the activity names private chats as a place. In a chat with a bot only that bot's own activity can be opened.
 
 ### Changed

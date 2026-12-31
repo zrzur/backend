@@ -581,8 +581,7 @@ pub async fn open_room_app(
     if !(2..=12).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(create_error!(InvalidProperty));
     }
-    let plain = |word: &str| (1..=64).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b));
-    if data.custom_id.as_deref().is_some_and(|word| !plain(word)) {
+    if data.custom_id.as_deref().is_some_and(|word| !revolt_database::is_custom_id(word)) {
         return Err(create_error!(InvalidProperty));
     }
     if data.platform.is_some_and(|platform| !app.platforms.contains(&platform)) {
@@ -678,6 +677,7 @@ pub async fn open_room_app(
         session,
         launch_token,
         referrer: seal_referrer(&features.key, &bot.id, &person.id, now),
+        referrer_id: sharer,
         person: person.id,
         allowed,
     }))
