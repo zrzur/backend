@@ -7,6 +7,8 @@ COPY --from=builder /home/rust/src/target/release/revolt-activities ./
 COPY LICENSE /licenses/LICENSE
 
 # only its own values: ACTIVITIES_ADDRESS, ACTIVITIES_API, ACTIVITIES_KEY (and ACTIVITIES_PORT).
+# The app in a browser shows activities in a frame: ACTIVITIES_APPS names its origins, with commas
+# ("https://app.example.com"). Without it activities open in the desktop app only.
 # How much activities of bots may load: ACTIVITIES_FILE_MB (one file, 200), ACTIVITIES_PERSON_MB
 # (a person in one activity in an hour, 1024), ACTIVITIES_APP_GB (one activity in an hour, 20) and
 # ACTIVITIES_HOST_GB (all of them together in an hour; no limit unless set). For a server that pays
