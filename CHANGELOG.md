@@ -50,6 +50,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
 - A short outage of Redis no longer makes a request fail whose change is already saved.
 - The words of an AutoMod rule can be separated with the Arabic comma.
+- The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
 - Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
 
 ## [27.0.2] - 2026-12-24

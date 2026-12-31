@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "8eeabf562a58491f83e865a906f1e43127a42f8a8329bf7a8d7b20f884051f2f",
-      "bytes": 243561,
+      "sha256": "b4b7c67f0da5c83d651f1719fb03e6b0fae89418b4ba8ab92f15da71db2a4149",
+      "bytes": 243713,
       "category": "public-documentation"
     },
     {
@@ -7954,44 +7954,44 @@
     },
     {
       "path": "crates/delta/src/routes/users/avatars/1.png",
-      "sha256": "c82d7726a09981df8acaca119e62093d2a25c6923ec404a8e8dcdc149c315d6c",
-      "bytes": 6890,
+      "sha256": "a30fb40f970281bc52b205d47b2caeb602be4d3f409ad073531e0e926016ec62",
+      "bytes": 6172,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/users/avatars/2.png",
-      "sha256": "6e693d2e986a6846d5ece17d11ec4edf3ce242c5d9a02befe5f8587c2b37dade",
-      "bytes": 6402,
+      "sha256": "c9f0eb9d843799b11c88f42053d45319dfed5a0b6c1c06c553e29faee8d1d1d6",
+      "bytes": 6636,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/users/avatars/3.png",
-      "sha256": "6e5cb3a82e107d19a80c1095043d167fa151a8b123f5eab1fe8304c58fa1f5c9",
-      "bytes": 6569,
+      "sha256": "cc14d9228db24efc2dc99c9e8ba54dfcadb8f5d041bcf0bf346a7c2d929c16b5",
+      "bytes": 6662,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/users/avatars/4.png",
-      "sha256": "b11e469afb8acf59c65afd79a9e5e3e97674979762f674d2bca812f5f6e608f4",
-      "bytes": 6405,
+      "sha256": "4f6396af1dd82c6c6e020f71cda7e3a5faefecd4d79f856d30ff88d58fe4fbab",
+      "bytes": 6805,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/users/avatars/5.png",
-      "sha256": "73823146057c9f29eb2bd987184da73a338ef9cf23f7d44635c76561c363dd07",
-      "bytes": 6800,
+      "sha256": "8fd880447cb524f773f8166fbd34df40a0470d3a184f9ed73deb256105dc132a",
+      "bytes": 6034,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/users/avatars/6.png",
-      "sha256": "bcf5a36e2b0bf34fcac118c8b404707fd91e2062e19306c3ff71c3fcddc7e378",
-      "bytes": 6785,
+      "sha256": "e367ecd0df51fbf82bd9e516e0dd80657201c694a0837209c7f73e8f8d64a54f",
+      "bytes": 5672,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/delta/src/routes/users/avatars/7.png",
-      "sha256": "075fc5e71628cc4566076f1fbffa4bbe3050c2682723d67ab0363e6e579ea4c0",
-      "bytes": 5653,
+      "sha256": "d3eb7e7ef1a6fc2587c52ef7a0651f338db76a26d6b6fffafe973f88e2adbe05",
+      "bytes": 6902,
       "category": "product-source-or-build-manifest"
     },
     {
