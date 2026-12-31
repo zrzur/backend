@@ -116,7 +116,7 @@ pub async fn forward(
     let mut attachments = Vec::new();
     for file in original.attachments.iter().flatten() {
         if let Ok(current) = db.fetch_attachment("attachments", &file.id).await {
-            if !can_share(&current) {
+            if !current.can_share() {
                 continue;
             }
             let copy = File::copy_unused(db, &current, &user.id).await?.id;
@@ -137,9 +137,10 @@ pub async fn forward(
     }
 
     // Where it came from: a server channel only, and only when the original
-    // was sent under its author's own name (direct messages, groups and
-    // masquerades stay private)
+    // was sent under its author's own name (direct messages, groups, private
+    // threads and masquerades stay private)
     let names_place = matches!(source, revolt_database::Channel::TextChannel { .. })
+        && !source.is_private_thread()
         && original.masquerade.is_none();
     let forwarded = v0::MessageForward {
         channel: names_place.then(|| source.id().to_string()),
@@ -214,12 +215,6 @@ pub async fn forward(
     result
 }
 
-/// Whether a file can go along: still there, not under report, and stored
-/// under a hash (old uploads without one can't be shared)
-fn can_share(file: &File) -> bool {
-    file.deleted != Some(true) && file.reported != Some(true) && file.hash.is_some()
-}
-
 /// When a message was sent, read from its id
 fn sent_at(id: &str) -> Timestamp {
     ulid::Ulid::from_string(id)
@@ -243,7 +238,7 @@ async fn sendable_from_text(
             return Ok(None);
         };
         match db.fetch_attachment("attachments", &file.id).await {
-            Ok(current) if can_share(&current) => {
+            Ok(current) if current.can_share() => {
                 Ok(Some(File::copy_unused(db, &current, user_id).await?.id))
             }
             _ => Ok(None),

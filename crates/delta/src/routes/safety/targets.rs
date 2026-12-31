@@ -116,6 +116,11 @@ async fn is_member(db: &Database, server_id: &str, user_id: &str) -> bool {
 /// webhook, or the owner of the bot. `None` once the webhook is gone. A webhook
 /// or a bot cannot be warned, suspended or told anything.
 pub(crate) async fn message_owner(db: &Database, message: &Message) -> Option<String> {
+    // a copied announcement: whoever wrote the original
+    if let Some(original) = &message.followed_from {
+        let original = db.fetch_message(original).await.ok()?;
+        return Box::pin(message_owner(db, &original)).await;
+    }
     if message.webhook.is_some() {
         return db.fetch_webhook(&message.author).await.ok().map(|webhook| webhook.creator_id);
     }

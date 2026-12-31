@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 127; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 128; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -149,6 +149,9 @@ const PENDING_USER_STICKER_INDEX: i32 = 125;
 /// what people allowed. Follows the last one of main; a branch that is merged
 /// after this one takes the next numbers, or its steps are passed over.
 const PENDING_ROOM_APP_INDEXES: i32 = 126;
+/// Threads that archive themselves, private threads and followed announcement
+/// channels. Indexes only. Safe to run twice.
+const PENDING_THREAD_FOLLOW_INDEXES: i32 = 127;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
@@ -2968,6 +2971,12 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_room_app_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_THREAD_FOLLOW_INDEXES {
+        info!("Running migration [revision {PENDING_THREAD_FOLLOW_INDEXES} / 31-12-2026]: Indexes for quiet and private threads and followed channels");
+        create_thread_state_indexes(&db.db()).await;
+        create_channel_follow_indexes(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -4618,6 +4627,67 @@ pub async fn create_thread_indexes(db: &crate::mongodb::Database) {
     })
     .await
     .expect("Failed to create the thread index");
+}
+
+/// Active and archived threads of a channel (most end up archived: reading
+/// the active ones must not pass over them), threads by the time they archive
+/// themselves (only those waiting for it), and private threads by server.
+pub async fn create_thread_state_indexes(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "channels",
+        "indexes": [
+            {
+                "key": { "parent": 1_i32, "thread.archived": 1_i32, "_id": -1_i32 },
+                "name": "parent_state_newest",
+                "partialFilterExpression": { "parent": { "$exists": true } },
+            },
+            {
+                "key": { "thread.archive_at": 1_i32 },
+                "name": "thread_archive_at",
+                "partialFilterExpression": { "thread.archive_at": { "$exists": true } },
+            },
+            {
+                "key": { "server": 1_i32, "_id": -1_i32 },
+                "name": "private_threads",
+                "partialFilterExpression": { "thread.private": true },
+            },
+        ]
+    })
+    .await
+    .expect("Failed to create the thread state indexes");
+}
+
+/// Followed announcement channels and the copies still to be made
+pub async fn create_channel_follow_indexes(db: &crate::mongodb::Database) {
+    for (collection, indexes) in [
+        (
+            "channel_follows",
+            vec![
+                doc! { "key": { "origin": 1_i32, "_id": 1_i32 }, "name": "origin" },
+                doc! { "key": { "channel": 1_i32, "origin": 1_i32 }, "name": "channel_origin", "unique": true },
+                doc! { "key": { "origin_server": 1_i32, "creator_id": 1_i32 }, "name": "server_creator" },
+            ],
+        ),
+        (
+            "channel_follow_jobs",
+            vec![doc! { "key": { "due_at": 1_i32 }, "name": "due_at" }],
+        ),
+        // the copies of a published message: one per channel, found when it
+        // is edited or deleted
+        (
+            "messages",
+            vec![doc! {
+                "key": { "followed_from": 1_i32, "channel": 1_i32 },
+                "name": "followed_from_channel",
+                "unique": true,
+                "partialFilterExpression": { "followed_from": { "$exists": true } },
+            }],
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": indexes })
+            .await
+            .expect("Failed to create the channel follow indexes");
+    }
 }
 
 /// Bots are found by the hash of their token

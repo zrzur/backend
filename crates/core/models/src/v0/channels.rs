@@ -171,6 +171,10 @@ auto_derived!(
             /// Ticket state, when this channel is a member's ticket
             #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
             ticket: Option<TicketInformation>,
+            /// Quiet time after which new threads here archive themselves, in
+            /// minutes: 60, 1440, 4320 or 10080 (absent: 4320, three days)
+            #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+            default_auto_archive_minutes: Option<u32>,
         },
     }
 
@@ -194,6 +198,14 @@ auto_derived!(
         /// Messages sent in it
         #[cfg_attr(feature = "serde", serde(default))]
         pub message_count: u32,
+        /// Private: only the people added to it and those who can manage
+        /// messages in its channel see it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub private: bool,
+        /// Quiet time after which it archives itself, in minutes: 60, 1440,
+        /// 4320 or 10080 (absent: 4320, three days)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub auto_archive_minutes: Option<u32>,
     }
 
     /// State of a ticket: a private channel between one member and the
@@ -318,6 +330,19 @@ auto_derived!(
         /// message send)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub components: Option<Vec<super::ComponentBlock>>,
+        /// A private thread, seen only by the people added to it and those
+        /// who can manage messages here. Text channels only, and not from a
+        /// message.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub private: bool,
+        /// Private thread: people to add besides yourself
+        #[cfg_attr(feature = "validator", validate(length(max = 50)))]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub members: Vec<String>,
+        /// Quiet time after which it archives itself, in minutes: 60, 1440,
+        /// 4320 or 10080 (absent: what the channel says)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub auto_archive_minutes: Option<u32>,
     }
 
     /// Change a thread
@@ -333,6 +358,9 @@ auto_derived!(
         pub locked: Option<bool>,
         /// Forum post: its tags
         pub tags: Option<Vec<String>>,
+        /// Quiet time after which it archives itself, in minutes: 60, 1440,
+        /// 4320 or 10080
+        pub auto_archive_minutes: Option<u32>,
     }
 
     /// Voice information for a channel
@@ -514,6 +542,8 @@ auto_derived!(
         pub ticket: Option<TicketInformation>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub request_spam: Option<bool>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub default_auto_archive_minutes: Option<u32>,
     }
 
     /// Optional fields on channel object
@@ -573,6 +603,10 @@ auto_derived!(
 
         /// Forum: every post needs at least one tag
         pub require_tag: Option<bool>,
+
+        /// Text channel or forum: quiet time after which new threads here
+        /// archive themselves, in minutes: 60, 1440, 4320 or 10080
+        pub default_auto_archive_minutes: Option<u32>,
 
         /// Fields to remove from channel
         #[cfg_attr(feature = "serde", serde(default))]

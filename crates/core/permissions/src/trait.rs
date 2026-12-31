@@ -83,6 +83,11 @@ pub trait PermissionQuery {
     /// back. Nothing for any other channel.
     async fn get_channel_closed_permissions(&mut self) -> u64;
 
+    /// Is this a private thread we were not added to (or a thread whose parent
+    /// is gone, which says nothing about who may see it)? Only those who can
+    /// manage messages see it then. False for any other channel.
+    async fn is_thread_closed_to_us(&mut self) -> bool;
+
     /// Do we own this group or saved messages channel if it is one of those?
     async fn do_we_own_the_channel(&mut self) -> bool;
 

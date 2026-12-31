@@ -309,6 +309,7 @@ impl From<crate::Channel> for Channel {
                 thread,
                 forum,
                 ticket,
+                default_auto_archive_minutes,
             } => Channel::TextChannel {
                 id,
                 server,
@@ -328,6 +329,7 @@ impl From<crate::Channel> for Channel {
                 thread: thread.map(Into::into),
                 forum: forum.map(Into::into),
                 ticket: ticket.map(Into::into),
+                default_auto_archive_minutes,
             },
         }
     }
@@ -395,6 +397,7 @@ impl From<Channel> for crate::Channel {
                 thread,
                 forum,
                 ticket,
+                default_auto_archive_minutes,
             } => crate::Channel::TextChannel {
                 id,
                 server,
@@ -414,6 +417,7 @@ impl From<Channel> for crate::Channel {
                 thread: thread.map(Into::into),
                 forum: forum.map(Into::into),
                 ticket: ticket.map(Into::into),
+                default_auto_archive_minutes,
             },
         }
     }
@@ -441,6 +445,7 @@ impl From<crate::PartialChannel> for PartialChannel {
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
             request_spam: value.request_spam,
+            default_auto_archive_minutes: value.default_auto_archive_minutes,
         }
     }
 }
@@ -467,6 +472,7 @@ impl From<PartialChannel> for crate::PartialChannel {
             forum: value.forum.map(Into::into),
             ticket: value.ticket.map(Into::into),
             request_spam: value.request_spam,
+            default_auto_archive_minutes: value.default_auto_archive_minutes,
         }
     }
 }
@@ -2460,6 +2466,35 @@ impl From<crate::AuditLogEntryAction> for AuditLogEntryAction {
                 title,
                 user,
             },
+            crate::AuditLogEntryAction::MessagePublish {
+                message,
+                author,
+                channel,
+            } => AuditLogEntryAction::MessagePublish {
+                message,
+                author,
+                channel,
+            },
+            crate::AuditLogEntryAction::ChannelFollowCreate {
+                follow,
+                channel,
+                origin,
+                name,
+            } => AuditLogEntryAction::ChannelFollowCreate {
+                follow,
+                channel,
+                origin,
+                name,
+            },
+            crate::AuditLogEntryAction::ChannelFollowDelete {
+                follow,
+                channel,
+                origin,
+            } => AuditLogEntryAction::ChannelFollowDelete {
+                follow,
+                channel,
+                origin,
+            },
             crate::AuditLogEntryAction::MessagePin {
                 message,
                 author,
@@ -2841,6 +2876,8 @@ impl From<crate::ThreadInformation> for ThreadInformation {
             locked: value.locked,
             tags: value.tags,
             message_count: value.message_count,
+            private: value.private,
+            auto_archive_minutes: value.auto_archive_minutes,
         }
     }
 }
@@ -2854,6 +2891,9 @@ impl From<ThreadInformation> for crate::ThreadInformation {
             locked: value.locked,
             tags: value.tags,
             message_count: value.message_count,
+            private: value.private,
+            auto_archive_minutes: value.auto_archive_minutes,
+            archive_at: None,
         }
     }
 }

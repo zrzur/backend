@@ -82,6 +82,10 @@ auto_derived_partial!(
         /// Where this message was forwarded from
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub forwarded: Option<revolt_models::v0::MessageForward>,
+        /// A copy of a published announcement: id of the original (one copy
+        /// per channel). Clients see `forwarded`.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub followed_from: Option<String>,
         /// Poll carried by this message, with its votes
         #[serde(skip_serializing_if = "Option::is_none", default)]
         pub poll: Option<Poll>,
@@ -462,6 +466,7 @@ impl Default for Message {
             flags: None,
             pinned: None,
             forwarded: None,
+            followed_from: None,
             poll: None,
             sticker: None,
             game_invite: None,
@@ -1334,6 +1339,8 @@ impl Message {
         partial: PartialMessage,
         remove: Vec<FieldsMessage>,
     ) -> Result<()> {
+        let shown_changed = partial.content.is_some() || partial.embeds.is_some();
+
         // files of embeds this edit replaces
         let replaced_files = partial
             .embeds
@@ -1367,6 +1374,11 @@ impl Message {
         }
         .p(self.channel.clone())
         .await;
+
+        // the copies of a published announcement follow
+        if shown_changed && self.is_published() {
+            crate::published_message_edited(db, self).await?;
+        }
 
         Ok(())
     }
@@ -1476,11 +1488,21 @@ impl Message {
         append: AppendMessage,
     ) -> Result<()> {
         // previews removed while the links were still being fetched stay removed
+        let shows_more = append.embeds.as_ref().is_some_and(|embeds| !embeds.is_empty());
         if append.embeds.is_some() && db.fetch_message(&id).await?.has_suppressed_embeds() {
             return Ok(());
         }
 
         db.append_message(&id, &append).await?;
+
+        // read after writing: published before or after, the copies have it
+        if shows_more {
+            if let Ok(message) = db.fetch_message(&id).await {
+                if message.is_published() {
+                    crate::published_message_edited(db, &message).await?;
+                }
+            }
+        }
 
         EventV1::MessageAppend {
             id,
@@ -1809,6 +1831,11 @@ impl Message {
 
     /// Delete a message
     pub async fn delete(&self, db: &Database) -> Result<()> {
+        // the copies of a published announcement go too
+        if self.is_published() {
+            crate::published_messages_deleted(db, [&self.id]).await?;
+        }
+
         // attachments and the files embeds show, and their forwarded copies:
         // nothing stays reachable after the message is gone
         Message::remove_files(db, std::slice::from_ref(self)).await?;
@@ -1874,6 +1901,12 @@ impl Message {
             .filter(|msg| msg.channel == channel)
             .collect::<Vec<Message>>();
 
+        crate::published_messages_deleted(
+            db,
+            valid.iter().filter(|msg| msg.is_published()).map(|msg| &msg.id),
+        )
+        .await?;
+
         // their files go as with a single delete, forwarded copies included
         Message::remove_files(db, &valid).await?;
 
@@ -1901,6 +1934,10 @@ impl Message {
         // their files first, as a single delete would (forwarded copies and
         // rich-embed images included), page by page
         let threshold = Ulid::from_datetime(since).to_string();
+        let published = db
+            .fetch_published_ids(author, Some(channels), Some(&threshold))
+            .await?;
+        crate::published_messages_deleted(db, &published).await?;
         Message::remove_files_of_author(db, author, Some(channels), Some(&threshold), 500)
             .await?;
 

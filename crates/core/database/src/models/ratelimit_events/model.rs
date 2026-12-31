@@ -44,6 +44,8 @@ auto_derived!(
         FriendRequest,
         /// A person invited somebody to a team (Zrzur messages them)
         TeamInvite,
+        /// A message was published in an announcement channel (per channel)
+        MessagePublish,
     }
 );
 

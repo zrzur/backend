@@ -115,6 +115,10 @@ impl PermissionQuery for Member {
         0
     }
 
+    async fn is_thread_closed_to_us(&mut self) -> bool {
+        false
+    }
+
     async fn do_we_own_the_channel(&mut self) -> bool {
         false
     }

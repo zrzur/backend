@@ -455,6 +455,7 @@ mod scope_tests {
             thread: None,
             forum: None,
             ticket: None,
+            default_auto_archive_minutes: None,
         }
     }
 

@@ -224,7 +224,7 @@ pub async fn send_inner(
 
     // Threads: a locked one only for people who can manage messages; a
     // message reopens an archived one and is counted
-    let thread_update = match &channel {
+    let sent_in = match &channel {
         Channel::TextChannel {
             thread: Some(thread),
             ..
@@ -232,10 +232,7 @@ pub async fn send_inner(
             if thread.locked {
                 permissions.throw_if_lacking_channel_permission(ChannelPermission::ManageMessages)?;
             }
-            let mut next = thread.clone();
-            next.archived = false;
-            next.message_count = next.message_count.saturating_add(1);
-            Some((channel.clone(), next))
+            Some(channel.clone())
         }
         _ => None,
     };
@@ -453,17 +450,8 @@ pub async fn send_inner(
         }
     }
 
-    if let Some((mut thread_channel, next)) = thread_update {
-        thread_channel
-            .update(
-                db,
-                revolt_database::PartialChannel {
-                    thread: Some(next),
-                    ..Default::default()
-                },
-                vec![],
-            )
-            .await?;
+    if let Some(thread) = sent_in {
+        revolt_database::util::threads::message_sent(db, &thread, &message.id).await?;
     }
 
     Ok(Json(message.into_model(Some(model_user), model_member)))
@@ -554,6 +542,7 @@ mod test {
             thread: None,
             forum: None,
             ticket: None,
+            default_auto_archive_minutes: None,
             request_spam: None,
         };
         locked_channel

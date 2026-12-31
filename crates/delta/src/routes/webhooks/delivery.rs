@@ -209,6 +209,14 @@ async fn target_channel(db: &Database, webhook: &Webhook, delivery: &Delivery) -
         if !of_this_channel {
             return Err(create_error!(UnknownChannel));
         }
+        // a private thread is there for a webhook when it is for its creator
+        if thread.is_private_thread()
+            && !threads::webhook_creator_permissions(db, &webhook.creator_id, &thread)
+                .await?
+                .has_channel_permission(ChannelPermission::ViewChannel)
+        {
+            return Err(create_error!(UnknownChannel));
+        }
         return Ok(Target::Existing(thread));
     }
 
@@ -267,6 +275,7 @@ async fn create_thread(
         server,
         nsfw,
         forum: Some(forum),
+        default_auto_archive_minutes,
         ..
     } = forum_channel
     else {
@@ -305,10 +314,12 @@ async fn create_thread(
         thread: Some(ThreadInformation {
             owner: webhook.creator_id.clone(),
             tags,
+            auto_archive_minutes: *default_auto_archive_minutes,
             ..Default::default()
         }),
         forum: None,
         ticket: None,
+        default_auto_archive_minutes: None,
     };
     db.insert_channel(&thread).await?;
     EventV1::ChannelCreate(thread.clone().into())
@@ -475,26 +486,7 @@ pub async fn deliver(
     };
 
     // A message reopens an archived thread and is counted
-    if let Channel::TextChannel {
-        thread: Some(thread),
-        ..
-    } = &channel
-    {
-        let mut next = thread.clone();
-        next.archived = false;
-        next.message_count = next.message_count.saturating_add(1);
-        let mut channel = channel.clone();
-        channel
-            .update(
-                db,
-                PartialChannel {
-                    thread: Some(next),
-                    ..Default::default()
-                },
-                vec![],
-            )
-            .await?;
-    }
+    threads::message_sent(db, &channel, &message.id).await?;
 
     webhook.touch(db).await;
     Ok(message)

@@ -79,7 +79,12 @@ pub async fn delete(
 
             AuditLogEntryAction::ChannelDelete {
                 channel: channel.id().to_string(),
-                name: name.clone(),
+                // the log is read by people the thread is hidden from
+                name: if channel.is_private_thread() {
+                    String::new()
+                } else {
+                    name.clone()
+                },
             }
             .insert(db, server.clone(), reason, user.id, None)
             .await;

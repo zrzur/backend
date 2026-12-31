@@ -45,6 +45,24 @@ auto_derived!(
             channel: String,
             count: usize,
         },
+        /// A message was published to the channels that follow this one
+        MessagePublish {
+            message: String,
+            author: String,
+            channel: String,
+        },
+        /// A channel follows an announcement channel of another server
+        ChannelFollowCreate {
+            follow: String,
+            channel: String,
+            origin: String,
+            name: String,
+        },
+        ChannelFollowDelete {
+            follow: String,
+            channel: String,
+            origin: String,
+        },
         MessagePin {
             message: String,
             author: String,
@@ -390,7 +408,10 @@ impl AuditLogEntry {
                 AuditLogEntryAction::MemberKick { user } => {
                     user_ids.insert(user.clone());
                 }
-                AuditLogEntryAction::MessagePin { author, .. } => {
+                AuditLogEntryAction::ChannelFollowCreate { .. }
+                | AuditLogEntryAction::ChannelFollowDelete { .. } => {}
+                AuditLogEntryAction::MessagePublish { author, .. }
+                | AuditLogEntryAction::MessagePin { author, .. } => {
                     user_ids.insert(author.clone());
                 }
                 AuditLogEntryAction::MessageUnpin { author, .. } => {

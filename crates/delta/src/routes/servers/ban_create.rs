@@ -87,6 +87,9 @@ pub async fn ban(
         }
     }
 
+    // nothing published here goes on to channels they set up elsewhere
+    db.delete_channel_follows_by(&server.id, target.id).await?;
+
     let ban = ServerBan::create(db, &server, target.id, data.reason.clone()).await?;
 
     server.cleanup_managed_bot_role(db, target.id).await?;

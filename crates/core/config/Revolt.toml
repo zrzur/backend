@@ -795,6 +795,19 @@ steam_daily_calls = 20000
 # member list; friends and direct messages are told as usual.
 broadcast_max_members = 1000
 
+[features.channel_follows]
+# Following announcement channels: a text channel of another server gets a
+# copy of every message published there. crond makes the copies in batches.
+# Off, nothing new is followed or published; edits and deletions of what was
+# published still reach the copies.
+enabled = true
+# Channels that may follow one announcement channel
+max_followers = 5000
+# Announcement channels one channel may follow
+max_follows = 10
+# Messages published in one channel in an hour
+publishes_per_hour = 10
+
 [features.saved_reminders]
 # "Save message" (a private list only the person sees) and "Remind me" on a
 # message (crond delivers it as an entry in the app and a push notification).

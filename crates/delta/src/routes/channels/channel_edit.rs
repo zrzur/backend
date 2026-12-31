@@ -80,6 +80,7 @@ pub async fn edit(
             || data.announcement.is_some()
             || data.forum_tags.is_some()
             || data.require_tag.is_some()
+            || data.default_auto_archive_minutes.is_some()
             || !data.remove.is_empty()
             || !only_limit
         {
@@ -99,6 +100,7 @@ pub async fn edit(
         && data.announcement.is_none()
         && data.forum_tags.is_none()
         && data.require_tag.is_none()
+        && data.default_auto_archive_minutes.is_none()
         && data.remove.is_empty()
     {
         return Ok(Json(channel.into()));
@@ -447,6 +449,15 @@ pub async fn edit(
         })
         .collect::<Vec<FieldsChannel>>();
 
+    if let Some(minutes) = data.default_auto_archive_minutes {
+        revolt_database::util::threads::assert_auto_archive(Some(minutes))?;
+        // only where threads are made
+        if !matches!(channel, Channel::TextChannel { parent: None, voice: None, .. }) {
+            return Err(create_error!(InvalidOperation));
+        }
+        partial.default_auto_archive_minutes = Some(minutes);
+    }
+
     let before = if before_channel.server().is_some() {
         Some(before_channel.generate_diff(&partial, &remove))
     } else {
@@ -455,13 +466,18 @@ pub async fn edit(
 
     channel.update(db, partial.clone(), remove).await?;
 
+    // nobody follows a channel that has no announcements any more
+    if partial.announcement == Some(false) {
+        db.delete_channel_followers(channel.id()).await?;
+    }
+
     // threads are mature with their channel
     if let (Some(nsfw), Channel::TextChannel { parent: None, .. }) = (partial.nsfw, &channel) {
         for archived in [false, true] {
             let mut before: Option<String> = None;
             loop {
                 let threads = db
-                    .fetch_threads(channel.id(), archived, before.as_deref(), 100)
+                    .fetch_threads(channel.id(), archived, before.as_deref(), 100, None)
                     .await?;
                 let last = threads.last().map(|t| t.id().to_string());
                 for mut thread in threads {
@@ -488,11 +504,21 @@ pub async fn edit(
         delete_voice_channel(voice_client, &UserVoiceChannel::from_channel(&channel)).await?;
     }
 
-    if let Some(before) = before {
+    if let Some(mut before) = before {
+        let mut after = partial;
+        // the log is read by people a private thread is hidden from: that it
+        // was edited, not what it is called
+        if channel.is_private_thread() {
+            for part in [&mut before, &mut after] {
+                part.name = None;
+                part.description = None;
+                part.icon = None;
+            }
+        }
         AuditLogEntryAction::ChannelEdit {
             channel: channel.id().to_string(),
             before,
-            after: partial,
+            after,
         }
         .insert(db, channel.server().unwrap().to_string(), reason, user.id, None)
         .await;

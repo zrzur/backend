@@ -1,5 +1,6 @@
 use crate::{
     revolt_result::Result, util::ChunkedDatabaseGenerator, Channel, FieldsChannel, PartialChannel,
+    ThreadInformation,
 };
 use revolt_permissions::OverrideField;
 
@@ -27,17 +28,51 @@ pub trait AbstractChannels: Sync + Send {
     ) -> Result<Vec<Channel>>;
 
     /// Threads of a channel, newest first: archived or active ones, before
-    /// a thread id
+    /// a thread id. With a `viewer`, private threads they were not added to
+    /// are left out; without one every thread comes.
     async fn fetch_threads(
         &self,
         parent: &str,
         archived: bool,
         before: Option<&str>,
         limit: i64,
+        viewer: Option<&str>,
     ) -> Result<Vec<Channel>>;
 
-    /// Active threads of these channels, newest first
-    async fn fetch_active_threads(&self, parents: &[String], limit: i64) -> Result<Vec<Channel>>;
+    /// Active threads of these channels, newest first. Private ones only when
+    /// `viewer` was added to them, or their parent is one of `moderated`.
+    async fn fetch_active_threads(
+        &self,
+        parents: &[String],
+        limit: i64,
+        viewer: &str,
+        moderated: &[String],
+    ) -> Result<Vec<Channel>>;
+
+    /// Private threads of a server this person was added to
+    async fn fetch_private_threads_of_member(
+        &self,
+        server_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<Channel>>;
+
+    /// Count a message in a thread, reopen it when it was archived and move
+    /// the time it archives itself. Returns the thread's state before that;
+    /// `None` when it is gone. One write, so messages sent at the same time
+    /// are all counted and undo nobody's edit.
+    async fn count_thread_message(
+        &self,
+        channel_id: &str,
+        archive_at: i64,
+    ) -> Result<Option<ThreadInformation>>;
+
+    /// Active threads whose quiet time is over at `now` (ms), longest first
+    async fn fetch_threads_to_archive(&self, now: i64, limit: i64) -> Result<Vec<Channel>>;
+
+    /// Archive a thread whose quiet time is still over at `now`. Returns it
+    /// as it is after; `None` when a message came first or another crond did
+    /// it already.
+    async fn archive_quiet_thread(&self, channel_id: &str, now: i64) -> Result<Option<Channel>>;
 
     /// Fetch all direct messages for a user
     async fn find_direct_messages(&self, user_id: &str) -> Result<Vec<Channel>>;
@@ -69,6 +104,15 @@ pub trait AbstractChannels: Sync + Send {
         role_id: &str,
         permissions: OverrideField,
     ) -> Result<()>;
+
+    /// Set (or with `None` remove) one member's override, leaving everyone
+    /// else's alone. Returns the channel as it is after.
+    async fn set_channel_member_permission(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        permissions: Option<OverrideField>,
+    ) -> Result<Channel>;
 
     // Update channel
     async fn update_channel(

@@ -364,11 +364,13 @@ impl Member {
         server: &Server,
         user_id: &str,
     ) -> Result<()> {
-        // only the channels that hold an entry for them are read
-        for mut channel in db
+        // only the channels that hold an entry for them are read, and the
+        // private threads they were in (coming back does not bring them back)
+        let mut channels = db
             .fetch_channels_with_member_override(&server.channels, user_id)
-            .await?
-        {
+            .await?;
+        channels.extend(db.fetch_private_threads_of_member(&server.id, user_id).await?);
+        for mut channel in channels {
             channel
                 .set_member_permission(db, user_id, revolt_permissions::OverrideField { a: 0, d: 0 })
                 .await?;

@@ -711,6 +711,9 @@ auto_derived!(
         MentionsOnline = 3,
         /// Link previews were removed and are not added again
         SuppressEmbeds = 4,
+        /// Published: copied to every channel that follows this announcement
+        /// channel. Set by publishing, never by who sends.
+        Published = 5,
     }
 
     /// Optional fields on message

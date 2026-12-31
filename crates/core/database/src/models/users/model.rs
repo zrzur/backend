@@ -2037,6 +2037,8 @@ impl User {
         self.clear_relationships(db).await?;
         // their files first, as each message would on its own (forwarded
         // copies of them included), then the messages
+        let published = db.fetch_published_ids(&self.id, None, None).await?;
+        crate::published_messages_deleted(db, &published).await?;
         crate::Message::remove_files_of_author(db, &self.id, None, None, 500).await?;
         db.delete_messages_by_user(&self.id).await?;
         self.mark_deleted(db).await?;

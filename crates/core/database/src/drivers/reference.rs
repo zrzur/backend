@@ -74,6 +74,8 @@ database_derived!(
         pub e2ee_commits: Arc<Mutex<HashMap<String, crate::E2eeCommit>>>,
         pub e2ee_welcomes: Arc<Mutex<HashMap<String, crate::E2eeWelcome>>>,
         pub e2ee_archive: Arc<Mutex<HashMap<String, crate::E2eeArchiveEntry>>>,
+        pub channel_follows: Arc<Mutex<HashMap<String, crate::ChannelFollow>>>,
+        pub channel_follow_jobs: Arc<Mutex<HashMap<String, crate::ChannelFollowJob>>>,
         pub message_reminders: Arc<Mutex<HashMap<String, crate::MessageReminder>>>,
         pub scheduled_messages: Arc<Mutex<HashMap<String, crate::ScheduledMessage>>>,
         pub room_app_ads: Arc<Mutex<HashMap<String, revolt_models::v0::RoomAppAd>>>,
