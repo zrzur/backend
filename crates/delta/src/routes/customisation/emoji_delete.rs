@@ -83,7 +83,7 @@ mod test {
             animated: false,
             nsfw: false,
         };
-        emoji.create(&harness.db).await.expect("`Emoji` created");
+        assert!(emoji.create_within(&harness.db, 100).await.expect("`Emoji` created"));
         emoji
     }
 

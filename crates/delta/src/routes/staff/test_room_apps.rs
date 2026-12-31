@@ -464,7 +464,7 @@ async fn a_reviewer_stops_a_bad_one() {
     assert_eq!((status, &body["activity"]["stopped"]), (Status::Ok, &json!(true)), "{body}");
     let log = h.db.fetch_platform_audit(revolt_database::PlatformAuditQuery { actor_id: Some(reviewer.user.id.clone()), limit: 50, ..Default::default() }).await.unwrap();
     let entry = log.iter().find(|entry| entry.action == "staff.room_app.stop").expect("written down");
-    assert_eq!(entry.permission, Some(StaffPermission::ReviewsBots));
+    assert_eq!(entry.permission.as_deref(), Some(StaffPermission::ReviewsBots.name()));
 
     assert_eq!(send(&h, &reviewer, &rt, Post, &resume, why.clone()).await.0, Status::Forbidden);
     let (_, body) = get(&h, &reviewer, &rt, &format!("/staff/room-apps/{id}")).await;
