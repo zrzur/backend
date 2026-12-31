@@ -24,8 +24,11 @@ const APP: &str = "draw";
 const COOKIE: &str = "__Host-zrzur-activity";
 /// How often the API is asked who is still there
 const ASK_EVERY: Duration = Duration::from_secs(3);
-/// Without an answer for this long everybody is out: no answer means no
+/// Without an answer for this long everybody is out: no answer means no. Who
+/// may be here after all keeps the seat, and the page comes back by itself.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// Without an answer for this long the seats are gone
+const FORGOTTEN: Duration = Duration::from_secs(10 * 60);
 const MAX_SEATS: usize = 20_000;
 /// A socket that takes nothing for this long is closed
 const STALLED: Duration = Duration::from_secs(10);
@@ -56,6 +59,8 @@ struct Seat {
     since: Instant,
     /// when its last socket was opened
     socket: Option<Instant>,
+    /// nobody could say for a while whether they may be here
+    rests: bool,
 }
 
 struct Service {
@@ -156,12 +161,12 @@ impl Service {
             return None;
         }
         let id = secret();
-        seats.insert(id.clone(), Seat { ticket, since: Instant::now(), socket: None });
+        seats.insert(id.clone(), Seat { ticket, since: Instant::now(), socket: None, rests: false });
         Some(id)
     }
 
     fn seat(&self, h: &HeaderMap) -> Option<Ticket> {
-        self.seats.lock().unwrap().get(cookie(h)?).map(|s| s.ticket.clone())
+        self.seats.lock().unwrap().get(cookie(h)?).filter(|s| !s.rests).map(|s| s.ticket.clone())
     }
 
     /// Puts out everyone the API does not name any more in the sessions it
@@ -170,7 +175,12 @@ impl Service {
     fn keep_only(&self, asked: Instant, about: &[String], sessions: &HashMap<String, Vec<String>>) {
         self.seats.lock().unwrap().retain(|_, s| {
             let session = &s.ticket.session;
-            s.since >= asked || !about.contains(session) || sessions.get(session).is_some_and(|p| p.contains(&s.ticket.person))
+            if s.since >= asked || !about.contains(session) {
+                return true;
+            }
+            let stays = sessions.get(session).is_some_and(|p| p.contains(&s.ticket.person));
+            s.rests &= !stays;
+            stays
         });
         self.tidy();
     }
@@ -180,7 +190,7 @@ impl Service {
         let seats = self.seats.lock().unwrap();
         self.games.lock().unwrap().retain(|session, game| {
             let before = game.people.len();
-            game.people.retain(|person, _| seats.values().any(|s| s.ticket.session == *session && s.ticket.person == *person));
+            game.people.retain(|person, _| seats.values().any(|s| !s.rests && s.ticket.session == *session && s.ticket.person == *person));
             if game.people.len() != before {
                 game.state();
             }
@@ -225,8 +235,10 @@ impl Service {
                 if known {
                     *last = asked;
                 }
-                if known || last.elapsed() > PATIENCE {
+                if known || last.elapsed() > FORGOTTEN {
                     about.push(session.clone());
+                } else if last.elapsed() > PATIENCE {
+                    self.seats.lock().unwrap().values_mut().filter(|s| s.ticket.session == *session).for_each(|s| s.rests = true);
                 }
             }
             self.keep_only(asked, &about, &sessions.into_iter().collect());
@@ -318,7 +330,7 @@ async fn play(s: S, who: Ticket, ws: WebSocket) {
     {
         // the seat may have gone since the page asked
         let mut seats = s.seats.lock().unwrap();
-        let Some(seat) = seats.values_mut().find(|x| x.ticket.id == who.id) else { return };
+        let Some(seat) = seats.values_mut().find(|x| x.ticket.id == who.id && !x.rests) else { return };
         if seat.socket.is_some_and(|t| t.elapsed() < AGAIN) {
             return;
         }
@@ -533,6 +545,13 @@ mod tests {
         assert!(here(&s, &a));
         // not for ever
         *heard.get_mut("broken").unwrap() -= PATIENCE + Duration::from_secs(1);
+        s.look(&mut heard).await;
+        let may = |s: &S, seat: &str| s.seat(&HeaderMap::from_iter([(axum::http::header::COOKIE, format!("{COOKIE}={seat}").parse().unwrap())])).is_some();
+        assert!(here(&s, &a) && !may(&s, &a));
+        // the API is back and names them: the same seat counts again
+        s.keep_only(Instant::now(), &["broken".to_owned()], &HashMap::from([("broken".to_owned(), vec!["7".to_owned()])]));
+        assert!(may(&s, &a));
+        *heard.get_mut("broken").unwrap() -= FORGOTTEN;
         s.look(&mut heard).await;
         assert!(!here(&s, &a));
     }

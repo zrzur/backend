@@ -27,6 +27,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Fixed
 
+- Activities: when the API was away for more than 20 seconds (a new version, a power cut), everybody was thrown out of the activities for good; their pages tried again for ever. Nothing passes in that time as before, but the seats wait up to ten minutes, and the pages go on by themselves once the API says who may be there.
 - Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
 - Calls: a bot in several voice rooms of one server has its own state (camera, microphone, time) in each; leaving one no longer takes it off the list of the other.
 - Calls: after a hard stop of LiveKit (power cut, killed container) the people of a call, and the activity in it, no longer stay listed for ever. LiveKit goes on listing such rooms, so the clean-up now asks the room itself; three looks in a row, a minute apart, must find nobody behind it. A voice server that does not answer still empties nothing.

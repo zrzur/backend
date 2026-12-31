@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 128; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 129; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -149,9 +149,12 @@ const PENDING_USER_STICKER_INDEX: i32 = 125;
 /// what people allowed. Follows the last one of main; a branch that is merged
 /// after this one takes the next numbers, or its steps are passed over.
 const PENDING_ROOM_APP_INDEXES: i32 = 126;
+/// Links to activities came into that function after some databases had run
+/// it: once more for those. Safe to run twice.
+const PENDING_ROOM_APP_LINK_INDEXES: i32 = 127;
 /// Threads that archive themselves, private threads and followed announcement
 /// channels. Indexes only. Safe to run twice.
-const PENDING_THREAD_FOLLOW_INDEXES: i32 = 127;
+const PENDING_THREAD_FOLLOW_INDEXES: i32 = 128;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
@@ -2968,6 +2971,11 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
 
     if revision <= PENDING_ROOM_APP_INDEXES {
         info!("Running migration [revision {PENDING_ROOM_APP_INDEXES} / 24-12-2026]: Indexes for activities of bots");
+        create_room_app_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_ROOM_APP_LINK_INDEXES {
+        info!("Running migration [revision {PENDING_ROOM_APP_LINK_INDEXES} / 31-12-2026]: Indexes for links to activities");
         create_room_app_indexes(&db.db()).await;
     }
 
