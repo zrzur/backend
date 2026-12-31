@@ -58,8 +58,8 @@
     },
     {
       "path": ".github/workflows/source-check.yml",
-      "sha256": "50c47dc4d329b71f071b4562f1b4ce16b773a1a4f9a341ab07236a78533b6a3e",
-      "bytes": 961,
+      "sha256": "b17ccd7264584c1132e0b16f8e4e3b1615e0664dcb9c6be4bcf66da9e57dd87c",
+      "bytes": 1100,
       "category": "reviewed-build-and-ci"
     },
     {
@@ -220,8 +220,8 @@
     },
     {
       "path": "RELEASE.json",
-      "sha256": "5923ee320e10b23c2e92b77852a8ad122234b110cba9300dbcd7647c14f9721c",
-      "bytes": 285,
+      "sha256": "dfd1b948d0c58772d16d9f9e77b80e89555cc53a902257ed08e54234b81a63ec",
+      "bytes": 312,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -232,8 +232,8 @@
     },
     {
       "path": "ZRZUR_VERSION",
-      "sha256": "bc62618bcfab32b349c405f436f54e1ded90be6cb4653f6d73a67290b189488b",
-      "bytes": 344,
+      "sha256": "a71d3e10a39bda05e3afc40f4a0d41fa65e483c8805944753fda747e52686a8b",
+      "bytes": 348,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -2206,8 +2206,8 @@
     },
     {
       "path": "crates/core/database/src/models/emojis/model.rs",
-      "sha256": "32e1531799e32af3a56e6fd25384e66c9e04d67e4774942ad4101de0e18f4bbc",
-      "bytes": 8120,
+      "sha256": "72717538a616efc57333d495471c0e126b9b6f8858688f9bac0c5a9c4df12ebe",
+      "bytes": 8037,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5848,8 +5848,8 @@
     },
     {
       "path": "crates/delta/src/routes/channels/activities_off_tests.rs",
-      "sha256": "94826c9a145718ef182b5c0f9346b572ae1aeac0088ff26e3acf3f869b7e3d8b",
-      "bytes": 3907,
+      "sha256": "48e925cb16e7bd7ec45ff56041a9e67be1b019b97791f545459f54669dc7f4d4",
+      "bytes": 4789,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8818,8 +8818,8 @@
     },
     {
       "path": "crates/services/activities/src/forward/tests.rs",
-      "sha256": "4e8b369742d0fab1b0333c9a86882bb1366dea9ab7808f79aad393e722b6a715",
-      "bytes": 52245,
+      "sha256": "95817bcb73f25ebcdad151f87eab206edd74a710d9fa27f2d15ee33b910bf577",
+      "bytes": 52397,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9394,8 +9394,8 @@
     },
     {
       "path": "scripts/check-version.sh",
-      "sha256": "3c43bb7448d3f0461d9608e3ef45c358e23981a6c4c2aee35cdf8dd784a469ec",
-      "bytes": 1203,
+      "sha256": "4cff17c42b6454f3873c38bd0a13136dcd6bf0ffd41c19b5c82e29d993d2c51c",
+      "bytes": 1208,
       "category": "reviewed-build-and-ci"
     },
     {

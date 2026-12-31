@@ -194,7 +194,6 @@ mod tests {
 
 #[cfg(test)]
 mod create_tests {
-    use lapin::{options::ExchangeDeclareOptions, types::FieldTable, ExchangeKind};
 
     use crate::{Emoji, EmojiParent, File, Metadata};
     use lapin::{ExchangeKind, options::ExchangeDeclareOptions, types::FieldTable};
