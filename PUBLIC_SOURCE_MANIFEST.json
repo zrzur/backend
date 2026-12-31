@@ -58,8 +58,8 @@
     },
     {
       "path": ".github/workflows/source-check.yml",
-      "sha256": "50c47dc4d329b71f071b4562f1b4ce16b773a1a4f9a341ab07236a78533b6a3e",
-      "bytes": 961,
+      "sha256": "b17ccd7264584c1132e0b16f8e4e3b1615e0664dcb9c6be4bcf66da9e57dd87c",
+      "bytes": 1100,
       "category": "reviewed-build-and-ci"
     },
     {
@@ -70,8 +70,8 @@
     },
     {
       "path": ".gitleaksignore",
-      "sha256": "218e8f4dcd1b08da9c0f771ed7903cc95ec2c700f4188b269c92b97f7867514f",
-      "bytes": 279,
+      "sha256": "a5bc21390acdd3d7dd79e46a0a91c75c8d0c55664d0805b4b000135e1ac2230c",
+      "bytes": 665,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "e0023ef6f2ee976ad3ea33bcb570a1ee0a8ff7c81c8b4cd588c3eb37ff0d6f8d",
-      "bytes": 244540,
+      "sha256": "adf2f49c2bde153d87bd6d77c54a54930d5f36a8f7d23717dd6ca03c1bf89b2e",
+      "bytes": 244215,
       "category": "public-documentation"
     },
     {
@@ -220,8 +220,8 @@
     },
     {
       "path": "RELEASE.json",
-      "sha256": "5923ee320e10b23c2e92b77852a8ad122234b110cba9300dbcd7647c14f9721c",
-      "bytes": 285,
+      "sha256": "dfd1b948d0c58772d16d9f9e77b80e89555cc53a902257ed08e54234b81a63ec",
+      "bytes": 312,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -232,8 +232,8 @@
     },
     {
       "path": "ZRZUR_VERSION",
-      "sha256": "bc62618bcfab32b349c405f436f54e1ded90be6cb4653f6d73a67290b189488b",
-      "bytes": 344,
+      "sha256": "a71d3e10a39bda05e3afc40f4a0d41fa65e483c8805944753fda747e52686a8b",
+      "bytes": 348,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -1594,8 +1594,8 @@
     },
     {
       "path": "crates/core/database/src/models/admin_migrations/ops/mongodb/scripts.rs",
-      "sha256": "e95bb38d7f3c470e24040abb66d513bb5320da9e72daf99eb2a14aa3c40e2811",
-      "bytes": 258950,
+      "sha256": "e88525142059a2a0f54ec03b62d842c52259ae323f6b177857d3f15424a149c9",
+      "bytes": 258545,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8788,8 +8788,8 @@
     },
     {
       "path": "crates/services/activities/src/forward/mod.rs",
-      "sha256": "61a17e5f66f1fd5fd8015a56261c0995648c2e2b3ee9f8b609f5b6ff3ec093a9",
-      "bytes": 41244,
+      "sha256": "3e0a23e24810c727d53bf981323396a2eb59bca9d9392299e490665293586723",
+      "bytes": 40237,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -8818,14 +8818,14 @@
     },
     {
       "path": "crates/services/activities/src/forward/tests.rs",
-      "sha256": "bf341243410ba702f67560e340d57f8be599abdc3e8c21aa20b383e26313207e",
-      "bytes": 53847,
+      "sha256": "95817bcb73f25ebcdad151f87eab206edd74a710d9fa27f2d15ee33b910bf577",
+      "bytes": 52397,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/services/activities/src/main.rs",
-      "sha256": "286c1aaa0a89e1f4c48f076927cd19c1e6cbd2e6eb8cbd4a2ad0dbb6862be9e2",
-      "bytes": 28793,
+      "sha256": "fd879749430a81fb64cedbb41374ca394a82d90a6be88298ea5e431b46b93025",
+      "bytes": 27638,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9394,8 +9394,8 @@
     },
     {
       "path": "scripts/check-version.sh",
-      "sha256": "3c43bb7448d3f0461d9608e3ef45c358e23981a6c4c2aee35cdf8dd784a469ec",
-      "bytes": 1203,
+      "sha256": "4cff17c42b6454f3873c38bd0a13136dcd6bf0ffd41c19b5c82e29d993d2c51c",
+      "bytes": 1208,
       "category": "reviewed-build-and-ci"
     },
     {
