@@ -9430,8 +9430,8 @@
     },
     {
       "path": "docs/pnpm-lock.yaml",
-      "sha256": "a022ecbddf8aabfd3f521146c2c0cdaefc6e8075a291f5ad3e76f44b13acbf55",
-      "bytes": 428347,
+      "sha256": "7ad912ed7ea0cc2d3ef570a19ef13c7f9989dc3d01acff5dd1b4e79872e091c0",
+      "bytes": 428780,
       "category": "public-documentation"
     },
     {
