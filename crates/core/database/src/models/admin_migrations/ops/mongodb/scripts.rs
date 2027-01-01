@@ -4702,6 +4702,12 @@ async fn drop_mentions_of_deleted_messages(db: &crate::mongodb::Database) {
         }
     }
 
+    // an @everyone in a channel most had never opened left one without a reader
+    db.collection::<Document>("channel_unreads")
+        .delete_many(doc! { "_id.user": { "$exists": false } })
+        .await
+        .expect("Failed to remove unread states that are nobody's");
+
     let mut unreads = db
         .collection::<Document>("channel_unreads")
         .find(doc! { "mentions.0": { "$exists": true } })

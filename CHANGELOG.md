@@ -31,6 +31,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 ### Fixed
 
 - Deleting a message, or many at once, takes its mention out of the unread state. Before, a red number stayed that led to nothing. The same for a message deleted in the seconds before its mention was written down; its push notification is not sent any more. A migration removes the ones already left behind.
+- `@everyone` and mentions of a role reach people who never opened the channel: their red number was missing.
 - Activities: when the API was away for more than 20 seconds (a new version, a power cut), everybody was thrown out of the activities for good; their pages tried again for ever. Nothing passes in that time as before, but the seats wait up to ten minutes, and the pages go on by themselves once the API says who may be there.
 - Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
 - Calls: a bot in several voice rooms of one server has its own state (camera, microphone, time) in each; leaving one no longer takes it off the list of the other.
