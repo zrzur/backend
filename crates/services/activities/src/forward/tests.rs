@@ -1022,7 +1022,8 @@ async fn all_of(w: &World) -> String {
 }
 
 /// `as_ever.txt` was written by the service as it was before a browser could
-/// show an activity: nothing set, nothing different, to the last letter
+/// show an activity: nothing set, nothing different, to the last letter.
+/// Since then one line more for every answer: `connection-allowlist`
 #[tokio::test]
 async fn without_an_app_everything_is_as_ever() {
     assert_eq!(all_of(&World::new().await).await, include_str!("as_ever.txt").replace("\r\n", "\n"));
