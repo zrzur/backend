@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- Move a server from Discord (proposal 0047), off by default: the owner signs in at Discord, picks a server they own or administer and adds a bot that only reads. Roles, categories, channels with their permissions, the icon and banner, emoji, stickers, coming events and matching AutoMod rules are shown first and then built; members get their old roles back when they link Discord. Messages, members and bans are never read. A host needs an own Discord application (`[discord]`, `[features.discord_move]`).
+
 ## [27.1.0] - 2027-01-01
 
 ### Added

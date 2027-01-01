@@ -248,6 +248,12 @@ fn clean(text: &str, limit: usize) -> (String, bool) {
     (cut.trim_end().to_string(), was_cut)
 }
 
+/// A name from Discord as it can be shown or stored: cleaned, on one line,
+/// at most `limit` characters
+pub fn clean_name(text: &str, limit: usize) -> String {
+    clean(text, limit).0
+}
+
 /// A longer text (topic, description): line breaks stay
 fn clean_text(text: &str, limit: usize) -> Option<String> {
     let cleaned: String = text

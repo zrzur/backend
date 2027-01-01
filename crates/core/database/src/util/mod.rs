@@ -12,6 +12,7 @@ pub mod cdn_purge;
 pub mod discover_listing;
 pub mod chunked;
 pub mod e2ee;
+pub mod discord_move;
 pub mod email;
 mod funcs;
 pub mod idempotency;
