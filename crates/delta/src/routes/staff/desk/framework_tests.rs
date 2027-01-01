@@ -236,6 +236,9 @@ async fn press_confirm(
 
 /// A step-up with the code `offset` steps from now
 async fn step_up(s: &Stage, who: &Person, offset: i64) {
+    // a code counts for cards made before it, by the millisecond; nobody is
+    // that fast, but a test is
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let code = code(offset);
     let pressed = s.press(who, Kind::Modal(STEP_UP_MODAL, &code)).await;
     let (status, body) = s.hand("step-up", &pressed).await;

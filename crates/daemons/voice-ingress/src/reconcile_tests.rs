@@ -213,6 +213,37 @@ async fn who_lost_the_right_is_taken_out() {
     assert_eq!(s.there().await, 1, "and the seat with them");
 }
 
+/// Seats to clear in many rooms at once: the clearing must not stop the looks
+/// that still run, or it waits for what they hold (30 seconds, then an error)
+#[rocket::async_test]
+async fn many_rooms_are_cleared_without_waiting_for_each_other() {
+    let (server, node, client) = voice_server().await;
+    let amqp = AMQP::new_auto().await;
+    let db = DatabaseInfo::Test("voice_reconcile_many".into()).connect().await.unwrap();
+    let joined = Timestamp::now_utc() - Duration::minutes(10);
+    for round in 0..10 {
+        let mut rooms = vec![];
+        for _ in 0..60 {
+            let room = UserVoiceChannel { id: Ulid::new().to_string(), server_id: None };
+            set_channel_node(&room.id, &node).await.unwrap();
+            create_voice_state(&room, &format!("gone-{}", room.id), joined).await.unwrap();
+            let mut server = server.lock().unwrap();
+            server.rooms.insert(room.id.clone());
+            server.listed.insert(room.id.clone(), (0, vec![]));
+            rooms.push(room);
+        }
+        let mut reconciler = Reconciler::default();
+        rocket::tokio::time::timeout(std::time::Duration::from_secs(15), reconciler.pass(&client, &db, &amqp))
+            .await
+            .unwrap_or_else(|_| panic!("round {round}: the pass waits for itself"))
+            .unwrap();
+        for room in &rooms {
+            assert!(get_voice_channel_members(room).await.unwrap().unwrap_or_default().is_empty());
+        }
+        server.lock().unwrap().listed.clear();
+    }
+}
+
 #[test]
 fn a_part_after_the_last_one_and_round_again() {
     let all = [1, 2, 3, 4, 5];
