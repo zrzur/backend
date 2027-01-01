@@ -137,6 +137,29 @@ mod tests {
         });
     }
 
+    /// @everyone reaches those who never opened the channel as well
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods)]
+    async fn a_mention_of_many_reaches_who_never_read_the_channel() {
+        database_test!(|db| async move {
+            let (channel, seen, mention) = (next_id(), next_id(), next_id());
+            let readers: Vec<String> = (0..5).map(|_| next_id()).collect();
+            // the first has read it before the message, the second after it
+            db.acknowledge_message(&channel, &readers[0], &seen).await.unwrap();
+            let later = next_id();
+            db.acknowledge_message(&channel, &readers[1], &later).await.unwrap();
+
+            db.add_mention_to_many_unreads(&channel, &[], &[mention.clone()]).await.unwrap();
+            db.add_mention_to_many_unreads(&channel, &readers, &[mention.clone()]).await.unwrap();
+
+            for (i, reader) in readers.iter().enumerate() {
+                let unread = db.fetch_unread(reader, &channel).await.unwrap().unwrap();
+                let expected = if i == 1 { vec![] } else { vec![mention.clone()] };
+                assert_eq!(unread.mentions.unwrap_or_default(), expected, "reader {i}");
+            }
+        });
+    }
+
     /// Deleted within the seconds before the task writes the mention down
     #[tokio::test]
     #[allow(clippy::disallowed_methods)]
