@@ -5398,20 +5398,20 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/reconcile.rs",
-      "sha256": "6ae7526c43eecd1febe45cb920ef24899c038dd5d618e041150f28d1d134af9e",
-      "bytes": 21212,
+      "sha256": "97499c447c12fa1a091fc74419bcea7a0d69b4ac2c3c0925daf8fc5757f7a2d8",
+      "bytes": 21552,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/daemons/voice-ingress/src/reconcile_tests.rs",
-      "sha256": "ac237f06a44b4eccde4ee57aa9c4756c3cb8b7dbc382a5342dd9e42e1f8a7085",
-      "bytes": 8836,
+      "sha256": "d7c23390f55459e6c6c88b721e91cf81474733e7caf7d71d7e838c571e7ebde4",
+      "bytes": 10346,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/daemons/voice-ingress/src/test_support.rs",
-      "sha256": "6cfb0e26b7f3a08d6d0f85e8cdb4f602d8036682087d53adf37299d0073e8d2d",
-      "bytes": 10168,
+      "sha256": "6e17e602fb97143e4dda9caacdc4a456d3ef0af5082a40b9e02fc2c12511d598",
+      "bytes": 10243,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7582,8 +7582,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/framework_tests.rs",
-      "sha256": "d63e2af9a51a85450b590d4aa8a003889887bfe10f5597797181c168fd16f9bb",
-      "bytes": 54322,
+      "sha256": "4159918108497db4f786e3381a58db73ba9a71244567dbb0bfad998a3aaae5cf",
+      "bytes": 54492,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7612,8 +7612,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/moderation_tests.rs",
-      "sha256": "087ef2b99b04add9579724fb05cbb2e005e458d385a4ab54d6e7e843487b21da",
-      "bytes": 42753,
+      "sha256": "5b2bd37d7fd960701e9f41f1dcc73a9f40750d214423b0496daf9b8d93df9056",
+      "bytes": 42923,
       "category": "product-source-or-build-manifest"
     },
     {
