@@ -109,6 +109,14 @@ impl AbstractDiscordMoves for MongoDb {
             .count())
     }
 
+    async fn delete_discord_moves_of(&self, owner_id: &str) -> Result<()> {
+        self.col::<DiscordMove>(MOVES)
+            .delete_many(doc! { "owner_id": owner_id })
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("delete_many", MOVES))
+    }
+
     async fn save_discord_role_map(&self, map: &DiscordRoleMap) -> Result<()> {
         self.replace_discord(MAPS, &map.server_id, map).await
     }

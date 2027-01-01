@@ -804,7 +804,7 @@ async fn resume_and_cancel() {
 async fn cancel_before_the_build() {
     let setup = setup().await;
     let harness = &setup.harness;
-    let (_, session, user) = harness.new_user().await;
+    let (mut account, session, user) = harness.new_user().await;
     let (id, _) = previewed(&setup, &session.token).await;
     let cancelled = ok(call(
         harness,
@@ -830,6 +830,12 @@ async fn cancel_before_the_build() {
     )
     .await;
     refused(response, Status::Conflict, "DiscordMoveState").await;
+
+    // the record goes with the account
+    let moves = |limit| harness.db.fetch_discord_moves_of(&user.id, limit);
+    assert_eq!(moves(50).await.unwrap().len(), 1);
+    account.mark_deleted(&harness.db).await.unwrap();
+    assert!(moves(50).await.unwrap().is_empty());
 }
 
 /// Members who link Discord get their old roles, never one that held

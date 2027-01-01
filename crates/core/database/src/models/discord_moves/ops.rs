@@ -24,6 +24,9 @@ pub trait AbstractDiscordMoves: Sync + Send {
     /// Moves the owner started since then
     async fn count_discord_moves_since(&self, owner_id: &str, since: Timestamp) -> Result<usize>;
 
+    /// Every move this person made (when the account is deleted)
+    async fn delete_discord_moves_of(&self, owner_id: &str) -> Result<()>;
+
     async fn save_discord_role_map(&self, map: &DiscordRoleMap) -> Result<()>;
 
     async fn fetch_discord_role_map(&self, server_id: &str) -> Result<Option<DiscordRoleMap>>;

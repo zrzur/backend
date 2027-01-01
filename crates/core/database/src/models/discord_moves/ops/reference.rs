@@ -59,6 +59,14 @@ impl AbstractDiscordMoves for ReferenceDb {
             .count())
     }
 
+    async fn delete_discord_moves_of(&self, owner_id: &str) -> Result<()> {
+        self.discord_moves
+            .lock()
+            .await
+            .retain(|_, item| item.owner_id != owner_id);
+        Ok(())
+    }
+
     async fn save_discord_role_map(&self, map: &DiscordRoleMap) -> Result<()> {
         self.discord_role_maps
             .lock()
