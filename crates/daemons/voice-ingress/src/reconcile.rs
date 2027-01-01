@@ -407,7 +407,11 @@ async fn reconcile(
         looked_at.push((channel_id, node, counted));
     }
 
-    let mut found = futures::stream::iter(looked_at)
+    // All of them first, then what follows from it. Going through them while the
+    // others still run would stop those wherever they are, also with the lock of
+    // the connections to Redis just handed to them: what comes below would wait
+    // for that lock, and with it every call of this service, until it gives up.
+    let found: Vec<_> = futures::stream::iter(looked_at)
         .map(|(channel_id, node, counted)| async move {
             let seats = get_voice_channel_members(&UserVoiceChannel {
                 id: channel_id.clone(),
@@ -421,9 +425,11 @@ async fn reconcile(
             };
             Ok::<_, Error>((channel_id, node, seats, present, silent))
         })
-        .buffer_unordered(ROOMS_AT_ONCE);
+        .buffer_unordered(ROOMS_AT_ONCE)
+        .collect()
+        .await;
 
-    while let Some(look) = found.next().await {
+    for look in found {
         let (channel_id, node, seats, present, still_silent) = look?;
         silent.extend(still_silent);
         let Some(present) = present else {
