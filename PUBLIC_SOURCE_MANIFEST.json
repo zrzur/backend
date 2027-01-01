@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "ee9c9b42fc78f0332ed5e64fa23e460d13537c5e8a6621dc9835faa593b0a555",
-      "bytes": 249094,
+      "sha256": "1cb70304cf252e335e498e1d244b77fbfabc3a995104d79480ca97767fdc21ba",
+      "bytes": 249204,
       "category": "public-documentation"
     },
     {
@@ -1594,8 +1594,8 @@
     },
     {
       "path": "crates/core/database/src/models/admin_migrations/ops/mongodb/scripts.rs",
-      "sha256": "a29382ffa0a70d425ae50ec374143a17eba6867dd7ac2f89650d5cc7eccd397f",
-      "bytes": 264899,
+      "sha256": "64a4c7427c2f4d20d5df28504bc613b09f38765d98c83d5783d8fdc7207b8ff6",
+      "bytes": 265178,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -1984,8 +1984,8 @@
     },
     {
       "path": "crates/core/database/src/models/channel_unreads/model.rs",
-      "sha256": "2a180683e1ce524b1d55f48b3a313da7a657e07008f30ffcb7f4eaf9bcaae96b",
-      "bytes": 12524,
+      "sha256": "289d68dc78045cbf2ad0c1ffc36748d8a5cc89a5400dcccf80945f897283d389",
+      "bytes": 13742,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -1996,8 +1996,8 @@
     },
     {
       "path": "crates/core/database/src/models/channel_unreads/ops/mongodb.rs",
-      "sha256": "e12cd292b08e2cf4a9ff02f05e7d16c3592b4b5346693522c9d1181cfce6c1dd",
-      "bytes": 6788,
+      "sha256": "56ee970ef42ed0d53029e7a0164af91362ebb50f04477954855d56dd10a3f266",
+      "bytes": 8464,
       "category": "product-source-or-build-manifest"
     },
     {
