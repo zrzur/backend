@@ -29,6 +29,12 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Activities, for the team: one that its owner paused while it waits stays in the queue and can be decided; it stays off until the owner switches it on. Whoever reviews bots (`platform.reviews.bots`) may stop an activity; lifting the stop still needs `platform.reports.resolve`.
 - While `[features.room_activities]` is off, the team's pages of activities and ads are off too, and a server cannot switch `activities_enabled` on.
 - The example settings hold no keys that look real: what you leave out comes from the built-in test values, which a release run refuses. The example voice secret is plainly named as one; the old one is still refused.
+- The repository's front page is shorter and its README says what is where: documents are in `docs/`, how to contribute and the security policy in `.github/`, the Nix shell in `scripts/nix` (`nix develop ./scripts/nix`). Unused files of the original project are gone (`git-town.toml`, `renovate.json`, `Dockerfile.useCurrentArch`, `.vscode`, the old release tasks).
+- Gateway: one Redis connection for the whole service instead of one for every connected person, and each live event is read once instead of once for every reader. Far more people fit on one server, with less memory for each.
+- Gateway: after a break in the connection to Redis everybody starts again with fresh data, some at a time. Before, what was sent during the break was missing without a word.
+- Gateway: a server left or a role lost while a session is starting counts at once.
+- Live events are no longer also copied to RabbitMQ, where nothing of Zrzur reads them. If a consumer of your own does, set `copy_events = true` under `[rabbit]`.
+- Each service may hold up to 100 connections to MongoDB (before 10); `maxPoolSize` in its address still decides.
 
 ### Fixed
 
@@ -39,15 +45,11 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
 - Calls: a bot in several voice rooms of one server has its own state (camera, microphone, time) in each; leaving one no longer takes it off the list of the other.
 - Calls: after a hard stop of LiveKit (power cut, killed container) the people of a call, and the activity in it, no longer stay listed for ever. LiveKit goes on listing such rooms, so the clean-up now asks the room itself; three looks in a row, a minute apart, must find nobody behind it. A voice server that does not answer still empties nothing.
-
-### Changed
-
-- The repository's front page is shorter and its README says what is where: documents are in `docs/`, how to contribute and the security policy in `.github/`, the Nix shell in `scripts/nix` (`nix develop ./scripts/nix`). Unused files of the original project are gone (`git-town.toml`, `renovate.json`, `Dockerfile.useCurrentArch`, `.vscode`, the old release tasks).
-- Gateway: one Redis connection for the whole service instead of one for every connected person, and each live event is read once instead of once for every reader. Far more people fit on one server, with less memory for each.
-- Gateway: after a break in the connection to Redis everybody starts again with fresh data, some at a time. Before, what was sent during the break was missing without a word.
-- Gateway: a server left or a role lost while a session is starting counts at once.
-- Live events are no longer also copied to RabbitMQ, where nothing of Zrzur reads them. If a consumer of your own does, set `copy_events = true` under `[rabbit]`.
-- Each service may hold up to 100 connections to MongoDB (before 10); `maxPoolSize` in its address still decides.
+- Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
+- A short outage of Redis no longer makes a request fail whose change is already saved.
+- The words of an AutoMod rule can be separated with the Arabic comma.
+- The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
+- Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
 
 ### Security
 
@@ -71,14 +73,6 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Gateway: after a reconnect, changes to the members of an encrypted chat are sent again only to people who are still in it.
 - Media proxy: answers carry `X-Content-Type-Options` and a strict content policy, and Teredo addresses are refused like other private ones.
 - Tests go through every mounted route with outsiders, removed and banned people and the staff and bots of another server; a new route without a line in `crates/delta/src/isolation/routes.txt` fails them.
-
-### Fixed
-
-- Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
-- A short outage of Redis no longer makes a request fail whose change is already saved.
-- The words of an AutoMod rule can be separated with the Arabic comma.
-- The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
-- Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
 
 ## [27.0.2] - 2026-12-24
 
