@@ -845,9 +845,11 @@ impl Gate {
             let _held = &place;
             part
         });
-        let rules = rules::page_rules(&self.host(&guest.ticket.app), self.secure, guest.app.as_deref());
+        let host = self.host(&guest.ticket.app);
+        let rules = rules::page_rules(&host, self.secure, guest.app.as_deref());
         let mut page = page(status, "application/octet-stream", Body::from_stream(answer), &rules);
         with_gamepad(&mut page);
+        crate::with_live_connections(&mut page, &format!("{}://{host}", if self.secure { "wss" } else { "ws" }));
         for name in back.keys() {
             page.headers_mut().remove(name);
         }
