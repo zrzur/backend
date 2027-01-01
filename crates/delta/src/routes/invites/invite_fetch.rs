@@ -1,4 +1,4 @@
-use revolt_database::{util::reference::Reference, Channel, Database, Invite};
+use revolt_database::{util::reference::Reference, Channel, Database, DiscoverRequestType, Invite};
 use revolt_models::v0;
 use revolt_result::Result;
 use rocket::{serde::json::Json, State};
@@ -33,11 +33,20 @@ pub async fn fetch(db: &State<Database>, target: Reference<'_>) -> Result<Json<v
                     let server = db.fetch_server(&server).await?;
                     // an invite can point at a channel hidden from everyone
                     // (a staff room): the preview must not name it
-                    let shown = db
-                        .fetch_channel(&id)
-                        .await
-                        .map(|channel| everyone_sees(&channel, &server))
-                        .unwrap_or(false);
+                    let shown = match db.fetch_channel(&id).await {
+                        Ok(channel) if channel.is_private_thread() => false,
+                        // a thread is seen by who sees its channel
+                        Ok(channel) => {
+                            match revolt_database::util::threads::thread_parent(db, &channel).await {
+                                Ok(parent) => {
+                                    !channel.is_nsfw()
+                                        && everyone_sees(parent.as_ref().unwrap_or(&channel), &server)
+                                }
+                                Err(_) => false,
+                            }
+                        }
+                        Err(_) => false,
+                    };
                     let (name, description) = if shown {
                         (name, description)
                     } else {
@@ -49,7 +58,20 @@ pub async fn fetch(db: &State<Database>, target: Reference<'_>) -> Result<Json<v
                         vec![]
                     };
 
+                    // the Discover keywords, only while the server is listed
+                    let server_tags = if server.is_listed() {
+                        db.fetch_discover_request_by_item_id(DiscoverRequestType::Server, &server.id)
+                            .await
+                            .map(|request| request.tags)
+                            .unwrap_or_default()
+                    } else {
+                        vec![]
+                    };
+
                     v0::InviteResponse::Server {
+                        online_count: server.get_approximate_online_count(db).await.map(|n| n as i64),
+                        server_tags,
+                        server_tag: revolt_database::server_tag_now(&server).await,
                         server_description: server.description.clone(),
                         inside,
                         invites_paused: server.invites_paused(),
@@ -389,8 +411,15 @@ mod test {
                 inside,
                 invites_paused,
                 custom_link,
+                online_count,
+                server_tags,
+                server_tag,
                 ..
             } => {
+                // three people: no number that tells who is online, not
+                // listed on Discover, no tag bought
+                assert_eq!(online_count, None);
+                assert!(server_tags.is_empty() && server_tag.is_none());
                 assert_eq!(server_description.as_deref(), Some("Races and quiz nights"));
                 let names: Vec<&str> = inside.iter().map(|c| c.name.as_str()).collect();
                 assert_eq!(names.len(), 3, "{names:?}");

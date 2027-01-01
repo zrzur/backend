@@ -425,6 +425,8 @@ pub async fn create_database(db: &MongoDb) {
     super::scripts::create_platform_staff_indexes(&db).await;
     super::scripts::create_staff_feature_indexes(&db).await;
     super::scripts::create_thread_indexes(&db).await;
+    super::scripts::create_thread_state_indexes(&db).await;
+    super::scripts::create_channel_follow_indexes(&db).await;
     super::scripts::create_official_indexes(&db).await;
     super::scripts::create_list_indexes(&db).await;
     super::scripts::create_command_permission_indexes(&db).await;

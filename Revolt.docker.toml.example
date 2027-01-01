@@ -35,7 +35,8 @@ voso_legacy = ""
 voso_legacy_ws = ""
 
 [hosts.livekit]
-worldwide = "ws://127.0.0.1:14706"
+# the port of livekit.example.yml
+worldwide = "ws://127.0.0.1:7880"
 
 [rabbit]
 host = "rabbit"
@@ -114,16 +115,16 @@ lat = 0.0
 lon = 0.0
 key = "worldwide"
 # EXAMPLE ONLY, not for production. A release run with this value refuses to start.
-secret = "ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0"
+secret = "example-only-never-in-production-livekit"
 
 [api.users]
 # Minimum allowed length of usernames
 min_username_length = 2
 # Early Adopter badge: accounts made strictly before this moment (UTC
 # milliseconds since 1970) show it. Leave it out and nobody gets the badge.
-# Zrzur's own servers use 2027-03-01T00:00:00Z; publish your date once and
-# never move it after announcing it. Bots and official accounts never get it.
-# early_adopter_cutoff = 1803859200000
+# Publish your date once and never move it after announcing it. Bots and
+# official accounts never get it. For example 2030-01-01T00:00:00Z:
+# early_adopter_cutoff = 1893456000000
 
 [pushd]
 # this changes the names of the queues to not overlap 
@@ -153,11 +154,10 @@ ack_queue = "notifications.process.ack"                  # updates badges for ap
 
 [pushd.vapid]
 queue = "notifications.outbound.vapid"
-# EXAMPLE ONLY, not for production. A release run with this value refuses to start.
-# Public example value, not for production. Generate your own: see README.
-private_key = "LS0tLS1CRUdJTiBFQyBQUklWQVRFIEtFWS0tLS0tCk1IY0NBUUVFSUJSUWpyTWxLRnBiVWhsUHpUbERvcEliYk1yeVNrNXpKYzVYVzIxSjJDS3hvQW9HQ0NxR1NNNDkKQXdFSG9VUURRZ0FFWnkrQkg2TGJQZ2hEa3pEempXOG0rUXVPM3pCajRXT1phdkR6ZU00c0pqbmFwd1psTFE0WAp1ZDh2TzVodU94QWhMQlU3WWRldVovWHlBdFpWZmNyQi9BPT0KLS0tLS1FTkQgRUMgUFJJVkFURSBLRVktLS0tLQo"
-# EXAMPLE ONLY, the pair of the private key above; change them together.
-public_key = "BGcvgR-i2z4IQ5Mw841vJvkLjt8wY-FjmWrw83jOLCY52qcGZS0OF7nfLzuYbjsQISwVO2HXrmf18gLWVX3Kwfw="
+# Your own pair (see README). Left out, a local stack uses the public test pair
+# of crates/core/config/Revolt.toml, which a release run refuses.
+# private_key = "<base64 of your private key>"
+# public_key = "<base64 of its public key>"
 
 [pushd.fcm]
 queue = "notifications.outbound.fcm"
@@ -194,10 +194,9 @@ blocked_domains = []
 
 [files]
 # Encryption key for stored files
-# Generate your own key using `openssl rand -base64 32`
-# EXAMPLE ONLY, not for production. A release run with this value refuses to start.
-# Public example value, not for production. Generate your own: see README.
-encryption_key = "qcuMA+ssxhMyKaNAKBGFfryfFtUH8NDlamQyDwGW6fU="
+# Your own: `openssl rand -base64 32`. Left out, a local stack uses the public
+# test key of crates/core/config/Revolt.toml, which a release run refuses.
+# encryption_key = "<openssl rand -base64 32>"
 # Quality used for lossy WebP previews (set to 100 for lossless)
 webp_quality = 80.0
 # Mime types that cannot be uploaded or served
@@ -394,7 +393,7 @@ terms_of_service = ""
 privacy_policy = ""
 guidelines = ""
 # Invite link of the official server, where people ask the team
-# (for example "https://zrzur.cc/zrzur")
+# (for example "https://chat.example.com/invite/abc")
 official_server = ""
 # Imprint (legal notice) and contact page
 imprint = ""

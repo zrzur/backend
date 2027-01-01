@@ -21,7 +21,7 @@ axum-impl = ["axum", "revolt-result/axum", "utoipa"]
 redis-is-patched = ["revolt-presence/redis-is-patched"]
 # Tests of other crates: writes that production code must not have
 test-utils = []
-voice = ["livekit-api", "livekit-protocol", "livekit-runtime"]
+voice = ["livekit-api", "livekit-protocol", "livekit-runtime", "tokio-runtime"]
 
 # Default Features
 default = ["mongodb", "tokio-runtime", "tasks"]

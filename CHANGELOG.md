@@ -4,8 +4,15 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [27.1.0] - 2027-01-01
+
 ### Added
 
+- An invitation says how many people are online, which keywords the server has (when it is listed in Discover) and the tag it wears.
+- Forums: `GET /channels/{id}/posts` gives the posts with their first messages and who wrote them, by last activity or by when they were made, in pages, filtered by tags and by words of the title. Moderators pin up to five posts to the top (`pinned` in `PATCH /channels/{id}/thread`), and a post can start with files (`attachments`).
+- Threads and forum posts archive themselves after a quiet time: an hour, a day, three days (the default) or a week, for each thread (`auto_archive_minutes`) and as a channel's default for new ones (`default_auto_archive_minutes`). A new message opens them again. Threads from before start their time with the next message in them, so nothing is archived all at once.
+- Private threads (`private` when a thread is made): only the people added see it, and those who may manage messages in the channel. New routes `PUT/DELETE /channels/<id>/thread/members/<user>` to add someone, take someone out or leave.
+- Following announcement channels: a text channel of another server gets a copy of every message published there, with the name and picture of the server it comes from. Edits and deletions reach the copies, nobody is mentioned from outside, and a channel that is made private loses its followers. New routes `POST/GET /channels/<id>/followers`, `GET /channels/<id>/follows`, `DELETE /channels/<id>/follows/<follow>` and `POST /channels/<id>/messages/<message>/publish`; limits in `[features.channel_follows]`. crond makes the copies, so update it together with the API.
 - Images for ARM (64-bit) servers beside the x86-64 ones, under the same names.
 - A server that lets people in by invitation only (`invite_only = true`) starts without a captcha.
 - Activities in voice rooms of servers (proposal 0067), off by default: a host switches them on with `[features.room_activities]`, then each server with `activities_enabled` (Manage Server). "Watch together" keeps one list and one moment for everyone in it (YouTube links and videos sent in a message the person can read); "Draw and guess" is our own drawing game, served by the new service `activities` (port 14710) on an address of its own. New routes `GET/DELETE /channels/<id>/activity`, `PUT /channels/<id>/activity/<watch|draw>`, `POST /channels/<id>/activity/watch`, and the event `RoomActivityUpdate`. The game's page gets a ticket that works once, for 30 seconds, with a display name and an id that is different in every session; never an account, a session token or a picture's address.
@@ -15,19 +22,13 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Voice states say whose shared screens a person watches (`watching`), so a call can show who is looking.
 - Links to an activity with a title, a line and a picture of their own (`/bots/{id}/room_app_links`): 50 that stay for its owner, and for its bot, while people play, ones that are good for 30 days (`GET /room_apps/{app}/links/{link}` for the card). Whoever opens an activity by a link is told whose it was (`referrer_id`).
 - A bot can answer a button press in its private chat with its activity (`LaunchActivity`), where the activity names private chats as a place. In a chat with a bot only that bot's own activity can be opened.
+- Activities in the web app: `ACTIVITIES_APPS` names the origins of the web app that may show pages of activities in a frame (a list with commas, on the service `activities`). Empty, the default: only the desktop app, as before. Our own drawing game is told `web` as its platform there.
 
 ### Changed
 
 - Activities, for the team: one that its owner paused while it waits stays in the queue and can be decided; it stays off until the owner switches it on. Whoever reviews bots (`platform.reviews.bots`) may stop an activity; lifting the stop still needs `platform.reports.resolve`.
 - While `[features.room_activities]` is off, the team's pages of activities and ads are off too, and a server cannot switch `activities_enabled` on.
-
-### Fixed
-
-- Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
-- Calls: after a hard stop of LiveKit (power cut, killed container) the people of a call, and the activity in it, no longer stay listed for ever. LiveKit goes on listing such rooms, so the clean-up now asks the room itself; three looks in a row, a minute apart, must find nobody behind it. A voice server that does not answer still empties nothing.
-
-### Changed
-
+- The example settings hold no keys that look real: what you leave out comes from the built-in test values, which a release run refuses. The example voice secret is plainly named as one; the old one is still refused.
 - The repository's front page is shorter and its README says what is where: documents are in `docs/`, how to contribute and the security policy in `.github/`, the Nix shell in `scripts/nix` (`nix develop ./scripts/nix`). Unused files of the original project are gone (`git-town.toml`, `renovate.json`, `Dockerfile.useCurrentArch`, `.vscode`, the old release tasks).
 - Gateway: one Redis connection for the whole service instead of one for every connected person, and each live event is read once instead of once for every reader. Far more people fit on one server, with less memory for each.
 - Gateway: after a break in the connection to Redis everybody starts again with fresh data, some at a time. Before, what was sent during the break was missing without a word.
@@ -35,25 +36,43 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 - Live events are no longer also copied to RabbitMQ, where nothing of Zrzur reads them. If a consumer of your own does, set `copy_events = true` under `[rabbit]`.
 - Each service may hold up to 100 connections to MongoDB (before 10); `maxPoolSize` in its address still decides.
 
+### Fixed
+
+- The connection to the events server stays when somebody in the same server sits in a voice room.
+- Deleting a message, or many at once, takes its mention out of the unread state. Before, a red number stayed that led to nothing. The same for a message deleted in the seconds before its mention was written down; its push notification is not sent any more. A migration removes the ones already left behind.
+- `@everyone` and mentions of a role reach people who never opened the channel: their red number was missing.
+- Activities: when the API was away for more than 20 seconds (a new version, a power cut), everybody was thrown out of the activities for good; their pages tried again for ever. Nothing passes in that time as before, but the seats wait up to ten minutes, and the pages go on by themselves once the API says who may be there.
+- Staff routes ask for the permission before they look at the form: a wrong body from somebody without the right gets the refusal (and is written down), not a 422.
+- Calls: a bot in several voice rooms of one server has its own state (camera, microphone, time) in each; leaving one no longer takes it off the list of the other.
+- Calls: after a hard stop of LiveKit (power cut, killed container) the people of a call, and the activity in it, no longer stay listed for ever. LiveKit goes on listing such rooms, so the clean-up now asks the room itself; three looks in a row, a minute apart, must find nobody behind it. A voice server that does not answer still empties nothing.
+- Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
+- A short outage of Redis no longer makes a request fail whose change is already saved.
+- The words of an AutoMod rule can be separated with the Arabic comma.
+- The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
+- Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
+
 ### Security
 
+- A thread whose channel is gone can no longer be read by the members of its server, and an invite link to a thread is judged by the channel the thread is in.
 - Syncing a channel with its category now needs the same rights as making those changes by hand: a role below your own, and the permissions given or no longer denied. It is written to the audit log.
 - JPEG XL images have a memory limit when they are read, like the other formats: a small file can no longer claim a picture that fills the memory of the media services.
 - AutoMod reads the address of a link the way browsers do, so a link written in an unusual way is still recognised.
+- Calls: whoever is kicked, banned, disconnected or leaves a server is taken out of every room of it, also a bot that sits in several. When LiveKit does not answer, voice-ingress asks again until it is done; the kick or ban itself never waits for that. A removal is about the session of then: somebody let in again keeps the new one.
+- Calls: a join token lives ten minutes instead of six hours, and what `join_call` checks is checked again when it is used (Connect, a timeout, the room's limit, age, verification level). A moderator's move of somebody else gets into a full room, and past nothing else; a move asks for the target's age and verification level as a join does.
+- Calls: suspending, banning, disabling or scheduling the deletion of an account ends its calls and those of its bots, and such accounts cannot join.
+- Calls: the clean-up in voice-ingress now also takes out who is in a LiveKit room without a seat, or without the right to be there any more.
+- voice-ingress writes the contents of LiveKit's webhooks to its log only at the `trace` level.
 - Stricter checks for staff actions: account changes asked for by support, edits of a bot's profile (now with a confirmation card) and decisions about something of one's own. The older staff routes for billing and Discover write the staff audit log.
 - Staff sign-in counts each code before it checks it.
 - Server settings: a new log or announcement channel must be one the person choosing it can see and write in, and naming default reviewers for application forms that give roles needs Assign Roles.
 - An uploaded file is used only by the account that uploaded it.
 - Team invites: names are shown as plain text, and one person sends at most 50 a day (`TeamConflict`, `too_many_invites`). Tournament team invitations respect blocks and send one push per person and tournament.
 - The emoji limit of a server holds when several are added at once, and a bulk delete with an impossible message ID answers `InvalidOperation`.
-
-### Fixed
-
-- Services that send through RabbitMQ connect again by themselves after it was restarted; before, notifications, calls and read states failed until the service was restarted too.
-- A short outage of Redis no longer makes a request fail whose change is already saved.
-- The words of an AutoMod rule can be separated with the Arabic comma.
-- The pictures the server gives accounts without one (`/users/{id}/default_avatar`) are Zrzur's own now. They were still those of the original project.
-- Admin panel: a search for people or servers whose words end in `z` or `9` found nobody. The search now covers every name that starts with them.
+- Wrong passwords given by a signed-in session (new password, new email address, new username, birthday) are counted for the account: five in fifteen minutes, then `LockedOut` for a while.
+- Service logs name messages and uploads by ID only.
+- Gateway: after a reconnect, changes to the members of an encrypted chat are sent again only to people who are still in it.
+- Media proxy: answers carry `X-Content-Type-Options` and a strict content policy, and Teredo addresses are refused like other private ones.
+- Tests go through every mounted route with outsiders, removed and banned people and the staff and bots of another server; a new route without a line in `crates/delta/src/isolation/routes.txt` fails them.
 
 ## [27.0.2] - 2026-12-24
 
@@ -1381,7 +1400,8 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v27.0.2...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v27.1.0...HEAD
+[27.1.0]: https://github.com/zrzur/backend/releases/tag/v27.1.0
 [27.0.2]: https://github.com/zrzur/backend/releases/tag/v27.0.2
 [27.0.0]: https://github.com/zrzur/backend/releases/tag/v27.0.0
 [26.5.0]: https://github.com/zrzur/backend/releases/tag/v26.5.0

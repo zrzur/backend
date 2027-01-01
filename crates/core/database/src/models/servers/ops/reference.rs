@@ -132,6 +132,10 @@ impl AbstractServers for ReferenceDb {
         self.channel_invites.lock().await.retain(|_, invite| {
             !matches!(invite, crate::Invite::Server { server, .. } if server == id)
         });
+        self.channel_follows
+            .lock()
+            .await
+            .retain(|_, follow| follow.origin_server != id && follow.server != id);
         self.channel_webhooks
             .lock()
             .await

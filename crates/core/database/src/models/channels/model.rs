@@ -162,6 +162,10 @@ auto_derived!(
             /// Ticket state, when this channel is a member's ticket
             #[serde(skip_serializing_if = "Option::is_none", default)]
             ticket: Option<TicketInformation>,
+            /// Quiet time after which new threads here archive themselves, in
+            /// minutes (None: DEFAULT_AUTO_ARCHIVE)
+            #[serde(skip_serializing_if = "Option::is_none", default)]
+            default_auto_archive_minutes: Option<u32>,
         },
     }
 
@@ -185,6 +189,23 @@ auto_derived!(
         /// Messages sent in it
         #[serde(default)]
         pub message_count: u32,
+        /// Only the people added to it (`member_permissions` of the thread
+        /// itself) and those who can manage messages here see it. Set when it
+        /// is made, never changed.
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub private: bool,
+        /// Quiet time after which it archives itself, in minutes (None:
+        /// DEFAULT_AUTO_ARCHIVE)
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub auto_archive_minutes: Option<u32>,
+        /// When it archives itself (ms); moved by every message, absent while
+        /// archived. A thread from before this field has none until its next
+        /// message, so an update never archives old threads all at once.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pub archive_at: Option<i64>,
+        /// Forum post kept at the top of its forum
+        #[serde(skip_serializing_if = "crate::if_false", default)]
+        pub pinned: bool,
     }
 
     /// State of a ticket
@@ -298,6 +319,8 @@ auto_derived!(
         pub ticket: Option<TicketInformation>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub request_spam: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub default_auto_archive_minutes: Option<u32>,
     }
 
     /// Optional fields on channel object
@@ -411,6 +434,7 @@ impl Channel {
                 thread: None,
                 forum: None,
                 ticket: None,
+                default_auto_archive_minutes: None,
             },
             v0::LegacyServerChannelType::Voice => Channel::TextChannel {
                 id: id.clone(),
@@ -431,6 +455,7 @@ impl Channel {
                 thread: None,
                 forum: None,
                 ticket: None,
+                default_auto_archive_minutes: None,
             },
             v0::LegacyServerChannelType::Forum => Channel::TextChannel {
                 id: id.clone(),
@@ -451,6 +476,7 @@ impl Channel {
                 thread: None,
                 forum: Some(ForumInformation::default()),
                 ticket: None,
+                default_auto_archive_minutes: None,
             },
         }
     }
@@ -925,6 +951,44 @@ impl Channel {
         .await
     }
 
+    /// Whether this is a private thread
+    pub fn is_private_thread(&self) -> bool {
+        matches!(self, Channel::TextChannel { thread: Some(thread), .. } if thread.private)
+    }
+
+    /// The people added to a private thread: the ones its own overrides let
+    /// see it
+    pub fn private_thread_members(&self) -> Vec<String> {
+        match self {
+            Channel::TextChannel {
+                thread: Some(thread),
+                member_permissions,
+                ..
+            } if thread.private => member_permissions
+                .iter()
+                .filter(|(_, field)| field.a & ChannelPermission::ViewChannel as i64 != 0)
+                .map(|(user, _)| user.clone())
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Whether this thread is closed to `user` as far as its own people go: a
+    /// private one they were not added to. Who can manage messages in the
+    /// parent still gets in; the permission calculators add that.
+    pub fn private_thread_excludes(&self, user: &str) -> bool {
+        match self {
+            Channel::TextChannel {
+                thread: Some(thread),
+                member_permissions,
+                ..
+            } if thread.private => member_permissions
+                .get(user)
+                .is_none_or(|field| field.a & ChannelPermission::ViewChannel as i64 == 0),
+            _ => false,
+        }
+    }
+
     /// Gets this channel's voice information
     pub fn voice(&self) -> Option<Cow<VoiceInformation>> {
         match self {
@@ -990,29 +1054,41 @@ impl Channel {
                 id,
                 server,
                 member_permissions,
+                thread,
                 ..
             } => {
-                let mut next = member_permissions.clone();
-                if permissions.a == 0 && permissions.d == 0 {
-                    next.remove(user_id);
-                } else {
-                    next.insert(user_id.to_string(), permissions);
+                let empty = permissions.a == 0 && permissions.d == 0;
+                // one entry in the database, not the whole map: two changes
+                // at once must not bring back somebody just taken out
+                let saved = db
+                    .set_channel_member_permission(id, user_id, (!empty).then_some(permissions))
+                    .await?;
+                if let Channel::TextChannel {
+                    member_permissions: now,
+                    ..
+                } = saved
+                {
+                    *member_permissions = now;
                 }
-                let partial = PartialChannel {
-                    member_permissions: Some(next.clone()),
-                    ..Default::default()
-                };
-                db.update_channel(id, &partial, vec![]).await?;
-                *member_permissions = next;
 
                 let event = EventV1::ChannelUpdate {
                     id: id.clone(),
-                    data: partial.into(),
+                    data: PartialChannel {
+                        member_permissions: Some(member_permissions.clone()),
+                        ..Default::default()
+                    }
+                    .into(),
                     clear: vec![],
                 };
                 // as for roles: someone who couldn't see the channel isn't
-                // subscribed to it yet, so the server copy reaches them
-                event.clone().p(server.clone()).await;
+                // subscribed to it yet, so another copy reaches them. The
+                // people of a private thread are nobody else's business: that
+                // copy goes to the one person, not to the server
+                if thread.as_ref().is_some_and(|thread| thread.private) {
+                    event.clone().private(user_id.to_string()).await;
+                } else {
+                    event.clone().p(server.clone()).await;
+                }
                 event.p(id.clone()).await;
 
                 Ok(())
@@ -1181,8 +1257,13 @@ impl Channel {
                 thread,
                 forum,
                 ticket,
+                default_auto_archive_minutes,
                 ..
             } => {
+                if let Some(v) = partial.default_auto_archive_minutes {
+                    default_auto_archive_minutes.replace(v);
+                }
+
                 if let Some(v) = partial.ticket {
                     ticket.replace(v);
                 }
@@ -1311,8 +1392,13 @@ impl Channel {
                 voice,
                 slowmode,
                 announcement,
+                default_auto_archive_minutes,
                 ..
             } => {
+                if partial.default_auto_archive_minutes.is_some() {
+                    before.default_auto_archive_minutes = *default_auto_archive_minutes;
+                }
+
                 if partial.name.is_some() {
                     before.name = Some(name.clone());
                 };
@@ -1489,7 +1575,7 @@ impl Channel {
         if let Channel::TextChannel { parent: None, .. } = self {
             for archived in [false, true] {
                 loop {
-                    let threads = db.fetch_threads(self.id(), archived, None, 100).await?;
+                    let threads = db.fetch_threads(self.id(), archived, None, 100, None).await?;
                     if threads.is_empty() {
                         break;
                     }

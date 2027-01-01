@@ -124,6 +124,10 @@ pub struct RevoltFeatures {
     /// Whether people can save messages to a private list and set
     /// reminders on messages
     pub saved_reminders: bool,
+    /// Whether announcement channels of other servers can be followed and
+    /// messages in them published
+    #[serde(default)]
+    pub channel_follows: bool,
     /// Rich presence: whether people can show what they are doing right
     /// now (`SetActivity`, `activities` on users)
     #[serde(default)]
@@ -340,6 +344,7 @@ pub async fn root() -> Result<Json<RevoltConfig>> {
             server_import_link: config.features.server_import.enabled
                 && config.features.server_import.link_fetch,
             saved_reminders: config.features.saved_reminders.enabled,
+            channel_follows: config.features.channel_follows.enabled,
             rich_presence: config.features.rich_presence.enabled,
             room_activities: config.features.room_activities.watch_on()
                 || config.features.room_activities.draw_on(&config.hosts.app),

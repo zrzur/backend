@@ -26,7 +26,7 @@ struct MigrationInfo {
     revision: i32,
 }
 
-pub const LATEST_REVISION: i32 = 127; // MUST BE +1 to last migration
+pub const LATEST_REVISION: i32 = 129; // MUST BE +1 to last migration
 // Number given only in the release after the one above, once no old delta runs:
 // a session an old delta wrote during the rollout has no date and never expires.
 const PENDING_SESSION_EXPIRY_FILL: i32 = -1;
@@ -149,6 +149,12 @@ const PENDING_USER_STICKER_INDEX: i32 = 125;
 /// what people allowed. Follows the last one of main; a branch that is merged
 /// after this one takes the next numbers, or its steps are passed over.
 const PENDING_ROOM_APP_INDEXES: i32 = 126;
+/// Links to activities came into that function after some databases had run
+/// it: once more for those. Safe to run twice.
+const PENDING_ROOM_APP_LINK_INDEXES: i32 = 127;
+/// Threads that archive themselves, private threads and followed announcement
+/// channels. Indexes only. Safe to run twice.
+const PENDING_THREAD_FOLLOW_INDEXES: i32 = 128;
 
 /// Renumbered to 115 in the release 26.5 assembly (feat/pins-scheduled-silent).
 const PENDING_SCHEDULED_MESSAGE_INDEXES: i32 = 115;
@@ -2968,6 +2974,19 @@ pub async fn run_migrations(db: &MongoDb, revision: i32) -> i32 {
         create_room_app_indexes(&db.db()).await;
     }
 
+    if revision <= PENDING_ROOM_APP_LINK_INDEXES {
+        info!("Running migration [revision {PENDING_ROOM_APP_LINK_INDEXES} / 31-12-2026]: Indexes for links to activities");
+        create_room_app_indexes(&db.db()).await;
+    }
+
+    if revision <= PENDING_THREAD_FOLLOW_INDEXES {
+        info!("Running migration [revision {PENDING_THREAD_FOLLOW_INDEXES} / 31-12-2026]: Indexes for quiet and private threads and followed channels");
+        create_thread_state_indexes(&db.db()).await;
+        place_threads_without_messages(&db.db()).await;
+        create_channel_follow_indexes(&db.db()).await;
+        drop_mentions_of_deleted_messages(&db.db()).await;
+    }
+
     // Reminder to update LATEST_REVISION when adding new migrations.
     LATEST_REVISION.max(revision)
 }
@@ -4618,6 +4637,141 @@ pub async fn create_thread_indexes(db: &crate::mongodb::Database) {
     })
     .await
     .expect("Failed to create the thread index");
+}
+
+/// Active and archived threads of a channel (most end up archived: reading
+/// the active ones must not pass over them), threads by the time they archive
+/// themselves (only those waiting for it), and private threads by server.
+pub async fn create_thread_state_indexes(db: &crate::mongodb::Database) {
+    db.run_command(doc! {
+        "createIndexes": "channels",
+        "indexes": [
+            {
+                "key": { "parent": 1_i32, "thread.archived": 1_i32, "_id": -1_i32 },
+                "name": "parent_state_newest",
+                "partialFilterExpression": { "parent": { "$exists": true } },
+            },
+            // the posts of a forum by what was written last
+            {
+                "key": { "parent": 1_i32, "last_message_id": -1_i32 },
+                "name": "parent_last_written",
+                "partialFilterExpression": { "parent": { "$exists": true } },
+            },
+            {
+                "key": { "thread.archive_at": 1_i32 },
+                "name": "thread_archive_at",
+                "partialFilterExpression": { "thread.archive_at": { "$exists": true } },
+            },
+            {
+                "key": { "server": 1_i32, "_id": -1_i32 },
+                "name": "private_threads",
+                "partialFilterExpression": { "thread.private": true },
+            },
+        ]
+    })
+    .await
+    .expect("Failed to create the thread state indexes");
+}
+
+/// Mentions stayed counted when their message was deleted: a channel kept a
+/// badge that led to nothing. Takes back every mention whose message is gone.
+/// Safe to run twice.
+async fn drop_mentions_of_deleted_messages(db: &crate::mongodb::Database) {
+    async fn clean(db: &crate::mongodb::Database, ids: &mut HashSet<String>) {
+        let asked: Vec<String> = ids.drain().collect();
+        let mut found = db
+            .collection::<Document>("messages")
+            .find(doc! { "_id": { "$in": &asked } })
+            .projection(doc! { "_id": 1_i32 })
+            .await
+            .expect("Failed to look up mentioned messages");
+        let mut here = HashSet::new();
+        while let Some(message) = found.next().await {
+            let message = message.expect("Failed to read a mentioned message");
+            here.insert(message.get_str("_id").unwrap_or_default().to_owned());
+        }
+        let gone: Vec<String> = asked.into_iter().filter(|id| !here.contains(id)).collect();
+        if !gone.is_empty() {
+            db.collection::<Document>("channel_unreads")
+                .update_many(
+                    doc! { "mentions": { "$in": &gone } },
+                    doc! { "$pull": { "mentions": { "$in": &gone } } },
+                )
+                .await
+                .expect("Failed to take back mentions of deleted messages");
+        }
+    }
+
+    // an @everyone in a channel most had never opened left one without a reader
+    db.collection::<Document>("channel_unreads")
+        .delete_many(doc! { "_id.user": { "$exists": false } })
+        .await
+        .expect("Failed to remove unread states that are nobody's");
+
+    let mut unreads = db
+        .collection::<Document>("channel_unreads")
+        .find(doc! { "mentions.0": { "$exists": true } })
+        .projection(doc! { "mentions": 1_i32 })
+        .await
+        .expect("Failed to read mentions");
+    let mut ids = HashSet::new();
+    while let Some(unread) = unreads.next().await {
+        let unread = unread.expect("Failed to read a mention");
+        for id in unread.get_array("mentions").into_iter().flatten().filter_map(|id| id.as_str()) {
+            ids.insert(id.to_owned());
+        }
+        if ids.len() >= 5000 {
+            clean(db, &mut ids).await;
+        }
+    }
+    if !ids.is_empty() {
+        clean(db, &mut ids).await;
+    }
+}
+
+/// Threads whose messages are all gone go by the time they were made: the
+/// pages of a forum would pass over them
+async fn place_threads_without_messages(db: &crate::mongodb::Database) {
+    db.collection::<Document>("channels")
+        .update_many(
+            doc! { "parent": { "$exists": true }, "thread": { "$exists": true }, "last_message_id": null },
+            vec![doc! { "$set": { "last_message_id": "$_id" } }],
+        )
+        .await
+        .expect("Failed to give threads without messages their place");
+}
+
+/// Followed announcement channels and the copies still to be made
+pub async fn create_channel_follow_indexes(db: &crate::mongodb::Database) {
+    for (collection, indexes) in [
+        (
+            "channel_follows",
+            vec![
+                doc! { "key": { "origin": 1_i32, "_id": 1_i32 }, "name": "origin" },
+                doc! { "key": { "channel": 1_i32, "origin": 1_i32 }, "name": "channel_origin", "unique": true },
+                doc! { "key": { "creator_id": 1_i32, "origin_server": 1_i32 }, "name": "creator_server" },
+            ],
+        ),
+        (
+            "channel_follow_jobs",
+            vec![doc! { "key": { "due_at": 1_i32 }, "name": "due_at" }],
+        ),
+        // the copies of a published message: one per channel, found when it
+        // is edited or deleted
+        (
+            "messages",
+            vec![doc! {
+                "key": { "followed_from": 1_i32, "channel": 1_i32 },
+                "name": "followed_from_channel",
+                "unique": true,
+                "partialFilterExpression": { "followed_from": { "$exists": true } },
+            }],
+        ),
+    ] {
+        db.run_command(doc! { "createIndexes": collection, "indexes": indexes })
+            .await
+            .expect("Failed to create the channel follow indexes");
+    }
 }
 
 /// Bots are found by the hash of their token

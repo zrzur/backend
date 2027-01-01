@@ -5,15 +5,54 @@ use crate::{
 };
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
-    services::room::{CreateRoomOptions, RoomClient as InnerRoomClient, UpdateParticipantOptions},
+    services::{
+        room::{CreateRoomOptions, RoomClient as InnerRoomClient, UpdateParticipantOptions},
+        ServiceError, ServiceResult, TwirpError, TwirpErrorCode,
+    },
 };
 use livekit_protocol::{ParticipantInfo, ParticipantPermission, Room};
 use revolt_config::{config, LiveKitNode};
 use revolt_permissions::{ChannelPermission, PermissionValue};
 use revolt_result::{create_error, Result, ToRevoltError};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, future::Future, time::Duration};
 
 use super::get_allowed_sources;
+
+/// How long a join token opens its room. It is used at once: the clients ask
+/// for one per join, also after a drop, and the voice server hands connected
+/// people fresh ones itself (every five minutes, for ten). This leaves room
+/// for a slow phone, a permission prompt and a moderator's move.
+pub const JOIN_TOKEN_SECS: u64 = 10 * 60;
+
+/// How long the voice server may take to take somebody out or close a room.
+/// Whoever kicks or bans waits no longer; it is tried again (removals.rs).
+const REMOVAL_WAIT: Duration = Duration::from_secs(3);
+
+/// What the voice server said; None: it does not know the room or the person
+async fn known<T>(answer: impl Future<Output = ServiceResult<T>>) -> Result<Option<T>> {
+    match tokio::time::timeout(REMOVAL_WAIT, answer).await {
+        Ok(Ok(it)) => Ok(Some(it)),
+        Ok(Err(ServiceError::Twirp(TwirpError::Twirp(error)))) if error.code == TwirpErrorCode::NOT_FOUND => {
+            Ok(None)
+        }
+        Ok(Err(error)) => {
+            log::warn!("the voice server did not remove: {error:?}");
+            Err(create_error!(LiveKitUnavailable))
+        }
+        Err(_) => Err(create_error!(LiveKitUnavailable)),
+    }
+}
+
+/// Whether someone came in after they were to be taken out: another session
+/// than the one meant, and a younger one
+fn came_later(person: &ParticipantInfo, session: &str, asked_ms: i64) -> bool {
+    let joined = match person.joined_at_ms {
+        // an older voice server knows the second only: its end
+        0 => person.joined_at * 1000 + 999,
+        at => at,
+    };
+    person.sid != session && joined > asked_ms
+}
 
 #[derive(Debug)]
 pub struct RoomClient {
@@ -98,7 +137,7 @@ impl VoiceClient {
             )
             // Join tokens must outlive UI navigation / permission prompts / WebRTC setup.
             // A 10s TTL caused LiveKit "token is expired" before browsers could connect.
-            .with_ttl(Duration::from_secs(6 * 60 * 60))
+            .with_ttl(Duration::from_secs(JOIN_TOKEN_SECS))
             .with_grants(VideoGrants {
                 room_join: true,
                 can_publish,
@@ -163,22 +202,38 @@ impl VoiceClient {
             .to_internal_error()
     }
 
-    pub async fn remove_user(&self, node: &str, user_id: &str, channel_id: &str) -> Result<()> {
+    /// Take someone out of a room; false: they were not in it
+    pub async fn remove_user(&self, node: &str, user_id: &str, channel_id: &str) -> Result<bool> {
         let room = self.get_node(node)?;
 
-        room.client
-            .remove_participant(channel_id, user_id)
-            .await
-            .to_internal_error()
+        Ok(known(room.client.remove_participant(channel_id, user_id)).await?.is_some())
     }
 
-    pub async fn delete_room(&self, node: &str, channel_id: &str) -> Result<()> {
+    /// Take out the session of someone that was there at `asked_ms`, not one
+    /// they came back with since; false: it is gone
+    pub async fn remove_session(
+        &self,
+        node: &str,
+        user_id: &str,
+        channel_id: &str,
+        session: &str,
+        asked_ms: i64,
+    ) -> Result<bool> {
         let room = self.get_node(node)?;
 
-        room.client
-            .delete_room(channel_id)
-            .await
-            .to_internal_error()
+        match known(room.client.get_participant(channel_id, user_id)).await? {
+            Some(person) if !came_later(&person, session, asked_ms) => {
+                self.remove_user(node, user_id, channel_id).await
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Close a room; false: there was none
+    pub async fn delete_room(&self, node: &str, channel_id: &str) -> Result<bool> {
+        let room = self.get_node(node)?;
+
+        Ok(known(room.client.delete_room(channel_id)).await?.is_some())
     }
 
     pub async fn get_room_participants(

@@ -16,7 +16,7 @@ Values from `backend/Revolt.toml` in a typical local layout:
 | Events (Bonfire WebSocket) | `ws://127.0.0.1:14703` |
 | Files (Autumn) | `http://127.0.0.1:14704` |
 | Proxy (January) | `http://127.0.0.1:14705` |
-| LiveKit (configured public URL) | `ws://127.0.0.1:14706` |
+| LiveKit (configured public URL) | `ws://127.0.0.1:7880` |
 
 Web Vite during `mise dev` is commonly `http://127.0.0.1:5173`.
 

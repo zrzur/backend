@@ -716,9 +716,9 @@ async fn a_speaker_the_voice_server_cannot_silence_is_reported_to_the_moderator(
     let stage = s.stage.id();
     sit_in(&s.stage, &s.member.id).await;
     revolt_database::voice::add_stage_speaker(stage, &s.member.id).await.unwrap();
-    // the room is on a node, but LiveKit knows no such participant: neither
-    // the update nor taking them out works
-    revolt_database::voice::set_channel_node(stage, "voicetest").await.unwrap();
+    // the room is on a voice server nobody can reach: neither the update nor
+    // taking them out works
+    revolt_database::voice::set_channel_node(stage, "away").await.unwrap();
     let (status, _, error) = call(
         &s.harness,
         &s.owner_session,

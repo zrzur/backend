@@ -2,7 +2,7 @@ use revolt_config::config;
 use revolt_database::{
     util::{message_requests, permissions::perms, reference::Reference},
     voice::{
-        clear_voice_reentry, get_channel_node, get_voice_channel_members,
+        clear_voice_reentry, finish_closing, get_channel_node, get_voice_channel_members,
         is_voice_reentry_revoked, is_voice_seat_taken_over, leave_other_voice_channels,
         claim_channel_node, raise_if_in_voice, set_call_notification_recipients,
         voice_room_limit, UserVoiceChannel, VoiceClient, VOICE_ROOM_MAX_USERS,
@@ -109,10 +109,6 @@ pub async fn call(
         }
     }
 
-    // A moderator disconnect revokes the previous token. An authorized join_call
-    // is the supported way back in, and is not a cooldown.
-    clear_voice_reentry(channel.id(), &user.id).await?;
-
     let user_voice_channel = UserVoiceChannel::from_channel(&channel);
 
     // Occupancy is Redis `vc_members` (updated by voice-ingress on LiveKit
@@ -194,7 +190,14 @@ pub async fn call(
         .create_token(&node, db, &user, current_permissions, &channel)
         .await?;
 
+    // the room of before still has to close: first that
+    finish_closing(voice_client, channel.id()).await?;
     let room = voice_client.create_room(&node, &channel).await?;
+
+    // A moderator disconnect revokes the previous token. An authorized join_call
+    // is the supported way back in, and is not a cooldown: after everything
+    // above that can refuse.
+    clear_voice_reentry(channel.id(), &user.id).await?;
 
     log::debug!("Created room {}", room.name);
 
@@ -695,6 +698,18 @@ mod test {
         let (status, body) = rejoin(&harness, &session, &channel, None).await;
         assert_ne!(status, Status::Ok);
         assert!(body.contains("CannotJoinCall"), "{body}");
+    }
+
+    #[rocket::async_test]
+    async fn a_refused_join_does_not_undo_a_disconnect() {
+        let harness = TestHarness::new().await;
+        let (server, channel, _) = full_voice_channel(&harness).await;
+        let session = member_with_role(&harness, &server, None).await;
+        revoke_voice_reentry(channel.id(), &session.user_id).await.unwrap();
+
+        let (status, body) = rejoin(&harness, &session, &channel, None).await;
+        assert!(status != Status::Ok && body.contains("CannotJoinCall"), "{body}");
+        assert!(is_voice_reentry_revoked(channel.id(), &session.user_id).await.unwrap());
     }
 
     #[rocket::async_test]

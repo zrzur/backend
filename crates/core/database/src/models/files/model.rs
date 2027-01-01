@@ -138,6 +138,41 @@ impl File {
         Ok(copy)
     }
 
+    /// Whether a further record of this file may be made: still there, not
+    /// under report, and stored under a hash (old uploads without one can't
+    /// be shared)
+    pub fn can_share(&self) -> bool {
+        self.deleted != Some(true) && self.reported != Some(true) && self.hash.is_some()
+    }
+
+    /// One more record of the same stored file, in use from the start (a copy
+    /// the platform makes itself). It belongs to who uploaded the original
+    /// and is reached by safety actions on it, like a forwarded copy.
+    pub async fn copy_for(
+        db: &Database,
+        file: &File,
+        tag: &str,
+        used_for: FileUsedFor,
+    ) -> Result<File> {
+        let copy = File {
+            id: ulid::Ulid::new().to_string(),
+            tag: tag.to_string(),
+            uploaded_at: Some(Timestamp::now_utc()),
+            used_for: Some(used_for),
+            deleted: None,
+            reported: None,
+            purged: None,
+            message_id: None,
+            user_id: None,
+            server_id: None,
+            object_id: None,
+            forwarded_from: Some(file.root_id().to_string()),
+            ..file.clone()
+        };
+        db.insert_attachment(&copy).await?;
+        Ok(copy)
+    }
+
     /// Id of the first record of this file: itself, unless it is a
     /// forwarded copy
     pub fn root_id(&self) -> &str {

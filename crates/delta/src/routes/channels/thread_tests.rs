@@ -332,3 +332,106 @@ async fn the_first_message_carries_embeds_and_a_bots_components() {
     assert_ne!(sent_status, Status::Ok, "{sent}");
     assert_eq!((thread_status, &refused), (sent_status, &sent));
 }
+
+/// The page of a forum: first messages, order, pages, search and pins
+#[rocket::async_test]
+async fn a_forum_shows_its_posts() {
+    use rocket::http::Method::{Get, Patch};
+    let s = setup().await;
+    let forum = s.channel(json!({ "type": "Forum", "name": "help" })).await;
+    let tags = json!({ "forum_tags": [ { "id": "bug", "name": "Bug" }, { "id": "idea", "name": "Idea" } ] });
+    s.call(&s.owner, Patch, format!("/channels/{forum}"), Some(tags)).await;
+    let mut posts = vec![];
+    for (name, tag) in [("Crash on start", "bug"), ("Dark (mode)", "idea"), ("Crash on exit", "bug")] {
+        let (status, post) = s
+            .thread(&s.member, &forum, json!({ "name": name, "content": format!("about {name}"), "tags": [tag] }))
+            .await;
+        assert_eq!(status, Status::Ok, "{post}");
+        posts.push(post["_id"].as_str().unwrap().to_string());
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // the server moves a post up a moment later (tasks::last_message_id); no
+    // worker runs in a test
+    let (_, answer) = s.send(&s.owner, &posts[0], "Me too").await;
+    s.harness.db.update_last_messsage_id(&posts[0], answer["_id"].as_str()).await.unwrap();
+
+    let page = async |query: &str| {
+        let (status, page) = s.call(&s.member, Get, format!("/channels/{forum}/posts{query}"), None).await;
+        assert_eq!(status, Status::Ok, "{page}");
+        let ids: Vec<String> = page["posts"].as_array().unwrap().iter().map(|p| p["_id"].as_str().unwrap().into()).collect();
+        (ids, page)
+    };
+    let of = |order: &[usize]| order.iter().map(|at| posts[*at].clone()).collect::<Vec<_>>();
+
+    // the one written in last comes first, each with its first message
+    let (ids, all) = page("").await;
+    assert_eq!(ids, of(&[0, 2, 1]));
+    let first = all["first_messages"].as_array().unwrap();
+    assert_eq!(first.len(), 3);
+    assert_eq!(first[0]["content"], "about Crash on start");
+    assert_eq!(all["users"].as_array().unwrap().len(), 1);
+    assert!(all["next"].is_null());
+    assert_eq!(page("?sort=Created").await.0, of(&[2, 1, 0]));
+
+    // pages, filters and words of the title
+    let (ids, one) = page("?limit=2").await;
+    assert_eq!(ids, of(&[0, 2]));
+    assert_eq!(page(&format!("?limit=2&before={}", one["next"].as_str().unwrap())).await.0, of(&[1]));
+    assert_eq!(page("?tags=idea").await.0, of(&[1]));
+    assert_eq!(page("?tags=idea,bug&query=CRASH").await.0, of(&[0, 2]));
+    assert_eq!(page("?query=(mode").await.0, of(&[1]));
+
+    // a new post has its place at once, and keeps one when its messages are
+    // gone: every page after the next, each post once
+    let last = |id: &str| {
+        let (db, id) = (s.harness.db.clone(), id.to_string());
+        async move {
+            match db.fetch_channel(&id).await.unwrap() {
+                Channel::TextChannel { last_message_id, .. } => last_message_id,
+                _ => None,
+            }
+        }
+    };
+    assert!(last(&posts[2]).await.is_some_and(|at| at > posts[2]));
+    let first = s.harness.db.fetch_last_message(&posts[1]).await.unwrap().unwrap();
+    s.harness.db.update_last_messsage_id(&posts[1], Some(&first)).await.unwrap();
+    s.harness.db.fetch_message(&first).await.unwrap().delete(&s.harness.db).await.unwrap();
+    assert_eq!(last(&posts[1]).await.as_deref(), Some(posts[1].as_str()));
+    let (mut seen, mut query) = (vec![], "?limit=1".to_string());
+    loop {
+        let (ids, one) = page(&query).await;
+        seen.extend(ids);
+        let Some(next) = one["next"].as_str() else { break };
+        query = format!("?limit=1&before={next}");
+    }
+    assert_eq!(seen, of(&[0, 2, 1]));
+
+    // pinned by moderators only, then at the top and only on the first page
+    let s = &s;
+    let pin = |token: &str, on: bool| {
+        let (token, path) = (token.to_string(), format!("/channels/{}/thread", posts[1]));
+        async move { s.call(&token, Patch, path, Some(json!({ "pinned": on }))).await.0 }
+    };
+    assert_eq!(pin(&s.member, true).await, Status::Forbidden);
+    assert_eq!(pin(&s.owner, true).await, Status::Ok);
+    let (ids, one) = page("?limit=1").await;
+    assert_eq!(ids, of(&[1, 0]));
+    assert_eq!(page(&format!("?limit=1&before={}", one["next"].as_str().unwrap())).await.0, of(&[2]));
+
+    // a file that nobody uploaded starts nothing, and leaves no empty post
+    let (status, _) = s.thread(&s.member, &forum, json!({ "name": "Look", "attachments": ["nothing"] })).await;
+    assert_ne!(status, Status::Ok);
+    assert_eq!(s.thread(&s.member, &forum, json!({ "name": "Look", "attachments": [] })).await.0, Status::BadRequest);
+    assert_eq!(page("?query=look").await.0, of(&[]));
+
+    // archived ones apart
+    let (status, _) = s.call(&s.owner, Patch, format!("/channels/{}/thread", posts[2]), Some(json!({ "archived": true }))).await;
+    assert_eq!(status, Status::Ok);
+    assert_eq!(page("?archived=true").await.0, of(&[2]));
+
+    // no forum, no list; nobody from outside
+    let general = s.channel(json!({ "type": "Text", "name": "general" })).await;
+    assert_eq!(s.call(&s.owner, Get, format!("/channels/{general}/posts"), None).await.0, Status::BadRequest);
+    let (_, outside, _) = s.harness.new_user().await;
+    assert_eq!(s.call(&outside.token, Get, format!("/channels/{forum}/posts"), None).await.0, Status::Forbidden);
+}

@@ -2,7 +2,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use revolt_database::{Database, User, Account};
 use revolt_models::v0;
-use revolt_result::{create_error, Result};
+use revolt_result::Result;
 use rocket::{serde::json::Json, State};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
@@ -38,10 +38,7 @@ pub async fn change_username(
     let data = data.into_inner();
     data.validate().map_err(|error| revolt_database::util::validation::validation_failed(&error))?;
 
-    account
-        .verify_password(&data.password)
-        .await
-        .map_err(|_| create_error!(InvalidCredentials))?;
+    account.confirm_password(&data.password).await?;
 
     user.update_username(db, data.username).await?;
     // your own user: everything, your own status emoji included

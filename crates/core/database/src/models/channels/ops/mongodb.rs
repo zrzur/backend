@@ -1,15 +1,31 @@
-use super::AbstractChannels;
+use super::{AbstractChannels, ForumPostQuery};
 use crate::{
     util::ChunkedDatabaseGenerator, AbstractServers, Channel, FieldsChannel, IntoDocumentPath,
-    MongoDb, PartialChannel,
+    MongoDb, PartialChannel, ThreadInformation,
 };
 use bson::{Bson, Document};
 use futures::StreamExt;
-use mongodb::options::FindOptions;
+use mongodb::options::{FindOptions, ReturnDocument};
 use revolt_permissions::OverrideField;
 use revolt_result::Result;
 
 static COL: &str = "channels";
+
+/// `thread.archived` of an active thread: absent, or false. Written as values
+/// (not "$ne: true") so the index skips the archived ones instead of reading
+/// them all.
+fn active() -> Bson {
+    Bson::Document(doc! { "$in": [Bson::Null, Bson::Boolean(false)] })
+}
+
+/// Threads whose own people include `viewer`: every public one, and the
+/// private ones they were added to
+fn open_to(viewer: &str) -> Vec<Document> {
+    vec![
+        doc! { "thread.private": { "$ne": true } },
+        doc! { format!("member_permissions.{viewer}"): { "$exists": true } },
+    ]
+}
 
 #[async_trait]
 impl AbstractChannels for MongoDb {
@@ -76,11 +92,15 @@ impl AbstractChannels for MongoDb {
         archived: bool,
         before: Option<&str>,
         limit: i64,
+        viewer: Option<&str>,
     ) -> Result<Vec<Channel>> {
         let mut filter = doc! {
             "parent": parent,
-            "thread.archived": if archived { Bson::Boolean(true) } else { Bson::Document(doc! { "$ne": true }) },
+            "thread.archived": if archived { Bson::Boolean(true) } else { active() },
         };
+        if let Some(viewer) = viewer {
+            filter.insert("$or", open_to(viewer));
+        }
         if let Some(before) = before {
             filter.insert("_id", doc! { "$lt": before });
         }
@@ -96,16 +116,52 @@ impl AbstractChannels for MongoDb {
         .map_err(|_| create_database_error!("find", COL))
     }
 
+    async fn fetch_forum_posts(&self, query: &ForumPostQuery<'_>) -> Result<Vec<Channel>> {
+        let order = if query.by_activity { "last_message_id" } else { "_id" };
+        let mut filter = doc! {
+            "parent": query.forum,
+            "thread.archived": if query.archived { Bson::Boolean(true) } else { active() },
+            "thread.pinned": if query.pinned { Bson::Boolean(true) } else { active() },
+        };
+        if let Some(before) = query.before {
+            filter.insert(order, doc! { "$lt": before });
+        }
+        if !query.tags.is_empty() {
+            filter.insert("thread.tags", doc! { "$in": query.tags });
+        }
+        if let Some(title) = query.title {
+            filter.insert("name", doc! { "$regex": regex::escape(title), "$options": "i" });
+        }
+        self.find_with_options(
+            COL,
+            filter,
+            FindOptions::builder().sort(doc! { order: -1_i32 }).limit(query.limit).build(),
+        )
+        .await
+        .map_err(|_| create_database_error!("find", COL))
+    }
+
     /// Active threads of these channels, newest first
-    async fn fetch_active_threads(&self, parents: &[String], limit: i64) -> Result<Vec<Channel>> {
+    async fn fetch_active_threads(
+        &self,
+        parents: &[String],
+        limit: i64,
+        viewer: &str,
+        moderated: &[String],
+    ) -> Result<Vec<Channel>> {
         if parents.is_empty() {
             return Ok(vec![]);
+        }
+        let mut open = open_to(viewer);
+        if !moderated.is_empty() {
+            open.push(doc! { "parent": { "$in": moderated } });
         }
         self.find_with_options(
             COL,
             doc! {
                 "parent": { "$in": parents },
-                "thread.archived": { "$ne": true },
+                "thread.archived": active(),
+                "$or": open,
             },
             FindOptions::builder()
                 .sort(doc! { "_id": -1_i32 })
@@ -114,6 +170,75 @@ impl AbstractChannels for MongoDb {
         )
         .await
         .map_err(|_| create_database_error!("find", COL))
+    }
+
+    async fn fetch_private_threads_of_member(
+        &self,
+        server_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<Channel>> {
+        self.find_with_options(
+            COL,
+            doc! {
+                "server": server_id,
+                "thread.private": true,
+                format!("member_permissions.{user_id}"): { "$exists": true },
+            },
+            FindOptions::builder().build(),
+        )
+        .await
+        .map_err(|_| create_database_error!("find", COL))
+    }
+
+    async fn count_thread_message(
+        &self,
+        channel_id: &str,
+        archive_at: i64,
+    ) -> Result<Option<ThreadInformation>> {
+        let before = self
+            .col::<Channel>(COL)
+            .find_one_and_update(
+                doc! { "_id": channel_id, "thread": { "$exists": true } },
+                doc! {
+                    "$inc": { "thread.message_count": 1_i32 },
+                    "$set": { "thread.archive_at": archive_at },
+                    "$unset": { "thread.archived": "" },
+                },
+            )
+            .return_document(ReturnDocument::Before)
+            .await
+            .map_err(|_| create_database_error!("find_one_and_update", COL))?;
+        Ok(match before {
+            Some(Channel::TextChannel { thread, .. }) => thread,
+            _ => None,
+        })
+    }
+
+    async fn fetch_threads_to_archive(&self, now: i64, limit: i64) -> Result<Vec<Channel>> {
+        self.find_with_options(
+            COL,
+            doc! { "thread.archive_at": { "$lte": now } },
+            FindOptions::builder()
+                .sort(doc! { "thread.archive_at": 1_i32 })
+                .limit(limit)
+                .build(),
+        )
+        .await
+        .map_err(|_| create_database_error!("find", COL))
+    }
+
+    async fn archive_quiet_thread(&self, channel_id: &str, now: i64) -> Result<Option<Channel>> {
+        self.col::<Channel>(COL)
+            .find_one_and_update(
+                doc! { "_id": channel_id, "thread.archive_at": { "$lte": now } },
+                doc! {
+                    "$set": { "thread.archived": true },
+                    "$unset": { "thread.archive_at": "" },
+                },
+            )
+            .return_document(ReturnDocument::After)
+            .await
+            .map_err(|_| create_database_error!("find_one_and_update", COL))
     }
 
     /// Fetch all direct messages for a user
@@ -258,6 +383,25 @@ impl AbstractChannels for MongoDb {
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("update_one", "channel"))
+    }
+
+    async fn set_channel_member_permission(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        permissions: Option<OverrideField>,
+    ) -> Result<Channel> {
+        let path = format!("member_permissions.{user_id}");
+        let update = match permissions {
+            Some(permissions) => doc! { "$set": { path: permissions } },
+            None => doc! { "$unset": { path: "" } },
+        };
+        self.col::<Channel>(COL)
+            .find_one_and_update(doc! { "_id": channel_id }, update)
+            .return_document(ReturnDocument::After)
+            .await
+            .map_err(|_| create_database_error!("find_one_and_update", COL))?
+            .ok_or_else(|| create_error!(NotFound))
     }
 
     // Update channel
@@ -465,6 +609,14 @@ impl AbstractChannels for MongoDb {
 
 impl MongoDb {
     pub async fn delete_associated_channel_objects(&self, id: Bson) -> Result<()> {
+        // Nobody follows these channels any more, and they follow nobody.
+        self.col::<Document>("channel_follows")
+            .delete_many(doc! {
+                "$or": [ { "origin": &id }, { "channel": &id } ]
+            })
+            .await
+            .map_err(|_| create_database_error!("delete_many", "channel_follows"))?;
+
         // Delete all invites to these channels.
         self.col::<Document>("channel_invites")
             .delete_many(doc! {

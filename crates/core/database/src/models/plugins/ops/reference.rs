@@ -10,7 +10,7 @@ use crate::{
 use super::{AbstractPlugins, PluginQuery};
 
 /// In-memory plugin data of the reference database
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct PluginStore {
     pub plugins: HashMap<String, Plugin>,
     pub releases: HashMap<String, PluginRelease>,

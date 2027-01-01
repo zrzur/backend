@@ -10,7 +10,7 @@ use revolt_database::{
     },
     voice::{get_channel_voice_state, UserVoiceChannel},
     Channel, Database, Member, MemberCompositeKey, Presence, Relationship, RelationshipStatus,
-    Role, User,
+    Role, Server, User,
 };
 use revolt_models::v0::{self, GatewayIntents};
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
@@ -40,6 +40,68 @@ fn set_cached_relationship(me: &mut User, other: &str, status: &v0::Relationship
             spam: false,
         });
     }
+}
+
+/// Channels whose private threads this user may see without having been added
+/// to them, as far as the server's and the channel's roles say. Only narrows
+/// what is read for Ready (nobody downloads the private threads of a whole
+/// server); every thread still goes through the permission check.
+fn moderated_channels(
+    user: &User,
+    servers: &[Server],
+    members: &[Member],
+    channels: &[Channel],
+) -> Vec<String> {
+    const MODERATES: i64 =
+        ChannelPermission::ManageMessages as i64 | ChannelPermission::Administrator as i64;
+    let servers: HashMap<&str, (&Server, &Member)> = servers
+        .iter()
+        .filter_map(|server| {
+            let member = members.iter().find(|member| member.id.server == server.id)?;
+            Some((server.id.as_str(), (server, member)))
+        })
+        .collect();
+    let everywhere: HashSet<&str> = servers
+        .iter()
+        .filter(|(_, (server, member))| {
+            user.privileged
+                || server.owner == user.id
+                || server.default_permissions & MODERATES != 0
+                || member
+                    .roles
+                    .iter()
+                    .filter_map(|role| server.roles.get(role))
+                    .any(|role| role.permissions.a & MODERATES != 0)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+
+    channels
+        .iter()
+        .filter(|channel| {
+            let Some((id, (server, member))) =
+                channel.server().and_then(|id| servers.get_key_value(id))
+            else {
+                return false;
+            };
+            if everywhere.contains(id) {
+                return true;
+            }
+            let own = matches!(channel, Channel::TextChannel { member_permissions, .. }
+                if member_permissions.get(&user.id).is_some_and(|field| field.a & MODERATES != 0));
+            own || channel
+                .effective_overrides(Some(*server))
+                .is_some_and(|(default, roles)| {
+                    default.is_some_and(|field| field.a & MODERATES != 0)
+                        || member
+                            .roles
+                            .iter()
+                            .filter_map(|role| roles.get(role))
+                            .any(|field| field.a & MODERATES != 0)
+                })
+        })
+        .map(|channel| channel.id().to_string())
+        .collect()
 }
 
 /// Cache Manager
@@ -375,6 +437,10 @@ impl State {
         let server_ids: Vec<String> = members.iter().map(|x| x.id.server.clone()).collect();
         let servers = db.fetch_servers(&server_ids).await?;
         self.cache.servers = servers.iter().cloned().map(|x| (x.id.clone(), x)).collect();
+        // before any right is worked out below: by the roles of now, not those
+        // this session knew when it was last told everything
+        self.cache.members =
+            members.iter().cloned().map(|x| (x.id.server.clone(), x)).collect();
 
         // Collect channel ids from servers.
         let mut channel_ids = vec![];
@@ -388,7 +454,12 @@ impl State {
 
         // Active threads, so their messages reach this session (the same
         // permission check below hides those of channels it can't see)
-        channels.append(&mut db.fetch_active_threads(&channel_ids, 1000).await?);
+        let moderated = moderated_channels(&user, &servers, &members, &channels);
+        channels.append(
+            &mut db
+                .fetch_active_threads(&channel_ids, 1000, &user.id, &moderated)
+                .await?,
+        );
 
         // Filter server channels by permission.
         let channels = self.cache.filter_accessible_channels(db, channels).await;
@@ -491,11 +562,9 @@ impl State {
             )
             .await?;
 
-        self.cache.members = members
-            .iter()
-            .cloned()
-            .map(|x| (x.id.server.clone(), x))
-            .collect();
+        // `members` also holds the people in voice rooms by now. The cache
+        // keeps this person's own memberships only, as set above: it is read
+        // for what they may see.
 
         // Fetch customisations.
         let emojis = if fields.emojis {
@@ -699,9 +768,10 @@ impl State {
                 Channel::TextChannel {
                     default_permissions,
                     role_permissions,
+                    member_permissions,
                     nsfw,
                     ..
-                } => Some((default_permissions, role_permissions, nsfw)),
+                } => Some((default_permissions, role_permissions, member_permissions, nsfw)),
                 _ => None,
             }
         }
@@ -1175,15 +1245,41 @@ impl State {
             EventV1::ChannelCreate(channel) => {
                 // Server channels are announced to the whole server, so only
                 // follow (and forward) the ones this user can see, as on Ready.
-                let channel: Channel = channel.clone().into();
+                let mut channel: Channel = channel.clone().into();
+                if let Channel::TextChannel {
+                    parent: Some(parent),
+                    ..
+                } = &channel
+                {
+                    // a thread of a channel this user can't see: said here,
+                    // so not every such session asks the database for it
+                    if !self.cache.channels.contains_key(parent) {
+                        return false;
+                    }
+                }
                 if !self.cache.can_view_channel(db, &channel).await {
                     return false;
+                }
+                // the people of a private thread may have changed while this
+                // event was on its way: only the stored thread decides
+                if channel.is_private_thread() {
+                    channel = match db.fetch_channel(channel.id()).await {
+                        Ok(now) if self.cache.can_view_channel(db, &now).await => now,
+                        _ => return false,
+                    };
                 }
 
                 // cache first, so the subscription sees whether it is mature
                 let id = channel.id().to_string();
+                // a reopened thread is announced again for those who connected
+                // while it was archived; who follows it already knows it
+                let known = matches!(channel, Channel::TextChannel { thread: Some(_), .. })
+                    && self.cache.channels.contains_key(&id);
                 self.cache.channels.insert(id.clone(), channel);
                 self.insert_subscription(id).await;
+                if known {
+                    return false;
+                }
             }
             EventV1::ChannelUpdate {
                 id, data, clear, ..
@@ -1195,12 +1291,17 @@ impl State {
                 };
 
                 if let Some(channel) = self.cache.channels.get_mut(id) {
-                    for field in clear {
+                    for field in clear.iter() {
                         channel.remove_field(&field.clone().into());
                     }
 
                     channel.apply_options(data.clone().into());
                 }
+                let rights_moved = data.default_permissions.is_some()
+                    || data.role_permissions.is_some()
+                    || data.member_permissions.is_some()
+                    || data.permissions_synced.is_some()
+                    || clear.contains(&v0::FieldsChannel::DefaultPermissions);
 
                 if !self.cache.channels.contains_key(id) {
                     match db.fetch_channel(id).await {
@@ -1215,6 +1316,7 @@ impl State {
                 let channel_id = id.clone();
                 let mut hidden = false;
                 let mut now_hidden = false;
+                let mut lost_threads: Vec<String> = vec![];
                 if let Some(channel) = self.cache.channels.get(id) {
                     let can_view = self.cache.can_view_channel(db, channel).await;
                     if could_view != can_view {
@@ -1249,12 +1351,40 @@ impl State {
                         }
                     } else if !can_view {
                         hidden = true;
+                    } else if can_view && rights_moved && !channel.is_private_thread() {
+                        // still in sight, but who no longer manages messages
+                        // here loses the private threads they were not added to
+                        for (id, thread) in &self.cache.channels {
+                            if thread.is_private_thread()
+                                && matches!(thread, Channel::TextChannel { parent: Some(parent), .. } if parent == &channel_id)
+                                && !self.cache.can_view_channel(db, thread).await
+                            {
+                                lost_threads.push(id.clone());
+                            }
+                        }
+                        if lost_threads.is_empty() && topic != channel_id {
+                            return false;
+                        }
                     } else if topic != channel_id {
                         // Permission changes are also sent to the server topic so
                         // members without access can pick up a grant; everyone who
                         // can see the channel gets the channel topic copy instead.
                         return false;
                     }
+                }
+
+                if !lost_threads.is_empty() {
+                    let mut v = Vec::with_capacity(lost_threads.len() + 1);
+                    for id in lost_threads {
+                        self.remove_subscription(&id).await;
+                        self.cache.channels.remove(&id);
+                        v.push(EventV1::ChannelDelete { id });
+                    }
+                    // (the copy on the channel's own topic brings the update)
+                    if topic == channel_id {
+                        v.push(event.clone());
+                    }
+                    *event = EventV1::Bulk { v };
                 }
 
                 if hidden {
@@ -1397,7 +1527,12 @@ impl State {
                 }
 
                 // category permissions decide what synced channels show
-                if data.default_permissions.is_some() || data.categories.is_some() {
+                // (and an owner who handed the server over sees what their
+                // roles say)
+                if data.default_permissions.is_some()
+                    || data.categories.is_some()
+                    || data.owner.is_some()
+                {
                     queue_server = Some(id.clone());
                 }
                 if data.categories.is_some() {

@@ -1398,6 +1398,7 @@ pub async fn open(
                 permissions_synced: false,
                 parent: None,
                 thread: None,
+                default_auto_archive_minutes: None,
                 forum: None,
                 ticket: Some(TicketInformation {
                     opener: user.id.clone(),
@@ -2040,6 +2041,7 @@ pub(crate) async fn panel_channel(db: &Database, user: &User, server: &Server, i
         Channel::TextChannel {
             server: home,
             ticket: None,
+            default_auto_archive_minutes: None,
             ..
         } if home == &server.id => {}
         _ => return Err(create_error!(NotFound)),
@@ -2338,6 +2340,7 @@ pub async fn room_create(
             thread: None,
             forum: None,
             ticket: None,
+            default_auto_archive_minutes: None,
         };
         db.insert_channel(&channel).await?;
 

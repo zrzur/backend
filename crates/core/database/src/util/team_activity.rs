@@ -301,7 +301,7 @@ async fn busy_channels(
             let mut before: Option<String> = None;
             for _ in 0..MAX_PAGES {
                 let page = db
-                    .fetch_threads(parent, archived, before.as_deref(), PAGE)
+                    .fetch_threads(parent, archived, before.as_deref(), PAGE, None)
                     .await?;
                 let full = page.len() as i64 >= PAGE;
                 let Some(last) = page.last().map(|thread| thread.id().to_string()) else {

@@ -416,6 +416,20 @@ impl PermissionQuery for DatabasePermissionQuery<'_> {
         }
     }
 
+    async fn is_thread_closed_to_us(&mut self) -> bool {
+        self.load_parent().await;
+        match self.channel.as_deref() {
+            Some(
+                thread @ Channel::TextChannel {
+                    parent: Some(_), ..
+                },
+            ) => {
+                self.parent.is_none() || thread.private_thread_excludes(&self.perspective.id)
+            }
+            _ => false,
+        }
+    }
+
     /// Do we own this group or saved messages channel if it is one of those?
     async fn do_we_own_the_channel(&mut self) -> bool {
         if let Some(channel) = &self.channel {

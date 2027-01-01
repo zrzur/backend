@@ -1,6 +1,7 @@
 pub mod delete_accounts;
 pub mod delete_unconfirmed_accounts;
 pub mod acks;
+pub mod channel_follows;
 pub mod file_deletion;
 pub mod prune_dangling_files;
 pub mod prune_members;
@@ -16,6 +17,7 @@ pub mod end_polls;
 pub mod server_events;
 pub mod tournaments;
 pub mod message_reminders;
+pub mod archive_threads;
 pub mod expire_statuses;
 pub mod server_insights;
 pub mod support_retention;

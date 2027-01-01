@@ -116,6 +116,7 @@ mod test {
                 announcement: None,
                 forum_tags: None,
                 require_tag: None,
+                default_auto_archive_minutes: None,
                 remove: Vec::new(),
             })
             .dispatch()
@@ -141,6 +142,7 @@ mod test {
                 announcement: None,
                 forum_tags: None,
                 require_tag: None,
+                default_auto_archive_minutes: None,
                 remove: Vec::new(),
             })
             .dispatch()

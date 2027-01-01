@@ -48,6 +48,22 @@ async fn main() -> Result<(), rocket::Error> {
         });
     }
 
+    // Who has to leave a room and could not be taken out yet. Several of these
+    // daemons share the work.
+    let removal_client = VoiceClient::from_revolt_config().await;
+    if removal_client.is_enabled() {
+        rocket::tokio::spawn(async move {
+            let mut interval = rocket::tokio::time::interval(std::time::Duration::from_secs(1));
+            interval.set_missed_tick_behavior(rocket::tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if let Err(error) = revolt_database::voice::run_voice_removals(&removal_client).await {
+                    log::warn!("voice removals: {error:?}");
+                }
+            }
+        });
+    }
+
     // Seats of activities in chats that ran out. Several of these daemons share the work.
     rocket::tokio::spawn(async move {
         let mut interval = rocket::tokio::time::interval(std::time::Duration::from_secs(5));

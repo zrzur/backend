@@ -171,6 +171,10 @@ auto_derived!(
             /// Ticket state, when this channel is a member's ticket
             #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
             ticket: Option<TicketInformation>,
+            /// Quiet time after which new threads here archive themselves, in
+            /// minutes: 60, 1440, 4320 or 10080 (absent: 4320, three days)
+            #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+            default_auto_archive_minutes: Option<u32>,
         },
     }
 
@@ -194,6 +198,17 @@ auto_derived!(
         /// Messages sent in it
         #[cfg_attr(feature = "serde", serde(default))]
         pub message_count: u32,
+        /// Private: only the people added to it and those who can manage
+        /// messages in its channel see it
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub private: bool,
+        /// Quiet time after which it archives itself, in minutes: 60, 1440,
+        /// 4320 or 10080 (absent: 4320, three days)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub auto_archive_minutes: Option<u32>,
+        /// Forum post: kept at the top of its forum
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub pinned: bool,
     }
 
     /// State of a ticket: a private channel between one member and the
@@ -303,6 +318,11 @@ auto_derived!(
         #[cfg_attr(feature = "validator", validate(length(min = 1, max = 2000)))]
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub content: Option<String>,
+        /// Files of the first message, uploaded as `attachments` (Upload
+        /// Files is needed, as on message send)
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 128)))]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub attachments: Option<Vec<String>>,
         /// Forum tags
         #[cfg_attr(feature = "serde", serde(default))]
         pub tags: Vec<String>,
@@ -318,6 +338,67 @@ auto_derived!(
         /// message send)
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
         pub components: Option<Vec<super::ComponentBlock>>,
+        /// A private thread, seen only by the people added to it and those
+        /// who can manage messages here. Text channels only, and not from a
+        /// message.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "crate::if_false", default))]
+        pub private: bool,
+        /// Private thread: people to add besides yourself
+        #[cfg_attr(feature = "validator", validate(length(max = 50)))]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty", default))]
+        pub members: Vec<String>,
+        /// Quiet time after which it archives itself, in minutes: 60, 1440,
+        /// 4320 or 10080 (absent: what the channel says)
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub auto_archive_minutes: Option<u32>,
+    }
+
+    /// Order of the posts of a forum
+    #[derive(Copy, Default)]
+    #[cfg_attr(feature = "rocket", derive(rocket::FromFormField))]
+    pub enum ForumSort {
+        /// The one written in last first
+        #[default]
+        Activity,
+        /// The newest first
+        Created,
+    }
+
+    /// Which posts of a forum
+    #[derive(Default)]
+    #[cfg_attr(feature = "validator", derive(validator::Validate))]
+    #[cfg_attr(feature = "rocket", derive(rocket::FromForm))]
+    pub struct OptionsQueryForumPosts {
+        /// Archived posts instead of the active ones
+        pub archived: Option<bool>,
+        /// Order
+        pub sort: Option<ForumSort>,
+        /// Where the page before ended: its `next`
+        pub before: Option<String>,
+        /// Posts with any of these tags, separated by commas
+        #[cfg_attr(feature = "validator", validate(length(max = 660)))]
+        pub tags: Option<String>,
+        /// Words of the title
+        #[cfg_attr(feature = "validator", validate(length(min = 1, max = 100)))]
+        pub query: Option<String>,
+        /// Posts per page (1 to 50, 25 when absent)
+        pub limit: Option<i64>,
+    }
+
+    /// Posts of a forum with what a list shows of them
+    pub struct ForumPosts {
+        /// The posts; pinned ones come first, on the first page
+        pub posts: Vec<Channel>,
+        /// The first message of each post that still has it (left out for
+        /// people who may not read the history)
+        pub first_messages: Vec<super::Message>,
+        /// Who started the posts
+        pub users: Vec<super::User>,
+        /// Their memberships
+        pub members: Vec<super::Member>,
+        /// Send as `before` for the next page; absent on the last one
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub next: Option<String>,
     }
 
     /// Change a thread
@@ -333,6 +414,12 @@ auto_derived!(
         pub locked: Option<bool>,
         /// Forum post: its tags
         pub tags: Option<Vec<String>>,
+        /// Forum post: keep it at the top of its forum (moderators only, at
+        /// most 5 in a forum)
+        pub pinned: Option<bool>,
+        /// Quiet time after which it archives itself, in minutes: 60, 1440,
+        /// 4320 or 10080
+        pub auto_archive_minutes: Option<u32>,
     }
 
     /// Voice information for a channel
@@ -514,6 +601,8 @@ auto_derived!(
         pub ticket: Option<TicketInformation>,
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         pub request_spam: Option<bool>,
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        pub default_auto_archive_minutes: Option<u32>,
     }
 
     /// Optional fields on channel object
@@ -573,6 +662,10 @@ auto_derived!(
 
         /// Forum: every post needs at least one tag
         pub require_tag: Option<bool>,
+
+        /// Text channel or forum: quiet time after which new threads here
+        /// archive themselves, in minutes: 60, 1440, 4320 or 10080
+        pub default_auto_archive_minutes: Option<u32>,
 
         /// Fields to remove from channel
         #[cfg_attr(feature = "serde", serde(default))]

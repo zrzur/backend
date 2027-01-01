@@ -1,5 +1,5 @@
 use iso8601_timestamp::Timestamp;
-use super::{Channel, File, Server, ServerAccess, ServerJoinRequest, User};
+use super::{Channel, File, Server, ServerAccess, ServerJoinRequest, User, WornServerTag};
 
 auto_derived!(
     /// Invite
@@ -112,6 +112,16 @@ auto_derived!(
             /// do not say "invited by" for it
             #[serde(default, skip_serializing_if = "crate::if_false")]
             custom_link: bool,
+            /// Approximate number of members online (cached and rounded, as on
+            /// Discover; missing for small and very large servers)
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            online_count: Option<i64>,
+            /// Its Discover keywords, while it is listed there
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            server_tags: Vec<String>,
+            /// The server's own tag as people wear it, while active
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            server_tag: Option<WornServerTag>,
         },
         /// Group channel invite
         Group {

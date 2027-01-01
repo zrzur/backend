@@ -192,6 +192,17 @@ impl Consumer for MassMessageConsumer {
                             revolt_config::capture_error(&err);
                         }
 
+                        // the message may have been deleted meanwhile
+                        if let Err(err) = revolt_database::ChannelUnread::take_back_mentions_of_deleted(
+                            &self.db,
+                            push.channel.id(),
+                            &mention_ids,
+                        )
+                        .await
+                        {
+                            revolt_config::capture_error(&err);
+                        }
+
                         // ignore anyone in this list
                         let online_users = revolt_presence::filter_online(&userids).await;
                         let target_users: Vec<String> = userids

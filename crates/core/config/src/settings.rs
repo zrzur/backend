@@ -2433,6 +2433,8 @@ pub struct Features {
     #[serde(default)]
     pub saved_reminders: FeaturesSavedReminders,
     #[serde(default)]
+    pub channel_follows: FeaturesChannelFollows,
+    #[serde(default)]
     pub scheduled_messages: FeaturesScheduledMessages,
     /// Rich presence: what someone is doing right now ("Playing ..."),
     /// set by the desktop app, local apps over its RPC, and Steam. Boxed
@@ -2995,6 +2997,45 @@ impl FeaturesStaffDesk {
     }
 }
 
+/// Following announcement channels of other servers (crond makes the copies)
+#[derive(Deserialize, Debug, Clone)]
+pub struct FeaturesChannelFollows {
+    /// Whether channels can be followed and messages published. Unset means
+    /// off.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Channels that may follow one announcement channel
+    #[serde(default = "channel_follows_max_followers")]
+    pub max_followers: usize,
+    /// Announcement channels one channel may follow
+    #[serde(default = "channel_follows_max_follows")]
+    pub max_follows: usize,
+    /// Messages published in one channel in an hour
+    #[serde(default = "channel_follows_publishes_per_hour")]
+    pub publishes_per_hour: usize,
+}
+
+fn channel_follows_max_followers() -> usize {
+    5000
+}
+fn channel_follows_max_follows() -> usize {
+    10
+}
+fn channel_follows_publishes_per_hour() -> usize {
+    10
+}
+
+impl Default for FeaturesChannelFollows {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_followers: channel_follows_max_followers(),
+            max_follows: channel_follows_max_follows(),
+            publishes_per_hour: channel_follows_publishes_per_hour(),
+        }
+    }
+}
+
 /// Saving a message to a private list and "remind me" on a message
 /// (`/users/@me/saved`, `/users/@me/reminders`; crond delivers reminders)
 #[derive(Deserialize, Debug, Clone)]
@@ -3365,7 +3406,12 @@ const ALLOW_EXAMPLE_SECRETS: &str = "ZRZUR_ALLOW_EXAMPLE_SECRETS";
 
 /// LiveKit secrets from `Revolt.docker.toml.example`, `livekit.example.yml`
 /// and the test config. `api.livekit.nodes` has no shipped default to compare.
-const EXAMPLE_LIVEKIT_SECRETS: [&str; 2] = ["ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0", "secret"];
+/// The second one stood there up to 27.0.2.
+const EXAMPLE_LIVEKIT_SECRETS: [&str; 3] = [
+    "example-only-never-in-production-livekit",
+    "ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0",
+    "secret",
+];
 
 /// The mail login of `Revolt.docker.toml.example` (the local mail catcher)
 const EXAMPLE_SMTP_LOGIN: &str = "smtp";
@@ -5134,19 +5180,30 @@ mod release_integrity_tests {
 
     #[test]
     fn example_livekit_secrets_are_refused() {
-        let mut s = own_secrets();
-        s.api.livekit.nodes.insert(
-            "worldwide".to_string(),
-            super::LiveKitNode {
-                url: "wss://voice.example.org".into(),
-                lat: 0.0,
-                lon: 0.0,
-                key: "worldwide".into(),
-                secret: super::EXAMPLE_LIVEKIT_SECRETS[0].into(),
-                private: false,
-            },
-        );
-        assert_eq!(s.example_secrets_for(true, true), vec!["api.livekit.nodes.<node>.secret"]);
+        for secret in super::EXAMPLE_LIVEKIT_SECRETS {
+            let mut s = own_secrets();
+            s.api.livekit.nodes.insert(
+                "worldwide".to_string(),
+                super::LiveKitNode {
+                    url: "wss://voice.example.org".into(),
+                    lat: 0.0,
+                    lon: 0.0,
+                    key: "worldwide".into(),
+                    secret: secret.into(),
+                    private: false,
+                },
+            );
+            assert_eq!(s.example_secrets_for(true, true), vec!["api.livekit.nodes.<node>.secret"]);
+        }
+        // the two example files say the same, and it is one of those
+        let [secret, ..] = super::EXAMPLE_LIVEKIT_SECRETS;
+        let app = include_str!("../../../../Revolt.docker.toml.example");
+        let voice = include_str!("../../../../livekit.example.yml");
+        assert!(app.contains(&format!("secret = \"{secret}\"")));
+        assert!(voice.contains(&format!("worldwide: {secret}")));
+        // and the app is sent to the port the voice server listens on
+        assert!(voice.starts_with("port: 7880"));
+        assert!(app.contains("worldwide = \"ws://127.0.0.1:7880\""));
     }
 
     #[test]

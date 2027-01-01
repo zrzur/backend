@@ -13,4 +13,4 @@ logging:
 # Public example value, not for production. Generate your own: see README.
 keys:
   # EXAMPLE ONLY, not for production. A release run with this secret refuses to start.
-  worldwide: ZjCofRlfm6GGtjlifmNpCDkcQbEIIVC0
+  worldwide: example-only-never-in-production-livekit

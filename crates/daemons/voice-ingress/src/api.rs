@@ -1,25 +1,24 @@
 use livekit_api::{access_token::TokenVerifier, webhooks::WebhookReceiver};
-use livekit_protocol::TrackType;
+use livekit_protocol::{TrackType, WebhookEvent};
 use revolt_database::{
     events::client::{EventV1, RingEndReason},
     iso8601_timestamp::{Duration, Timestamp},
-    util::{permissions::DatabasePermissionQuery, reference::Reference},
+    util::reference::Reference,
     voice::{
         capture_after_leave, create_voice_state, delete_channel_voice_state, delete_voice_state,
         get_call_notification_recipients, get_user_moved_from_voice, get_user_moved_to_voice,
         get_user_voice_channels, get_voice_channel_members, get_voice_state,
         is_call_in_progress, is_stale_voice_session, is_voice_reentry_revoked,
         leave_other_voice_channels,
-        hand_over_temporary_room,
+        hand_over_temporary_room, may_join_room, take_out_of_room, was_moved_in,
         set_channel_call_started_system_message, set_voice_session, sync_user_voice_permissions,
         update_voice_state_tracks, RoomMetadata,
         UserVoiceChannel, VoiceClient, announce_ring_end, is_current_ring, mark_call_answered,
         note_ring_deadline, start_ringing, stop_ringing, take_ringing, RING_TIMEOUT_SECS,
     },
-    Channel, Database, SystemMessage, User, AMQP,
+    Channel, Database, SystemMessage, AMQP,
 };
 use revolt_models::v0;
-use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{ErrorType, Result, ToRevoltError};
 use rocket::{post, State};
 use rocket_empty::EmptyResponse;
@@ -27,31 +26,19 @@ use ulid::Ulid;
 
 use crate::guard::AuthHeader;
 
-/// Whether someone may be in a room: still a member of its group or server,
-/// and still sees it. A join token stays valid for hours, so this is checked
-/// when they connect, before the join is stored, told to anyone or rung.
-async fn may_be_in_room(db: &Database, user: &User, channel: &Channel) -> Result<bool> {
-    let server = match channel.server() {
-        Some(id) => Some(Reference::from_unchecked(id).as_server(db).await?),
-        None => None,
-    };
-    let member = match &server {
-        Some(server) => match db.fetch_member(&server.id, &user.id).await {
-            Ok(member) => Some(member),
-            Err(error) if matches!(error.error_type, ErrorType::NotFound) => return Ok(false),
-            Err(error) => return Err(error),
-        },
-        None => None,
-    };
-    let mut query = DatabasePermissionQuery::new(db, user)
-        .channel(channel)
-        .user(user);
-    if let (Some(server), Some(member)) = (&server, &member) {
-        query = query.member(member).server(server);
-    }
-    Ok(calculate_channel_permissions(&mut query)
-        .await
-        .has_channel_permission(ChannelPermission::ViewChannel))
+/// Nobody who may not be here: out, and tried again until it is done
+/// (removals.rs of the database crate), so the webhook can be acknowledged.
+/// Fails only when that could not be noted: LiveKit then sends it again.
+async fn refuse(
+    voice_client: &VoiceClient,
+    node: &str,
+    user_id: &str,
+    channel_id: &str,
+    session: Option<&str>,
+) -> Result<EmptyResponse> {
+    log::info!("{user_id} may not be in the voice room {channel_id}: out");
+    take_out_of_room(voice_client, Some(node), channel_id, user_id, session).await?;
+    Ok(EmptyResponse)
 }
 
 /// The number of pixels of a frame. Wide enough that no size wraps around
@@ -69,7 +56,8 @@ pub async fn ingress(
     auth_header: AuthHeader<'_>,
     body: &str,
 ) -> Result<EmptyResponse> {
-    log::debug!("received event: {body}");
+    // names, pictures and who talks to whom: never above the finest level
+    log::trace!("received event: {body}");
 
     let config = revolt_config::config().await;
 
@@ -92,8 +80,20 @@ pub async fn ingress(
         .receive(body, &auth_header)
         .to_internal_error()?;
 
+    handle(db, voice_client, amqp, node, event).await
+}
+
+/// What a webhook of a node means, once it is known to be the node's
+async fn handle(
+    db: &Database,
+    voice_client: &VoiceClient,
+    amqp: &AMQP,
+    node: &str,
+    event: WebhookEvent,
+) -> Result<EmptyResponse> {
     let channel_id = event.room.as_ref().map(|r| &r.name);
     let user_id = event.participant.as_ref().map(|r| &r.identity);
+    let session = event.participant.as_ref().map(|r| r.sid.as_str());
     let room_metadata = if let Some(room) = event.room.as_ref() {
         serde_json::from_str::<RoomMetadata>(&room.metadata).ok()
     } else {
@@ -105,28 +105,39 @@ pub async fn ingress(
         "participant_joined" => {
             let channel_id = channel_id.to_internal_error()?;
             let user_id = user_id.to_internal_error()?;
-            let server_id = resolve_server_id(db, channel_id, room_metadata.as_ref()).await?;
-            let voice_channel = UserVoiceChannel {
-                id: channel_id.clone(),
-                server_id: server_id.clone(),
-            };
-
-            let channel = Reference::from_unchecked(channel_id).as_channel(db).await?;
+            // a helper of the voice server itself (a recorder), not a person
+            if event.participant.as_ref().is_some_and(|participant| participant.kind != 0) {
+                return Ok(EmptyResponse);
+            }
 
             // A moderator disconnect invalidates the previous token. join_call clears this.
             if is_voice_reentry_revoked(channel_id, user_id).await? {
-                let _ = voice_client.remove_user(node, user_id, channel_id).await;
-                return Ok(EmptyResponse);
+                return refuse(voice_client, node, user_id, channel_id, session).await;
             }
+
+            // the room was deleted, or the account, after the token was made
+            let channel = match Reference::from_unchecked(channel_id).as_channel(db).await {
+                Err(error) if matches!(error.error_type, ErrorType::NotFound) => {
+                    return refuse(voice_client, node, user_id, channel_id, session).await;
+                }
+                channel => channel?,
+            };
+            let voice_channel = UserVoiceChannel::from_channel(&channel);
 
             let joined_at = Timestamp::UNIX_EPOCH
                 .checked_add(Duration::seconds(event.created_at))
                 .unwrap();
 
-            let joined_user = Reference::from_unchecked(user_id).as_user(db).await?;
-            if !may_be_in_room(db, &joined_user, &channel).await? {
-                let _ = voice_client.remove_user(node, user_id, channel_id).await;
-                return Ok(EmptyResponse);
+            let joined_user = match Reference::from_unchecked(user_id).as_user(db).await {
+                Err(error) if matches!(error.error_type, ErrorType::NotFound) => {
+                    return refuse(voice_client, node, user_id, channel_id, session).await;
+                }
+                user => user?,
+            };
+            // what join_call checked when it made the token, again
+            let moved_in = was_moved_in(channel_id, user_id).await?;
+            if !may_join_room(db, &joined_user, &channel, moved_in).await? {
+                return refuse(voice_client, node, user_id, channel_id, session).await;
             }
             let moved_from = get_user_moved_to_voice(channel_id, user_id).await?;
 
@@ -144,8 +155,7 @@ pub async fn ingress(
                         .await?
                         .is_some_and(|state| state.joined_at > joined_at)
                     {
-                        let _ = voice_client.remove_user(node, user_id, channel_id).await;
-                        return Ok(EmptyResponse);
+                        return refuse(voice_client, node, user_id, channel_id, session).await;
                     }
                 }
 
@@ -235,13 +245,8 @@ pub async fn ingress(
             if let Err(error) = synced {
                 revolt_config::capture_internal_error!(&error);
                 log::error!("removing {user_id} from {channel_id}: voice permissions could not be applied");
-                if let Err(remove_error) = voice_client.remove_user(node, user_id, channel_id).await {
-                    // The user is still in the room with the token's grants: fail the webhook so
-                    // LiveKit sends it again (the steps above are safe to run twice).
-                    revolt_config::capture_internal_error!(&remove_error);
-                    return Err(remove_error);
-                }
-                return Ok(EmptyResponse);
+                // not taken out now: tried again until it is
+                return refuse(voice_client, node, user_id, channel_id, session).await;
             }
 
             let participants = voice_client.get_room_participants(node, channel_id).await?;
@@ -264,7 +269,7 @@ pub async fn ingress(
                 }
                 if stop_ringing(channel_id, user_id).await.unwrap_or(false) {
                     announce_ring_end(
-                        Some(amqp.inner()),
+                        Some(amqp),
                         channel_id,
                         None,
                         vec![user_id.clone()],
@@ -371,7 +376,7 @@ pub async fn ingress(
                                 {
                                     log::warn!("could not note the ring deadline in {channel_id}: {error:?}");
                                 }
-                                let amqp = amqp.inner().clone();
+                                let amqp = amqp.clone();
                                 let channel_id = channel_id.clone();
                                 let initiator = user.id.clone();
                                 rocket::tokio::spawn(async move {
@@ -496,7 +501,7 @@ pub async fn ingress(
             }
 
             if members.is_none_or(|m| m.is_empty()) {
-                crate::call_end::end_call(db, Some(amqp.inner()), channel_id, user_id).await?;
+                crate::call_end::end_call(db, Some(amqp), channel_id, user_id).await?;
             }
         }
         // Audio/video track was started/stopped/unmuted/muted
@@ -586,9 +591,9 @@ pub async fn ingress(
                 };
 
                 if disconnect {
-                    log::debug!("Removing user {user_id} from channel {channel_id} {event:?} due to forbidden track.");
+                    log::debug!("Removing user {user_id} from channel {channel_id} due to forbidden track.");
 
-                    let _ = voice_client.remove_user(node, user_id, channel_id).await;
+                    take_out_of_room(voice_client, Some(node), channel_id, user_id, session).await?;
                     delete_voice_state(&channel, user_id).await?;
 
                     return Ok(());
@@ -650,7 +655,7 @@ pub async fn ingress(
             }
             if let Some(last) = members.last() {
                 if let Err(error) =
-                    crate::call_end::end_call(db, Some(amqp.inner()), channel_id, last).await
+                    crate::call_end::end_call(db, Some(amqp), channel_id, last).await
                 {
                     log::warn!("could not end the call in {channel_id}: {error:?}");
                 }
@@ -703,3 +708,7 @@ mod pixel_tests {
         assert!(pixels(1920, 1080) <= limit);
     }
 }
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;

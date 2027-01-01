@@ -68,6 +68,7 @@ fn channel(
         thread: None,
         forum: None,
         ticket: None,
+        default_auto_archive_minutes: None,
     }
 }
 
@@ -2081,6 +2082,66 @@ async fn a_room_that_comes_into_sight_comes_with_the_people_inside() {
         .is_empty());
 }
 
+// Ready also brings the members who sit in voice rooms. The session keeps its
+// own memberships beside them, or it finds itself changed and starts again,
+// over and over (2027-01-01)
+#[tokio::test]
+async fn people_in_voice_rooms_do_not_replace_ones_own_membership() {
+    use revolt_database::{
+        iso8601_timestamp::Timestamp,
+        voice::{create_voice_state, delete_voice_state, UserVoiceChannel},
+        VoiceInformation,
+    };
+
+    let db = db().await;
+    let mut room = channel(HashMap::new(), None);
+    if let Channel::TextChannel { id, voice, .. } = &mut room {
+        *id = format!("busy-room-{}", std::process::id());
+        *voice = Some(VoiceInformation::default());
+    }
+    db.insert_channel(&room).await.unwrap();
+    let mut server = server(false);
+    server.channels = vec![room.id().to_string()];
+    db.insert_server(&server).await.unwrap();
+    for (who, roles) in [("plain", vec![]), ("talking", vec![STAFF.to_string()])] {
+        db.insert_user(&User {
+            id: who.to_string(),
+            username: who.to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        db.insert_or_merge_member(&Member {
+            id: MemberCompositeKey {
+                server: SERVER.to_string(),
+                user: who.to_string(),
+            },
+            roles,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+
+    let seat = UserVoiceChannel::from_channel(&room);
+    create_voice_state(&seat, "talking", Timestamp::now_utc())
+        .await
+        .unwrap();
+    let mut state = state("plain", &server, &[]).await;
+    let ready = state
+        .generate_ready_payload(&db, &revolt_database::events::client::ReadyPayloadFields::default())
+        .await;
+    let changed = state.rights_changed(&db, true).await;
+    delete_voice_state(&seat, "talking").await.ok();
+
+    let text = serde_json::to_string(&ready.expect("ready")).unwrap();
+    assert!(text.contains("\"user\":\"talking\""), "the room's people are in Ready: {text}");
+    let own = &state.cache.members[SERVER];
+    assert_eq!(own.id.user, "plain");
+    assert!(own.roles.is_empty());
+    assert!(!changed, "nothing changed, so the session stays");
+}
+
 // Threads and forum posts follow their server and their parent (permission
 // audit 2026-12-06, H-A, H-B, M-A)
 
@@ -2090,11 +2151,16 @@ const THREAD: &str = "thread";
 async fn follow_thread(state: &mut State, parent: &Channel) {
     let mut thread = parent.clone();
     if let Channel::TextChannel {
-        id, parent, name, ..
+        id,
+        parent,
+        name,
+        thread,
+        ..
     } = &mut thread
     {
         *id = THREAD.to_string();
         *parent = Some(CHANNEL.to_string());
+        *thread = Some(Default::default());
         *name = "a thread".to_string();
     }
     state.cache.channels.insert(THREAD.to_string(), thread);
@@ -2483,4 +2549,341 @@ async fn a_bot_never_hears_who_is_who_in_an_activity() {
     assert!(!bot.handle_incoming_event_v1(&db, &mut event(true), CHANNEL).await);
     bot.cache.is_bot = false;
     assert!(bot.handle_incoming_event_v1(&db, &mut event(true), CHANNEL).await);
+}
+
+// Two servers: nothing of one reaches a session that is not in it
+
+/// Server `id` with a channel, a thread's worth of names and one member
+async fn community(db: &Database, id: &str, member: &str) -> (Server, Channel) {
+    let mut home = server(false);
+    home.id = id.to_string();
+    home.name = format!("{id} name");
+    home.owner = format!("{id}-owner");
+    home.channels = vec![format!("{id}-channel")];
+    let room: Channel = serde_json::from_value(serde_json::json!({
+        "channel_type": "TextChannel",
+        "_id": format!("{id}-channel"),
+        "server": id,
+        "name": format!("{id} room"),
+    }))
+    .expect("a channel");
+    db.insert_server(&home).await.expect("server");
+    db.insert_channel(&room).await.expect("channel");
+    for user in [member, home.owner.as_str()] {
+        let user = User { id: user.to_string(), username: user.to_string(), ..Default::default() };
+        db.insert_user(&user).await.ok();
+        db.insert_or_merge_member(&Member {
+            id: MemberCompositeKey { server: id.to_string(), user: user.id },
+            ..Default::default()
+        })
+        .await
+        .expect("member");
+    }
+    (home, room)
+}
+
+/// A session as it is right after Ready, and Ready as it goes out
+async fn signed_in(db: &Database, user: &str) -> (State, String) {
+    let user = db.fetch_user(user).await.expect("user");
+    let mut state = State::from(user, "session".to_string(), NonZeroUsize::new(16).unwrap());
+    let ready = state
+        .generate_ready_payload(db, &revolt_database::events::client::ReadyPayloadFields::default())
+        .await
+        .expect("ready");
+    state.apply_state().await;
+    (state, serde_json::to_string(&ready).unwrap())
+}
+
+async fn topics_of(state: &State, id: &str) -> Vec<String> {
+    state.subscribed.read().await.iter().filter(|topic| topic.starts_with(id)).cloned().collect()
+}
+
+/// Events that tell something of server `alpha`
+fn telling() -> Vec<EventV1> {
+    let id = || "alpha".to_string();
+    let channel_id = || "alpha-channel".to_string();
+    let key = || v0::MemberCompositeKey { server: id(), user: "alpha-owner".to_string() };
+    vec![
+        message_in("alpha-channel"),
+        EventV1::MessageUpdate { id: "m".into(), channel: channel_id(), data: Default::default(), clear: vec![] },
+        EventV1::MessageAppend { id: "m".into(), channel: channel_id(), append: v0::AppendMessage { embeds: None } },
+        EventV1::MessageDelete { id: "m".into(), channel: channel_id() },
+        EventV1::BulkMessageDelete { ids: vec!["m".into()], channel: channel_id() },
+        EventV1::MessageReact { id: "m".into(), channel_id: channel_id(), user_id: "u".into(), emoji_id: "e".into() },
+        EventV1::ChannelUpdate { id: channel_id(), data: Default::default(), clear: vec![] },
+        EventV1::ChannelStartTyping { id: channel_id(), user: "u".into() },
+        EventV1::E2eeCommit { channel: channel_id(), epoch: 1, device: "d".into(), data: "x".into() },
+        EventV1::VoiceChannelLeave { id: channel_id(), user: "u".into() },
+        EventV1::VoiceStatusUpdate { id: channel_id(), status: Some("s".into()), user: "u".into() },
+        EventV1::ServerUpdate { id: id(), data: Default::default(), clear: vec![] },
+        EventV1::ServerMemberUpdate { id: key(), data: Default::default(), clear: vec![] },
+        EventV1::ServerRoleUpdate { id: id(), role_id: STAFF.into(), data: Default::default(), clear: vec![] },
+        EventV1::ServerRoleRanksUpdate { id: id(), ranks: vec![STAFF.into()] },
+        EventV1::ApplicationCommandsUpdate { application_id: "a".into(), server_id: id() },
+        webhook_event("alpha-channel"),
+    ]
+}
+
+#[tokio::test]
+async fn an_outsider_follows_nothing_of_a_server() {
+    let db = db().await;
+    community(&db, "alpha", "someone").await;
+    community(&db, "beta", "outsider").await;
+
+    for user in ["outsider", "beta-owner"] {
+        let (state, ready) = signed_in(&db, user).await;
+        assert!(ready.contains("beta-channel"), "{ready}");
+        assert!(!ready.contains("alpha"), "{ready}");
+        assert!(!topics_of(&state, "beta").await.is_empty());
+        assert_eq!(topics_of(&state, "alpha").await, Vec::<String>::new());
+        for event in telling() {
+            assert!(state.may_replay(&db, &event).await.is_none(), "{event:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_removed_member_follows_nothing_of_the_server_any_more() {
+    let db = db().await;
+    community(&db, "alpha", "both").await;
+    community(&db, "beta", "both").await;
+
+    for reason in [v0::RemovalIntention::Kick, v0::RemovalIntention::Ban, v0::RemovalIntention::Leave] {
+        let (mut state, ready) = signed_in(&db, "both").await;
+        assert!(ready.contains("alpha-channel"), "{ready}");
+        assert!(state.may_replay(&db, &message_in("alpha-channel")).await.is_some());
+
+        let mut leave = EventV1::ServerMemberLeave { id: "alpha".into(), user: "both".into(), reason };
+        assert!(state.handle_incoming_event_v1(&db, &mut leave, "alpha").await);
+        state.apply_state().await;
+
+        assert_eq!(topics_of(&state, "alpha").await, Vec::<String>::new());
+        assert!(!topics_of(&state, "beta").await.is_empty(), "the other server stays");
+        for event in telling() {
+            assert!(state.may_replay(&db, &event).await.is_none(), "{event:?}");
+        }
+    }
+
+    // removed while no event could be heard: the next look at the rights says so
+    let (state, _) = signed_in(&db, "both").await;
+    assert!(!state.rights_changed(&db, true).await);
+    let key = MemberCompositeKey { server: "alpha".into(), user: "both".into() };
+    db.force_delete_member(&key).await.expect("removed");
+    assert!(state.rights_changed(&db, false).await);
+    let (state, ready) = signed_in(&db, "both").await;
+    assert!(!ready.contains("alpha"), "{ready}");
+    assert_eq!(topics_of(&state, "alpha").await, Vec::<String>::new());
+}
+
+/// A private thread of the test channel with these people in it, stored
+async fn private_thread(db: &Database, parent: &Channel, people: &[&str]) -> Channel {
+    let mut thread = parent.clone();
+    if let Channel::TextChannel {
+        id,
+        parent,
+        thread,
+        member_permissions,
+        ..
+    } = &mut thread
+    {
+        *id = THREAD.to_string();
+        *parent = Some(CHANNEL.to_string());
+        *thread = Some(revolt_database::ThreadInformation {
+            owner: "starter".to_string(),
+            private: true,
+            ..Default::default()
+        });
+        let people: Vec<String> = people.iter().map(|id| id.to_string()).collect();
+        *member_permissions = revolt_database::util::threads::private_members(&people);
+    }
+    db.insert_channel(&thread).await.expect("stored");
+    thread
+}
+
+fn people_update(people: &[&str]) -> EventV1 {
+    let people: Vec<String> = people.iter().map(|id| id.to_string()).collect();
+    EventV1::ChannelUpdate {
+        id: THREAD.to_string(),
+        data: PartialChannel {
+            member_permissions: Some(revolt_database::util::threads::private_members(&people)),
+            ..Default::default()
+        }
+        .into(),
+        clear: vec![],
+    }
+}
+
+fn manage_messages() -> i64 {
+    ChannelPermission::ManageMessages as i64
+}
+
+#[tokio::test]
+async fn a_private_thread_is_announced_to_its_people_and_moderators_only() {
+    let db = db().await;
+    let mut server = server(false);
+    server.roles.get_mut(STAFF).unwrap().permissions.a = manage_messages();
+    let channel = channel(HashMap::new(), None);
+    let thread = private_thread(&db, &channel, &["inside"]).await;
+
+    for (who, roles, sees) in [
+        ("inside", &[][..], true),
+        ("outside", &[][..], false),
+        ("moderator", &[STAFF][..], true),
+        (OWNER, &[][..], true),
+    ] {
+        let mut state = state(who, &server, roles).await;
+        follow(&mut state, &channel).await;
+        let mut event = EventV1::ChannelCreate(thread.clone().into());
+        assert_eq!(
+            state.handle_incoming_event_v1(&db, &mut event, SERVER).await,
+            sees,
+            "{who}"
+        );
+        assert_eq!(subscribed(&state, THREAD).await, sees, "{who}");
+        assert_eq!(state.cache.channels.contains_key(THREAD), sees, "{who}");
+    }
+}
+
+#[tokio::test]
+async fn an_old_announcement_does_not_let_a_removed_person_back_in() {
+    let db = db().await;
+    let server = server(false);
+    let channel = channel(HashMap::new(), None);
+    // the event still names them, the stored thread does not
+    let stored = private_thread(&db, &channel, &["starter"]).await;
+    let mut old = stored.clone();
+    if let Channel::TextChannel {
+        member_permissions, ..
+    } = &mut old
+    {
+        *member_permissions =
+            revolt_database::util::threads::private_members(&["gone".to_string()]);
+    }
+    let mut state = state("gone", &server, &[]).await;
+    follow(&mut state, &channel).await;
+    let mut event = EventV1::ChannelCreate(old.into());
+    assert!(!state.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+    assert!(!subscribed(&state, THREAD).await);
+}
+
+#[tokio::test]
+async fn adding_and_removing_somebody_opens_and_closes_a_private_thread() {
+    let db = db().await;
+    let server = server(false);
+    let channel = channel(HashMap::new(), None);
+    private_thread(&db, &channel, &["starter", "member"]).await;
+    let mut state = state("member", &server, &[]).await;
+    follow(&mut state, &channel).await;
+
+    // added: told on their own topic
+    let mut event = people_update(&["starter", "member"]);
+    assert!(state.handle_incoming_event_v1(&db, &mut event, "member!").await);
+    assert!(matches!(event, EventV1::ChannelCreate(_)), "{event:?}");
+    assert!(subscribed(&state, THREAD).await);
+
+    // somebody else added: one copy
+    let mut event = people_update(&["starter", "member", "other"]);
+    assert!(state.handle_incoming_event_v1(&db, &mut event, THREAD).await);
+
+    // removed: closed at once, and nothing about who is left
+    db.set_channel_member_permission(THREAD, "member", None).await.unwrap();
+    let mut event = people_update(&["starter"]);
+    assert!(state.handle_incoming_event_v1(&db, &mut event, "member!").await);
+    assert!(matches!(&event, EventV1::ChannelDelete { id } if id == THREAD), "{event:?}");
+    assert!(!subscribed(&state, THREAD).await);
+    // the second copy says nothing more
+    let mut event = people_update(&["starter"]);
+    assert!(!state.handle_incoming_event_v1(&db, &mut event, THREAD).await);
+    assert!(!state.cache.channels.contains_key(THREAD));
+}
+
+#[tokio::test]
+async fn a_moderator_by_the_channels_role_loses_its_private_threads_with_it() {
+    let db = db().await;
+    let server = server(false);
+    let moderates =
+        HashMap::from([(STAFF.to_string(), OverrideField { a: manage_messages(), d: 0 })]);
+    let channel = channel(moderates, None);
+    let thread = private_thread(&db, &channel, &["starter"]).await;
+    let mut state = state("moderator", &server, &[STAFF]).await;
+    follow(&mut state, &channel).await;
+    let mut event = EventV1::ChannelCreate(thread.into());
+    assert!(state.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+
+    let mut event = permissions_update(PartialChannel {
+        role_permissions: Some(HashMap::new()),
+        ..Default::default()
+    });
+    assert!(state.handle_incoming_event_v1(&db, &mut event, CHANNEL).await);
+    let EventV1::Bulk { v } = &event else {
+        panic!("expected a bulk, got {event:?}");
+    };
+    assert!(v.iter().any(|e| matches!(e, EventV1::ChannelDelete { id } if id == THREAD)));
+    assert!(v.iter().any(|e| matches!(e, EventV1::ChannelUpdate { id, .. } if id == CHANNEL)));
+    assert!(!subscribed(&state, THREAD).await);
+    // the channel itself stays
+    assert!(subscribed(&state, CHANNEL).await);
+}
+
+#[tokio::test]
+async fn a_reopened_thread_is_new_only_to_who_did_not_follow_it() {
+    let db = db().await;
+    let server = server(false);
+    let channel = channel(HashMap::new(), None);
+    let mut follows = state("follows", &server, &[]).await;
+    follow(&mut follows, &channel).await;
+    follow_thread(&mut follows, &channel).await;
+    let thread = follows.cache.channels[THREAD].clone();
+
+    let mut event = EventV1::ChannelCreate(thread.clone().into());
+    assert!(!follows.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+    assert!(subscribed(&follows, THREAD).await);
+
+    let mut later = state("later", &server, &[]).await;
+    follow(&mut later, &channel).await;
+    let mut event = EventV1::ChannelCreate(thread.clone().into());
+    assert!(later.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+    assert!(subscribed(&later, THREAD).await);
+
+    // someone who doesn't see its channel hears nothing
+    let mut blind = state("blind", &server, &[]).await;
+    let mut event = EventV1::ChannelCreate(thread.into());
+    assert!(!blind.handle_incoming_event_v1(&db, &mut event, SERVER).await);
+}
+
+#[tokio::test]
+async fn ready_holds_a_private_thread_for_its_people_and_moderators_only() {
+    let db = db().await;
+    let mut server = server(false);
+    server.roles.get_mut(STAFF).unwrap().permissions.a = manage_messages();
+    db.insert_server(&server).await.unwrap();
+    let channel = channel(HashMap::new(), None);
+    db.insert_channel(&channel).await.unwrap();
+    private_thread(&db, &channel, &["inside"]).await;
+
+    for (who, roles, sees) in [
+        ("inside", vec![], true),
+        ("outside", vec![], false),
+        ("moderator", vec![STAFF.to_string()], true),
+        (OWNER, vec![], true),
+    ] {
+        db.insert_or_merge_member(&Member {
+            id: MemberCompositeKey {
+                server: SERVER.to_string(),
+                user: who.to_string(),
+            },
+            roles: roles.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let mut state = state(who, &server, &[]).await;
+        let ready = state
+            .generate_ready_payload(&db, &revolt_database::events::client::ReadyPayloadFields::default())
+            .await
+            .expect("ready");
+        let text = serde_json::to_string(&ready).unwrap();
+        assert_eq!(text.contains(&format!("\"_id\":\"{THREAD}\"")), sees, "{who}: {text}");
+        assert_eq!(state.cache.channels.contains_key(THREAD), sees, "{who}");
+    }
 }

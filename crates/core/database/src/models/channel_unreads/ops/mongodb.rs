@@ -1,4 +1,7 @@
+use std::collections::HashSet;
+
 use bson::Document;
+use futures::StreamExt;
 use mongodb::options::FindOneAndUpdateOptions;
 use mongodb::options::ReturnDocument;
 use mongodb::options::UpdateOptions;
@@ -11,6 +14,17 @@ use crate::MongoDb;
 use super::AbstractChannelUnreads;
 
 static COL: &str = "channel_unreads";
+
+/// Every document that was not written is there already
+fn only_duplicates(error: &mongodb::error::Error) -> bool {
+    match error.kind.as_ref() {
+        mongodb::error::ErrorKind::InsertMany(failed) => {
+            failed.write_concern_error.is_none()
+                && failed.write_errors.as_ref().is_some_and(|all| all.iter().all(|one| one.code == 11000))
+        }
+        _ => false,
+    }
+}
 
 /// Add mentions, but only of messages after the reader's read mark, in the
 /// same write that reads the mark. Mentions are added by a debounced task
@@ -143,17 +157,41 @@ impl AbstractChannelUnreads for MongoDb {
         user_ids: &[String],
         message_ids: &[String],
     ) -> Result<()> {
+        if user_ids.is_empty() {
+            return Ok(());
+        }
+        let readers = doc! { "_id.channel": channel_id, "_id.user": { "$in": user_ids } };
+
+        // An upsert for many makes one document at most, and that one without a
+        // user: whoever never read the channel has to get theirs first.
+        let mut known = self
+            .col::<Document>(COL)
+            .find(readers.clone())
+            .projection(doc! { "_id": 1_i32 })
+            .await
+            .map_err(|_| create_database_error!("find", COL))?;
+        let mut missing: HashSet<&str> = user_ids.iter().map(String::as_str).collect();
+        while let Some(unread) = known.next().await {
+            let unread = unread.map_err(|_| create_database_error!("find", COL))?;
+            if let Some(user) = unread.get_document("_id").ok().and_then(|id| id.get_str("user").ok()) {
+                missing.remove(user);
+            }
+        }
+        if !missing.is_empty() {
+            let new: Vec<Document> = missing
+                .into_iter()
+                .map(|user| doc! { "_id": { "channel": channel_id, "user": user } })
+                .collect();
+            if let Err(error) = self.col::<Document>(COL).insert_many(new).ordered(false).await {
+                // somebody opened the channel in this moment: theirs is there
+                if !only_duplicates(&error) {
+                    return Err(create_database_error!("insert_many", COL));
+                }
+            }
+        }
+
         self.col::<Document>(COL)
-            .update_many(
-                doc! {
-                    "_id.channel": channel_id,
-                    "_id.user": {
-                        "$in": user_ids
-                    },
-                },
-                unread_mentions_pipeline(message_ids),
-            )
-            .with_options(UpdateOptions::builder().upsert(true).build())
+            .update_many(readers, unread_mentions_pipeline(message_ids))
             .await
             .map(|_| ())
             .map_err(|_| create_database_error!("update_many", COL))
@@ -169,6 +207,21 @@ impl AbstractChannelUnreads for MongoDb {
                 "_id.user": user_id
             }
         )
+    }
+
+    /// Take the mentions of deleted messages back from everybody.
+    async fn remove_mentions_of_messages(&self, channel_id: &str, message_ids: &[String]) -> Result<()> {
+        if message_ids.is_empty() {
+            return Ok(());
+        }
+        self.col::<Document>(COL)
+            .update_many(
+                doc! { "_id.channel": channel_id, "mentions": { "$in": message_ids } },
+                doc! { "$pull": { "mentions": { "$in": message_ids } } },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| create_database_error!("update_many", COL))
     }
 
     async fn fetch_unread_mentions(&self, user_id: &str) -> Result<Vec<ChannelUnread>> {

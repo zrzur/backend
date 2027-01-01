@@ -1,0 +1,1181 @@
+# Every route and who may use it; read by mod.rs, which explains the lines.
+#
+# class METHOD route | p: parameter=name (==text) | q: query | b: body | c: who may [status]
+#   | member (refused too) | ticket (MFA) | open: who else may | harmless | mixes | why: reason
+
+@setup
+# The server, its rooms and roles
+owner POST /servers/create {"name":"{mark} server","description":"{mark} about"} > server=server._id channel=channels.0._id
+owner POST /servers/{server}/channels {"name":"{mark}-voice","type":"Voice"} > voice=_id
+owner POST /servers/{server}/channels {"name":"{mark}-stage","type":"Voice","voice":{"stage":true}} > stage=_id
+owner POST /servers/{server}/channels {"name":"{mark}-forum","type":"Forum"} > forum=_id
+owner POST /servers/{server}/channels {"name":"{mark}-private","private":true} > private=_id
+owner POST /servers/{server}/channels {"name":"{mark}-other"} > other_channel=_id
+owner PATCH /servers/{server} {"categories":[{"id":"{mark}category","title":"{mark} category","channels":["{other_channel}","{private}"]}]} > category=categories.0.id
+owner POST /servers/{server}/roles {"name":"{mark} role"} > role=id
+owner POST /servers/{server}/roles {"name":"{mark} second"} > role2=id
+owner POST /servers/{server}/roles {"name":"{mark} admin"} > adminrole=id
+owner PUT /servers/{server}/permissions/{adminrole} {"permissions":{"allow":17592186044416,"deny":0}}
+owner PATCH /servers/{server} {"tickets":{"enabled":true},"events_enabled":true,"applications":{"enabled":true},"tournaments":{"enabled":true},"rules_channel":"{channel}","lobby":{"enabled":true,"onboarding":[{"id":"question","question":"{mark} question","options":[{"id":"option","label":"{mark} option","role":"{role2}"}]}]}}
+
+# The people
+owner POST /channels/{channel}/invites {} > invite=_id
+member POST /invites/{invite}
+friend POST /invites/{invite}
+banned POST /invites/{invite}
+removed POST /invites/{invite}
+banned POST /channels/{channel}/messages {"content":"{mark} from the banned one"}
+removed POST /channels/{channel}/messages {"content":"{mark} from the removed one"} > removed_message=_id
+owner PUT /servers/{server}/bans/{banned} {"reason":"{mark} reason"}
+owner DELETE /servers/{server}/members/{removed}
+owner POST /bots/{bot}/invite {"server":"{server}"}
+owner PATCH /servers/{server}/members/{bot} {"roles":["{adminrole}"]}
+owner PUT /users/{member}/friend
+member PUT /users/{owner}/friend
+owner PUT /users/{friend}/friend
+friend PUT /users/{owner}/friend
+
+# What is written and made in it
+owner POST /channels/{channel}/messages {"content":"{mark} message"} > message=_id
+member POST /channels/{channel}/messages {"content":"{mark} of the member"} > member_message=_id
+owner PUT /channels/{channel}/messages/{message}/reactions/%F0%9F%91%8D
+owner POST /channels/{private}/messages {"content":"{mark} private message"} > private_message=_id
+owner POST /channels/{channel}/messages {"poll":{"question":"{mark} poll","answers":[{"text":"{mark} yes"},{"text":"{mark} no"}],"duration":24}} > poll=_id answer=poll.answers.0.id
+owner POST /channels/{channel}/messages {"content":"{mark} pinned"} > pinned=_id
+owner POST /channels/{channel}/messages/{pinned}/pin
+owner POST /channels/{channel}/threads {"name":"{mark} thread"} > thread=_id
+owner POST /channels/{thread}/messages {"content":"{mark} in the thread"} > thread_message=_id
+owner POST /channels/{channel}/webhooks {"name":"{mark} hook"} > webhook=id token=token
+owner POST /webhooks/{webhook}/{token}?wait=true {"content":"{mark} by the hook"} > hook_message=_id
+file emojis owner > emoji
+owner PUT /custom/emoji/{emoji} {"name":"{mark}","parent":{"type":"Server","id":"{server}"}}
+file emojis owner > new_emoji
+file sounds owner > sound
+owner PUT /servers/{server}/soundboard/{sound} {"name":"{mark} sound","duration_ms":1000}
+file sounds owner > new_sound
+file stickers owner > sticker
+owner PUT /servers/{server}/stickers/{sticker} {"name":"{mark} sticker"}
+file stickers owner > new_sticker
+file attachments owner > attachment
+owner POST /channels/{private}/messages {"content":"{mark} file","attachments":["{attachment}"]}
+
+# An announcement channel, followed from another server of the same owner
+owner POST /servers/{server}/channels {"name":"{mark}-news","type":"Text"} > news=_id
+owner PATCH /channels/{news} {"announcement":true}
+owner POST /channels/{news}/messages {"content":"{mark} news"} > news_message=_id
+owner POST /servers/create {"name":"{mark} second server"} > server2=server._id room2=channels.0._id
+owner POST /channels/{news}/followers {"channel":"{room2}"} > follow=_id
+
+# Events, tickets, applications, tournaments
+owner POST /servers/{server}/events {"title":"{mark} event","starts_at":"{soon}","ends_at":"{later}","place":{"type":"Text","channel":"{channel}"}} > event=_id
+owner PUT /servers/{server}/events/{event}/link {"public":true} > event_link=link.code
+member PUT /servers/{server}/events/{event}/rsvp {"answer":"Going"}
+owner POST /servers/{server}/events {"title":"{mark} secret event","starts_at":"{soon}","ends_at":"{later}","visibility":"Invited","invited":["{friend}"],"place":{"type":"External","location":"{mark} place"}} > closed_event=_id
+owner POST /servers/{server}/events/{closed_event}/invitations {} > invitation=code
+owner POST /servers/{server}/events {"title":"{mark} draft","starts_at":"{later}","ends_at":"{latest}","draft":true,"place":{"type":"Text","channel":"{channel}"}} > draft_event=_id
+member POST /servers/{server}/tickets {"subject":"{mark} ticket"} > ticket=_id
+member POST /channels/{ticket}/messages {"content":"{mark} in the ticket"} > ticket_message=_id
+owner POST /servers/{server}/tickets/panels {"name":"{mark} panel","channel":"{channel}","components":[{"type":"Text","content":"{mark} ask us"}]} > panel=id
+owner POST /servers/{server}/member_applications/forms {"title":"{mark} form","open":true,"form":{"custom_id":"f","title":"{mark} form","components":[{"type":"Field","label":"{mark} why","component":{"type":"TextInput","custom_id":"why","style":"Short","required":false}}]}} > form=_id
+member POST /servers/{server}/member_applications/forms/{form}/apply {"answers":[{"custom_id":"why","value":"{mark} because"}]} > application=_id
+owner POST /servers/{server}/tournaments {"name":"{mark} cup","game_name":"Chess","format":"SingleElimination","max_participants":8,"registration_opens_at":"{past}","registration_closes_at":"{soon}","starts_at":"{later}","best_of":{"default":1}} > tournament=tournament._id
+owner POST /servers/{server}/tournaments/{tournament}/state {"to":"open"}
+member POST /servers/{server}/tournaments/{tournament}/register {} > participant=_id
+owner POST /servers/{server}/tournaments {"name":"{mark} running","game_name":"Chess","format":"SingleElimination","max_participants":8,"registration_opens_at":"{past}","registration_closes_at":"{soon}","starts_at":"{later}","checkin_minutes":0,"best_of":{"default":1}} > cup=tournament._id
+owner POST /servers/{server}/tournaments/{cup}/state {"to":"open"}
+owner POST /servers/{server}/tournaments/{cup}/register {} > cup_participant=_id
+member POST /servers/{server}/tournaments/{cup}/register {}
+owner POST /servers/{server}/tournaments/{cup}/state {"to":"start"}
+owner GET /servers/{server}/tournaments/{cup}/matches > match=matches.0._id
+owner POST /servers/{server}/tournaments {"name":"{mark} teams","game_name":"Chess","format":"SingleElimination","team_size":2,"max_participants":8,"registration_opens_at":"{past}","registration_closes_at":"{soon}","starts_at":"{later}","best_of":{"default":1}} > team_cup=tournament._id
+owner POST /servers/{server}/tournaments/{team_cup}/state {"to":"open"}
+owner POST /servers/{server}/tournaments/{team_cup}/register {"team_name":"{mark} squad"} > squad=_id
+owner POST /servers/{server}/tournaments/{team_cup}/teams/{squad}/invite {"user":"{member}"}
+owner PUT /servers/{server}/linked_roles/{role2} {"service":"steam"}
+
+# Private rooms between people
+owner POST /channels/create {"name":"{mark} group","users":["{member}"]} > group=_id
+owner POST /channels/{group}/messages {"content":"{mark} group message"} > group_message=_id
+owner GET /users/{member}/dm > dm=_id
+owner POST /channels/{dm}/messages {"content":"{mark} dm message"} > dm_message=_id
+
+# What belongs to the owner alone
+owner PATCH /servers/{server}/room_apps {"enabled":true}
+owner POST /bots/{bot}/room_app_links {"title":"{mark} link","custom_id":"game"} > app_link=_id
+owner PATCH /applications/{bot}/oauth {"redirect_uris":["https://example.com/"]}
+owner POST /applications/{bot}/commands {"name":"{mark}cmd","description":"{mark} command"} > command=_id
+owner POST /applications/{bot}/servers/{server}/commands {"name":"{mark}local","description":"{mark} command"} > server_command=_id
+owner POST /teams {"name":"{mark} team","tag":"{mark}","server":"{server}"} > team=_id
+owner POST /teams/{team}/invites {"user":"{member}"} > team_request=_id
+owner POST /users/@me/reminders {"message":"{message}","due_at":{soon_ms}} > reminder=_id
+owner POST /users/@me/scheduled_messages {"channel":"{channel}","content":"{mark} later","send_at":{soon_ms}} > scheduled=_id
+owner PUT /users/@me/saved/{private_message}
+file stickers owner > own_sticker
+owner PUT /users/@me/stickers/{own_sticker} {"name":"{mark} own"}
+owner PUT /users/{member}/note {"note":"{mark} note"}
+owner POST /support/tickets {"category":"other","subject":"{mark} help","body":"{mark} please help me"} > support=_id
+owner GET /auth/session/all > session=0._id
+member POST /safety/reports {"target":{"kind":"Message","id":"{message}"},"category":"Spam","description":"{mark} report"} > report=_id
+owner POST /bugs {"kind":"bug","title":"{mark} bug title","description":"{mark} a longer description of it","platform":"web"} > bug=_id
+file decorations owner > ring
+owner POST /community/decorations {"name":"{mark} ring","file":"{ring}"} > design=_id
+owner POST /plugins {"id":"dev.{mark}.thing","name":"{mark} plugin","category":"productivity"} > plugin=_id
+
+# From here on people ask to join
+owner PATCH /servers/{server} {"access":"Approval"}
+friend DELETE /servers/{server}
+friend POST /invites/{invite}
+
+@routes
+scoped GET /channels/<channel_id>/webhooks | member
+scoped POST /channels/<channel_id>/webhooks | b: {"name":"hook"} | member
+scoped DELETE /channels/<group_id>/recipients/<member_id>
+scoped PUT /channels/<group_id>/recipients/<member_id> | p: member_id=friend
+scoped GET /channels/<target>
+scoped GET /channels/<target> | p: target=private | member
+scoped GET /channels/<target> | p: target=group
+scoped GET /channels/<target> | p: target=dm
+scoped GET /channels/<target> | p: target=ticket
+scoped GET /channels/<target> | p: target=thread
+scoped PATCH /channels/<target> | b: {"name":"new"} | member
+scoped PATCH /channels/<target> | p: target=group | b: {"name":"new"}
+scoped PATCH /channels/<target> | p: target=thread | b: {"name":"new"} | member
+scoped POST /channels/<target>/accept_request | p: target=dm | c: member 400
+scoped PUT /channels/<target>/ack/<message>
+scoped PUT /channels/<target>/ack/<message> | p: target=private message=private_message | member
+own DELETE /channels/<target>/activity | why: gives up the caller's own place, if there is one
+scoped GET /channels/<target>/activity | p: target=voice
+scoped PUT /channels/<target>/activity/<kind> | p: target=voice kind==watch | c: owner 400
+scoped POST /channels/<target>/activity/watch | p: target=voice | b: {"do":"play","position_ms":0} | c: owner 400
+scoped POST /channels/<target>/call_reactions/<emoji> | p: target=voice emoji==%F0%9F%91%8D | c: owner 400
+scoped GET /channels/<target>/capture | p: target=voice
+scoped POST /channels/<target>/capture/clips | p: target=voice | b: {"file":"{attachment}","duration":1,"included":[]} | c: owner 400
+scoped PUT /channels/<target>/capture/clips | p: target=voice | b: {"on":true} | member | c: owner 400
+scoped PUT /channels/<target>/capture/consent | p: target=voice | b: {"include":true} | c: owner 400
+scoped GET /channels/<target>/capture/items | p: target=voice
+scoped DELETE /channels/<target>/capture/items/<id> | p: target=voice id=message | c: owner 404
+scoped DELETE /channels/<target>/capture/recording | p: target=voice | c: owner 400
+scoped POST /channels/<target>/capture/recording | p: target=voice | b: {} | member | c: owner 400
+scoped POST /channels/<target>/capture/recording/finish | p: target=voice | b: {"file":"{attachment}","duration":1,"included":[]} | c: owner 400
+scoped PUT /channels/<target>/end_ring/<target_user> | p: target=dm target_user=member | c: owner 400
+scoped POST /channels/<target>/invites | b: {}
+scoped POST /channels/<target>/invites | p: target=private | b: {} | member
+scoped POST /channels/<target>/join_call | p: target=voice | b: {} | c: owner 400
+scoped POST /channels/<target>/join_call | p: target=dm | b: {} | c: owner 400
+scoped POST /channels/<target>/join_call | p: target=group | b: {"recipients":["{member}"]} | c: owner 400
+scoped GET /channels/<target>/members | p: target=group
+scoped POST /channels/<target>/messages | b: {"content":"hello"}
+scoped POST /channels/<target>/messages | p: target=private | b: {"content":"hello"} | member
+scoped POST /channels/<target>/messages | p: target=group | b: {"content":"hello"}
+scoped POST /channels/<target>/messages | p: target=dm | b: {"content":"hello"}
+scoped POST /channels/<target>/messages | p: target=thread | b: {"content":"hello"}
+scoped POST /channels/<target>/messages | b: {"content":"hello","replies":[{"id":"{message}","mention":true}]}
+scoped POST /channels/<target>/messages | b: {"content":"hello","replies":[{"id":"{private_message}","mention":true,"fail_if_not_exists":false}]}
+scoped POST /channels/<target>/messages | b: {"content":"hello :{emoji}: <@{member}> <%{role}> <#{private}>"} | mixes | why: an id in a text is only text; who sees it looks it up with their own rights
+scoped POST /channels/<target>/messages | b: {"sticker":"{sticker}"}
+scoped DELETE /channels/<target>/messages/<msg> | member
+scoped DELETE /channels/<target>/messages/<msg> | p: target=dm msg=dm_message | member
+scoped GET /channels/<target>/messages/<msg>
+scoped GET /channels/<target>/messages/<msg> | p: target=private msg=private_message | member
+scoped GET /channels/<target>/messages/<msg> | p: target=thread msg=thread_message
+scoped GET /channels/<target>/messages/<msg> | p: target=ticket msg=ticket_message
+scoped GET /channels/<target>/messages/<msg> | p: target=group msg=group_message
+scoped GET /channels/<target>/messages/<msg> | p: target=dm msg=dm_message
+scoped PATCH /channels/<target>/messages/<msg> | b: {"content":"new"} | member
+scoped DELETE /channels/<target>/messages/<msg>/embeds | member
+scoped DELETE /channels/<target>/messages/<msg>/pin | p: msg=pinned | member
+scoped POST /channels/<target>/messages/<msg>/pin | member
+scoped GET /channels/<target>/messages/<msg>/polls/answers/<answer>/voters?<options..> | p: msg=poll
+scoped DELETE /channels/<target>/messages/<msg>/polls/answers/<answer>/votes/@me | p: msg=poll
+scoped PUT /channels/<target>/messages/<msg>/polls/answers/<answer>/votes/@me | p: msg=poll
+scoped POST /channels/<target>/messages/<msg>/polls/end | p: msg=poll | member
+scoped DELETE /channels/<target>/messages/<msg>/reactions | member
+scoped PUT /channels/<target>/messages/<msg>/reactions/<emoji> | p: emoji==%F0%9F%91%8D
+scoped PUT /channels/<target>/messages/<msg>/reactions/<emoji> | p: target=private msg=private_message emoji==%F0%9F%91%8D | member
+scoped GET /channels/<target>/posts?<options..> | p: target=forum
+scoped DELETE /channels/<target>/messages/<msg>/reactions/<emoji>?<options..> | p: emoji==%F0%9F%91%8D
+scoped DELETE /channels/<target>/messages/bulk | b: {"ids":["{message}","{member_message}"]} | member
+scoped POST /channels/<target>/messages/forward | b: {"channel":"{channel}","message":"{message}"}
+scoped POST /channels/<target>/messages/forward | b: {"channel":"{private}","message":"{private_message}"} | member
+scoped GET /channels/<target>/messages?<options..>
+scoped GET /channels/<target>/messages?<options..> | q: include_users=true&nearby={private_message} | p: target=private | member
+scoped GET /channels/<target>/messages?<options..> | p: target=private | q: include_users=true | member
+scoped GET /channels/<target>/messages?<options..> | p: target=group
+scoped GET /channels/<target>/messages?<options..> | p: target=dm
+scoped GET /channels/<target>/messages?<options..> | p: target=thread
+scoped GET /channels/<target>/messages?<options..> | p: target=ticket
+scoped PUT /channels/<target>/permissions/<role_id> | b: {"permissions":{"allow":0,"deny":0}} | member
+scoped PUT /channels/<target>/permissions/default | b: {"permissions":{"allow":0,"deny":0}} | member
+scoped PUT /channels/<target>/permissions/default | p: target=group | b: {"permissions":0} | member
+scoped PUT /channels/<target>/permissions/members/<user_id> | b: {"permissions":{"allow":0,"deny":0}} | member
+scoped POST /channels/<target>/permissions/sync | p: target=other_channel | member
+scoped PATCH /channels/<target>/room | p: target=voice | b: {"locked":true} | c: owner 400
+scoped DELETE /channels/<target>/room/guests/<member> | p: target=voice | c: owner 400
+scoped PUT /channels/<target>/room/guests/<member> | p: target=voice | c: owner 400
+scoped DELETE /channels/<target>/room/muted/<member> | p: target=voice | c: owner 400
+scoped PUT /channels/<target>/room/muted/<member> | p: target=voice | c: owner 400
+scoped PUT /channels/<target>/room/removed/<member> | p: target=voice | c: owner 400
+scoped GET /channels/<target>/room_apps | p: target=voice
+scoped POST /channels/<target>/room_apps/<app> | p: target=voice app=bot | b: {"test":true} | c: owner 400
+scoped POST /channels/<target>/room_apps/<app>/authenticate | p: target=voice app=bot | b: {"session":"{new}","access_token":"nothing"} | c: owner 404
+scoped POST /channels/<target>/room_apps/<app>/authorize | p: target=voice app=bot | b: {"session":"{new}","scopes":["identify"],"code_challenge":"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM","code_challenge_method":"S256"} | c: owner 400
+scoped GET /channels/<target>/room_apps/<app>/friends?<session> | p: target=voice app=bot | q: session={new} | c: owner 400
+scoped POST /channels/<target>/room_apps/<app>/launch_token | p: target=voice app=bot | b: {"session":"{new}"} | c: owner 400
+scoped POST /channels/<target>/rooms | p: target=voice | c: owner 400
+scoped POST /channels/<target>/search | b: {"query":"message"}
+scoped POST /channels/<target>/search | p: target=private | b: {"query":"message"} | member
+scoped POST /channels/<target>/search | p: target=dm | b: {"query":"message"}
+scoped POST /channels/<target>/soundboard/<sound_id> | p: target=voice | c: owner 400
+scoped DELETE /channels/<target>/stage | p: target=stage | member
+scoped GET /channels/<target>/stage | p: target=stage
+scoped PATCH /channels/<target>/stage | p: target=stage | b: {"topic":"new"} | member
+scoped PUT /channels/<target>/stage/hand | p: target=stage | c: owner 400
+scoped DELETE /channels/<target>/stage/hands/<member> | p: target=stage
+scoped DELETE /channels/<target>/stage/speakers/<member> | p: target=stage
+scoped PUT /channels/<target>/stage/speakers/<member> | p: target=stage | c: owner 400
+scoped PUT /channels/<target>/stream_preview | p: target=voice | b: {"image":"{png}"} | c: owner 400 | harmless | why: works only on the own screen share in this call; who may join is asked when joining
+scoped GET /channels/<target>/stream_preview/<member> | p: target=voice | c: owner 404
+scoped PATCH /channels/<target>/thread | p: target=thread | b: {"name":"new"} | member
+scoped POST /channels/<target>/threads | b: {"name":"new"}
+scoped POST /channels/<target>/threads | b: {"name":"new","message":"{message}"}
+scoped POST /channels/<target>/threads | p: target=private | b: {"name":"new","message":"{private_message}"} | member
+scoped GET /channels/<target>/threads?<archived>&<before>&<limit>
+scoped GET /channels/<target>/threads?<archived>&<before>&<limit> | p: target=forum
+scoped POST /channels/<target>/typing
+scoped PATCH /channels/<target>/voice_state | p: target=voice | b: {"muted":true} | c: owner 400 | harmless | why: works only on the own place in this call; who may join is asked when joining
+scoped PUT /channels/<target>/voice_status | p: target=voice | b: {"status":"new"} | c: owner 400
+scoped DELETE /channels/<target>?<options..> | member
+scoped DELETE /channels/<target>?<options..> | p: target=private | member
+scoped DELETE /channels/<target>?<options..> | p: target=group
+scoped DELETE /channels/<target>?<options..> | p: target=thread | member
+own POST /channels/create | b: {"name":"mine","users":[]}
+scoped POST /channels/create | b: {"name":"mine","users":["{member}"]}
+scoped POST /channels/<target>/e2ee/commit | p: target=dm | b: {"epoch":0,"commit":"AA=="} | c: owner 400
+scoped GET /channels/<target>/e2ee/commits?<options..> | p: target=dm
+scoped GET /channels/<target>/e2ee/group_info | p: target=dm
+
+scoped DELETE /servers/<server>/bans/<target> | p: target=banned | member
+scoped PUT /servers/<server>/bans/<target> | p: target=member | b: {} | member | mixes | why: people are banned by id before they ever join
+scoped POST /servers/<server>/channels | b: {"name":"new"} | member
+scoped POST /servers/<server>/channels | b: {"name":"new","category":"{category}"} | member
+scoped DELETE /servers/<server>/discover | member | c: owner 404
+scoped GET /servers/<server>/discover | member | c: owner 404
+scoped PATCH /servers/<server>/discover | b: {"tags":["games"]} | member | c: owner 404
+scoped PUT /servers/<server>/discover | b: {"tags":["games"]} | member | c: owner 400
+scoped POST /servers/<server_id>/lobby/answers | b: {"question":"question","option":"option"} | c: member
+scoped DELETE /servers/<server_id>/lobby/answers/<question>/<option> | p: question==question option==option | c: member
+scoped DELETE /servers/<server_id>/members/<member_id> | p: member_id=bot | member
+scoped DELETE /servers/<server_id>/members/<member_id>
+scoped PATCH /servers/<server_id>/members/<member_id> | b: {"nickname":"new"}
+scoped PATCH /servers/<server_id>/members/<member_id> | p: member_id=bot | b: {"nickname":"new"} | member
+scoped PATCH /servers/<server_id>/members/<member_id> | b: {"roles":["{role}"]} | member
+scoped PATCH /servers/<server_id>/members/<member_id> | b: {"timeout":"{soon}"} | member
+scoped GET /servers/<server_id>/members/<member_id>?<roles> | q: roles=true
+scoped DELETE /servers/<server_id>/vanity | member
+scoped PUT /servers/<server_id>/vanity | b: {"code":"a-new-name"} | member | c: owner 403
+scoped GET /servers/<server_id>/vanity/eligibility | member
+scoped PATCH /servers/<target> | b: {"name":"new"} | member
+scoped PATCH /servers/<target> | b: {"owner":"{member}"} | ticket | member
+scoped PATCH /servers/<target> | b: {"rules_channel":"{private}"} | member
+scoped PATCH /servers/<target> | b: {"system_messages":{"user_joined":"{private}"}} | member
+scoped PATCH /servers/<target> | b: {"categories":[{"id":"cat","title":"new","channels":["{private}"]}]} | member
+scoped PATCH /servers/<target> | b: {"tickets":{"enabled":true,"staff_roles":["{role}"],"log_channel":"{private}"}} | member
+scoped PATCH /servers/<target> | b: {"tournaments":{"enabled":true,"announce_channel":"{private}"}} | member
+scoped PATCH /servers/<target> | b: {"lobby":{"enabled":true,"channels":["{private}"],"staff_roles":["{role}"],"onboarding":[{"id":"q","question":"q","options":[{"id":"o","label":"o","role":"{role}"}]}]}} | member
+scoped PUT /servers/<target>/ack
+scoped GET /servers/<target>/audit_logs?<options..> | member
+scoped GET /servers/<target>/automod | member
+scoped PUT /servers/<target>/automod | b: {"rules":[{"id":"r1","name":"r","enabled":true,"trigger":{"type":"Keywords","words":["bad"]},"actions":{"block":true,"alert_channel":"{private}"},"exempt_roles":["{role}"],"exempt_channels":["{channel}"]}]} | member
+scoped GET /servers/<target>/bans | member
+scoped PATCH /servers/<target>/categories/<category_id> | b: {"title":"new"} | member
+scoped PUT /servers/<target>/categories/<category_id>/permissions/<role_id> | b: {"permissions":{"allow":0,"deny":0}} | member
+scoped PUT /servers/<target>/categories/<category_id>/permissions/default | b: {"permissions":{"allow":0,"deny":0}} | member
+scoped GET /servers/<target>/emojis
+scoped POST /servers/<target>/events | b: {"title":"new","starts_at":"{soon}","ends_at":"{later}","place":{"type":"Text","channel":"{private}"}} | member
+scoped POST /servers/<target>/events | b: {"title":"new","starts_at":"{soon}","ends_at":"{later}","visibility":"Roles","visible_roles":["{role}"],"co_organisers":["{member}"],"place":{"type":"External","location":"here"}} | member
+scoped GET /servers/<target>/events/<event>
+scoped GET /servers/<target>/events/<event> | p: event=closed_event | member
+scoped GET /servers/<target>/events/<event> | p: event=draft_event | member
+scoped PATCH /servers/<target>/events/<event> | b: {"title":"new"} | member
+scoped DELETE /servers/<target>/events/<event>/attendees/<attendee> | member
+scoped POST /servers/<target>/events/<event>/attendees/<attendee>/seat?<options..> | member | c: owner 400
+scoped GET /servers/<target>/events/<event>/attendees?<options..>
+scoped GET /servers/<target>/events/<event>/attendees?<options..> | p: event=closed_event | member
+scoped POST /servers/<target>/events/<event>/cancel?<options..> | member
+scoped POST /servers/<target>/events/<event>/copy | member
+scoped POST /servers/<target>/events/<event>/end | member | c: owner 400
+scoped DELETE /servers/<target>/events/<event>/interested
+scoped PUT /servers/<target>/events/<event>/interested
+scoped GET /servers/<target>/events/<event>/interested?<options..>
+scoped GET /servers/<target>/events/<event>/invitations | p: event=closed_event | member
+scoped POST /servers/<target>/events/<event>/invitations | p: event=closed_event | b: {} | member
+scoped DELETE /servers/<target>/events/<event>/invitations/<code> | p: event=closed_event code=invitation | member
+scoped DELETE /servers/<target>/events/<event>/link | member
+scoped PUT /servers/<target>/events/<event>/link | b: {"public":true} | member
+scoped PUT /servers/<target>/events/<event>/notices | b: {"muted":true} | c: owner 400
+scoped POST /servers/<target>/events/<event>/publish | p: event=draft_event | member
+scoped DELETE /servers/<target>/events/<event>/rsvp | c: member
+scoped PUT /servers/<target>/events/<event>/rsvp | b: {"answer":"Going"}
+scoped PUT /servers/<target>/events/<event>/rsvp | p: event=closed_event | b: {"answer":"Going"} | member
+scoped POST /servers/<target>/events/<event>/start | member
+scoped GET /servers/<target>/events/<event>/stats | member
+scoped DELETE /servers/<target>/events/<event>?<options..> | member
+scoped GET /servers/<target>/events/clashes?<options..> | q: starts_at={soon}&channel={channel}
+scoped GET /servers/<target>/events?<options..>
+scoped GET /servers/<target>/insights?<options..> | member
+scoped GET /servers/<target>/invites | member
+scoped GET /servers/<target>/join_requests | member
+scoped POST /servers/<target>/join_requests/<applicant>/approve | p: applicant=friend | member
+scoped POST /servers/<target>/join_requests/<applicant>/reject | p: applicant=friend | member
+own DELETE /servers/<target>/join_requests/@me
+own GET /servers/<target>/join_requests/@me
+scoped GET /servers/<target>/linked_roles
+scoped DELETE /servers/<target>/linked_roles/<role_id> | p: role_id=role2 | member
+scoped PUT /servers/<target>/linked_roles/<role_id> | b: {"service":"steam"} | member
+scoped DELETE /servers/<target>/linked_roles/<role_id>/claim | p: role_id=role2 | c: member
+scoped POST /servers/<target>/linked_roles/<role_id>/claim | p: role_id=role2 | c: member 403
+scoped DELETE /servers/<target>/member_applications/<application> | c: member
+scoped GET /servers/<target>/member_applications/<application>
+scoped POST /servers/<target>/member_applications/<application>/accept | b: {} | member
+scoped POST /servers/<target>/member_applications/<application>/notes | b: {"text":"new"} | member
+scoped POST /servers/<target>/member_applications/<application>/refuse | b: {} | member
+scoped POST /servers/<target>/member_applications/<application>/vote | b: {"vote":"Yes"} | member
+scoped GET /servers/<target>/member_applications/forms
+scoped POST /servers/<target>/member_applications/forms | b: {"title":"new","roles_on_accept":["{role}"],"reviewer_roles":["{role2}"],"form":{"custom_id":"f","title":"f","components":[{"type":"Field","label":"why","component":{"type":"TextInput","custom_id":"why","style":"Short","required":false}}]}} | member
+scoped DELETE /servers/<target>/member_applications/forms/<form> | member
+scoped PATCH /servers/<target>/member_applications/forms/<form> | b: {"title":"new","roles_on_accept":["{role}"]} | member
+scoped POST /servers/<target>/member_applications/forms/<form>/apply | b: {"answers":[{"custom_id":"why","value":"because"}]} | c: member 409
+scoped POST /servers/<target>/member_applications/forms/<form>/panel | b: {"channel":"{channel}"} | member
+scoped GET /servers/<target>/member_applications?<form>&<status>&<after>&<limit> | member
+scoped GET /servers/<target>/members?<options..>
+scoped GET /servers/<target>/members_experimental_query?<options..> | q: query=a&experimental_api=true
+scoped POST /servers/<target>/messages/search | b: {"query":"message"}
+scoped POST /servers/<target>/messages/search | b: {"query":"message","channels":["{private}"]}
+scoped POST /servers/<target>/messages/search | b: {"query":"message","channels":["{private}"]} | member | harmless | why: a member who cannot see the room finds nothing in it
+scoped GET /servers/<target>/on_join | member
+scoped PUT /servers/<target>/on_join | b: {"roles":["{role}"],"welcome":{"channel":"{channel}","content":"hello"}} | member
+scoped GET /servers/<target>/perks
+scoped PUT /servers/<target>/perks | b: {"order":[]} | member
+scoped DELETE /servers/<target>/perks/<perk> | p: perk==server_tag | member
+scoped PUT /servers/<target>/perks/<perk> | p: perk==server_tag | member | c: owner 403
+scoped PUT /servers/<target>/permissions/<role_id> | b: {"permissions":{"allow":0,"deny":0}} | member
+scoped PUT /servers/<target>/permissions/default | b: {"permissions":0} | member
+scoped GET /servers/<target>/profile
+scoped POST /servers/<target>/roles | b: {"name":"new"} | member
+scoped DELETE /servers/<target>/roles/<role_id> | member
+scoped GET /servers/<target>/roles/<role_id>
+scoped PATCH /servers/<target>/roles/<role_id> | b: {"name":"new"} | member
+scoped PATCH /servers/<target>/roles/ranks | b: {"ranks":["{role}","{role2}","{adminrole}"]} | member
+scoped PATCH /servers/<target>/room_apps | b: {} | member
+scoped POST /servers/<target>/rules/accept
+scoped PUT /servers/<target>/safety/pause | b: {"invites_hours":1} | member
+scoped GET /servers/<target>/soundboard
+scoped DELETE /servers/<target>/soundboard/<sound_id> | member
+scoped PATCH /servers/<target>/soundboard/<sound_id> | b: {"name":"new"} | member
+scoped PUT /servers/<target>/soundboard/<sound_id> | p: sound_id=new_sound | b: {"name":"new","duration_ms":1000} | member
+scoped PUT /servers/<target>/soundboard/library/<library_id> | p: library_id==airhorn | b: {} | member | c: owner 404
+scoped GET /servers/<target>/stickers
+scoped DELETE /servers/<target>/stickers/<sticker_id> | member
+scoped PATCH /servers/<target>/stickers/<sticker_id> | b: {"name":"new"} | member
+scoped PUT /servers/<target>/stickers/<sticker_id> | p: sticker_id=new_sticker | b: {"name":"new"} | member
+scoped POST /servers/<target>/tickets | b: {"subject":"new"}
+scoped DELETE /servers/<target>/tickets/<channel> | p: channel=ticket | member | c: owner 400
+scoped DELETE /servers/<target>/tickets/<channel>/claim | p: channel=ticket | member
+scoped PUT /servers/<target>/tickets/<channel>/claim | p: channel=ticket | member
+scoped POST /servers/<target>/tickets/<channel>/close | p: channel=ticket | b: {}
+scoped POST /servers/<target>/tickets/<channel>/remind | p: channel=ticket
+scoped POST /servers/<target>/tickets/<channel>/reopen | p: channel=ticket
+scoped POST /servers/<target>/tickets/panels | member | b: {"name":"new","channel":"{channel}","components":[{"type":"Text","content":"ask us"}]}
+scoped DELETE /servers/<target>/tickets/panels/<panel> | member
+scoped PATCH /servers/<target>/tickets/panels/<panel> | member | b: {"name":"new","channel":"{channel}","components":[{"type":"Text","content":"ask us"}]}
+scoped POST /servers/<target>/tickets/rooms | b: {"name":"new","category":"{category}"} | member
+scoped POST /servers/<target>/tournaments | b: {"name":"new","game_name":"Chess","format":"SingleElimination","max_participants":8,"registration_opens_at":"{past}","registration_closes_at":"{soon}","starts_at":"{later}","best_of":{"default":1},"announce_channel":"{channel}","participant_role":"{role}","referees":["{member}"]} | member
+scoped GET /servers/<target>/tournaments/<id> | p: id=tournament
+scoped PATCH /servers/<target>/tournaments/<id> | p: id=tournament | b: {"name":"new"} | member
+scoped GET /servers/<target>/tournaments/<id>/calendar.ics | p: id=tournament
+scoped POST /servers/<target>/tournaments/<id>/checkin | p: id=tournament | c: member 409
+scoped POST /servers/<target>/tournaments/<id>/clone | p: id=tournament | b: {} | member
+scoped POST /servers/<target>/tournaments/<id>/commentary/match | p: id=cup | b: {"match":"{match}"} | member | c: owner 409
+scoped POST /servers/<target>/tournaments/<id>/commentary/open | p: id=cup | member | c: owner 409
+scoped GET /servers/<target>/tournaments/<id>/log?<options..> | p: id=tournament | member
+scoped GET /servers/<target>/tournaments/<id>/matches | p: id=cup
+scoped POST /servers/<target>/tournaments/<id>/matches/<m>/ready | p: id=cup
+scoped POST /servers/<target>/tournaments/<id>/matches/<m>/report | p: id=cup | b: {"score_a":1,"score_b":0}
+scoped POST /servers/<target>/tournaments/<id>/matches/<m>/resolve | p: id=cup | b: {"score_a":1,"score_b":0,"winner":"{cup_participant}","reason":"because"} | member | c: owner 409
+scoped POST /servers/<target>/tournaments/<id>/matches/<m>/schedule | p: id=cup | b: {"at":"{latest}"} | c: owner 400
+scoped POST /servers/<target>/tournaments/<id>/matches/<m>/stream | p: id=cup | b: {"url":"https://www.twitch.tv/someone"}
+scoped POST /servers/<target>/tournaments/<id>/matches/<m>/veto | p: id=cup | b: {"map":"x"} | c: owner 409
+scoped GET /servers/<target>/tournaments/<id>/mvp | p: id=cup | c: owner 409
+scoped POST /servers/<target>/tournaments/<id>/mvp | p: id=cup | b: {"user":"{member}"} | c: owner 409
+scoped POST /servers/<target>/tournaments/<id>/participants/<participant>/approve | p: id=tournament | member | c: owner 409
+scoped POST /servers/<target>/tournaments/<id>/participants/<participant>/disqualify | p: id=tournament | b: {"reason":"because"} | member
+scoped POST /servers/<target>/tournaments/<id>/participants/<participant>/reject | p: id=tournament | b: {} | member
+scoped GET /servers/<target>/tournaments/<id>/participants?<options..> | p: id=tournament
+scoped PUT /servers/<target>/tournaments/<id>/referees | p: id=tournament | b: {"referees":["{member}"]} | member
+scoped DELETE /servers/<target>/tournaments/<id>/register | p: id=tournament | c: member
+scoped POST /servers/<target>/tournaments/<id>/register | p: id=tournament | b: {}
+scoped PUT /servers/<target>/tournaments/<id>/seeds | p: id=tournament | b: {"order":["{participant}"]} | member
+scoped POST /servers/<target>/tournaments/<id>/state | p: id=tournament | b: {"to":"cancel"} | member
+scoped POST /servers/<target>/tournaments/<id>/teams/<participant>/accept | p: id=team_cup participant=squad | b: {} | c: member
+scoped POST /servers/<target>/tournaments/<id>/teams/<participant>/invite | p: id=team_cup participant=squad | b: {"user":"{bot}"} | c: owner 400
+scoped DELETE /servers/<target>/tournaments/<id>/teams/<participant>/invites/<invited> | p: id=team_cup participant=squad invited=member
+scoped POST /servers/<target>/tournaments/<id>/teams/<participant>/leave | p: id=team_cup participant=squad | c: owner 409
+scoped POST /servers/<target>/tournaments/<id>/teams/<participant>/substitutes | p: id=team_cup participant=squad | b: {"user":"{member}"} | mixes | why: a captain asks anyone to be a substitute; they accept or not
+scoped DELETE /servers/<target>/tournaments/<id>/teams/<participant>/substitutes/<sub> | p: id=team_cup participant=squad sub=member | c: owner 404
+scoped POST /servers/<target>/tournaments/<id>/teams/<participant>/swap | p: id=team_cup participant=squad | b: {"out":"{owner}","in":"{member}"} | c: owner 400
+scoped GET /servers/<target>/tournaments?<options..> | harmless | why: tournaments made public are listed to everyone, the others to members
+scoped GET /servers/<target>/webhooks | member
+own DELETE /servers/<target>?<options..> | ticket
+scoped DELETE /servers/<target>?<options..> | ticket
+scoped GET /servers/<target>?<options..> | q: include_channels=true
+own POST /servers/create | b: {"name":"mine"}
+own POST /servers/import | b: {"name":"mine","structure":{}}
+scoped POST /servers/import | b: {"name":"mine","structure":{},"into":"{server}"} | member | c: owner 409
+own POST /servers/import/preview | b: {"text":"{}"} | c: none
+scoped GET /servers/<server_id>/commands?<channel>&<room_apps>
+scoped GET /servers/<server_id>/commands?<channel>&<room_apps> | q: channel={private}
+scoped GET /servers/<server_id>/applications | member
+scoped DELETE /servers/<server_id>/applications/<application_id> | member
+scoped GET /servers/<server_id>/applications/<application_id>/commands | member
+scoped GET /servers/<server_id>/applications/<application_id>/permissions | member
+scoped PUT /servers/<server_id>/applications/<application_id>/permissions | b: {"permissions":[{"id":"{role}","type":"Role","permission":true}]} | member
+scoped PUT /servers/<server_id>/applications/<application_id>/commands/<command_id>/permissions | b: {"permissions":[{"id":"{role}","type":"Role","permission":true}]} | member
+scoped GET /servers/<target>/teams
+
+public GET /invites/event/<path> | p: path=event_link | c: none | why: a public event link is a page anybody may open
+public GET /invites/event/<path> | p: path==nothing | c: none | why: a public event link is a page anybody may open
+own POST /invites/event/<code> | p: code=invitation | mixes | why: whoever holds the code of an event invitation joins with it
+
+public GET / | c: none | why: names and switches of the instance, for every client before sign-in
+public GET /gateway/schema | c: none | why: the published description of gateway events
+
+# Accounts and sessions: always the caller's own, or proved by a code sent to them
+own GET /auth/account
+own PATCH /auth/account/age | b: {"birth_month":"2000-01"}
+public GET /auth/account/change-request/<token> | p: token==nothing | c: none | why: proved by the token from the email
+public POST /auth/account/change-request/<token> | p: token==nothing | b: {"accept":true} | c: none | why: proved by the token from the email
+own PATCH /auth/account/change/email | b: {"email":"other@example.com","current_password":"wrong"}
+own PATCH /auth/account/change/password | b: {"password":"another password","current_password":"wrong"}
+public POST /auth/account/create | b: {"email":"someone@example.com","password":"a long password here"} | c: none | why: signing up
+own GET /auth/account/data-export
+own POST /auth/account/data-export | ticket
+own GET /auth/account/data-export/download
+own POST /auth/account/delete | ticket
+public PUT /auth/account/delete | b: {"token":"nothing"} | c: none | why: proved by the token from the email
+own POST /auth/account/disable | ticket
+public POST /auth/account/join | b: {"email":"someone@example.com","display_name":"someone","birth_month":"2000-01","invite":"{invite}"} | c: none | why: signing up with an invite link
+public PATCH /auth/account/reset_password | b: {"token":"nothing","password":"a long password here"} | c: none | why: proved by the token from the email
+public POST /auth/account/reset_password | b: {"email":"someone@example.com"} | c: none | why: asks for the email; the answer is the same for every address
+public POST /auth/account/reverify | b: {"email":"someone@example.com"} | c: none | why: asks for the email; the answer is the same for every address
+public POST /auth/account/revert_email/<id>/<token> | p: id=owner token==nothing | c: none | why: proved by the token from the email
+public GET /auth/account/verify/<code> | p: code==nothing | c: none | why: proved by the code from the email
+public POST /auth/account/verify/<code> | p: code==nothing | b: {} | c: none | why: proved by the code from the email
+own GET /auth/mfa
+own GET /auth/mfa/methods
+own PATCH /auth/mfa/recovery | ticket
+own POST /auth/mfa/recovery | ticket
+public PUT /auth/mfa/ticket | b: {"password":"wrong"} | c: none | why: takes the session or an unfinished sign-in; a wrong password is refused
+own DELETE /auth/mfa/totp | ticket
+own POST /auth/mfa/totp | ticket
+own PUT /auth/mfa/totp | b: {"totp_code":"000000"}
+own GET /auth/passkey
+own DELETE /auth/passkey/<id> | p: id=new | ticket
+own PATCH /auth/passkey/<id> | p: id=new | b: {"name":"key"} | ticket
+public POST /auth/passkey/challenge | c: none | why: starts a sign-in
+own POST /auth/passkey/register | b: {"name":"key","client_data_json":"AA","authenticator_data":"AA"} | ticket
+own POST /auth/passkey/register/challenge | ticket
+scoped DELETE /auth/session/<id> | p: id=session | member | ticket
+scoped PATCH /auth/session/<id> | p: id=session | b: {"friendly_name":"new"} | member
+own GET /auth/session/all
+own DELETE /auth/session/all?<revoke_self>
+public POST /auth/session/handoff | b: {"name":"new"} | c: none | why: a new device asks to be let in; only a signed-in one can allow it
+own GET /auth/session/handoff/<code> | p: code==nothing
+own POST /auth/session/handoff/<code>/allow | p: code==nothing
+public POST /auth/session/handoff/<code>/claim | p: code==nothing | b: {"secret":"nothing"} | c: none | why: proved by the secret of the device that asked
+public POST /auth/session/login | b: {"email":"someone@example.com","password":"wrong"} | c: none | why: signing in
+own POST /auth/session/logout
+own POST /auth/session/proxy_ticket
+
+# People
+scoped GET /users/<target> | open: stranger rival rivalbot banned removed friend | why: a profile name is shown to who writes to you; private accounts are tested apart | harmless
+own PATCH /users/<target> | p: target==@me | b: {"display_name":"new"}
+scoped PATCH /users/<target> | p: target=bot | b: {"display_name":"new"} | member
+scoped PATCH /users/<target> | p: target=member | b: {"display_name":"new"} | c: member
+own PUT /users/<target>/block | p: target=stranger
+own DELETE /users/<target>/block | p: target=stranger
+public GET /users/<target>/default_avatar | c: none | why: a picture drawn from the id
+own GET /users/<target>/dm?<captcha>
+public GET /users/<target>/flags | c: none | why: marks of the platform on an account, shown to everybody
+own DELETE /users/<target>/friend
+own PUT /users/<target>/friend?<captcha> | mixes | why: anyone may be asked to be friends; their settings decide
+own DELETE /users/<target>/ignore
+own PUT /users/<target>/ignore | mixes | why: anyone may be ignored; it is kept with the one who ignores
+own GET /users/<target>/mutual
+own GET /users/<target>/note
+own PUT /users/<target>/note | b: {"note":"new"} | mixes | why: a private note about anyone, kept with the one who writes it
+own GET /users/<target>/profile
+own GET /users/<target>/tournaments?<options..>
+own GET /users/<target>/teams
+own GET /users/@me
+own GET /users/@me/events?<options..>
+own GET /users/@me/team-requests
+own GET /users/@me/change-requests
+own POST /users/@me/change-requests/<id> | p: id=new | b: {"accept":true}
+own GET /users/@me/connections
+own DELETE /users/@me/connections/<service> | p: service==github
+own PATCH /users/@me/connections/<service> | p: service==github | b: {"shown":true}
+own POST /users/@me/connections/<service>/finish | p: service==github | b: {"state":"nothing","code":"nothing"}
+own POST /users/@me/connections/<service>/refresh | p: service==github
+own POST /users/@me/connections/<service>/start | p: service==github | b: {"origin":"https://example.com"}
+own DELETE /users/@me/connections/bluesky
+own PATCH /users/@me/connections/bluesky | b: {"shown":true}
+own POST /users/@me/connections/bluesky/finish | b: {"handle":"nobody.invalid"}
+own POST /users/@me/connections/bluesky/start | b: {"handle":"nobody.invalid"}
+own DELETE /users/@me/connections/steam
+own PATCH /users/@me/connections/steam | b: {"shown":true}
+own POST /users/@me/connections/steam/finish | b: {"state":"nothing","params":{}}
+own POST /users/@me/connections/steam/refresh
+own POST /users/@me/connections/steam/start | b: {"origin":"https://example.com"}
+own GET /users/@me/friend_requests/spam
+own GET /users/@me/ignored
+own GET /users/@me/mentions?<limit>
+own GET /users/@me/notes
+own GET /users/@me/privacy
+own PATCH /users/@me/privacy | b: {"share_activity":true}
+own GET /users/@me/reminders
+scoped POST /users/@me/reminders | b: {"message":"{private_message}","due_at":{soon_ms}} | member
+scoped DELETE /users/@me/reminders/<reminder_id> | p: reminder_id=reminder | member
+scoped PATCH /users/@me/reminders/<reminder_id> | p: reminder_id=reminder | b: {"due_at":{soon_ms}} | member
+own GET /users/@me/room_apps
+own DELETE /users/@me/room_apps/<app> | p: app=bot
+own DELETE /users/@me/saved/<message_id> | p: message_id=message
+scoped PUT /users/@me/saved/<message_id> | p: message_id=private_message | member
+scoped PUT /users/@me/saved/<message_id> | p: message_id=dm_message
+own GET /users/@me/saved?<before>&<limit>&<query>
+own GET /users/@me/scheduled_messages
+scoped POST /users/@me/scheduled_messages | b: {"channel":"{private}","content":"later","send_at":{soon_ms}} | member
+scoped DELETE /users/@me/scheduled_messages/<id> | p: id=scheduled | member
+scoped PATCH /users/@me/scheduled_messages/<id> | p: id=scheduled | b: {"content":"new"} | member
+own GET /users/@me/server_tags
+own GET /users/@me/stickers
+scoped DELETE /users/@me/stickers/<sticker_id> | p: sticker_id=own_sticker | member
+scoped PATCH /users/@me/stickers/<sticker_id> | p: sticker_id=own_sticker | b: {"name":"new"} | member
+scoped PUT /users/@me/stickers/<sticker_id> | p: sticker_id=new_sticker | b: {"name":"new"} | member
+scoped PUT /users/@me/stickers/from/<message_id> | p: message_id=private_message | member | c: owner 404
+own PATCH /users/@me/username | b: {"username":"newname","password":"wrong"}
+own GET /users/dms
+own POST /users/friend | b: {"username":"nobody#0000"}
+
+# Bots and applications
+scoped DELETE /bots/<bot_id> | member | ticket
+scoped GET /bots/<bot_id> | member
+scoped PATCH /bots/<bot_id> | b: {"public":true} | member
+scoped DELETE /bots/<bot_id>/discover | member | c: owner 404
+scoped GET /bots/<bot_id>/discover | member | c: owner 404
+scoped PATCH /bots/<bot_id>/discover | b: {"tags":["games"]} | member | c: owner 404
+scoped PUT /bots/<bot_id>/discover | b: {"tags":["games"]} | member | c: owner 400
+scoped DELETE /bots/<bot_id>/official_server | member
+scoped PUT /bots/<bot_id>/official_server | b: {"server":"{server}"} | member | c: owner 403
+scoped POST /bots/<bot_id>/token/reset | ticket | member
+scoped GET /bots/<target>/commands | member
+scoped DELETE /bots/<target>/interactions/endpoint | member
+scoped PUT /bots/<target>/interactions/endpoint | b: {"url":"https://endpoint.invalid/x"} | member | ticket | c: owner 400
+scoped POST /bots/<target>/interactions/secret | member | ticket
+scoped GET /bots/<target>/invite | member
+scoped POST /bots/<target>/invite?<permissions> | b: {"server":"{server}"} | member | c: owner 409
+scoped DELETE /bots/<target>/room_app | member
+scoped GET /bots/<target>/room_app | member
+scoped PUT /bots/<target>/room_app | member | b: {"developer":"me","description":"new","max_people":4,"mappings":[{"prefix":"/","target":"https://game.example.com"}],"platforms":["desktop"],"places":["voice"]}
+scoped GET /bots/<target>/room_app/days?<days> | member
+scoped POST /bots/<target>/room_app/pause | member | b: {"paused":true}
+scoped POST /bots/<target>/room_app/submit | member | c: owner 400
+scoped POST /bots/<target>/room_app/verify_host | b: {"host":"host.invalid","method":"dns"} | member | c: owner 400
+scoped GET /bots/<target>/room_app_links | member
+scoped POST /bots/<target>/room_app_links | b: {"title":"new"} | member
+scoped DELETE /bots/<target>/room_app_links/<link> | p: link=app_link | member
+scoped DELETE /bots/<target>/verification | member | c: owner 400
+scoped GET /bots/<target>/verification | member
+scoped PATCH /bots/<target>/verification | member | b: {"statement":"a longer statement of what the bot does","resubmit":true} | c: owner 400
+scoped POST /bots/<target>/verification | member | b: {"statement":"a longer statement of what the bot does","privacy_policy_url":"https://example.com/p","terms_of_service_url":"https://example.com/t"}
+own GET /bots/@me
+own POST /bots/create | b: {"name":"mybot"}
+scoped POST /applications/<application_id>/commands | b: {"name":"new","description":"new"} | member
+scoped PUT /applications/<application_id>/commands | b: [{"name":"new","description":"new"}] | member
+scoped DELETE /applications/<application_id>/commands/<command_id> | member
+scoped GET /applications/<application_id>/commands/<command_id> | member
+scoped PATCH /applications/<application_id>/commands/<command_id> | b: {"description":"new"} | member
+scoped GET /applications/<application_id>/commands?<room_apps> | member
+scoped GET /applications/<application_id>/oauth | member
+scoped PATCH /applications/<application_id>/oauth | b: {"redirect_uris":["https://example.com/back"]} | member
+scoped POST /applications/<application_id>/oauth/secret | ticket | member
+scoped GET /applications/<application_id>/room_sessions/<session> | p: session=new | member | c: bot 404
+scoped GET /applications/<application_id>/servers/<server_id>/commands | member
+scoped POST /applications/<application_id>/servers/<server_id>/commands | b: {"name":"new","description":"new"} | member
+scoped PUT /applications/<application_id>/servers/<server_id>/commands | b: [{"name":"new","description":"new"}] | member
+scoped DELETE /applications/<application_id>/servers/<server_id>/commands/<command_id> | p: command_id=server_command | member
+scoped GET /applications/<application_id>/servers/<server_id>/commands/<command_id> | p: command_id=server_command | member
+scoped PATCH /applications/<application_id>/servers/<server_id>/commands/<command_id> | p: command_id=server_command | b: {"description":"new"} | member
+scoped POST /interactions | b: {"type":"Command","application_id":"{bot}","command_id":"{command}","channel_id":"{channel}","options":[],"nonce":"n1"} | c: owner 503
+scoped POST /interactions/autocomplete | b: {"type":"Autocomplete","application_id":"{bot}","command_id":"{command}","channel_id":"{channel}","options":[],"focused":"x","nonce":"n2"} | c: owner 400
+scoped POST /interactions/<interaction_id>/<token>/callback | p: interaction_id=new token==nothing | b: {"type":"DeferredMessage"} | c: bot 404
+scoped POST /interactions/<interaction_id>/<token>/followups | p: interaction_id=new token==nothing | b: {"content":"new"} | c: bot 404
+scoped DELETE /interactions/<interaction_id>/<token>/messages/<message_id> | p: interaction_id=new token==nothing message_id=message | c: bot 404
+scoped PATCH /interactions/<interaction_id>/<token>/messages/<message_id> | p: interaction_id=new token==nothing message_id=message | b: {"content":"new"} | c: bot 404
+scoped DELETE /interactions/<interaction_id>/<token>/original | p: interaction_id=new token==nothing | c: bot 404
+scoped PATCH /interactions/<interaction_id>/<token>/original | p: interaction_id=new token==nothing | b: {"content":"new"} | c: bot 404
+
+# Sign in with Zrzur
+service GET /oauth2/@me | why: needs an access token of OAuth2
+service GET /oauth2/@me/servers?<manageable> | why: needs an access token of OAuth2
+own POST /oauth2/authorize | b: {"client_id":"{bot}","redirect_uri":"https://evil.invalid/","response_type":"code","scope":"identify","state":"s","code_challenge":"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM","code_challenge_method":"S256","approve":true}
+scoped POST /oauth2/authorize | b: {"client_id":"{bot}","redirect_uri":"https://example.com/","response_type":"code","scope":"bot.install","state":"s","code_challenge":"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM","code_challenge_method":"S256","server_id":"{server}","permissions":0,"approve":true} | c: owner 409 | member
+own GET /oauth2/authorize?<client_id>&<redirect_uri>&<response_type>&<scope>&<state>&<code_challenge>&<code_challenge_method>&<permissions> | q: client_id={bot}&redirect_uri=https%3A%2F%2Fevil.invalid%2F&response_type=code&scope=identify&state=s&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256
+own GET /oauth2/authorized
+own DELETE /oauth2/authorized/<application_id>
+service POST /oauth2/revoke | why: needs the application's secret or the token itself
+service POST /oauth2/token | why: needs a code and the application's secret or PKCE proof
+
+# Webhooks: the token in the address is the right
+scoped DELETE /webhooks/<webhook_id> | member
+scoped GET /webhooks/<webhook_id> | member
+scoped PATCH /webhooks/<webhook_id> | b: {"name":"new"} | member
+scoped POST /webhooks/<webhook_id>/token | member
+scoped DELETE /webhooks/<webhook_id>/<token> | p: token==wrong-token | c: none
+scoped GET /webhooks/<webhook_id>/<token> | p: token==wrong-token | c: none
+scoped PATCH /webhooks/<webhook_id>/<token> | p: token==wrong-token | b: {"name":"new"} | c: none
+scoped POST /webhooks/<webhook_id>/<token>?<wait>&<thread_id> | p: token==wrong-token | b: {"content":"new"} | c: none
+scoped POST /webhooks/<webhook_id>/<token>/github?<thread_id> | p: token==wrong-token | b: {} | c: none
+scoped POST /webhooks/<webhook_id>/<token>/slack?<wait>&<thread_id> | p: token==wrong-token | b: {"text":"new"} | c: none
+scoped DELETE /webhooks/<webhook_id>/<token>/<message_id> | p: token==wrong-token message_id=hook_message | c: none
+scoped PATCH /webhooks/<webhook_id>/<token>/<message_id> | p: token==wrong-token message_id=hook_message | b: {"content":"new"} | c: none
+scoped DELETE /webhooks/<webhook_id>/<token>/messages/<message_id> | p: token==wrong-token message_id=hook_message | c: none
+scoped GET /webhooks/<webhook_id>/<token>/messages/<message_id> | p: token==wrong-token message_id=hook_message | c: none
+scoped PATCH /webhooks/<webhook_id>/<token>/messages/<message_id> | p: token==wrong-token message_id=hook_message | b: {"content":"new"} | c: none
+
+# Invites, emoji, discover, teams
+scoped DELETE /invites/<target> | member
+public GET /invites/<target> | c: none | why: an invite shows what it leads to
+own POST /invites/<target> | mixes | why: an invitation is for whoever has it
+public GET /custom/emoji/<emoji_id> | c: none | why: an emoji is a picture that may be sent anywhere
+scoped DELETE /custom/emoji/<emoji_id> | member
+scoped PATCH /custom/emoji/<emoji_id> | b: {"name":"new"} | member
+scoped PUT /custom/emoji/<emoji_id> | p: emoji_id=new_emoji | b: {"name":"new","parent":{"type":"Server","id":"{server}"}} | member
+own POST /teams | b: {"name":"mine","tag":"mine","server":"{server}"}
+scoped GET /teams/<target> | open: stranger banned removed rival rivalbot | why: a team has a public page
+scoped GET /teams/<target>/members | open: stranger banned removed rival rivalbot | why: a team has a public page
+own GET /teams/<target>/perks
+scoped PATCH /teams/<target> | b: {"description":"new"} | member
+scoped DELETE /teams/<target> | b: {"name":"{mark} team"} | ticket | member
+scoped PATCH /teams/<target>/members/<member> | p: member=owner | b: {"role":"Member"} | member | c: owner 409
+scoped DELETE /teams/<target>/members/<member> | p: member=owner | member | c: owner 409
+scoped POST /teams/<target>/captain | b: {"user":"{member}"} | ticket | member | c: owner 409
+scoped POST /teams/<target>/invites | b: {"user":"{friend}"} | member | mixes | why: a captain asks anyone who allows invitations
+own POST /teams/<target>/apply | b: {}
+scoped GET /teams/<target>/requests?<options..> | member
+scoped POST /teams/<target>/requests/<request>/accept | p: request=team_request | member | c: owner 409
+scoped POST /teams/<target>/requests/<request>/refuse | p: request=team_request | b: {} | member | c: owner 409
+scoped POST /team-requests/<request>/accept | p: request=team_request | c: member
+scoped POST /team-requests/<request>/decline | p: request=team_request | c: member
+scoped DELETE /team-requests/<request> | p: request=team_request
+own GET /safety/reports
+scoped GET /safety/reports/<id> | p: id=report | c: member
+scoped POST /safety/reports/<id>/info | p: id=report | b: {"text":"more"} | c: member 400
+own GET /support/tickets
+own POST /support/tickets | b: {"category":"other","subject":"help me","body":"please help me with it"}
+scoped GET /support/tickets/<id> | p: id=support | member
+scoped POST /support/tickets/<id>/close | p: id=support | member
+scoped POST /support/tickets/<id>/messages | p: id=support | b: {"body":"more"} | member
+scoped POST /support/tickets/<id>/reopen | p: id=support | member | c: owner 400
+own GET /bugs/@me
+own POST /bugs | mixes | why: all reports are one record | b: {"kind":"bug","title":"a long title","description":"a long description of it","platform":"web"}
+scoped GET /bugs/<id> | p: id=bug | member
+staff POST /bugs/admin/<id>/review | p: id=bug | b: {"action":"accept","updated_at":0}
+staff GET /bugs/admin/queue?<options..>
+
+# Pages everybody may open
+public GET /discover/bots?<options..> | c: none | why: Discover is public
+public GET /discover/bots/<id> | p: id=bot | c: none | why: Discover is public; only listed bots are found
+scoped POST /discover/bots/<id>/events | p: id=bot | b: {"kind":"view"} | open: stranger banned removed rival rivalbot | why: counts a visit of a public page
+public GET /discover/promoted | c: none | why: Discover is public
+public GET /discover/promoted/bots | c: none | why: Discover is public
+own GET /discover/requests
+staff POST /discover/requests/<kind>/<id> | p: kind==server id=server | b: {"decision":"Approve"}
+public GET /discover/servers?<options..> | c: none | why: Discover is public
+public GET /discover/servers/<id> | p: id=server | c: none | why: Discover is public; only listed servers are found
+scoped POST /discover/servers/<id>/events | p: id=server | b: {"kind":"view"} | open: stranger banned removed rival rivalbot | why: counts a visit of a public page
+public GET /discover/teams?<options..> | c: none | why: Discover is public
+public GET /discover/tournaments?<options..> | c: none | why: Discover is public; only public tournaments
+public GET /discover/tournaments/summary | c: none | why: Discover is public
+public GET /discover/tournaments/<id> | p: id=tournament | c: none | why: the public page of a public tournament
+public GET /discover/tournaments/<id>/calendar.ics | p: id=tournament | c: none | why: the public page of a public tournament
+own GET /leagues?<game>&<region>&<state> | c: none | why: standings are public
+own GET /leagues/<season>?<limit>&<offset> | p: season=new | c: none | why: standings are public
+own GET /leagues/<season>/teams/<team> | p: season=new | c: none | why: standings are public
+own GET /games/search?<options..> | q: q=chess
+own GET /games/<id> | p: id=new
+own POST /game-invites/<target>/join | p: target=message
+own POST /game-invites/requests/<target> | p: target=message
+own POST /game-invites/requests/<target>/accept | p: target=message | b: {}
+own POST /game-invites/requests/<target>/decline | p: target=message
+own GET /soundboard/library | c: none | why: Zrzur's own sounds
+public GET /soundboard/library/<id>/audio?<v> | p: id==airhorn | c: none | why: Zrzur's own sounds
+
+# Activities
+scoped GET /room_apps/<app> | p: app=bot | member
+scoped GET /room_apps/<app>/links/<link> | p: app=bot link=app_link | member
+own POST /room_apps/ads/<ad>/seen | p: ad=new | b: {"channel":"{voice}"}
+scoped GET /room_apps/shelf?<channel>&<platform>&<lang> | q: channel={voice}
+scoped GET /room_apps/shelf?<channel>&<platform>&<lang> | q: channel={private} | member
+service POST /activities/still_there | b: "nothing" | why: signed with the key shared with the activities service
+service POST /activities/place | b: "nothing" | why: signed with the key shared with the activities service
+service POST /activities/avatar | b: "nothing" | why: signed with the key shared with the activities service
+public GET /activities/keys | c: none | why: public keys
+
+# Money
+own GET /billing/@me
+own GET /billing/entitlements?<server>
+scoped GET /billing/entitlements?<server> | q: server={server}
+own GET /billing/gifts
+own GET /billing/gifts/<code> | p: code==NOTHING
+own POST /billing/gifts/<code>/redeem | p: code==NOTHING
+own POST /billing/gifts/lookup | b: {"code":"NOTHING"}
+own POST /billing/gifts/redeem | b: {"code":"NOTHING"}
+own GET /billing/orders
+own POST /billing/orders | b: {"product":{"type":"Plus"}}
+own GET /billing/orders/<id>?<refresh> | p: id=new
+own DELETE /billing/orders/<id> | p: id=new
+own POST /billing/orders/<id>/pay | p: id=new
+own POST /billing/orders/<id>/withdraw | p: id=new
+own GET /billing/plans | c: none | why: the price list
+own PATCH /billing/plus | b: {}
+own POST /billing/portal
+own POST /billing/supercharges | b: {"server":"{server}"}
+own PATCH /billing/supercharges/<id> | p: id=new | b: {}
+own GET /billing/teams/<id> | p: id=team
+own GET /billing/discover/<id> | p: id=server
+own GET /billing/discover/bots/<id> | p: id=bot
+public POST /billing/webhooks/<provider> | p: provider==stripe | b: {} | c: none | why: signed by the payment provider
+
+# Encryption, settings and the like: the caller's own
+own GET /sync/unreads
+own POST /sync/settings/fetch | b: {"keys":["theme"]}
+own POST /sync/settings/set?<options..> | b: {"theme":"x"}
+own GET /onboard/hello
+own POST /onboard/complete | b: {"username":"newname"}
+own POST /policy/acknowledge
+own POST /push/subscribe | b: {"endpoint":"https://push.invalid/x","p256dh":"x","auth":"x"}
+own POST /push/unsubscribe
+own POST /push/test | b: {}
+own PUT /support/locale | b: {"locale":"en"}
+own GET /support/notices
+own POST /support/notices/<id>/dismiss | p: id=new
+own PUT /e2ee/archive | b: {"entries":[]}
+own POST /e2ee/archive/fetch | b: {"messages":["{message}"]}
+own GET /e2ee/bundle
+own PUT /e2ee/bundle | b: {"wraps":[]}
+own DELETE /e2ee/devices/@me
+own POST /e2ee/devices/@me/key_packages | b: {}
+own GET /e2ee/devices/@me/state
+own PUT /e2ee/devices/@me/state | b: {"state":"AA==","if_version":0}
+own POST /e2ee/key_packages/claim | b: {"users":["{member}"]}
+own GET /e2ee/welcomes
+own DELETE /e2ee/welcomes/<id> | p: id=new
+own GET /badges/@me
+own PATCH /badges/@me/<badge> | p: badge==founder | b: {"hidden":true}
+public GET /badges/catalogue | c: none | why: the list of badges
+own GET /badges/users/<id> | p: id=member
+own GET /badges/programs/targets
+scoped GET /badges/programs/<program>/eligibility?<target>&<exception> | p: program==partner | q: target={server} | member | c: none
+own GET /badges/applications/@me
+own POST /badges/applications | b: {"program":"partner","target_id":"{server}"}
+own PATCH /badges/applications/<id> | p: id=new | b: {}
+own POST /badges/applications/<id>/appeal | p: id=new | b: {"text":"please"}
+own POST /badges/applications/<id>/evidence | p: id=new | b: {"kind":"link","text":"x"}
+own POST /badges/applications/<id>/ownership | p: id=new | b: {"method":"dns"}
+own POST /badges/applications/<id>/ownership/verify | p: id=new
+own POST /badges/applications/<id>/submit | p: id=new
+own POST /badges/applications/<id>/withdraw | p: id=new
+service GET /badges/command/catalogue | why: only the configured bot
+service POST /badges/command/grant | b: {"interaction_id":"x","token":"x"} | why: only the configured bot
+service POST /badges/command/revoke | b: {"interaction_id":"x","token":"x"} | why: only the configured bot
+own GET /beta/@me
+own POST /beta/@me/accept
+own POST /beta/@me/leave
+own POST /beta/@me/request
+own GET /beta/features/<feature> | p: feature==none
+own GET /safety/standing
+own POST /safety/standing/<action_id>/appeal | p: action_id=new | b: {"statement":"please look at this again"}
+own GET /safety/reasons/<kind> | p: kind==Message | c: none | why: the list of reasons
+public POST /safety/public-reports | b: {"target_kind":"Server","location":"nowhere","description":"something bad","category":"Spam"} | c: none | why: a report by somebody without an account
+own POST /safety/reports | b: {"target":{"kind":"Message","id":"{message}"},"category":"Spam","description":"bad"}
+own POST /safety/report | b: {"content":{"type":"Message","id":"{private_message}","report_reason":"SpamAbuse"}}
+
+# Profile decorations and plugins, made by people for everybody
+public GET /community/<kind>?<options..> | p: kind==effects | why: the published decorations; the shop shows them before signing in
+own POST /community/<kind> | p: kind==effects | b: {"name":"mine","file":"{attachment}"}
+own GET /community/creators/<id> | p: id=owner
+own GET /community/creators/<id>/designs | p: id=owner
+own PUT /community/creators/@me/public-name | b: {"show_public_name":false}
+own GET /community/creators/@me/standing
+own GET /community/mine
+staff GET /community/review
+staff POST /admin/permissions | b: {"user":"{member}","permissions":[]}
+staff POST /admin/creators | b: {"user":"{member}","action":"grant"}
+own GET /plugins?<options..>
+own POST /plugins | b: {"id":"new-plugin","name":"new","category":"other"}
+own GET /plugins/permissions
+own GET /plugins/@me/installs
+own GET /plugins/@me/projects
+own POST /plugins/validate | b: {"manifest":{}}
+own DELETE /community/items/<id> | p: id=new
+scoped DELETE /community/items/<id> | p: id=design | member
+scoped GET /community/items/<id> | p: id=design | member
+scoped PATCH /community/items/<id> | p: id=design | b: {"name":"new"} | member
+staff POST /community/items/<id>/approve | p: id=design
+staff POST /community/items/<id>/reject | p: id=design | b: {"reason":"bad"}
+staff POST /community/items/<id>/request-changes | p: id=design | b: {"reason":"bad"}
+staff POST /community/items/<id>/suspend | p: id=design | b: {"reason":"bad"}
+staff POST /community/items/<id>/erase | p: id=design | b: {"reason":"bad"}
+staff POST /community/items/<id>/override | p: id=design | b: {"reason":"a reason"}
+scoped POST /community/items/<id>/archive | p: id=design | b: {} | member
+scoped GET /community/items/<id>/download | p: id=design | member
+own DELETE /community/items/<id>/favourite | p: id=design
+own PUT /community/items/<id>/favourite | p: id=design
+own POST /community/items/<id>/report | p: id=design | b: {"reason":"Other"}
+scoped POST /community/items/<id>/restore | p: id=design | member | c: owner 400
+scoped POST /community/items/<id>/submit | p: id=design | member | c: owner 400
+service POST /connections/twitch/events | why: signed by Twitch
+scoped GET /plugins/<id> | p: id=plugin | member
+scoped GET /plugins/<id>/log | p: id=plugin | member
+staff POST /plugins/<id>/reinstate | p: id=plugin | b: {"reason":"a reason"}
+staff POST /plugins/<id>/suspend | p: id=plugin | b: {"reason":"bad"}
+scoped POST /plugins/<id>/releases | p: id=plugin | b: {"manifest":{}} | member | c: owner 400
+scoped POST /plugins/<id>/remove | p: id=plugin | b: {} | member
+own POST /plugins/<id>/report | p: id=plugin | b: {"reason":"bad"}
+own DELETE /plugins/@me/installs/<id> | p: id=plugin
+own PATCH /plugins/@me/installs/<id> | p: id=plugin | b: {"enabled":true}
+own PUT /plugins/@me/installs/<id> | p: id=plugin | b: {"release_id":"{new}","permissions":[]}
+own PUT /plugins/@me/installs/<id>/settings | p: id=plugin | b: {"values":{}}
+staff POST /plugins/publishers/<id>/reinstate | p: id=owner
+staff POST /plugins/publishers/<id>/suspend | p: id=owner | b: {"reason":"bad"}
+staff POST /plugins/publishers/<id>/verify | p: id=owner
+staff POST /plugins/releases/<id>/approve | p: id=new | b: {"reason":"a reason"}
+staff POST /plugins/releases/<id>/reject | p: id=new | b: {"reason":"a reason"}
+staff POST /plugins/releases/<id>/revoke | p: id=new | b: {"reason":"a reason"}
+own POST /plugins/releases/<id>/withdraw | p: id=new
+staff GET /plugins/review/queue
+own GET /users/@me/applications?<before>&<limit>
+scoped GET /billing/servers/<id> | p: id=server
+scoped GET /teams/<target>/leagues | open: stranger banned removed rival rivalbot | why: standings are public
+
+# Announcements, threads, activities
+scoped DELETE /channels/<target>/follows/<follow_id> | p: target=room2 follow_id=follow | member
+scoped DELETE /channels/<target>/thread/members/<member_id> | p: target=thread | c: owner 400
+scoped GET /channels/<target>/followers | p: target=news | member
+scoped GET /channels/<target>/follows | p: target=room2 | member
+scoped GET /servers/<target>/activities
+scoped POST /channels/<target>/followers | p: target=news | b: {"channel":"{room2}"} | member
+scoped POST /channels/<target>/messages/<msg>/publish | p: target=news msg=news_message | member
+scoped POST /webhooks/<webhook_id>/test | b: {"content":"new"} | member
+scoped PUT /channels/<target>/thread/members/<member_id> | p: target=thread | c: owner 400
+own GET /users/@me/activities
+
+# What the server itself answers
+public GET /cors/<status> | p: status==403 | why: what a browser from another address is told
+public GET /metrics | why: counts of requests by route and status; the proxy in front does not pass it on
+public GET /ratelimit | why: what somebody who asks too often is told
+public GET /openapi.json | why: the documentation of the API
+public GET /swagger | why: the documentation of the API
+public GET /swagger/index.html | why: the documentation of the API
+public GET /swagger/oauth2-redirect.html | why: the documentation of the API
+public GET /swagger/swagger-ui-bundle.js | why: the documentation of the API
+public GET /swagger/swagger-ui-config.json | why: the documentation of the API
+public GET /swagger/swagger-ui-standalone-preset.js | why: the documentation of the API
+public GET /swagger/swagger-ui.css | why: the documentation of the API
+service POST /<node> | p: node==worldwide | b: {} | why: signed by the voice server
+
+# Zrzur's own team
+staff GET /admin/creators?<options..>
+staff GET /admin/creators/<id>/history | p: id=new
+own POST /badges/admin/grant | b: {"user":"{member}","badge":"bug_hunter","reason":"a reason"} | c: none | why: retired, refuses everybody
+own POST /badges/admin/revoke | b: {"user":"{member}","badge":"bug_hunter","reason":"a reason"} | c: none | why: retired, refuses everybody
+staff GET /badges/admin/users?<options..>
+staff GET /badges/admin/users/<id> | p: id=new
+staff GET /beta/admin/features
+staff POST /beta/admin/features | b: {"id":"new_thing","name":"New","enabled":true,"all_testers":true}
+staff GET /beta/admin/members?<status>
+staff POST /beta/admin/members | b: {"user":"{member}","action":"approve"}
+staff GET /billing/admin/audit?<order>&<member>&<limit>
+staff POST /billing/admin/grants | b: {"user":"{member}","days":30,"reason":"a reason"}
+staff GET /billing/admin/issues?<resolved>&<limit>
+staff GET /billing/admin/orders?<member>&<status>&<reference>&<failed>&<before>&<limit>
+staff GET /billing/admin/orders/<id> | p: id=new
+staff POST /billing/admin/orders/<id>/deliver | p: id=new | b: {}
+staff POST /billing/admin/orders/<id>/refund | p: id=new | b: {"reason":"a reason"}
+staff POST /billing/admin/reconcile | b: {}
+staff GET /billing/admin/summary
+staff GET /billing/admin/webhooks?<status>&<limit>
+staff POST /billing/admin/webhooks/<id>/retry | p: id=new | b: {}
+own GET /community/permissions
+staff POST /discover/review/act | b: {"interaction_id":"x","token":"x"}
+staff POST /discover/review/ask | b: {"interaction_id":"x","token":"x","what":"queue"}
+staff GET /discover/review/find?<q> | q: q={server}
+staff GET /discover/review/log?<after>
+staff GET /discover/review/queue
+staff GET /discover/review/requests/<kind>/<id> | p: kind==server id=new
+own GET /safety/admin/access
+staff POST /safety/admin/actions/<id>/revoke | b: {"reason":"a reason"} | p: id=new
+staff GET /safety/admin/appeals?<status>&<before>&<limit>
+staff POST /safety/admin/appeals/<id> | p: id=new | b: {"overturn":true,"note":"a note"}
+staff GET /safety/admin/reports?<status>&<kind>&<category>&<priority>&<assignee>&<search>&<before>&<oldest>&<limit>
+staff GET /safety/admin/reports/<id> | p: id=new
+staff PATCH /safety/admin/reports/<id> | b: {"legal_hold":false,"version":0} | p: id=report
+staff POST /safety/admin/reports/<id>/actions | b: {"kind":"SuspendAccount","public_reason":"a reason","duration_days":1,"version":0} | p: id=report
+staff POST /safety/admin/reports/<id>/notes | b: {"text":"a note"} | p: id=report
+staff POST /safety/admin/reports/<id>/status | b: {"status":"Closed","version":0} | p: id=report
+staff POST /safety/admin/reports/bulk | b: {"ids":["{report}"],"status":"Closed"}
+staff GET /safety/admin/users/<user_id> | p: user_id=member
+own GET /staff/access
+staff GET /staff/audit?<before>&<actor>&<target>&<limit>
+staff GET /staff/audit/verify?<from>&<limit>
+staff GET /staff/badges/applications?<status>&<program>
+staff GET /staff/badges/applications/<id> | p: id=new
+staff POST /staff/badges/applications/<id>/appeal | p: id=new | b: {}
+staff POST /staff/badges/applications/<id>/creator/figures | p: id=new | b: {}
+staff POST /staff/badges/applications/<id>/creator/ownership | p: id=new | b: {}
+staff POST /staff/badges/applications/<id>/decide | p: id=new | b: {}
+staff POST /staff/badges/applications/<id>/recheck | p: id=new | b: {}
+staff POST /staff/badges/applications/<id>/take | p: id=new | b: {}
+staff GET /staff/badges/catalogue
+staff GET /staff/badges/community?<status>
+staff POST /staff/badges/community/<server>/refuse | p: server=server | b: {}
+staff POST /staff/badges/community/<server>/release | p: server=server | b: {}
+staff GET /staff/badges/requests
+staff POST /staff/badges/requests/<id>/approve | p: id=new | b: {}
+staff POST /staff/badges/requests/<id>/refuse | p: id=new | b: {}
+staff GET /staff/beta/features
+staff POST /staff/beta/features | b: {}
+staff GET /staff/beta/members?<status>
+staff POST /staff/beta/members | b: {}
+staff GET /staff/billing/audit?<order>&<member>&<limit>
+staff POST /staff/billing/grants | b: {}
+staff POST /staff/billing/grants/end | b: {}
+staff POST /staff/billing/grants/feathers | b: {}
+staff GET /staff/billing/issues?<resolved>&<limit>
+staff GET /staff/billing/orders?<member>&<status>&<reference>&<failed>&<before>&<limit>
+staff GET /staff/billing/orders/<id> | p: id=new
+staff POST /staff/billing/orders/<id>/deliver | p: id=new | b: {}
+staff POST /staff/billing/orders/<id>/refund | p: id=new | b: {}
+staff GET /staff/billing/prices
+staff PUT /staff/billing/prices/<country> | p: country==AT | b: {}
+staff POST /staff/billing/reconcile | b: {}
+staff GET /staff/billing/summary
+staff GET /staff/billing/webhooks?<status>&<limit>
+staff POST /staff/billing/webhooks/<id>/retry | p: id=new | b: {}
+staff GET /staff/bot-verifications?<status>&<after>
+staff POST /staff/bot-verifications/<id> | p: id=new | b: {}
+staff GET /staff/bots?<q>&<before>&<limit>
+staff GET /staff/bots/<id> | p: id=new
+staff POST /staff/bots/<id>/delete | p: id=new | b: {}
+staff POST /staff/bots/<id>/disable | p: id=new | b: {}
+staff POST /staff/bots/<id>/edit | p: id=new | b: {}
+staff POST /staff/bots/<id>/unverify | p: id=new | b: {}
+staff GET /staff/bugs?<security>&<status>
+staff GET /staff/bugs/<id> | p: id=new
+staff POST /staff/bugs/<id>/review | p: id=new | b: {"interaction_id":"x","token":"x"}
+staff POST /staff/change-requests/<id>/cancel | p: id=new | b: {}
+staff GET /staff/creators?<q>
+staff POST /staff/creators/<id> | p: id=new | b: {}
+staff GET /staff/creators/<id>/history | p: id=new
+staff GET /staff/data/<name>?<after>&<limit>&<field>&<value> | p: name==users
+staff GET /staff/data/<name>/<id> | p: name==users id=new
+staff POST /staff/data/<name>/<id>/edit | p: name==users id=new | b: {}
+staff GET /staff/data/collections
+staff GET /staff/deletions
+staff GET /staff/designs?<status>&<kind>&<q>&<reported>&<offset>
+staff GET /staff/designs/review
+staff POST /staff/designs/review/<id> | p: id=new | b: {"interaction_id":"x","token":"x"}
+staff GET /staff/designs/review/<id>/file?<pending> | p: id=new
+staff POST /staff/desk/act | b: {"interaction_id":"x","token":"x"}
+staff GET /staff/desk/commands
+staff POST /staff/desk/confirm | b: {"interaction_id":"x","token":"x"}
+staff POST /staff/desk/me | b: {"interaction_id":"x","token":"x"}
+staff POST /staff/desk/notify | b: {"kind":"warn","user":"{member}","server":"{server}","interaction_id":"x","token":"x"}
+staff POST /staff/desk/overview | b: {"interaction_id":"x","token":"x"}
+staff GET /staff/desk/ranks
+staff GET /staff/desk/room/actions
+staff GET /staff/desk/room/designs
+staff GET /staff/desk/room/tickets
+staff GET /staff/desk/room/verifications
+staff POST /staff/desk/run | b: {"interaction_id":"x","token":"x"}
+staff POST /staff/desk/session | b: {"interaction_id":"x","token":"x"}
+staff POST /staff/desk/session/close | b: {"interaction_id":"x","token":"x"}
+staff POST /staff/desk/step-up | b: {"interaction_id":"x","token":"x"}
+staff GET /staff/discover/listed?<q>
+staff GET /staff/discover/requests
+staff GET /staff/discover/requests/<kind>/<id> | p: kind==server id=new
+staff POST /staff/discover/requests/<kind>/<id> | p: kind==server id=new | b: {}
+staff GET /staff/emails/log?<kind>&<before>&<limit>
+staff GET /staff/emails/status
+staff GET /staff/emails/templates
+staff POST /staff/files/<id>/delete | p: id=new | b: {}
+staff GET /staff/health
+staff GET /staff/health/services
+staff POST /staff/leagues | b: {}
+staff DELETE /staff/leagues/<id> | p: id=new
+staff PATCH /staff/leagues/<id> | p: id=new | b: {}
+staff POST /staff/leagues/<id>/close | p: id=new | b: {}
+staff GET /staff/me
+staff GET /staff/members
+staff PUT /staff/members/<id> | p: id=new | b: {}
+staff POST /staff/members/<id>/disable | p: id=new | b: {}
+staff POST /staff/members/<id>/identity-check | p: id=new | b: {}
+staff POST /staff/members/<id>/ranks | p: id=new | b: {}
+staff POST /staff/members/<id>/revoke-sessions | p: id=new | b: {}
+staff POST /staff/messages/<id>/delete | p: id=new | b: {}
+staff GET /staff/notices?<user>
+staff POST /staff/notices | b: {}
+staff POST /staff/notices/<id>/withdraw | p: id=new | b: {}
+staff GET /staff/official
+staff POST /staff/official/<id>/send | p: id=new | b: {}
+staff POST /staff/official/create | b: {}
+staff GET /staff/official/name-conflicts?<list>&<offset>
+staff POST /staff/official/requests/<id>/confirm | p: id=new | b: {}
+staff POST /staff/official/requests/<id>/refuse | p: id=new | b: {}
+staff GET /staff/operations/metrics
+staff GET /staff/panel-gate
+staff PUT /staff/panel-gate | b: {}
+staff GET /staff/plugins?<status>&<q>&<reported>&<offset>
+staff GET /staff/plugins/<id> | p: id=new
+staff GET /staff/plugins/review
+staff POST /staff/plugins/review/<id> | p: id=new | b: {"interaction_id":"x","token":"x"}
+staff GET /staff/policies
+staff POST /staff/policies | b: {}
+staff POST /staff/policies/<id>/withdraw | p: id=new | b: {}
+staff GET /staff/ranks
+staff GET /staff/roles
+staff GET /staff/room-app-ads?<state>&<after>
+staff POST /staff/room-app-ads | b: {}
+staff GET /staff/room-app-ads/<id>?<lang> | p: id=new
+staff PUT /staff/room-app-ads/<id> | p: id=new | b: {}
+staff GET /staff/room-app-ads/<id>/numbers?<days> | p: id=new
+staff POST /staff/room-app-ads/<id>/plan | p: id=new | b: {}
+staff POST /staff/room-app-ads/<id>/stop | p: id=new | b: {}
+staff GET /staff/room-apps?<state>&<after>
+staff GET /staff/room-apps/<id> | p: id=new
+staff POST /staff/room-apps/<id> | p: id=new | b: {}
+staff POST /staff/room-apps/<id>/resume | p: id=new | b: {}
+staff POST /staff/room-apps/<id>/stop | p: id=new | b: {}
+staff POST /staff/room-apps/<id>/take-up | p: id=new | b: {}
+staff GET /staff/room-apps/changes
+staff POST /staff/safety/actions/<id>/revoke | p: id=new | b: {}
+staff GET /staff/safety/appeals?<status>&<before>&<limit>
+staff POST /staff/safety/appeals/<id> | p: id=new | b: {}
+staff GET /staff/safety/cases?<status>&<kind>&<category>&<priority>&<assignee>&<search>&<before>&<oldest>&<limit>
+staff GET /staff/safety/cases/<id> | p: id=new
+staff PATCH /staff/safety/cases/<id> | p: id=new | b: {}
+staff POST /staff/safety/cases/<id>/actions | p: id=new | b: {}
+staff POST /staff/safety/cases/<id>/notes | p: id=new | b: {}
+staff POST /staff/safety/cases/<id>/status | p: id=new | b: {}
+staff GET /staff/safety/users/<id> | p: id=new
+staff GET /staff/security
+staff POST /staff/security/members/<id>/lock | p: id=new | b: {}
+staff GET /staff/servers?<q>&<before>&<limit>
+staff GET /staff/servers/<id> | p: id=new
+staff POST /staff/servers/<id>/actions | p: id=new | b: {}
+staff GET /staff/servers/<id>/audit?<before>&<limit> | p: id=new
+staff GET /staff/servers/<id>/bans?<after>&<limit> | p: id=new
+staff POST /staff/servers/<id>/bans | p: id=new | b: {}
+staff POST /staff/servers/<id>/bans/<user_id>/remove | p: id=new user_id=member | b: {}
+staff GET /staff/servers/<id>/census | p: id=new
+staff POST /staff/servers/<id>/channels/<channel_id>/delete | p: id=new channel_id=new | b: {}
+staff POST /staff/servers/<id>/channels/<channel_id>/edit | p: id=new channel_id=new | b: {}
+staff GET /staff/servers/<id>/channels/<channel_id>/messages?<before>&<after>&<limit>&<reason> | p: id=new channel_id=new
+staff POST /staff/servers/<id>/edit | p: id=new | b: {}
+staff GET /staff/servers/<id>/emojis | p: id=new
+staff POST /staff/servers/<id>/emojis/<emoji_id>/delete | p: id=new emoji_id=new | b: {}
+staff GET /staff/servers/<id>/invites?<after>&<limit> | p: id=new
+staff POST /staff/servers/<id>/invites/<code>/delete | p: id=new code=new | b: {}
+staff GET /staff/servers/<id>/members?<q>&<after>&<limit> | p: id=new
+staff POST /staff/servers/<id>/members/<user_id>/remove | p: id=new user_id=member | b: {}
+staff POST /staff/servers/<id>/members/<user_id>/roles | p: id=new user_id=member | b: {}
+staff GET /staff/servers/<id>/reports | p: id=new
+staff GET /staff/servers/<id>/roles | p: id=new
+staff POST /staff/servers/<id>/roles/<role_id>/edit | p: id=new role_id=new | b: {}
+staff GET /staff/servers/<id>/webhooks | p: id=new
+staff POST /staff/servers/<id>/webhooks/<webhook_id>/delete | p: id=new webhook_id=new | b: {}
+staff POST /staff/servers/create | b: {}
+staff DELETE /staff/session
+staff POST /staff/session | b: {"totp_code":"000000"}
+staff POST /staff/session/step-up | b: {}
+staff GET /staff/stats
+staff GET /staff/stats/daily?<metric>&<days>
+staff GET /staff/stats/monthly?<months>
+staff GET /staff/support/counts
+staff GET /staff/support/replies
+staff POST /staff/support/replies | b: {}
+staff DELETE /staff/support/replies/<id> | p: id=new
+staff POST /staff/support/replies/<id> | p: id=new | b: {}
+staff GET /staff/support/tickets?<status>&<assigned>&<category>&<user>&<before>&<before_id>&<q>&<priority>
+staff GET /staff/support/tickets/<id> | p: id=new
+staff POST /staff/support/tickets/<id> | p: id=new | b: {}
+staff POST /staff/support/tickets/<id>/messages | p: id=new | b: {}
+staff GET /staff/team?<role>&<status>&<after>&<limit>
+staff GET /staff/team/<id> | p: id=new
+staff POST /staff/team/<id>/away | p: id=new | b: {}
+staff POST /staff/team/<id>/confirm | p: id=new | b: {}
+staff POST /staff/team/<id>/counting | p: id=new | b: {}
+staff POST /staff/team/<id>/identity | p: id=new | b: {}
+staff POST /staff/team/<id>/note | p: id=new | b: {}
+staff POST /staff/team/<id>/remove | p: id=new | b: {}
+staff GET /staff/teams?<q>&<after>
+staff GET /staff/teams/<id> | p: id=new
+staff POST /staff/teams/<id>/actions | p: id=new | b: {}
+staff GET /staff/users?<q>&<before>&<limit>
+staff GET /staff/users/<id> | p: id=new
+staff POST /staff/users/<id>/actions | p: id=new | b: {}
+staff GET /staff/users/<id>/badges | p: id=new
+staff POST /staff/users/<id>/badges/give-directly | p: id=new | b: {}
+staff POST /staff/users/<id>/badges/grant | p: id=new | b: {}
+staff POST /staff/users/<id>/badges/revoke | p: id=new | b: {}
+staff GET /staff/users/<id>/billing | p: id=new
+staff GET /staff/users/<id>/bots?<after>&<limit> | p: id=new
+staff GET /staff/users/<id>/change-requests | p: id=new
+staff POST /staff/users/<id>/change-requests | p: id=new | b: {}
+staff POST /staff/users/<id>/delete-owned | p: id=new | b: {}
+staff POST /staff/users/<id>/delete-request | p: id=new | b: {}
+staff POST /staff/users/<id>/delete-request/cancel | p: id=new | b: {}
+staff POST /staff/users/<id>/edit | p: id=new | b: {}
+staff GET /staff/users/<id>/files?<after>&<limit>&<reason> | p: id=new
+staff POST /staff/users/<id>/links | p: id=new | b: {}
+staff GET /staff/users/<id>/messages?<before>&<after>&<limit>&<channel>&<reason> | p: id=new
+staff POST /staff/users/<id>/messages/delete | p: id=new | b: {}
+staff POST /staff/users/<id>/official | p: id=new | b: {}
+staff GET /staff/users/<id>/overview | p: id=new
+staff POST /staff/users/<id>/remove-2fa | p: id=new | b: {}
+staff POST /staff/users/<id>/revoke-sessions | p: id=new | b: {}
+staff POST /staff/users/<id>/security-requests | p: id=new | b: {}
+staff GET /staff/users/<id>/servers?<kind>&<after>&<limit> | p: id=new
+staff GET /staff/users/<id>/sessions | p: id=new
+staff POST /staff/users/<id>/sessions/<session_id>/revoke | p: id=new session_id=new | b: {}
+staff POST /staff/users/<id>/set-email | p: id=new | b: {}
+staff POST /staff/users/<id>/username | p: id=new | b: {}
+staff GET /staff/waiting
+staff GET /staff/words
+staff POST /staff/words | b: {}
+staff DELETE /staff/words/<id> | p: id=new
+staff POST /staff/words/check | b: {}
+staff POST /team/desk/about | b: {"interaction_id":"x","token":"x"}
+staff POST /team/desk/act | b: {"interaction_id":"x","token":"x"}
+staff GET /team/desk/applications/<id> | p: id=new
+staff POST /team/desk/apply | b: {"interaction_id":"x","token":"x"}
+staff POST /team/desk/away | b: {"interaction_id":"x","token":"x"}
+staff GET /team/desk/config
+staff POST /team/desk/identity | b: {"interaction_id":"x","token":"x"}
+staff POST /team/desk/leave | b: {"interaction_id":"x","token":"x"}
+staff POST /team/desk/mine | b: {"interaction_id":"x","token":"x"}
+staff GET /team/desk/queue
+staff GET /team/desk/report?<week> | q: week=20817
+staff POST /team/desk/settle | b: {"interaction_id":"x","token":"x"}
+staff POST /team/desk/status | b: {"interaction_id":"x","token":"x"}
+staff POST /team/desk/withdraw | b: {"interaction_id":"x","token":"x"}

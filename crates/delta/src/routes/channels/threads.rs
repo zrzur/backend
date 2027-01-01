@@ -9,13 +9,17 @@ use std::collections::HashMap;
 
 use revolt_database::{
     events::client::EventV1,
-    util::{idempotency::IdempotencyKey, permissions::DatabasePermissionQuery, reference::Reference},
+    util::{
+        idempotency::IdempotencyKey, permissions::DatabasePermissionQuery, reference::Reference,
+        threads,
+    },
     Channel, Database, ThreadInformation, User, AMQP,
 };
 use revolt_models::v0;
 use revolt_permissions::{calculate_channel_permissions, ChannelPermission};
 use revolt_result::{create_error, Result};
 use rocket::{serde::json::Json, State};
+use rocket_empty::EmptyResponse;
 use validator::Validate;
 
 /// Threads listed per page
@@ -29,6 +33,10 @@ const PAGE_MAX: i64 = 100;
 /// Needs Send Messages in the channel, and Create Threads (Create Forum Posts
 /// in a forum). Refused with `ThreadsDisabled` or `ForumsDisabled` when the
 /// server has them switched off.
+///
+/// A `private` thread (text channels only, not from a message) is seen only
+/// by the people added to it and those who can manage messages in the
+/// channel.
 #[openapi(tag = "Threads")]
 #[post("/<target>/threads", data = "<data>")]
 pub async fn create_thread(
@@ -55,6 +63,7 @@ pub async fn create_thread(
         parent: grandparent,
         forum,
         nsfw,
+        default_auto_archive_minutes,
         ..
     } = &parent
     else {
@@ -75,12 +84,14 @@ pub async fn create_thread(
         ChannelPermission::CreateThreads
     })?;
     revolt_database::util::age::assert_can_view_channel(db, &user, &parent).await?;
-    revolt_database::util::threads::assert_feature_on(&db.fetch_server(server).await?, &parent)?;
+    threads::assert_feature_on(&db.fetch_server(server).await?, &parent)?;
 
     let tags = match forum {
         Some(forum) => {
-            // a forum post has a first message, no starter message
-            if data.content.as_deref().is_none_or(|c| c.trim().is_empty()) || data.message.is_some() {
+            // a forum post has a first message (words or files), no starter message
+            let words = data.content.as_deref().is_some_and(|c| !c.trim().is_empty());
+            let files = data.attachments.as_ref().is_some_and(|files| !files.is_empty());
+            if !(words || files) || data.message.is_some() {
                 return Err(create_error!(InvalidOperation));
             }
             let mut tags = data.tags.clone();
@@ -101,6 +112,25 @@ pub async fn create_thread(
         }
     };
 
+    threads::assert_auto_archive(data.auto_archive_minutes)?;
+    // A private thread is not started from a message: "one thread per
+    // message" would tell everyone that it exists
+    if data.private && (forum.is_some() || data.message.is_some())
+        || !data.private && !data.members.is_empty()
+    {
+        return Err(create_error!(InvalidOperation));
+    }
+    let mut members = vec![user.id.clone()];
+    if data.private {
+        for id in &data.members {
+            if !members.contains(id) {
+                let member = db.fetch_user(id).await?;
+                threads::assert_can_be_added(db, &parent, &member).await?;
+                members.push(member.id);
+            }
+        }
+    }
+
     // one thread per message, and only from a message of this channel
     if let Some(message_id) = &data.message {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::ReadMessageHistory)?;
@@ -110,8 +140,8 @@ pub async fn create_thread(
         }
         let mut before = None;
         loop {
-            let page = db.fetch_threads(parent_id, false, before.as_deref(), 100).await?;
-            let archived = db.fetch_threads(parent_id, true, before.as_deref(), 100).await?;
+            let page = db.fetch_threads(parent_id, false, before.as_deref(), 100, None).await?;
+            let archived = db.fetch_threads(parent_id, true, before.as_deref(), 100, None).await?;
             if page.iter().chain(archived.iter()).any(|thread| {
                 matches!(thread, Channel::TextChannel { thread: Some(t), .. } if t.starter_message.as_ref() == Some(message_id))
             }) {
@@ -124,16 +154,32 @@ pub async fn create_thread(
         }
     }
 
+    let mut state = ThreadInformation {
+        owner: user.id.clone(),
+        starter_message: data.message.clone(),
+        tags,
+        private: data.private,
+        auto_archive_minutes: data.auto_archive_minutes.or(*default_auto_archive_minutes),
+        ..Default::default()
+    };
+    state.archive_at = Some(state.next_archive_at());
+    let id = ulid::Ulid::new().to_string();
     let thread = Channel::TextChannel {
-        id: ulid::Ulid::new().to_string(),
+        // a post has its place in the forum from the start (a page of posts
+        // goes by the last message)
+        last_message_id: forum.is_some().then(|| id.clone()),
+        id,
         server: server.clone(),
         name,
         description: None,
         icon: None,
-        last_message_id: None,
         default_permissions: None,
         role_permissions: HashMap::new(),
-        member_permissions: HashMap::new(),
+        member_permissions: if data.private {
+            threads::private_members(&members)
+        } else {
+            HashMap::new()
+        },
         // mature with its parent, so the age rules carry over
         nsfw: *nsfw,
         voice: None,
@@ -141,14 +187,10 @@ pub async fn create_thread(
         announcement: false,
         permissions_synced: false,
         parent: Some(parent_id.clone()),
-        thread: Some(ThreadInformation {
-            owner: user.id.clone(),
-            starter_message: data.message.clone(),
-            tags,
-            ..Default::default()
-        }),
+        thread: Some(state),
         forum: None,
         ticket: None,
+        default_auto_archive_minutes: None,
     };
     db.insert_channel(&thread).await?;
     // announced to the server; the gateway forwards it to those who can see
@@ -160,7 +202,7 @@ pub async fn create_thread(
     // The first message is an ordinary message of this user in the thread:
     // what message send allows or refuses (Send Embeds, components for bots
     // only, Mention Roles for a role ping) applies as it is
-    if data.content.is_some() || data.embeds.is_some() || data.components.is_some() {
+    if data.content.is_some() || data.attachments.is_some() || data.embeds.is_some() || data.components.is_some() {
         let first = super::message_send::send(
             db,
             amqp,
@@ -169,7 +211,7 @@ pub async fn create_thread(
             Json(v0::DataMessageSend {
                 content: data.content,
                 nonce: None,
-                attachments: None,
+                attachments: data.attachments,
                 replies: None,
                 embeds: data.embeds,
                 masquerade: None,
@@ -186,12 +228,18 @@ pub async fn create_thread(
             true,
         )
         .await;
-        if let Err(error) = first {
-            // the first message was refused (slow mode, AutoMod, ...): no
-            // empty thread is left behind
-            thread.delete(db).await?;
-            return Err(error);
-        }
+        let first = match first {
+            Ok(first) => first,
+            Err(error) => {
+                // the first message was refused (slow mode, AutoMod, ...): no
+                // empty thread is left behind
+                thread.delete(db).await?;
+                return Err(error);
+            }
+        };
+        // at once, not with the next round of the queue: the pages of a forum
+        // go by it
+        db.update_last_messsage_id(thread.id(), Some(&first.id)).await?;
         let thread = db.fetch_channel(thread.id()).await?;
         return Ok(Json(thread.into()));
     }
@@ -202,7 +250,8 @@ pub async fn create_thread(
 /// # Threads Of A Channel
 ///
 /// Active threads (or archived ones with `archived=true`), newest first,
-/// 50 per page (`limit` up to 100); `before` is a thread id.
+/// 50 per page (`limit` up to 100); `before` is a thread id. Private threads
+/// come only for the people in them and those who can manage messages here.
 #[openapi(tag = "Threads")]
 #[get("/<target>/threads?<archived>&<before>&<limit>")]
 pub async fn list_threads(
@@ -218,9 +267,9 @@ pub async fn list_threads(
         return Err(create_error!(InvalidOperation));
     }
     let mut query = DatabasePermissionQuery::new(db, &user).channel(&parent);
-    calculate_channel_permissions(&mut query)
-        .await
-        .throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    let moderator = permissions.has_channel_permission(ChannelPermission::ManageMessages);
     revolt_database::util::age::assert_can_view_channel(db, &user, &parent).await?;
 
     let threads = db
@@ -229,6 +278,7 @@ pub async fn list_threads(
             archived.unwrap_or(false),
             before.as_deref(),
             limit.unwrap_or(PAGE).clamp(1, PAGE_MAX),
+            (!moderator).then_some(user.id.as_str()),
         )
         .await?;
     Ok(Json(threads.into_iter().map(Into::into).collect()))
@@ -272,7 +322,7 @@ pub async fn edit_thread(
     // a thread's owner edits it like they write in it; moderators keep order
     // even in a closed or switched-off thread
     if !moderator {
-        revolt_database::util::threads::assert_can_write(db, &channel, &permissions).await?;
+        threads::assert_can_write(db, &channel, &permissions).await?;
     }
 
     if let Some(locked) = data.locked {
@@ -283,6 +333,23 @@ pub async fn edit_thread(
         }
         next.locked = locked;
     }
+    if let Some(pinned) = data.pinned {
+        if !moderator {
+            return Err(create_error!(MissingPermission {
+                permission: "ManageMessages".to_string()
+            }));
+        }
+        let forum = db.fetch_channel(&parent_id).await?;
+        if !matches!(forum, Channel::TextChannel { forum: Some(_), .. }) {
+            return Err(create_error!(InvalidOperation));
+        }
+        if pinned && !next.pinned && super::forum_posts::pinned(db, &parent_id).await?.len() >= super::forum_posts::PINNED {
+            return Err(revolt_result::failed_validation(vec![
+                revolt_result::ValidationProblem::new("pinned", "too_many"),
+            ]));
+        }
+        next.pinned = pinned;
+    }
     if let Some(archived) = data.archived {
         // a locked thread is reopened by moderators only
         if !archived && next.locked && !moderator {
@@ -292,6 +359,12 @@ pub async fn edit_thread(
         }
         next.archived = archived;
     }
+    if data.auto_archive_minutes.is_some() {
+        threads::assert_auto_archive(data.auto_archive_minutes)?;
+        next.auto_archive_minutes = data.auto_archive_minutes;
+    }
+    // an edit is a sign of life: the quiet time starts again
+    next.archive_at = (!next.archived).then(|| next.next_archive_at());
     if let Some(tags) = data.tags {
         let parent = db.fetch_channel(&parent_id).await?;
         let Channel::TextChannel {
@@ -332,4 +405,80 @@ pub async fn edit_thread(
         )
         .await?;
     Ok(Json(channel.into()))
+}
+
+/// The thread to add people to or take them out of, and whether the asker
+/// moderates it
+async fn private_thread(db: &Database, user: &User, target: &Reference<'_>) -> Result<(Channel, bool)> {
+    let channel = target.as_channel(db).await?;
+    let mut query = DatabasePermissionQuery::new(db, user).channel(&channel);
+    let permissions = calculate_channel_permissions(&mut query).await;
+    permissions.throw_if_lacking_channel_permission(ChannelPermission::ViewChannel)?;
+    revolt_database::util::age::assert_can_view_channel(db, user, &channel).await?;
+    if !channel.is_private_thread() {
+        return Err(create_error!(InvalidOperation));
+    }
+    Ok((
+        channel,
+        permissions.has_channel_permission(ChannelPermission::ManageMessages),
+    ))
+}
+
+/// Who started a thread, or keeps order in it, says who is in it
+fn assert_may_choose_members(channel: &Channel, user: &User, moderator: bool) -> Result<()> {
+    match channel {
+        Channel::TextChannel {
+            thread: Some(thread),
+            ..
+        } if moderator || (thread.owner == user.id && !thread.locked) => Ok(()),
+        _ => Err(create_error!(MissingPermission {
+            permission: "ManageMessages".to_string()
+        })),
+    }
+}
+
+/// # Add Thread Member
+///
+/// Add a member of the server to a private thread: who started it, or anyone
+/// who can manage messages. They must be able to see the thread's channel. A
+/// private thread holds up to 200 people; they are the keys of its
+/// `member_permissions`.
+#[openapi(tag = "Threads")]
+#[put("/<target>/thread/members/<member_id>")]
+pub async fn add_thread_member(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    member_id: Reference<'_>,
+) -> Result<EmptyResponse> {
+    let (mut thread, moderator) = private_thread(db, &user, &target).await?;
+    assert_may_choose_members(&thread, &user, moderator)?;
+    if !moderator {
+        let mut query = DatabasePermissionQuery::new(db, &user).channel(&thread);
+        let permissions = calculate_channel_permissions(&mut query).await;
+        threads::assert_can_write(db, &thread, &permissions).await?;
+    }
+    let member = member_id.as_user(db).await?;
+    threads::add_member(db, &mut thread, &member, &user.id).await?;
+    Ok(EmptyResponse)
+}
+
+/// # Remove Thread Member
+///
+/// Take somebody out of a private thread (who started it, or anyone who can
+/// manage messages), or leave it yourself. They stop seeing it at once.
+#[openapi(tag = "Threads")]
+#[delete("/<target>/thread/members/<member_id>")]
+pub async fn remove_thread_member(
+    db: &State<Database>,
+    user: User,
+    target: Reference<'_>,
+    member_id: Reference<'_>,
+) -> Result<EmptyResponse> {
+    let (mut thread, moderator) = private_thread(db, &user, &target).await?;
+    if member_id.id != user.id {
+        assert_may_choose_members(&thread, &user, moderator)?;
+    }
+    threads::remove_member(db, &mut thread, member_id.id, &user.id).await?;
+    Ok(EmptyResponse)
 }

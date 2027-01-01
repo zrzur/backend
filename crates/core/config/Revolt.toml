@@ -754,6 +754,8 @@ address = ""
 # Shared with that service, at least 32 random characters. Keep it secret.
 # The service does not read this file: give it ACTIVITIES_ADDRESS and
 # ACTIVITIES_KEY (the same two values) and ACTIVITIES_API (this API's address).
+# For activities in the web app: ACTIVITIES_APPS, its origins with commas
+# between them ("https://app.example.com"), and VITE_SANDBOX_DOMAIN there.
 key = ""
 # Activities of bots: a bot's owner names a web page, people in a voice room
 # open it together through the activities service. Each server switches it on
@@ -796,6 +798,19 @@ steam_daily_calls = 20000
 # larger servers people see an activity when they open the profile or the
 # member list; friends and direct messages are told as usual.
 broadcast_max_members = 1000
+
+[features.channel_follows]
+# Following announcement channels: a text channel of another server gets a
+# copy of every message published there. crond makes the copies in batches.
+# Off, nothing new is followed or published; edits and deletions of what was
+# published still reach the copies.
+enabled = true
+# Channels that may follow one announcement channel
+max_followers = 5000
+# Announcement channels one channel may follow
+max_follows = 10
+# Messages published in one channel in an hour
+publishes_per_hour = 10
 
 [features.saved_reminders]
 # "Save message" (a private list only the person sees) and "Remind me" on a

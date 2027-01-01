@@ -32,6 +32,24 @@ auto_derived!(
             channel: String,
             count: usize,
         },
+        /// A message was published to the channels that follow this one
+        MessagePublish {
+            message: String,
+            author: String,
+            channel: String,
+        },
+        /// A channel follows an announcement channel of another server
+        ChannelFollowCreate {
+            follow: String,
+            channel: String,
+            origin: String,
+            name: String,
+        },
+        ChannelFollowDelete {
+            follow: String,
+            channel: String,
+            origin: String,
+        },
         MessagePin {
             message: String,
             author: String,
