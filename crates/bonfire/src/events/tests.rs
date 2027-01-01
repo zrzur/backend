@@ -2082,6 +2082,66 @@ async fn a_room_that_comes_into_sight_comes_with_the_people_inside() {
         .is_empty());
 }
 
+// Ready also brings the members who sit in voice rooms. The session keeps its
+// own memberships beside them, or it finds itself changed and starts again,
+// over and over (2027-01-01)
+#[tokio::test]
+async fn people_in_voice_rooms_do_not_replace_ones_own_membership() {
+    use revolt_database::{
+        iso8601_timestamp::Timestamp,
+        voice::{create_voice_state, delete_voice_state, UserVoiceChannel},
+        VoiceInformation,
+    };
+
+    let db = db().await;
+    let mut room = channel(HashMap::new(), None);
+    if let Channel::TextChannel { id, voice, .. } = &mut room {
+        *id = format!("busy-room-{}", std::process::id());
+        *voice = Some(VoiceInformation::default());
+    }
+    db.insert_channel(&room).await.unwrap();
+    let mut server = server(false);
+    server.channels = vec![room.id().to_string()];
+    db.insert_server(&server).await.unwrap();
+    for (who, roles) in [("plain", vec![]), ("talking", vec![STAFF.to_string()])] {
+        db.insert_user(&User {
+            id: who.to_string(),
+            username: who.to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        db.insert_or_merge_member(&Member {
+            id: MemberCompositeKey {
+                server: SERVER.to_string(),
+                user: who.to_string(),
+            },
+            roles,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+
+    let seat = UserVoiceChannel::from_channel(&room);
+    create_voice_state(&seat, "talking", Timestamp::now_utc())
+        .await
+        .unwrap();
+    let mut state = state("plain", &server, &[]).await;
+    let ready = state
+        .generate_ready_payload(&db, &revolt_database::events::client::ReadyPayloadFields::default())
+        .await;
+    let changed = state.rights_changed(&db, true).await;
+    delete_voice_state(&seat, "talking").await.ok();
+
+    let text = serde_json::to_string(&ready.expect("ready")).unwrap();
+    assert!(text.contains("\"user\":\"talking\""), "the room's people are in Ready: {text}");
+    let own = &state.cache.members[SERVER];
+    assert_eq!(own.id.user, "plain");
+    assert!(own.roles.is_empty());
+    assert!(!changed, "nothing changed, so the session stays");
+}
+
 // Threads and forum posts follow their server and their parent (permission
 // audit 2026-12-06, H-A, H-B, M-A)
 
