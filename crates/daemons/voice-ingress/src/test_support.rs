@@ -209,7 +209,8 @@ pub fn settings(url: String, key: &str, secret: &str) -> LiveKitNode {
 }
 
 pub async fn person(db: &Database, id: Option<String>) -> User {
-    let name = format!("p{}", Ulid::new().to_string().to_lowercase());
+    // hex digits only: a random ULID can read like a name that is kept for Zrzur
+    let name = format!("p{:x}", u128::from(Ulid::new()) >> 16);
     User::create(db, name, id, None).await.unwrap()
 }
 
