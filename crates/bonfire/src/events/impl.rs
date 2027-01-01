@@ -562,11 +562,9 @@ impl State {
             )
             .await?;
 
-        self.cache.members = members
-            .iter()
-            .cloned()
-            .map(|x| (x.id.server.clone(), x))
-            .collect();
+        // `members` also holds the people in voice rooms by now. The cache
+        // keeps this person's own memberships only, as set above: it is read
+        // for what they may see.
 
         // Fetch customisations.
         let emojis = if fields.emojis {

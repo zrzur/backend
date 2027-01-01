@@ -36,6 +36,7 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ### Fixed
 
+- The connection to the events server stays when somebody in the same server sits in a voice room.
 - Deleting a message, or many at once, takes its mention out of the unread state. Before, a red number stayed that led to nothing. The same for a message deleted in the seconds before its mention was written down; its push notification is not sent any more. A migration removes the ones already left behind.
 - `@everyone` and mentions of a role reach people who never opened the channel: their red number was missing.
 - Activities: when the API was away for more than 20 seconds (a new version, a power cut), everybody was thrown out of the activities for good; their pages tried again for ever. Nothing passes in that time as before, but the seats wait up to ten minutes, and the pages go on by themselves once the API says who may be there.

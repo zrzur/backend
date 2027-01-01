@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "c89254813b2dadd2d4bc8f222505eb369ab40b3eb3e506a79ae4bef30a84d2f8",
-      "bytes": 249294,
+      "sha256": "6691cd7d323a4bb6a8e87fcb39dd7f7cf26b2ced18127d839d7887fba516cc55",
+      "bytes": 249393,
       "category": "public-documentation"
     },
     {
@@ -292,8 +292,8 @@
     },
     {
       "path": "crates/bonfire/src/events/impl.rs",
-      "sha256": "518d5ff36656b3121a4c18e929b086662ea37d1deb46ca9416d7e8f57ba92cbe",
-      "bytes": 82931,
+      "sha256": "1bbad621ca6b1c950cff5e5427fc4c815db71469dda6bd54d3ded6eb65279bb6",
+      "bytes": 82969,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -310,8 +310,8 @@
     },
     {
       "path": "crates/bonfire/src/events/tests.rs",
-      "sha256": "1a74cb014772d7a6441f278e1b3a48ac95485000226f8f1878fc2ed0822faa22",
-      "bytes": 101632,
+      "sha256": "eecccfe1cae8d1168f74588c1fe59447575c28207306f434b02ecf537f9e089b",
+      "bytes": 103866,
       "category": "product-source-or-build-manifest"
     },
     {
