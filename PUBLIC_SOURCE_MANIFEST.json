@@ -58,8 +58,8 @@
     },
     {
       "path": ".github/workflows/source-check.yml",
-      "sha256": "d5260c527628107cd23ee079c53f4f4949e79c91676a2506855830bae971f159",
-      "bytes": 1096,
+      "sha256": "9d0dc482031363879d1689d7c4c469174909763bb1b7183c2cf8b10abd60adc2",
+      "bytes": 1100,
       "category": "reviewed-build-and-ci"
     },
     {
@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "f5b50b991c0939a1788956b16cb44c27219af38fa9d21abf2aab17d7a927bf9c",
-      "bytes": 249913,
+      "sha256": "75073542dae232d464b3e4b03c18ea85dc609f66e71c1c2511f7c3f4031a6432",
+      "bytes": 250078,
       "category": "public-documentation"
     },
     {
@@ -220,8 +220,8 @@
     },
     {
       "path": "RELEASE.json",
-      "sha256": "0fea4a41f74bc54e36af9cc03802eccae5db4a4648d37a1e574a2596a19ea7eb",
-      "bytes": 285,
+      "sha256": "d22f2cea3a1ba2d70057b8c2f37ad32fd6b8de547ed9041d68ed12444c759b15",
+      "bytes": 312,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -232,8 +232,8 @@
     },
     {
       "path": "ZRZUR_VERSION",
-      "sha256": "ee01b34662ba1899a017ba11dbe801f63d261dfd3ffe08e8f3e4891b610dd81c",
-      "bytes": 344,
+      "sha256": "773678aa9f19704f87a713c1e562f5863d2e16c1cf7c68c899ab3ef0b686b2a7",
+      "bytes": 348,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -5482,20 +5482,20 @@
     },
     {
       "path": "crates/daemons/voice-ingress/src/reconcile.rs",
-      "sha256": "6ae7526c43eecd1febe45cb920ef24899c038dd5d618e041150f28d1d134af9e",
-      "bytes": 21212,
+      "sha256": "97499c447c12fa1a091fc74419bcea7a0d69b4ac2c3c0925daf8fc5757f7a2d8",
+      "bytes": 21552,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/daemons/voice-ingress/src/reconcile_tests.rs",
-      "sha256": "ac237f06a44b4eccde4ee57aa9c4756c3cb8b7dbc382a5342dd9e42e1f8a7085",
-      "bytes": 8836,
+      "sha256": "d7c23390f55459e6c6c88b721e91cf81474733e7caf7d71d7e838c571e7ebde4",
+      "bytes": 10346,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/daemons/voice-ingress/src/test_support.rs",
-      "sha256": "6cfb0e26b7f3a08d6d0f85e8cdb4f602d8036682087d53adf37299d0073e8d2d",
-      "bytes": 10168,
+      "sha256": "6e17e602fb97143e4dda9caacdc4a456d3ef0af5082a40b9e02fc2c12511d598",
+      "bytes": 10243,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7678,8 +7678,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/framework_tests.rs",
-      "sha256": "d63e2af9a51a85450b590d4aa8a003889887bfe10f5597797181c168fd16f9bb",
-      "bytes": 54322,
+      "sha256": "4159918108497db4f786e3381a58db73ba9a71244567dbb0bfad998a3aaae5cf",
+      "bytes": 54492,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -7708,8 +7708,8 @@
     },
     {
       "path": "crates/delta/src/routes/staff/desk/moderation_tests.rs",
-      "sha256": "087ef2b99b04add9579724fb05cbb2e005e458d385a4ab54d6e7e843487b21da",
-      "bytes": 42753,
+      "sha256": "5b2bd37d7fd960701e9f41f1dcc73a9f40750d214423b0496daf9b8d93df9056",
+      "bytes": 42923,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9010,14 +9010,14 @@
     },
     {
       "path": "crates/services/activities/src/forward/as_ever.txt",
-      "sha256": "ef6af150fdace8817a573dd3dc3318d866d2eae615e1cbcf9bf87aa576666b05",
-      "bytes": 19209,
+      "sha256": "1b59f7ea1a22c0145378fefcf69a268619c158c282dba4bbfc0ff0f1ff6e4c6c",
+      "bytes": 20389,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/services/activities/src/forward/mod.rs",
-      "sha256": "d3742ff1c3ff7e3238f6a09036c91fe76f8aefc554d3f316e286945e30bfec8c",
-      "bytes": 41777,
+      "sha256": "eb8ddf875e0bcda9118b33c1f98fe849cf559af66944af9d702185c7112dd74c",
+      "bytes": 41916,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9034,8 +9034,8 @@
     },
     {
       "path": "crates/services/activities/src/forward/rules.rs",
-      "sha256": "19f4bd0fb0992e5a79d605fbff0b7b492a24a43d5a166e70d3e08ac7e861e0b8",
-      "bytes": 21498,
+      "sha256": "ce0bc6ed513e35b8440ac7f71d5158e7a49013fa14343e886c515387754f7738",
+      "bytes": 21558,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9046,14 +9046,14 @@
     },
     {
       "path": "crates/services/activities/src/forward/tests.rs",
-      "sha256": "06baf90d0a6ce1859f51c88a2f1a596d9c867ce521da3b282bac3dcb9e1e036b",
-      "bytes": 62101,
+      "sha256": "07cccfc7485aff5a1fc7c3ea8a11cf275560f828a2671d2afc3c61741734b522",
+      "bytes": 62496,
       "category": "product-source-or-build-manifest"
     },
     {
       "path": "crates/services/activities/src/main.rs",
-      "sha256": "3eedbe3c9af25a8c9586fb04d3904ace99422483394d20537c6d2eb4eeb0a248",
-      "bytes": 29641,
+      "sha256": "d55b415b2ecc62165c82c91b3fa2120be61af533342ed0539e575fbe1f9ea614",
+      "bytes": 30769,
       "category": "product-source-or-build-manifest"
     },
     {
@@ -9532,8 +9532,8 @@
     },
     {
       "path": "docs/pnpm-lock.yaml",
-      "sha256": "a022ecbddf8aabfd3f521146c2c0cdaefc6e8075a291f5ad3e76f44b13acbf55",
-      "bytes": 428347,
+      "sha256": "7ad912ed7ea0cc2d3ef570a19ef13c7f9989dc3d01acff5dd1b4e79872e091c0",
+      "bytes": 428780,
       "category": "public-documentation"
     },
     {
