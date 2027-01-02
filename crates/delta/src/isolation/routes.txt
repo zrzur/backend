@@ -444,7 +444,7 @@ own POST /servers/import/discord/moves/<id>/cancel | p: id==nobody | c: none
 own GET /servers/import/discord/moves/<id>/channels | p: id==nobody | c: none
 own POST /servers/import/discord/moves/<id>/finish | p: id==nobody | c: none
 own POST /servers/import/discord/moves/<id>/resume | p: id==nobody | c: none
-scoped GET /servers/<server>/discord_roles | member
+scoped GET /servers/<server>/discord_roles | member | c: owner 404
 scoped PATCH /servers/<server>/discord_roles | b: {"roles":{}} | member | c: owner 404
 scoped GET /servers/<server_id>/commands?<channel>&<room_apps>
 scoped GET /servers/<server_id>/commands?<channel>&<room_apps> | q: channel={private}
