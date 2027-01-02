@@ -5602,8 +5602,8 @@
     },
     {
       "path": "crates/delta/src/isolation/routes.txt",
-      "sha256": "f35a237572fb86f92bd40dd3fdb2b61c316a89e7f41dfd75f623353f8bfc744c",
-      "bytes": 87814,
+      "sha256": "c02f967c5aae3a17ee6ea20c64863b4732bfc39700a32e553c1025d820c641a6",
+      "bytes": 87829,
       "category": "product-source-or-build-manifest"
     },
     {
