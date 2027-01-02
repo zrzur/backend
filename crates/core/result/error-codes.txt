@@ -50,6 +50,12 @@ DatabaseError
 DirectMessagesPaused
 DirectMessagesRestricted
 DisallowedMFAMethod
+DiscordCannotPost
+DiscordGuildNotAllowed
+DiscordMoveActive
+DiscordMoveState
+DiscordUnavailable
+DiscordWrongGuild
 DiscriminatorChangeRatelimited
 DuplicateNonce
 EmailFailed

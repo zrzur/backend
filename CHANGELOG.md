@@ -14,6 +14,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 - Activities: their pages can connect to their own address only, direct connections (WebRTC) included, in browsers that know `Connection-Allowlist` (Chrome and Edge from 152).
 
+### Fixed
+
+- Still pictures of frames, nameplates and profile frames: a page with many of them at once got "busy" for about half. The file server now lets them wait for their turn (up to 40 seconds) and lets browsers keep them for a day.
+
 ## [27.1.0] - 2027-01-01
 
 ### Added

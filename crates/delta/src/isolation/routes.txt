@@ -432,6 +432,20 @@ own POST /servers/create | b: {"name":"mine"}
 own POST /servers/import | b: {"name":"mine","structure":{}}
 scoped POST /servers/import | b: {"name":"mine","structure":{},"into":"{server}"} | member | c: owner 409
 own POST /servers/import/preview | b: {"text":"{}"} | c: none
+own POST /servers/import/discord/link/finish | b: {"state":"nothingnothingnothing","code":"nothing"} | c: none
+own POST /servers/import/discord/link/start | b: {"origin":"https://example.com"} | c: none
+own GET /servers/import/discord/moves | c: none
+own POST /servers/import/discord/moves | b: {"guild_id":"1","origin":"https://example.com"} | c: none
+own GET /servers/import/discord/moves/<id> | p: id==nobody | c: none
+own POST /servers/import/discord/moves/<id>/announce | p: id==nobody | b: {"channel_id":"1","text":"moved"} | c: none
+own POST /servers/import/discord/moves/<id>/bot | p: id==nobody | b: {"code":"nothing","state":"nothingnothingnothing","guild_id":"1"} | c: none
+own POST /servers/import/discord/moves/<id>/build | p: id==nobody | b: {"name":"mine","structure":{}} | c: none
+own POST /servers/import/discord/moves/<id>/cancel | p: id==nobody | c: none
+own GET /servers/import/discord/moves/<id>/channels | p: id==nobody | c: none
+own POST /servers/import/discord/moves/<id>/finish | p: id==nobody | c: none
+own POST /servers/import/discord/moves/<id>/resume | p: id==nobody | c: none
+scoped GET /servers/<server>/discord_roles | member
+scoped PATCH /servers/<server>/discord_roles | b: {"roles":{}} | member | c: owner 404
 scoped GET /servers/<server_id>/commands?<channel>&<room_apps>
 scoped GET /servers/<server_id>/commands?<channel>&<room_apps> | q: channel={private}
 scoped GET /servers/<server_id>/applications | member
@@ -536,6 +550,7 @@ own PATCH /users/@me/connections/steam | b: {"shown":true}
 own POST /users/@me/connections/steam/finish | b: {"state":"nothing","params":{}}
 own POST /users/@me/connections/steam/refresh
 own POST /users/@me/connections/steam/start | b: {"origin":"https://example.com"}
+own GET /users/@me/discord_roles
 own GET /users/@me/friend_requests/spam
 own GET /users/@me/ignored
 own GET /users/@me/mentions?<limit>
