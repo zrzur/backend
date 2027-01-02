@@ -334,8 +334,8 @@
     },
     {
       "path": "crates/bonfire/src/resume.rs",
-      "sha256": "d0d21fcba7cc7ad76d17fd0339d7de8b9a422f5db02aa6c41c6064f727c53914",
-      "bytes": 27126,
+      "sha256": "57dc10459e4767d0c5ab2df5a162863e293a92872adda29eb63e72704d8191e4",
+      "bytes": 27161,
       "category": "product-source-or-build-manifest"
     },
     {
