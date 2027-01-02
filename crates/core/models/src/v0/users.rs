@@ -808,10 +808,11 @@ impl CheckRelationship for Vec<Relationship> {
 pub const USER_STYLE_FONTS: &[&str] = &[
     "default", "bold", "serif", "mono", "script", "pixel", "wide", "rounded", "geo", "modern",
     "elegant", "strong", "clear", "soft", "slab", "classic", "comic", "typewriter", "code", "kufi",
+    "bubble", "hero", "castle", "rocker", "spooky", "orbit", "journal", "block", "royal", "jolly",
 ];
 
 /// Effects a display name can wear (the client draws each one)
-pub const USER_STYLE_NAME_EFFECTS: &[&str] = &["halo", "edge", "lifted", "sheen"];
+pub const USER_STYLE_NAME_EFFECTS: &[&str] = &["halo", "edge", "lifted", "sheen", "jelly"];
 
 /// Most colours in a display name (a spectrum)
 pub const USER_STYLE_NAME_MAX_COLOURS: usize = 5;
