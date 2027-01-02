@@ -20,7 +20,7 @@
   <a href="https://developers.zrzur.com">Developers</a> ·
   <a href="https://github.com/zrzur/backend/releases">Every release</a> ·
   <a href="https://zrzur.cc/zrzur">Official server</a> ·
-  <a href="https://github.com/zrzur">All projects</a>
+  <a href="https://github.com/zrzur/zrzur">Zrzur on GitHub</a>
 </p>
 
 ## What is this
