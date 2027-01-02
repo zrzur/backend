@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+
+- Whole sets in the designs gallery: `GET /community/sets` lists designs of one creator that carry the same name and dress a profile together (three or four kinds), found by name, tag, creator or colour. The colour comes from the pictures, so creators set nothing. Nothing to configure, no new index.
+
 ## [27.2.0] - 2027-01-02
 
 ### Added

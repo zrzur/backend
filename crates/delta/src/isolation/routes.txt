@@ -834,6 +834,7 @@ own PUT /community/creators/@me/public-name | b: {"show_public_name":false}
 own GET /community/creators/@me/standing
 own GET /community/mine
 staff GET /community/review
+public GET /community/sets?<options..> | why: made of the published designs, which the shop shows before signing in
 staff POST /admin/permissions | b: {"user":"{member}","permissions":[]}
 staff POST /admin/creators | b: {"user":"{member}","action":"grant"}
 own GET /plugins?<options..>
