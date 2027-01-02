@@ -64,7 +64,8 @@ impl CommunityTone {
         let most = r.max(g).max(b);
         let spread = most - r.min(g).min(b);
         let strength = if most > 0.0 { spread / most } else { 0.0 };
-        if strength < 0.13 {
+        // the hash keeps colour in steps of 0.03: a smaller spread is no colour
+        if strength < 0.13 || spread < 0.05 {
             return Some(if most > 0.62 {
                 CommunityTone::Light
             } else {
