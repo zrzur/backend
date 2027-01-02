@@ -157,6 +157,47 @@ auto_derived!(
         pub creators: Vec<CommunityCreator>,
     }
 
+    /// Designs of one creator that carry the same name and go together
+    pub struct CommunityDesignSet {
+        /// The name its designs share
+        pub name: String,
+        /// Who made it (empty for visitors unless the creator agreed)
+        pub creator_id: String,
+        /// `pink`, `red`, `gold`, `green`, `blue`, `purple`, `light` or `dark`
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+        pub tone: Option<String>,
+        /// One design of each kind it has, three or four
+        pub designs: Vec<CommunityItem>,
+    }
+
+    /// A page of whole sets with their creators
+    pub struct CommunityDesignSetPage {
+        pub sets: Vec<CommunityDesignSet>,
+        pub creators: Vec<CommunityCreator>,
+        /// The tones there are sets for with this search
+        pub tones: Vec<String>,
+        /// Whether there are sets after this page
+        pub more: bool,
+    }
+
+    /// Query for whole sets
+    #[cfg_attr(feature = "validator", derive(Validate))]
+    #[cfg_attr(feature = "rocket", derive(rocket::FromForm))]
+    pub struct OptionsCommunitySets {
+        /// Search by name, tag or creator
+        #[cfg_attr(feature = "validator", validate(length(max = 64)))]
+        pub query: Option<String>,
+        /// Only sets of this tone
+        #[cfg_attr(feature = "validator", validate(length(max = 16)))]
+        pub tone: Option<String>,
+        /// `new` (default) or `popular`
+        pub sort: Option<String>,
+        /// Maximum number of sets (1-24, default 12)
+        pub limit: Option<i64>,
+        /// Number of sets to skip
+        pub offset: Option<i64>,
+    }
+
     /// Query for the community gallery
     #[cfg_attr(feature = "validator", derive(Validate))]
     #[cfg_attr(feature = "rocket", derive(rocket::FromForm))]

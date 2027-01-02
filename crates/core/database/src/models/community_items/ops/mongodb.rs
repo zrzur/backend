@@ -7,7 +7,9 @@ use crate::{
     MongoDb, PlatformRole, User,
 };
 
-use super::{AbstractCommunityItems, CommunityItemQuery, CommunitySort};
+use super::{
+    AbstractCommunityItems, CommunityCard, CommunityItemQuery, CommunitySort, COMMUNITY_SET_CARDS,
+};
 
 static COL: &str = "community_items";
 static USERS: &str = "users";
@@ -23,6 +25,43 @@ fn to_bson<T: serde::Serialize>(value: &T) -> bson::Bson {
 
 fn is_duplicate(error: &mongodb::error::Error) -> bool {
     error.to_string().contains("E11000")
+}
+
+fn whole(value: &bson::Bson) -> Option<i64> {
+    match value {
+        bson::Bson::Int32(n) => Some(*n as i64),
+        bson::Bson::Int64(n) => Some(*n),
+        bson::Bson::Double(n) => Some(*n as i64),
+        _ => None,
+    }
+}
+
+/// A design with something missing is left out, never an error for all
+fn card_of(design: &bson::Document) -> Option<CommunityCard> {
+    let hash = design
+        .get_document("file")
+        .and_then(|file| file.get_document("metadata"))
+        .ok()
+        .and_then(|metadata| metadata.get("thumbhash"));
+    Some(CommunityCard {
+        id: design.get_str("_id").ok()?.to_string(),
+        kind: bson::from_bson(design.get("kind")?.clone()).ok()?,
+        name: design.get_str("name").ok()?.to_string(),
+        creator_id: design.get_str("creator_id").ok()?.to_string(),
+        tags: design
+            .get_array("tags")
+            .map(|tags| tags.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
+            .unwrap_or_default(),
+        popularity: design.get("popularity").and_then(whole).unwrap_or(0),
+        thumbhash: match hash {
+            Some(bson::Bson::Array(bytes)) => bytes
+                .iter()
+                .map(|b| whole(b).and_then(|n| u8::try_from(n).ok()))
+                .collect(),
+            Some(bson::Bson::Binary(bytes)) => Some(bytes.bytes.clone()),
+            _ => None,
+        },
+    })
 }
 
 #[async_trait]
@@ -356,6 +395,27 @@ impl AbstractCommunityItems for MongoDb {
         self.find_with_options(ROLES, doc! { "_id": { "$in": user_ids } }, None)
             .await
             .map_err(|_| create_database_error!("find", ROLES))
+    }
+
+    async fn fetch_community_cards(&self) -> Result<Vec<CommunityCard>> {
+        // only the few fields a set needs, never whole designs
+        let mut found = self
+            .col::<bson::Document>(COL)
+            .find(doc! { "status": to_bson(&CommunityItemStatus::Published) })
+            .projection(doc! {
+                "kind": 1, "name": 1, "creator_id": 1, "tags": 1, "popularity": 1,
+                "file.metadata.thumbhash": 1,
+            })
+            .sort(doc! { "_id": -1 })
+            .limit(COMMUNITY_SET_CARDS as i64)
+            .await
+            .map_err(|_| create_database_error!("find", COL))?;
+        let mut cards = vec![];
+        while let Some(design) = found.next().await {
+            let design = design.map_err(|_| create_database_error!("find", COL))?;
+            cards.extend(card_of(&design));
+        }
+        Ok(cards)
     }
 
     async fn fetch_suspended_creators(&self) -> Result<Vec<String>> {

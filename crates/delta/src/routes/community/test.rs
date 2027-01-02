@@ -2671,3 +2671,74 @@ async fn open_galleries_hear_designs_come_and_go() {
     .await;
     assert!(!seen.get(), "a draft was announced");
 }
+
+async fn sets_page(
+    harness: &TestHarness,
+    session: Option<&Session>,
+    query: &str,
+) -> (Status, Option<v0::CommunityDesignSetPage>) {
+    let mut asked = harness.client.get(format!("/community/sets?{query}"));
+    if let Some(session) = session {
+        asked = asked.header(Header::new("x-session-token", session.token.clone()));
+    }
+    let res = asked.dispatch().await;
+    (res.status(), res.into_json().await)
+}
+
+#[rocket::async_test]
+async fn designs_with_one_name_make_a_set() {
+    let harness = TestHarness::new().await;
+    let (session, user) = creator(&harness).await;
+    let name = format!("Set {}", &TestHarness::rand_string()[..8]);
+    let (_, first) = submit_design(&harness, &session, &user, &name).await;
+    let first = harness.db.fetch_community_item(&first.unwrap().id).await.unwrap();
+    let query = format!("query={}", name.replace(' ', "%20"));
+
+    // one or two designs are no set
+    let mut plate = first.clone();
+    plate.id = ulid::Ulid::new().to_string();
+    plate.kind = revolt_database::CommunityItemKind::Nameplate;
+    plate.file.metadata = Metadata::Image {
+        width: 1024,
+        height: 192,
+        // a strong blue
+        thumbhash: Some(vec![29, 130, 1, 0, 0, 0]),
+        animated: None,
+    };
+    harness.db.insert_community_item(&plate).await.unwrap();
+    assert!(sets_page(&harness, None, &query).await.1.unwrap().sets.is_empty());
+
+    // the third kind closes it, whoever looks
+    let mut frame = first.clone();
+    frame.id = ulid::Ulid::new().to_string();
+    frame.kind = revolt_database::CommunityItemKind::Frame;
+    harness.db.insert_community_item(&frame).await.unwrap();
+    let page = sets_page(&harness, None, &query).await.1.unwrap();
+    assert_eq!(page.sets.len(), 1);
+    assert!(!page.more);
+    let set = &page.sets[0];
+    assert_eq!(set.name, name);
+    let ids: Vec<&str> = set.designs.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, [first.id.as_str(), plate.id.as_str(), frame.id.as_str()]);
+    // visitors do not learn who made it
+    assert!(set.creator_id.is_empty() && page.creators.is_empty());
+    assert!(set.designs.iter().all(|d| d.creator_id.is_empty()));
+    let page = sets_page(&harness, Some(&session), &query).await.1.unwrap();
+    assert_eq!(page.sets[0].creator_id, user.id);
+    assert_eq!(page.creators.len(), 1);
+
+    // found by its colour, and not by another
+    let tone = page.sets[0].tone.clone().expect("tone");
+    assert_eq!(page.tones, [tone.clone()]);
+    let with = sets_page(&harness, None, &format!("{query}&tone={tone}")).await.1.unwrap();
+    assert_eq!(with.sets.len(), 1);
+    let other = if tone == "gold" { "green" } else { "gold" };
+    let without = sets_page(&harness, None, &format!("{query}&tone={other}")).await.1.unwrap();
+    assert!(without.sets.is_empty());
+    assert_eq!(without.tones, [tone]);
+    assert_ne!(sets_page(&harness, None, "tone=plaid").await.0, Status::Ok);
+
+    // a creator who is suspended disappears with their sets
+    set_role(&harness, &user, vec![], Some(CreatorStanding::Suspended)).await;
+    assert!(sets_page(&harness, None, &query).await.1.unwrap().sets.is_empty());
+}

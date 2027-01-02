@@ -5,7 +5,9 @@ use crate::{
     ReferenceDb, User,
 };
 
-use super::{AbstractCommunityItems, CommunityItemQuery, CommunitySort};
+use super::{
+    AbstractCommunityItems, CommunityCard, CommunityItemQuery, CommunitySort, COMMUNITY_SET_CARDS,
+};
 
 #[async_trait]
 impl AbstractCommunityItems for ReferenceDb {
@@ -295,6 +297,31 @@ impl AbstractCommunityItems for ReferenceDb {
             .iter()
             .filter_map(|id| roles.get(id).cloned())
             .collect())
+    }
+
+    async fn fetch_community_cards(&self) -> Result<Vec<CommunityCard>> {
+        let mut cards: Vec<CommunityCard> = self
+            .community_items
+            .lock()
+            .await
+            .values()
+            .filter(|item| item.status == CommunityItemStatus::Published)
+            .map(|item| CommunityCard {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                name: item.name.clone(),
+                creator_id: item.creator_id.clone(),
+                tags: item.tags.clone(),
+                popularity: item.popularity,
+                thumbhash: match &item.file.metadata {
+                    crate::Metadata::Image { thumbhash, .. } => thumbhash.clone(),
+                    _ => None,
+                },
+            })
+            .collect();
+        cards.sort_by(|a, b| b.id.cmp(&a.id));
+        cards.truncate(COMMUNITY_SET_CARDS);
+        Ok(cards)
     }
 
     async fn fetch_suspended_creators(&self) -> Result<Vec<String>> {

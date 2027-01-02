@@ -10,16 +10,20 @@
 
 pub(crate) mod admin;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iso8601_timestamp::Timestamp;
+use once_cell::sync::Lazy;
 use revolt_config::config;
 use revolt_database::{
-    community_tags, community_text_blocked, community_transition, creator_is_active, is_declared_16_or_over,
+    community_sets, community_tags, community_text_blocked, community_transition, creator_is_active, is_declared_16_or_over,
     creator_is_suspended, epoch_ms, erase_community_item, record_platform_audit, AuditOutcome,
     AuditRecord, platform_permissions, util::cdn_purge::purge_files_later, CommunityItem, CommunityItemKind,
     CommunityItemQuery, CommunityItemStatus, CommunityReview, CommunityReviewAction,
-    CommunityRevision, CommunityRights, CommunitySort, CreatorStanding, Database, File,
+    CommunityRevision, CommunityRights, CommunitySet, CommunitySort, CommunityTone,
+    COMMUNITY_SET_KINDS, CreatorStanding, Database, File,
     PlatformPermission, PlatformPermissions, PlatformRole, User, COMMUNITY_REPORTS_TO_HIDE,
     CREATOR_TERMS_VERSION,
 };
@@ -32,6 +36,7 @@ use revolt_permissions::{calculate_user_permissions, UserPermission};
 use revolt_result::{create_error, Result};
 use revolt_rocket_okapi::revolt_okapi::openapi3::OpenApi;
 use rocket::{serde::json::Json, Route, State};
+use rocket::tokio::sync::Mutex;
 use rocket_empty::EmptyResponse;
 use ulid::Ulid;
 use validator::Validate;
@@ -43,6 +48,7 @@ pub fn routes() -> (Vec<Route>, OpenApi) {
         permissions,
         set_public_name,
         creator_standing,
+        sets,
         list,
         create,
         mine,
@@ -714,6 +720,151 @@ pub async fn list(
         }
     }
     Ok(Json(v0::CommunityPage { items, creators }))
+}
+
+/// How long the sets found are kept: looking through every published design
+/// for each visitor would be far too much
+const SETS_KEPT: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 60 });
+type KeptSets = Option<(Instant, Arc<Vec<CommunitySet>>)>;
+static SETS: Lazy<Mutex<KeptSets>> = Lazy::new(|| Mutex::new(None));
+
+async fn all_sets(db: &Database) -> Result<Arc<Vec<CommunitySet>>> {
+    // held while looking: a hundred visitors at once look one time
+    let mut kept = SETS.lock().await;
+    if let Some((at, sets)) = kept.as_ref() {
+        if at.elapsed() < SETS_KEPT {
+            return Ok(sets.clone());
+        }
+    }
+    let community = config().await.features.community;
+    let mut cards = db.fetch_community_cards().await?;
+    cards.retain(|card| kind_open(&card.kind, &community));
+    let sets = Arc::new(community_sets(&cards));
+    *kept = Some((Instant::now(), sets.clone()));
+    Ok(sets)
+}
+
+/// # List whole sets
+///
+/// Published designs of one creator that carry the same name and dress a
+/// profile together: at least three of decoration, nameplate, effect and
+/// frame. Found by name, tag, creator or tone. A new set can take a minute to
+/// appear; a design that was taken down leaves at once.
+#[openapi(tag = "Community")]
+#[get("/sets?<options..>")]
+pub async fn sets(
+    db: &State<Database>,
+    user: Option<User>,
+    options: v0::OptionsCommunitySets,
+) -> Result<Json<v0::CommunityDesignSetPage>> {
+    let options = validated(options)?;
+    let tone = match options.tone.as_deref() {
+        Some(name) => {
+            Some(CommunityTone::from_name(name).ok_or_else(|| create_error!(InvalidOperation))?)
+        }
+        None => None,
+    };
+    let limit = options.limit.unwrap_or(12).clamp(1, 24) as usize;
+    let offset = options.offset.unwrap_or(0).max(0) as usize;
+    let search = options
+        .query
+        .as_deref()
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty());
+
+    let all = all_sets(db).await?;
+    let hidden: HashSet<String> = db.fetch_suspended_creators().await?.into_iter().collect();
+    // a creator is found by name only if they agreed to it, as in the lists
+    let named = match &search {
+        Some(q) => {
+            let found: Vec<String> = db
+                .search_users_by_name(q.trim_start_matches('@'), 20)
+                .await?
+                .into_iter()
+                .map(|u| u.id)
+                .collect();
+            public_creators(db, &found).await?
+        }
+        None => HashSet::new(),
+    };
+    let mut found: Vec<&CommunitySet> = all
+        .iter()
+        .filter(|set| !hidden.contains(&set.creator_id))
+        .filter(|set| {
+            search.as_ref().is_none_or(|q| {
+                set.name.to_lowercase().contains(q)
+                    || set.tags.iter().any(|tag| tag.to_lowercase().contains(q))
+                    || named.contains(&set.creator_id)
+            })
+        })
+        .collect();
+    let tones = CommunityTone::ALL
+        .into_iter()
+        .filter(|tone| found.iter().any(|set| set.tone == Some(*tone)))
+        .map(|tone| tone.name().to_string())
+        .collect();
+    if tone.is_some() {
+        found.retain(|set| set.tone == tone);
+    }
+    if options.sort.as_deref() == Some("popular") {
+        // newest first among equals: the sort keeps their order
+        found.sort_by_key(|set| std::cmp::Reverse(set.popularity));
+    }
+    let more = found.len() > offset.saturating_add(limit);
+    let page: Vec<&CommunitySet> = found.into_iter().skip(offset).take(limit).collect();
+
+    // the designs as they are now: one taken down since is not shown
+    let ids: Vec<String> = page.iter().flat_map(|set| set.ids.clone()).collect();
+    let mut designs: HashMap<String, CommunityItem> = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        db.fetch_community_items(CommunityItemQuery {
+            ids: Some(ids),
+            statuses: vec![CommunityItemStatus::Published],
+            limit: 100,
+            ..Default::default()
+        })
+        .await?
+        .into_iter()
+        .map(|item| (item.id.clone(), item))
+        .collect()
+    };
+    let favourites = favourites_of(db, user.as_ref()).await?;
+    let makers: Vec<String> = page.iter().map(|set| set.creator_id.clone()).collect();
+    let mut creators = creators_for(db, makers.clone()).await?;
+    let open = match user {
+        Some(_) => None,
+        None => Some(public_creators(db, &makers).await?),
+    };
+    if let Some(open) = &open {
+        creators.retain(|c| open.contains(&c.id));
+    }
+    let sets = page
+        .into_iter()
+        .filter_map(|set| {
+            let anonymous = open.as_ref().is_some_and(|open| !open.contains(&set.creator_id));
+            let designs: Vec<v0::CommunityItem> = set
+                .ids
+                .iter()
+                .filter_map(|id| designs.remove(id))
+                .map(|item| {
+                    let favourite = favourites.contains(&item.id);
+                    let mut item = item.into_v0(false, favourite);
+                    if anonymous {
+                        item.creator_id.clear();
+                    }
+                    item
+                })
+                .collect();
+            (designs.len() >= COMMUNITY_SET_KINDS).then(|| v0::CommunityDesignSet {
+                name: set.name.clone(),
+                creator_id: if anonymous { String::new() } else { set.creator_id.clone() },
+                tone: set.tone.map(|tone| tone.name().to_string()),
+                designs,
+            })
+        })
+        .collect();
+    Ok(Json(v0::CommunityDesignSetPage { sets, creators, tones, more }))
 }
 
 /// # Submit community item

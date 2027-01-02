@@ -19,6 +19,22 @@ pub enum CommunitySort {
     Popular,
 }
 
+/// How many published designs are looked at for sets, newest first
+pub const COMMUNITY_SET_CARDS: usize = 50_000;
+
+/// What a published design brings to a set
+#[derive(Clone, Debug)]
+pub struct CommunityCard {
+    pub id: String,
+    pub kind: CommunityItemKind,
+    pub name: String,
+    pub creator_id: String,
+    pub tags: Vec<String>,
+    pub popularity: i64,
+    /// Colours of the picture in a few bytes
+    pub thumbhash: Option<Vec<u8>>,
+}
+
 /// Filters for listing community items
 #[derive(Default, Clone)]
 pub struct CommunityItemQuery<'a> {
@@ -122,6 +138,10 @@ pub trait AbstractCommunityItems: Sync + Send {
 
     /// Platform permission records of several users
     async fn fetch_platform_roles(&self, user_ids: &[String]) -> Result<Vec<PlatformRole>>;
+
+    /// The published designs with just what it takes to find those that belong
+    /// together, newest first, at most [`COMMUNITY_SET_CARDS`]
+    async fn fetch_community_cards(&self) -> Result<Vec<CommunityCard>>;
 
     /// Creators who are suspended right now
     async fn fetch_suspended_creators(&self) -> Result<Vec<String>>;
