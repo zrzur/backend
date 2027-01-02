@@ -4,6 +4,21 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [27.2.0] - 2027-01-02
+
+### Added
+
+- Move a server from Discord (proposal 0047), off by default: the owner signs in at Discord, picks a server they own or administer and adds a bot that only reads. Roles, categories, channels with their permissions, the icon and banner, emoji, stickers, coming events and matching AutoMod rules are shown first and then built; members get their old roles back when they link Discord. Messages, members and bans are never read. A host needs an own Discord application (`[discord]`, `[features.discord_move]`).
+- Display names: ten more fonts (`bubble`, `hero`, `castle`, `rocker`, `spooky`, `orbit`, `journal`, `block`, `royal`, `jolly`) and the effect `jelly`.
+
+### Security
+
+- Activities: their pages can connect to their own address only, direct connections (WebRTC) included, in browsers that know `Connection-Allowlist` (Chrome and Edge from 152).
+
+### Fixed
+
+- Still pictures of frames, nameplates and profile frames: a page with many of them at once got "busy" for about half. The file server now lets them wait for their turn (up to 40 seconds) and lets browsers keep them for a day.
+
 ## [27.1.0] - 2027-01-01
 
 ### Added
@@ -1400,7 +1415,8 @@ The entries below come from the upstream Stoat project (formerly Revolt) before 
 * use `trust_cloudflare` config value instead of env var ([cc7a796](https://github.com/stoatchat/stoatchat/commit/cc7a7962a882e1627fcd0bc75858a017415e8cfc))
 * use our own result types instead of tenors types ([a92152d](https://github.com/stoatchat/stoatchat/commit/a92152d86da136997817e797c7af8e38731cdde8))
 
-[Unreleased]: https://github.com/zrzur/backend/compare/v27.1.0...HEAD
+[Unreleased]: https://github.com/zrzur/backend/compare/v27.2.0...HEAD
+[27.2.0]: https://github.com/zrzur/backend/releases/tag/v27.2.0
 [27.1.0]: https://github.com/zrzur/backend/releases/tag/v27.1.0
 [27.0.2]: https://github.com/zrzur/backend/releases/tag/v27.0.2
 [27.0.0]: https://github.com/zrzur/backend/releases/tag/v27.0.0

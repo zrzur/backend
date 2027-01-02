@@ -245,6 +245,7 @@ pub async fn list(db: &State<Database>, user: User) -> Result<Json<v0::LinkedAcc
         spotify: super::connections_oauth::connection(db, &user.id, Service::Spotify).await?,
         xbox: super::connections_oauth::connection(db, &user.id, Service::Xbox).await?,
         playstation: super::connections_oauth::connection(db, &user.id, Service::Playstation).await?,
+        discord: super::connections_oauth::connection(db, &user.id, Service::Discord).await?,
         bluesky: v0::ServiceConnection {
             available: super::connections_bluesky::available().await,
             account: db

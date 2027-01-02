@@ -26,6 +26,7 @@ pub mod team_volunteers;
 pub mod voice_episodes;
 pub mod vanity_links;
 pub mod link_safety;
+pub mod discord_moves;
 
 pub mod community_badges;
 pub mod badge_programs;

@@ -18,7 +18,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib
           release = json.loads(pathlib.Path('RELEASE.json').read_text())
-          assert release['version'] == '27.2.0-dev'
+          assert release['version'] == '27.2.0'
           assert release['component'] == 'backend'
           # between two releases main carries "-dev": no release, and images under that name only
           assert release['releaseReady'] is (not release['version'].endswith('-dev'))

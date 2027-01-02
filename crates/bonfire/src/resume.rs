@@ -506,6 +506,7 @@ pub fn scope(event: &EventV1) -> Scope<'_> {
         | InteractionAutocompleteResult { .. }
         | MessageReminderDue(_)
         | TeamRequestUpdate(_)
+        | DiscordMoveUpdate { .. }
         // what everybody may see
         | CommunityItemCreate(_)
         | CommunityItemUpdate(_)

@@ -326,6 +326,13 @@ pub async fn service_finish(
 
     let back = oauth_link::return_to(origin, service);
     let verifier = (!verifier.is_empty()).then_some(verifier);
+    if service == Service::Discord {
+        return crate::routes::servers::discord_move::member_finish(
+            db, &user, &data.code, &back, verifier,
+        )
+        .await
+        .map(|account| Json(owner_view(account)));
+    }
     let token = oauth_link::exchange_code(service, &config, &data.code, &back, verifier).await?;
     let identity = oauth_link::identify(service, &config, &token).await;
     let repos = match (&identity, service) {
@@ -416,7 +423,7 @@ pub async fn service_finish(
         Service::Battlenet => {
             account.expires_at = Some(now + BATTLENET_TTL_MS);
         }
-        Service::Spotify | Service::Xbox | Service::Playstation => {}
+        Service::Spotify | Service::Xbox | Service::Playstation | Service::Discord => {}
     }
 
     db.save_linked_account(&account).await?;
@@ -557,6 +564,10 @@ pub async fn service_disconnect(
             twitch::unsubscribe(&service.config().await, &account.subscriptions).await;
         }
         crate::util::linked_roles::unlink(db, &user.id, service.id()).await?;
+    }
+    if service == Service::Discord {
+        // the Discord roles read for carry-over go with the link
+        db.delete_discord_member_roles_of(&user.id).await?;
     }
     Ok(EmptyResponse)
 }

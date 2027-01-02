@@ -11,11 +11,15 @@ use tokio::{sync::Semaphore, time::timeout};
 
 /// Previews being rendered at once
 const MAX_RENDERS: usize = 4;
-/// How long a request waits for its turn before giving up
-const QUEUE_WAIT: Duration = Duration::from_secs(5);
+/// How long a request waits for its turn before giving up. A member list
+/// full of moving designs asks for dozens of stills at once after a restart,
+/// each up to some seconds of decoding: with five seconds half of them were
+/// refused, and names stood there without their plates and frames.
+const QUEUE_WAIT: Duration = Duration::from_secs(40);
 /// Memory kept for finished previews
 const CACHE_BYTES: u64 = 256 * 1024 * 1024;
-const CACHE_TIME: Duration = Duration::from_secs(60 * 60);
+/// Kept by content, so a preview is never out of date
+const CACHE_TIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 lazy_static! {
     pub static ref PREVIEWS: Previews = Previews::new(MAX_RENDERS, CACHE_BYTES, QUEUE_WAIT);
@@ -137,6 +141,29 @@ mod tests {
             assert!(task.await.unwrap().is_ok());
         }
         assert_eq!(highest.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_whole_gallery_asked_for_at_once_gets_every_still() {
+        // sixty designs of 1.5 seconds each, as after a restart; here a
+        // hundred times faster, the wait too
+        let previews = Arc::new(Previews::new(MAX_RENDERS, MIB, QUEUE_WAIT / 100));
+        let tasks: Vec<_> = (0..60)
+            .map(|n| {
+                let previews = previews.clone();
+                tokio::spawn(async move {
+                    previews
+                        .get_or_render(format!("decorations:{n}"), || async {
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                            Ok(vec![0])
+                        })
+                        .await
+                })
+            })
+            .collect();
+        for task in tasks {
+            assert!(task.await.unwrap().is_ok());
+        }
     }
 
     #[tokio::test]
