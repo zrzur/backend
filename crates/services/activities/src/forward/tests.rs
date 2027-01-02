@@ -817,6 +817,9 @@ async fn the_mouse_and_nothing_else() {
         let sandbox = csp.split("sandbox ").nth(1).unwrap().split(';').next().unwrap().trim();
         assert_eq!(sandbox, "allow-scripts allow-same-origin allow-forms allow-pointer-lock", "{path}");
         assert!(csp.contains("webrtc 'block'") && !csp.contains('*') && !csp.contains("https:"), "{path}: {csp}");
+        // what browsers really go by: no direct connection, no other address
+        let connections = r.headers()["connection-allowlist"].to_str().unwrap();
+        assert!(connections.starts_with("(response-origin") && !connections.contains("webrtc") && connections.matches("://").count() <= 1, "{path}: {connections}");
         let policy = r.headers()["permissions-policy"].to_str().unwrap();
         let open: Vec<_> = policy.split(", ").filter(|p| !p.ends_with("=()")).collect();
         assert_eq!(open, ["autoplay=(self)", "gamepad=(self)"], "{path}");
@@ -1019,7 +1022,8 @@ async fn all_of(w: &World) -> String {
 }
 
 /// `as_ever.txt` was written by the service as it was before a browser could
-/// show an activity: nothing set, nothing different, to the last letter
+/// show an activity: nothing set, nothing different, to the last letter.
+/// Since then one line more for every answer: `connection-allowlist`
 #[tokio::test]
 async fn without_an_app_everything_is_as_ever() {
     assert_eq!(all_of(&World::new().await).await, include_str!("as_ever.txt").replace("\r\n", "\n"));

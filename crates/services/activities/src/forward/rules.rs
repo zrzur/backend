@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn no_dangerous_header_passes() {
         for name in [
-            "content-security-policy", "report-to", "nel", "link", "alt-svc", "refresh", "location", "service-worker-allowed", "www-authenticate", "clear-site-data",
+            "content-security-policy", "connection-allowlist", "connection-allowlist-report-only", "report-to", "nel", "link", "alt-svc", "refresh", "location", "service-worker-allowed", "www-authenticate", "clear-site-data",
             "reporting-endpoints", "set-cookie", "access-control-allow-origin", "permissions-policy", "referrer-policy", "sourcemap", "strict-transport-security",
         ] {
             assert!(!PASS_BACK.contains(&name), "{name}");

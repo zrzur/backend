@@ -1,5 +1,6 @@
 == draw.localhost:14710 /.zrzur/start 303
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 0
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8
@@ -12,6 +13,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == draw.localhost:14710 /.zrzur/start 403
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 30
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8
@@ -22,6 +24,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == draw.localhost:14710 /.zrzur/frame 200
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 688
 content-security-policy: default-src 'none'; script-src 'nonce-#'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms
 content-type: text/html; charset=utf-8
@@ -38,6 +41,7 @@ if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,loca
 </script></html>
 == draw.localhost:14710 / 200
 cache-control: no-store
+connection-allowlist: (response-origin "ws://draw.localhost:14710/*"); redirects=allow
 content-length: 1682
 content-security-policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://draw.localhost:14710; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms
 content-type: text/html; charset=utf-8
@@ -48,6 +52,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == draw.localhost:14710 /evil 404
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 12
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8
@@ -58,6 +63,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == draw.localhost:14710 /style.css 200
 cache-control: no-store
+connection-allowlist: (response-origin "ws://draw.localhost:14710/*"); redirects=allow
 content-length: 10510
 content-security-policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://draw.localhost:14710; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms
 content-type: text/css; charset=utf-8
@@ -68,6 +74,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == draw.localhost:14710 /none 404
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 12
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8
@@ -78,6 +85,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == draw.localhost:14710 /.zrzur/x 404
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 12
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8
@@ -88,6 +96,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == 01KDRAWWAB00000000000000AA /.zrzur/start 303
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 0
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8
@@ -100,6 +109,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == 01KDRAWWAB00000000000000AA /.zrzur/start 403
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 30
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8
@@ -110,6 +120,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == 01KDRAWWAB00000000000000AA /.zrzur/frame 200
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 740
 content-security-policy: default-src 'none'; script-src 'nonce-#'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock
 content-type: text/html; charset=utf-8
@@ -127,6 +138,7 @@ if(app)app.addEventListener('message',e=>f.contentWindow.postMessage(e.data,loca
 </script></html>
 == 01KDRAWWAB00000000000000AA / 200
 cache-control: private, no-cache
+connection-allowlist: (response-origin "ws://01kdrawwab00000000000000aa.localhost:14710/*"); redirects=allow
 content-length: 478
 content-security-policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ws://01kdrawwab00000000000000aa.localhost:14710 data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; manifest-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock
 content-type: application/octet-stream
@@ -138,6 +150,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == 01KDRAWWAB00000000000000AA /evil 200
 cache-control: private, no-cache
+connection-allowlist: (response-origin "ws://01kdrawwab00000000000000aa.localhost:14710/*"); redirects=allow
 content-length: 9
 content-security-policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ws://01kdrawwab00000000000000aa.localhost:14710 data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; manifest-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock
 content-type: text/html
@@ -150,6 +163,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == 01KDRAWWAB00000000000000AA /style.css 200
 cache-control: private, no-cache
+connection-allowlist: (response-origin "ws://01kdrawwab00000000000000aa.localhost:14710/*"); redirects=allow
 content-length: 499
 content-security-policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ws://01kdrawwab00000000000000aa.localhost:14710 data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; manifest-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock
 content-type: application/octet-stream
@@ -161,6 +175,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == 01KDRAWWAB00000000000000AA /none 200
 cache-control: private, no-cache
+connection-allowlist: (response-origin "ws://01kdrawwab00000000000000aa.localhost:14710/*"); redirects=allow
 content-length: 487
 content-security-policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ws://01kdrawwab00000000000000aa.localhost:14710 data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; manifest-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock
 content-type: application/octet-stream
@@ -172,6 +187,7 @@ x-content-type-options: nosniff
 x-dns-prefetch-control: off
 == 01KDRAWWAB00000000000000AA /.zrzur/x 404
 cache-control: no-store
+connection-allowlist: (response-origin); redirects=allow
 content-length: 12
 content-security-policy: default-src 'none'; sandbox
 content-type: text/plain; charset=utf-8

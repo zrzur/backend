@@ -4,6 +4,10 @@ All notable changes to the Zrzur backend are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Security
+
+- Activities: their pages can connect to their own address only, direct connections (WebRTC) included, in browsers that know `Connection-Allowlist` (Chrome and Edge from 152).
+
 ## [27.1.0] - 2027-01-01
 
 ### Added

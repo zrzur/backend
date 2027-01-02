@@ -99,6 +99,19 @@ fn secret() -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Where the page and its helpers may connect to at all: the address they came
+/// from, with its live connections. This alone stops WebRTC in browsers of
+/// today (Chrome 152 and newer): a direct connection would show the person's
+/// address, and no browser follows `webrtc 'block'` of the other policy.
+const CONNECTIONS: &str = "connection-allowlist";
+
+/// [`CONNECTIONS`] of a page that has live connections to `ws` (`wss://host`).
+/// A redirect is still held to `connect-src`.
+fn with_live_connections(page: &mut Page, ws: &str) {
+    let only = format!("(response-origin \"{ws}/*\"); redirects=allow");
+    page.headers_mut().insert(HeaderName::from_static(CONNECTIONS), HeaderValue::from_str(&only).expect("plain text"));
+}
+
 fn page(status: StatusCode, kind: &str, body: impl Into<Body>, csp: &str) -> Page {
     let mut r = Response::new(body.into());
     *r.status_mut() = status;
@@ -115,6 +128,7 @@ fn page(status: StatusCode, kind: &str, body: impl Into<Body>, csp: &str) -> Pag
     ] {
         h.insert(HeaderName::from_static(k), HeaderValue::from_str(v).expect("plain text"));
     }
+    h.insert(HeaderName::from_static(CONNECTIONS), HeaderValue::from_static("(response-origin); redirects=allow"));
     r
 }
 
@@ -335,7 +349,9 @@ async fn serve(State(s): State<S>, req: Request) -> Page {
     let Some((kind, body)) = file(&path) else { return plain(StatusCode::NOT_FOUND, "nothing here") };
     let ws = s.origin.replacen("http", "ws", 1);
     let csp = format!("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' {ws}; base-uri 'none'; form-action 'self'; frame-ancestors 'self'{}; webrtc 'block'; sandbox allow-scripts allow-same-origin allow-forms", framed.unwrap_or_default());
-    page(StatusCode::OK, kind, body, &csp)
+    let mut page = page(StatusCode::OK, kind, body, &csp);
+    with_live_connections(&mut page, &ws);
+    page
 }
 
 async fn play(s: S, who: Ticket, ws: WebSocket) {
@@ -505,6 +521,8 @@ mod tests {
             assert_eq!(r.status(), 200, "{p}");
             let csp = r.headers()["content-security-policy"].to_str().unwrap();
             assert!(csp.contains("webrtc 'block'") && csp.starts_with("default-src 'none'"));
+            let connections = r.headers()["connection-allowlist"].to_str().unwrap();
+            assert!(connections.starts_with("(response-origin") && !connections.contains("webrtc"), "{p}: {connections}");
         }
         for p in ["/C:/Windows/win.ini", "/index.html::$DATA", "/../Cargo.toml", "/%2e%2e/x", "/.zrzur/x", "/INDEX.HTML", "//game.js"] {
             assert_eq!(get(&s, p, &[("cookie", seat)]).await.status(), 404, "{p}");
