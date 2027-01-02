@@ -89,6 +89,9 @@ database_derived!(
         pub gift_codes: Arc<Mutex<HashMap<String, crate::GiftCode>>>,
         pub linked_roles: Arc<Mutex<HashMap<String, crate::LinkedRole>>>,
         pub linked_role_claims: Arc<Mutex<HashMap<String, crate::LinkedRoleClaim>>>,
+        pub discord_moves: Arc<Mutex<HashMap<String, crate::DiscordMove>>>,
+        pub discord_role_maps: Arc<Mutex<HashMap<String, crate::DiscordRoleMap>>>,
+        pub discord_member_roles: Arc<Mutex<HashMap<String, crate::DiscordMemberRoles>>>,
         pub community_reviews: Arc<Mutex<Vec<CommunityReview>>>,
         pub community_favourites: Arc<Mutex<Vec<(String, String)>>>,
         pub community_uses: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -179,7 +182,7 @@ macro_rules! every_collection {
             tournament_air_time, server_event_interests, server_event_rosters, server_insights,
             server_insights_cursor, server_insights_attempts, server_members,
             pending_member_deletions, servers, safety_reports, safety_snapshots, accounts,
-            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs,
+            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs, discord_moves, discord_role_maps, discord_member_roles,
         } = $self;
         every_collection!(@ $name, $lock, $each;
             audit_logs, badge_store, badge_programs, plugin_store, bots, channels,
@@ -206,7 +209,7 @@ macro_rules! every_collection {
             tournament_air_time, server_event_interests, server_event_rosters, server_insights,
             server_insights_cursor, server_insights_attempts, server_members,
             pending_member_deletions, servers, safety_reports, safety_snapshots, accounts,
-            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs,
+            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs, discord_moves, discord_role_maps, discord_member_roles,
         )
     }};
     (@ $name:ident, $lock:ident, $each:expr; $($field:ident,)*) => {{
@@ -282,7 +285,7 @@ impl ReferenceDb {
             tournament_air_time, server_event_interests, server_event_rosters, server_insights,
             server_insights_cursor, server_insights_attempts, server_members,
             pending_member_deletions, servers, safety_reports, safety_snapshots, accounts,
-            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs,
+            account_invites, sessions, tickets, data_exports, data_export_bytes, channel_follows, channel_follow_jobs, discord_moves, discord_role_maps, discord_member_roles,
         } = self;
         *audit_logs.lock().await = other.audit_logs.lock().await.clone();
         *badge_store.lock().await = other.badge_store.lock().await.clone();
@@ -403,5 +406,8 @@ impl ReferenceDb {
         *data_export_bytes.lock().await = other.data_export_bytes.lock().await.clone();
         *channel_follows.lock().await = other.channel_follows.lock().await.clone();
         *channel_follow_jobs.lock().await = other.channel_follow_jobs.lock().await.clone();
+        *discord_moves.lock().await = other.discord_moves.lock().await.clone();
+        *discord_role_maps.lock().await = other.discord_role_maps.lock().await.clone();
+        *discord_member_roles.lock().await = other.discord_member_roles.lock().await.clone();
     }
 }

@@ -88,6 +88,12 @@ pub async fn router() -> Router<AppState> {
                 )),
         )
         .route(
+            "/discord-move/:move_id/:tag",
+            post(upload_discord_move_file).layer(DefaultBodyLimit::max(
+                config.features.limits.global.body_limit_size,
+            )),
+        )
+        .route(
             "/webhooks/:webhook_id/attachments",
             post(upload_webhook_file).layer(DefaultBodyLimit::max(
                 config.features.limits.global.body_limit_size,
@@ -396,6 +402,54 @@ async fn upload_webhook_file(
         .get("attachments")
         .expect("size limit");
     store_upload(&db, Tag::attachments, file, &webhook.id, size_limit, None).await
+}
+
+/// Pictures of a server moved from Discord (proposal 0047): the API's move
+/// worker sends them here, with a secret that is good for that move's build
+/// only, so they get every check of an upload by the server's owner (size,
+/// type, decoding limits, media safety) and count as theirs.
+async fn upload_discord_move_file(
+    State(db): State<Database>,
+    Path((move_id, tag)): Path<(String, Tag)>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+) -> Result<Json<UploadResponse>> {
+    if !matches!(tag, Tag::icons | Tag::banners | Tag::emojis | Tag::stickers) {
+        return Err(create_error!(FileTypeNotAllowed));
+    }
+    let secret = headers
+        .get("x-move-secret")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| create_error!(NotAuthenticated))?;
+    let found = db
+        .fetch_discord_move(&move_id)
+        .await
+        .map_err(|_| create_error!(NotAuthenticated))?;
+    let expected = found
+        .upload_secret
+        .as_deref()
+        .filter(|_| found.state == revolt_models::v0::DiscordMoveState::Building)
+        .ok_or_else(|| create_error!(NotAuthenticated))?;
+    let same = revolt_database::same_token_hash(&revolt_database::hash_token(secret), expected);
+    if !same {
+        return Err(create_error!(NotAuthenticated));
+    }
+    let owner = db.fetch_user(&found.owner_id).await?;
+    let TypedMultipart(UploadPayload { file }) =
+        <TypedMultipart<UploadPayload> as axum::extract::FromRequest<()>>::from_request(
+            request,
+            &(),
+        )
+        .await
+        .map_err(|_| {
+            revolt_result::failed_validation(vec![revolt_result::ValidationProblem::new(
+                "file",
+                "invalid_upload",
+            )])
+        })?;
+    let limits = owner.limits().await;
+    let size_limit = size_limit_for(&limits.file_upload_size_limit, &tag);
+    store_upload(&db, tag, file, &owner.id, size_limit, None).await
 }
 
 /// Size limit of a tag. A limits table written before soundboard sounds

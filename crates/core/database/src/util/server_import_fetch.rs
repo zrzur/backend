@@ -37,6 +37,58 @@ pub async fn count_read(user: &str, per_hour: i64) -> Result<()> {
     Ok(())
 }
 
+/// Count one read against the whole instance: every read leaves from the
+/// same address, so a rush of them (a launch, or abuse) must not get it
+/// blocked at Discord. An error when this minute is full; no count, no call.
+pub async fn count_global(per_minute: i64) -> Result<()> {
+    if per_minute <= 0 {
+        return Ok(());
+    }
+    let unavailable = || create_error!(ImportSourceUnavailable);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let counter = format!("server_import:global:{}", now / 60);
+    let mut redis = get_connection().await.map_err(|_| unavailable())?;
+    let count: i64 = redis.incr(&counter, 1).await.map_err(|_| unavailable())?;
+    if count == 1 {
+        let _: std::result::Result<(), _> = redis.expire(&counter, 120).await;
+    }
+    if count > per_minute {
+        return Err(create_error!(RateLimited {
+            retry_after: (60 - now % 60).max(1) * 1000,
+            global: true,
+        }));
+    }
+    Ok(())
+}
+
+fn cache_key(code: &str) -> String {
+    format!("server_import:template:{code}")
+}
+
+/// A template read a short while ago, if it is still kept
+pub async fn cached_template(code: &str) -> Option<String> {
+    let mut redis = get_connection().await.ok()?;
+    redis
+        .get::<_, Option<String>>(cache_key(code))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Keep a template that was read, for `seconds` (best effort)
+pub async fn keep_template(code: &str, text: &str, seconds: u64) {
+    if seconds == 0 || text.len() > MAX_TEMPLATE_BYTES {
+        return;
+    }
+    if let Ok(mut redis) = get_connection().await {
+        let _: std::result::Result<(), _> =
+            redis.set_ex(cache_key(code), text, seconds as usize).await;
+    }
+}
+
 /// The template's text
 pub async fn fetch_template(endpoint: &str, code: &str) -> Result<String> {
     let started = Instant::now();

@@ -481,6 +481,23 @@ pub enum ErrorType {
     ImportSourceUnavailable,
     /// A layout can only be built into a server nothing was built in yet
     ImportTargetNotEmpty,
+    /// Discord did not answer, refused, or asked to wait longer than allowed
+    DiscordUnavailable,
+    /// Not the owner or an administrator of that Discord server, or the
+    /// Discord link is too old: link again
+    DiscordGuildNotAllowed,
+    /// The bot was added to another Discord server than the one chosen
+    DiscordWrongGuild,
+    /// A move from Discord is already open
+    DiscordMoveActive {
+        id: String,
+    },
+    /// The move is not in a state where this can be done
+    DiscordMoveState {
+        state: String,
+    },
+    /// The bot may not post in that Discord channel
+    DiscordCannotPost,
     EmptyMessage,
     PayloadTooLarge,
     CannotRemoveYourself,

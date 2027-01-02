@@ -145,6 +145,12 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
                 ("servers", Some("import"), Method::Post) if extra == Some("preview") => {
                     ("server_import_preview", None)
                 }
+                // a move from Discord takes several steps in a row (link,
+                // start, bot, build, polls) and has its own daily limit:
+                // apart from the template import's small bucket
+                ("servers", Some("import"), _) if extra == Some("discord") => {
+                    ("discord_move", None)
+                }
                 ("servers", Some("import"), Method::Post) => ("server_import", None),
                 // server-wide message search reads many channels at once: one
                 // small bucket per person, shared by every server, apart from
@@ -293,6 +299,7 @@ impl<'a> RatelimitResolver<Request<'a>> for DeltaRatelimits {
             "servers" => 5,
             "server_import" => 3,
             "server_import_preview" => 8,
+            "discord_move" => 20,
             "member_list" => 15,
             "message_search" => 5,
             "server_events_read" => 20,
@@ -503,6 +510,41 @@ mod test {
         assert_ne!(apply_bucket, read_bucket);
         assert_ne!(read_bucket, vote_bucket);
         assert_ne!(vote_bucket, apps_bucket);
+    }
+
+    /// A move from Discord (link, start, bot, build in a row) has its own
+    /// bucket, apart from the template import's 3 (proposal 0047)
+    #[rocket::async_test]
+    async fn a_discord_move_has_its_own_bucket() {
+        let harness = TestHarness::new().await;
+        let limit_of = |method: rocket::http::Method, path: &'static str| {
+            let harness = &harness;
+            async move {
+                let res = harness
+                    .client
+                    .req(method, path)
+                    .header(Header::new("content-type", "application/json"))
+                    .body("{}")
+                    .dispatch()
+                    .await;
+                (
+                    res.headers().get_one("x-ratelimit-limit").map(str::to_string),
+                    res.headers().get_one("x-ratelimit-bucket").map(str::to_string),
+                )
+            }
+        };
+        use rocket::http::Method::{Get, Post};
+        let (link, link_bucket) = limit_of(Post, "/servers/import/discord/link/start").await;
+        let (bot, bot_bucket) = limit_of(Post, "/servers/import/discord/moves/x/bot").await;
+        let (poll, poll_bucket) = limit_of(Get, "/servers/import/discord/moves/x").await;
+        let (import, import_bucket) = limit_of(Post, "/servers/import").await;
+        assert_eq!(link.as_deref(), Some("20"));
+        assert_eq!(bot.as_deref(), Some("20"));
+        assert_eq!(poll.as_deref(), Some("20"));
+        assert_eq!(link_bucket, bot_bucket);
+        assert_eq!(bot_bucket, poll_bucket);
+        assert_eq!(import.as_deref(), Some("3"));
+        assert_ne!(import_bucket, link_bucket);
     }
 
     /// The default stays strict whatever a test stack sets

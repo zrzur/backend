@@ -204,3 +204,11 @@ wings = 1
 # closed store does not hand every team level 3 here
 [features.teams]
 level_3_when_store_closed = false
+
+# Discord move and the discord connection: the tests answer for Discord with
+# a local mock (api_base etc. are set per test). Not real ids or secrets.
+[discord]
+client_id = "test-discord-client"
+client_secret = "test-discord-secret"
+bot_token = "test-discord-bot-token"
+return_origins = ["http://localhost:5173"]

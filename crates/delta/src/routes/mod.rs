@@ -27,7 +27,7 @@ mod policy;
 mod push;
 mod root;
 pub(crate) mod safety;
-mod servers;
+pub mod servers;
 mod soundboard_library;
 pub(crate) mod staff;
 mod support;
