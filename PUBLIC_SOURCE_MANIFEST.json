@@ -178,8 +178,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "e696ac6798d89c6f61998fc8469e617b0f6655d657599993f568da76ce242e62",
-      "bytes": 250407,
+      "sha256": "1eb0e45f006a7ce21427063a6bd924403a587d51d10341f4a37f447e0a4b7a86",
+      "bytes": 250559,
       "category": "public-documentation"
     },
     {
@@ -4888,8 +4888,8 @@
     },
     {
       "path": "crates/core/models/src/v0/users.rs",
-      "sha256": "0ad630007f38706a6af5aa32043c509abe2af99299ad108e3782946329e6f2f0",
-      "bytes": 48004,
+      "sha256": "4182a483cfa64a65a98e151c176d5fb7d7653e4e8567034012b6b7249ec0d216",
+      "bytes": 48112,
       "category": "product-source-or-build-manifest"
     },
     {
